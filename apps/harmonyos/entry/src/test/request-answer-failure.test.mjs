@@ -89,7 +89,7 @@ function createSheetHarness(items, lang = 'en') {
     'onItemsChanged',
   ]);
   const deps = {
-    ...kit,
+    ...kit, IOS_PARITY_UI: false,
     ...botFeedback,
     ...requestFeedback,
     overviewStrings: () => ({ detailItemChanged: 'changed' }),

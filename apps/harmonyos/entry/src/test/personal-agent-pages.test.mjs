@@ -431,7 +431,7 @@ function phone(mac) {
   const controller = new NotificationController();
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
-    ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
+    ...system, IOS_PARITY_UI: false, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
     backSteps: new BackSteps(), SettingsScroll, settingsBack,
     resolveLanguage: () => 'en', deviceCache: () => undefined, artifactTitles: undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },

@@ -38,7 +38,9 @@ function request(hostId, risk = 'safe', target = 'token') {
 
 const securityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
 const docks = [];
+const session = { sessionGeneration: 1 };
 const scope = {
+  accountSession: session, accountScopeKey: () => 'test',
   withSessionChanges,
   RequestDock: props => docks.push(props),
   securityLock, ownAnswers, emptySecuritySnapshot: securityLock.snapshot,
@@ -59,7 +61,6 @@ Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));
 
-const session = { sessionGeneration: 1 };
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
   ...scope, YuyuNeedPage, HostCallError,
   accountSession: session, accountScopeKey: () => 'one',

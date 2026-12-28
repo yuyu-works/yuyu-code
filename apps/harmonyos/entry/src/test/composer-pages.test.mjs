@@ -14,7 +14,7 @@ import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const strings = { language: 'en' };
-const parts = { ...kit, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
+const parts = { ...kit, IOS_PARITY_UI: false, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
   animateTo: (_, fn) => fn(), ...load('theme/SessionStrings.ets') };
 function pageWithMethods(path, names, deps = {}) {
   const source = readFileSync(new URL('../main/ets/pages/' + path + '.ets', import.meta.url), 'utf8');

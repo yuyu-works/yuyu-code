@@ -14935,7 +14935,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (target === undefined) return false;
     const trimmed = title.trim();
     return this.call(fullSessionId, target, target.client.wire.renameSession(target.id, trimmed.length > 0 ? trimmed : null),
-      IOS_PARITY_UI ? this.sessionWriteGuard(fullSessionId, true) : undefined);
+      IOS_PARITY_UI && this.findSession(fullSessionId) ? this.sessionWriteGuard(fullSessionId, true) : undefined);
   }
 
   async pinSession(fullSessionId: string, pinned: boolean, scope?: PinScope, canSend?: () => boolean): Promise<boolean> {
@@ -14949,7 +14949,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const payload = buildSessionPinPayload(target.id, pinned, scope, sidebarPins, isScratch);
     if (payload === null) return false;
 
-    if (IOS_PARITY_UI) {
+    // A direct session may open before it appears on the computer's list.
+    if (IOS_PARITY_UI && (prevSession !== undefined || canSend !== undefined)) {
       const current = this.sessionPinGuard(fullSessionId);
       const allowed = (): boolean => current() && (!canSend || canSend());
       if (!allowed()) return false;
@@ -15143,7 +15144,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (target === undefined) return { ok: false, error: new Error('offline') };
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
-    const row = IOS_PARITY_UI ? this.sessionWriteGuard(fullSessionId) : undefined;
+    const row = IOS_PARITY_UI && this.findSession(fullSessionId) ? this.sessionWriteGuard(fullSessionId) : undefined;
     const owner = (): boolean => this.sameSessionConnection(fullSessionId, target) && this.hostOnline(hostId) &&
       (!row || row());
     // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.

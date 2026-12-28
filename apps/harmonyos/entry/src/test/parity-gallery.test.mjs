@@ -18,7 +18,7 @@ function home(enabled, backSteps = new BackSteps()) {
 }
 
 test('only an enabled build has a demo route for the parts gallery', () => {
-  const normal = home(kit.IOS_PARITY_UI);
+  const normal = home(false);
   normal.navigateToDemoRoute('parity-parts');
   assert.ok(!normal.demoParts);
   const preview = home(true);

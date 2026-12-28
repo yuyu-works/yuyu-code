@@ -164,6 +164,8 @@ test('the workflow picker hides old entries until retry succeeds and closes only
     store, hostId: 'h1', palette: {}, onClose: () => closed++,
     onPickWorkflow: wf => page.chooseWorkflow(wf.id),
   });
+  page.workflowOwner = store.workflowOwner();
+  page.optionsReady = true;
   page.selectedWorkflowId = '';
   const pick = () => controls(sheet).find(c => c.label.includes('Publish'));
   const previous = pick();

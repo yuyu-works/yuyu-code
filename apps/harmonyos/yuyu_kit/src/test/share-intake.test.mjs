@@ -150,7 +150,7 @@ const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
+  ...parts, IOS_PARITY_UI: false, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
 });
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
