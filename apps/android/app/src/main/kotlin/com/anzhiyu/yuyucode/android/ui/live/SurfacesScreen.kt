@@ -164,6 +164,7 @@ import com.anzhiyu.yuyucode.kit.model.MobileDeviceStreamState
 import com.anzhiyu.yuyucode.kit.model.SurfaceControl
 import com.anzhiyu.yuyucode.kit.model.TerminalEvent
 import com.anzhiyu.yuyucode.kit.model.TerminalInfo
+import com.anzhiyu.yuyucode.kit.model.TerminalTabs
 import com.anzhiyu.yuyucode.kit.terminal.TerminalEmulator
 import com.anzhiyu.yuyucode.kit.terminal.TerminalStreamCoordinator
 import com.anzhiyu.yuyucode.kit.terminal.TerminalSurfaceTracker
@@ -188,6 +189,21 @@ private val LiveTermMuted = Color(0xFF8B94A6)
 enum class SurfaceInitialFocus {
     Terminal,
     Device,
+}
+
+internal enum class TerminalInputKind { Typing, Raw, Stop }
+
+internal fun TerminalTabs.canSendTerminalInput(
+    term: TerminalInfo,
+    activeId: String?,
+    locked: Boolean,
+    sameHost: Boolean,
+    input: TerminalInputKind,
+): Boolean {
+    if (locked || !sameHost || activeId != term.id || term.id in stale) return false
+    val current = terminals.firstOrNull { it.id == term.id } ?: return false
+    if (current.createdAt != term.createdAt || current.exitCode != null) return false
+    return input == TerminalInputKind.Stop || current.control !is SurfaceControl.Agent
 }
 
 private sealed class ActiveSurfaceTab {
@@ -736,42 +752,48 @@ fun SurfacesPanelScreen(
         }
     }
 
-    fun canSendTerminalInput(term: TerminalInfo): Boolean {
-        if (app.lock.isTerminalLocked()) terminalLocked = true
-        if (terminalLocked || app.lock.locked.value || app.hostById(host.id) !== host) return false
-        if ((activeTab as? ActiveSurfaceTab.Terminal)?.id != term.id || term.id in termTabsState.stale) return false
-        val current = termTabsState.terminals.firstOrNull { it.id == term.id } ?: return false
-        return current.createdAt == term.createdAt && current.exitCode == null && current.control !is SurfaceControl.Agent
-    }
-
-    fun sendTerminalInput(raw: String, immediate: Boolean) {
+    fun sendTerminalInput(input: TerminalInputKind, raw: String = "") {
         val term = activeTerminal ?: return
-        if (!canSendTerminalInput(term)) return
-        val bytes = if (immediate) raw else applyStickyModifiers(
-            input = raw,
-            ctrl = ctrlSticky,
-            alt = altSticky,
-            shift = shiftSticky,
-        )
+        fun canSend(): Boolean {
+            if (app.lock.isTerminalLocked()) terminalLocked = true
+            return termTabsState.canSendTerminalInput(
+                term = term,
+                activeId = (activeTab as? ActiveSurfaceTab.Terminal)?.id,
+                locked = terminalLocked || app.lock.locked.value,
+                sameHost = app.hostById(host.id) === host,
+                input = input,
+            )
+        }
+        if (!canSend()) return
+        val bytes = when (input) {
+            TerminalInputKind.Stop -> "\u0003"
+            TerminalInputKind.Raw -> raw
+            TerminalInputKind.Typing -> applyStickyModifiers(
+                input = raw,
+                ctrl = ctrlSticky,
+                alt = altSticky,
+                shift = shiftSticky,
+            )
+        }
         ctrlSticky = false
         shiftSticky = false
         altSticky = false
         scope.launch {
             if (terminalSurface.portEnded) {
                 reopenTerminalsIfNeeded()
-                if (terminalSurface.portEnded || !canSendTerminalInput(term)) return@launch
+                if (terminalSurface.portEnded || !canSend()) return@launch
                 attachTerminal(term.id)
             }
             // Ownership, the selected tab and the lock may all change while reconnecting.
-            if (terminalSurface.portEnded || !canSendTerminalInput(term)) return@launch
+            if (terminalSurface.portEnded || !canSend()) return@launch
             runCatching { host.terminals.input(term.id, bytes) }
                 .onFailure { handleTerminalRpcFailure(it) }
         }
     }
 
-    fun sendTerminalBytes(raw: String) = sendTerminalInput(raw, immediate = false)
+    fun sendTerminalBytes(raw: String) = sendTerminalInput(TerminalInputKind.Typing, raw)
 
-    fun sendTerminalRawImmediate(raw: String) = sendTerminalInput(raw, immediate = true)
+    fun sendTerminalRawImmediate(raw: String) = sendTerminalInput(TerminalInputKind.Raw, raw)
 
     fun enqueueDeviceInput(devId: String, input: MobileDeviceInput) {
         inputQueue.add(input)
@@ -1211,7 +1233,7 @@ fun SurfacesPanelScreen(
                     },
                     onOpenSecuritySettings = { openDeviceSecuritySettings(context) },
                     onStop = {
-                        sendTerminalBytes("\u0003")
+                        sendTerminalInput(TerminalInputKind.Stop)
                         session.stopTurn()
                     },
                     onTakeOver = {
