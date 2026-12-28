@@ -248,7 +248,6 @@ import {
   HostResponseError,
   HostLoad,
   enabledNotificationKinds,
-  isNotificationKindEnabled,
   NotificationKindKey,
   parseHostSoundScenario,
   HostNotificationChoices,
@@ -877,8 +876,10 @@ import type {
   SwarmSnapshot,
 } from './SwarmProtocol';
 import {
-  acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, sameUpdateBatch, sameUpdateTarget, UpdateBatchItem,
+  acceptedUpdate, batchAnswer, canStartUpdate, continuesUpdate, matchesCompletedUpdate, sameUpdateBatch,
+  sameUpdateTarget, supportedFleetStrategy, UpdateBatchItem,
 } from '../yuyu/YuyuUpdateBatch';
+import { allowsNotificationKind } from './HostNotificationScope';
 import { i18n } from '@kit.LocalizationKit';
 
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
@@ -1773,6 +1774,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   readonly marketInstalledByHost: Map<string, MarketplaceInstalledRawSources> = new Map();
   hostPluginsByHost: Record<string, InstalledYuyuPlugin[]> = {};
   hostNotificationsByHost: Record<string, HostNotificationsState> = {};
+  private readonly retainedNotificationClients: WeakSet<HostSessions> = new WeakSet();
   private readonly notificationWrites: Set<string> = new Set();
   private pendingHostSwitches: Record<string, PendingHostSwitch> = {};
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
@@ -11569,6 +11571,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    // HostSessions publishes replies before the awaiting caller resumes. Retire
+    // both reads and writes even when the same direct connection stays alive.
+    this.clients.forEach((client: HostSessions, id: string): void => {
+      client.cancelCalls?.('notifications.');
+      if (this.connections.get(id)?.pushSupported || this.hostNotificationsByHost[id] || this.canMuteHost(id)) {
+        this.retainedNotificationClients.add(client);
+      }
+    });
     this.mutedSessionsByHost = {};
     this.hostNotificationsByHost = {};
     this.hostAdminRevision++;
@@ -11584,6 +11594,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
     this.syncNotificationsNow();
+    this.clients.forEach((client: HostSessions, id: string): void => {
+      if (this.retainedNotificationClients.has(client) && this.hostOnline(id)) void this.refreshHostNotifications(id);
+    });
     if (hadPending) this.refreshPendingAsks();
     this.resumeShares();
     void this.refreshDevices();
@@ -12885,13 +12898,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async refreshHostNotifications(hostId: string): Promise<void> {
-    const epoch = this.accountConnectionEpoch;
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
+    const connection = this.hostConnectionGeneration(hostId);
+    const current = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
+      connection === this.hostConnectionGeneration(hostId);
     try {
-      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications());
-      if (epoch === this.accountConnectionEpoch && this.clients.get(hostId) === client && res.mutedSessions !== undefined) {
-        this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions);
+      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications(), current);
+      // The session reader has already published both caches, unless a newer reply won.
+      if (current() && res.notificationsState && this.retainedNotificationClients.has(client)) {
+        this.syncNotificationsNow();
       }
     } catch { /* Push notifications are optional on older hosts. */ }
   }
@@ -12998,15 +13014,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
-    const epoch = this.accountConnectionEpoch;
     const target = this.target(fullSessionId);
     const slash = fullSessionId.indexOf('/');
     if (target === undefined || slash <= 0) return false;
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
+    const owner = (): boolean => this.sameSessionConnection(fullSessionId, target) && this.hostOnline(hostId);
     // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
     if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
-    if (epoch !== this.accountConnectionEpoch) return false;
+    if (!owner()) return false;
     const current = this.mutedSessionsByHost[hostId];
     if (current === undefined) {
       this.issue(fullSessionId, 'action');
@@ -13016,12 +13032,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ? (current.includes(rawId) ? current.slice() : current.concat([rawId]))
       : current.filter((id: string): boolean => id !== rawId);
     try {
-      const res = await target.client.call(target.client.wire.setMutedSessions(next));
-      if (epoch !== this.accountConnectionEpoch) return false;
-      this.mutedSessionsByHost = recordSet(this.mutedSessionsByHost, hostId, res.mutedSessions ?? next);
-      return true;
+      const res = await target.client.call(target.client.wire.setMutedSessions(next), undefined,
+        (): boolean => this.mutedSessionsByHost[hostId] === current);
+      // An older reply can be acknowledged without a snapshot. Never put the sent list back.
+      return owner() && res.mutedSessions !== undefined && this.isSessionMuted(fullSessionId) === muted;
     } catch {
-      this.issue(fullSessionId, 'action');
+      if (owner()) this.issue(fullSessionId, 'action');
       return false;
     }
   }
@@ -16248,6 +16264,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const key = hostId + '/' + group;
     if (this.pendingHostSwitches[key] !== undefined) return;
     const generation = this.hostGeneration;
+    const account = this.accountConnectionEpoch;
     try {
       const answer = await send();
       if (check.readable(answer)) return;
@@ -16260,6 +16277,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (err instanceof HostCallError) throw err as Error;
       // A lost or unreadable reply, including HostResponseError, cannot tell us whether it was saved.
     }
+    // Account changes cancel notification calls even on a retained direct connection.
+    if (group === 'notifications' && account !== this.accountConnectionEpoch) return;
     if (generation !== this.hostGeneration || this.hostById(hostId) === undefined) return;
     this.pendingHostSwitches = recordSet(this.pendingHostSwitches, key, check);
     // Memory writes only acknowledge the request. The page reads the overview to confirm both switches.
@@ -16789,8 +16808,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const owner = batch?.current ?? this.updateOwner(hostId);
     const shown = this.hostUpdateTrackersByHost[hostId]?.status;
     // The offer only applies through the first write. The accepted request changes phase as it progresses.
-    const current = (): boolean => owner() && canStartUpdate(shown, action) &&
-      sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
+    const current = (): boolean => owner() && (!batch || supportedFleetStrategy(batch.strategy)) &&
+      canStartUpdate(shown, action) && sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
     if (action === 'restart') {
       return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
         (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), current, batch);
@@ -16850,29 +16869,37 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.updateAction(hostId, 'cancel')();
   }
 
-  async dismissHostUpdate(hostId: string): Promise<void> {
-    const active = this.beginHostUpdate(hostId);
-    if (!active) return;
-    this.fleetInBatchHosts.delete(hostId);
-    try {
-      const cur = this.hostUpdateTrackersByHost[hostId];
-      if (cur !== undefined && cur.completedUpdate !== undefined) {
+  dismissHostUpdate(hostId: string, completed: boolean): () => Promise<void> {
+    const owner = this.updateOwner(hostId);
+    const tracker = this.hostUpdateTrackersByHost[hostId];
+    const shown = tracker?.status;
+    const notice = tracker?.completedUpdate;
+    // The wire request has no version. Check the displayed notice again at the first write.
+    const current = (): boolean => {
+      const latest = this.hostUpdateTrackersByHost[hostId]?.status;
+      return owner() && sameUpdateTarget(shown, latest) && (completed ?
+        matchesCompletedUpdate(latest, notice) : latest?.stateKind === 'ready' && !!latest.readyVersion);
+    };
+    return async (): Promise<void> => {
+      if (completed) {
+        const cur = this.hostUpdateTrackersByHost[hostId];
+        if (!notice || cur?.completedUpdate !== notice) return;
         this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
         this.hostUpdatesRevision++;
-        // The notice is this device's own, so it is gone whatever the computer answers.
-        const client = this.clients.get(hostId);
-        if (client !== undefined && this.hostOnline(hostId)) {
-          await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay').catch((): void => {});
-        }
-        return;
       }
-      const client = this.requireHostClient(hostId);
-      await client.call(client.wire.updatesDismiss(), undefined, active, 'noReplay');
-    } catch (err) {
-      if (active()) throw err as Error;
-    } finally {
-      this.endHostUpdate(hostId, active);
-    }
+      if (!current()) return;
+      const active = this.beginHostUpdate(hostId);
+      if (!active) return;
+      this.fleetInBatchHosts.delete(hostId);
+      try {
+        const client = this.requireHostClient(hostId);
+        await client.call(client.wire.updatesDismiss(), undefined, (): boolean => active() && current(), 'noReplay');
+      } catch (err) {
+        if (!completed && active() && current()) throw err as Error;
+      } finally {
+        this.endHostUpdate(hostId, active);
+      }
+    };
   }
 
   async fleetCheckAll(): Promise<void> {
@@ -16900,9 +16927,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private updateBatch(): UpdateBatchItem[] {
     const items: UpdateBatchItem[] = [];
+    if (!supportedFleetStrategy(this.fleetStrategy)) return items;
     for (const host of this.fleetUpdateSummary().primaryHosts) {
       if (!host.canTrigger || !this.clients.has(host.id)) continue;
-      if (host.phase === 'ready' && this.fleetStrategy === 'downloadOnly') continue;
       if (host.phase !== 'ready' && host.phase !== 'available' && host.phase !== 'failed') continue;
       items.push({
         hostId: host.id, action: host.phase === 'ready' ? 'restart' : 'download',
@@ -17161,14 +17188,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // Per-host Notification Choices
   private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
-    const choices = this.hostNotificationsByHost[hostId]?.choices;
-    if (kind === 'subscriptionExpiry') return SUBSCRIPTION_DATES && choices?.subscriptionExpiry === true;
-    if (choices === undefined) return true;
-    // Older computers may not offer every category. Only a known all-off state silences those.
-    if (!offeredNotificationKinds(choices, SUBSCRIPTION_DATES).includes(kind)) {
-      return this.hostNotificationsEnabled(hostId) !== false;
-    }
-    return isNotificationKindEnabled(choices, kind);
+    const client = this.clients.get(hostId);
+    return allowsNotificationKind(this.hostNotificationsByHost[hostId]?.choices, kind, SUBSCRIPTION_DATES,
+      client !== undefined && this.retainedNotificationClients.has(client));
   }
 
   allowsHostSound(hostId: string, event: HostWireEvent): boolean {
@@ -17275,7 +17297,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       },
     };
     await this.writeHostSwitch(hostId, 'notifications', check, (): Promise<LiveSessionUpdate> =>
-      client.call(client.wire.setNotifications(patch), undefined, valid ?? current));
+      client.call(client.wire.setNotifications(patch), undefined, (): boolean => current() && (!valid || valid())));
     if (this.pendingHostSwitches[key] !== undefined) return undefined;
     const state = this.hostNotificationsByHost[hostId];
     if (state === undefined || !notificationPatchMatches(state.choices, patch)) {

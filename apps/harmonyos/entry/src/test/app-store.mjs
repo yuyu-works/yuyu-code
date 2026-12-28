@@ -10,6 +10,7 @@ import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/sta
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { transferQueuedShare } from '../main/ets/state/QueuedShareTransfer.ts';
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
@@ -76,6 +77,7 @@ export function openApp(disk = new Map(), system = {}) {
       }
     },
     fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
