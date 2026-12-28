@@ -3,6 +3,8 @@
 // by, so one that may have arrived is sent again only when the user asks.
 
 import type { AccountViewState } from '../protocol/AccountClient';
+import { shareUploadRecords } from './BotShareUploadRecords';
+import type { BotShareUploadRecords } from './BotShareUploadRecords';
 import type { SharedItemKind } from './SystemShareModels';
 import type { HostMessage } from '../yuyu/HostMessage';
 
@@ -40,6 +42,7 @@ export interface QueuedBotShare {
   fileUris: string[];
   fileNames: string[];
   fileKinds: SharedItemKind[];
+  uploads?: BotShareUploadRecords;
   createdAt: number;
   status: QueuedBotShareStatus;
   failure?: ShareFailure;
@@ -135,6 +138,7 @@ function withStatus(
     status,
   };
   if (failure !== undefined) next.failure = failure;
+  if (item.uploads !== undefined) next.uploads = item.uploads;
   if (item.accountId !== undefined) next.accountId = item.accountId;
   if (item.pairingKey !== undefined) next.pairingKey = item.pairingKey;
   if (item.hostAccountId !== undefined) next.hostAccountId = item.hostAccountId;
@@ -339,6 +343,13 @@ export class BotShareQueue {
       (this.io.recipient?.(item) ?? 'same') === 'same';
   }
 
+  /** Keep the sending marker while saving a receipt through the queue's serial writer. */
+  async saveUploads(item: QueuedBotShare, uploads: BotShareUploadRecords): Promise<void> {
+    if (this.find(item.id) !== item || item.status !== 'sending' || !this.canDeliver(item)) return;
+    item.uploads = uploads;
+    await this.trySave();
+  }
+
   /** True when the next share may follow, false when the computer is out of reach. */
   private async send(item: QueuedBotShare): Promise<boolean> {
     if (this.io.botGone(item.hostId, item.botId)) {
@@ -365,7 +376,7 @@ export class BotShareQueue {
     }
     let dispatched = false;
     try {
-      await this.io.deliver(item, (): void => {
+      await this.io.deliver(sending, (): void => {
         // Its account, computer or Bot can go while the files upload.
         if (!current() || !this.canDeliver(item)) throw new Error('This share was removed.');
         if (this.io.canProcess?.() === false) throw new Error('offline');
@@ -373,7 +384,7 @@ export class BotShareQueue {
       }, (): boolean => current() && this.canDeliver(item));
     } catch (error) {
       if (!current()) return true;
-      const next = shareAfterFailure(item, this.io.describe(error as Error), dispatched);
+      const next = shareAfterFailure(sending, this.io.describe(error as Error), dispatched);
       if (next.status === 'failed') this.stop(next);
       else this.replace(next);
       await this.trySave();
@@ -532,6 +543,7 @@ export function parseStoredBotShares(raw: string): QueuedBotShare[] | undefined 
       read.recipientChange = item.recipientChange;
       read.status = 'failed';
     }
+    if (item.uploads) read.uploads = shareUploadRecords(read, item.uploads);
     items.push(read);
   }
   return items;
