@@ -1,14 +1,15 @@
 // What a plugin's skills and commands let an agent do without asking, as its install card, its page
 // and an update that adds to it list them.
 
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Alert02Icon, CommandLineIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PluginServer } from '@shared/plugins'
-import { markHidden } from '@shared/hidden-text'
+import { hidesText, markHidden } from '@shared/hidden-text'
 import { allowanceRows, type AllowanceRow, type PluginAllowance } from '@shared/plugin-allowances'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
+import { copyWithToast } from '@renderer/lib/clipboard'
 import { currentLocale } from '@renderer/lib/i18n'
 import { Group, Line } from './plugin-consent'
 
@@ -16,9 +17,12 @@ type Allows = readonly PluginAllowance[] | undefined
 
 /** Long commands collapse to a preview until expanded (and gate plugin install/update approval). */
 const COLLAPSE_CHARS = 160
+const TEXT_ACTION =
+  'cursor-pointer text-[calc(11.5px*var(--ui-scale))] font-medium text-secondary underline-offset-2 hover:text-foreground hover:underline'
 
-export function ConsentText({ text }: { text: string }) {
-  const { t } = useTranslation('session')
+export function ConsentText({ text, original }: { text: string; original?: string }) {
+  const { t } = useTranslation(['session', 'marketplace', 'common'])
+  const codeId = useId()
   const [expanded, setExpanded] = useState(false)
   const codeRef = useRef<HTMLSpanElement>(null)
   const full = markHidden(text)
@@ -31,15 +35,29 @@ export function ConsentText({ text }: { text: string }) {
 
   return (
     <span ref={codeRef} className="inline-flex min-w-0 flex-wrap items-baseline gap-1.5">
-      <code className="k-mkt-mono break-all whitespace-pre-wrap">{shown}</code>
+      <code id={codeId} className="k-mkt-mono break-all whitespace-pre-wrap">
+        {shown}
+      </code>
       {collapsible && (
         <button
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="cursor-pointer text-[calc(11.5px*var(--ui-scale))] font-medium text-secondary underline-offset-2 hover:text-foreground hover:underline"
+          className={TEXT_ACTION}
         >
           {expanded ? t('routineChange.showLess') : t('tool.showAll')}
+        </button>
+      )}
+      {original && (
+        <button
+          type="button"
+          aria-describedby={codeId}
+          onClick={() => copyWithToast(original, t('common:actions.copied'))}
+          className={TEXT_ACTION}
+        >
+          {hidesText(original)
+            ? t('marketplace:pluginConsent.copyOriginalHidden')
+            : t('marketplace:pluginConsent.copyOriginal')}
         </button>
       )}
     </span>
@@ -76,7 +94,13 @@ function AllowanceLine({ row, added }: { row: AllowanceRow; added: boolean }) {
     <Line
       icon={CommandLineIcon}
       risk={row.high ? 'high' : undefined}
-      title={row.kind === 'unknown' ? t('plugin.allows.unknown') : <ConsentText text={row.what} />}
+      title={
+        row.kind === 'unknown' ? (
+          t('plugin.allows.unknown')
+        ) : (
+          <ConsentText text={row.what} original={row.what} />
+        )
+      }
       note={t(added && row.kind !== 'unknown' ? 'plugin.allows.addedIn' : 'plugin.allows.in', {
         items,
       })}
