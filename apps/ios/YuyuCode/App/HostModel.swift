@@ -121,6 +121,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored var homeIndex = HomeTreeIndex()
   @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
   @ObservationIgnored private var workflowNotes: [String: WorkflowNote] = [:]
+  /// Workflows asked to stop whose answer has not come.
+  private(set) var stoppingWorkflows: Set<String> = []
   /// What the computer said of conversations workflows started from that the lists do not hold.
   var askedSessions: [String: AskedSession] = [:]
   @ObservationIgnored private var homeTotals = HomeTotals()
@@ -1257,6 +1259,14 @@ final class HostModel: Identifiable {
     let note = WorkflowNote(to: taskId, on: id) { [weak self] in self?.drafts }
     workflowNotes[taskId] = note
     return note
+  }
+
+  /// Stops a workflow; false when it was asked to already and has not answered.
+  func stopWorkflow(_ taskId: String) async throws -> Bool {
+    guard stoppingWorkflows.insert(taskId).inserted else { return false }
+    defer { stoppingWorkflows.remove(taskId) }
+    _ = try await client.cancelTask(taskId)
+    return true
   }
 
   /// A screen showed the session or left it, which makes it the latest; the threads of sessions

@@ -44,8 +44,7 @@ struct WorkflowStop: ViewModifier {
     guard host.state.isConnected, host.tasks[task.id]?.status ?? task.status == .running else { return }
     Task {
       do {
-        _ = try await host.client.cancelTask(task.id)
-        back()
+        if try await host.stopWorkflow(task.id) { back() }
       } catch {
         host.actionError = host.words(for: error)
       }
@@ -78,7 +77,7 @@ struct WorkflowStopQuestion: View {
       .scaleEffect(shown || reduceMotion ? 1 : 0.96)
     }
     .opacity(shown ? 1 : 0)
-    .onAppear { withAnimation(.easeOut(duration: 0.16)) { shown = true } }
+    .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { shown = true } }
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { choose(.keep) }
   }

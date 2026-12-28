@@ -100,11 +100,6 @@ final class TaskPageModel {
     await run { try await $0.updateTask(id, title: title, pinned: pinned, archived: archived, unread: unread) }
   }
 
-  func cancel() async {
-    let id = taskId
-    await run { try await $0.cancelTask(id) }
-  }
-
   /// Deletes an ended task with its steps' sessions; true once it is gone.
   func delete() async -> Bool {
     do {
