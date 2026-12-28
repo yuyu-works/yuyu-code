@@ -747,7 +747,7 @@ describe('webhook calls with a key', () => {
       remote: async (call) => {
         if (call.kind === 'move_bot') {
           await receive()
-          return { ok: false, code: 'offline', message: 'Move failed' }
+          return { ok: false, code: 'offline', message: 'Move failed', unsent: true }
         }
         const laptop = {
           hostId: 'laptop',
@@ -804,6 +804,9 @@ describe('webhook calls with a key', () => {
       release()
       await moving
     }
+    const bot = await manager.get(botId)
+    expect(bot.paused).toBe(false)
+    expect(bot.pendingMove).toBeUndefined()
     expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
   })

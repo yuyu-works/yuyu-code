@@ -1647,7 +1647,7 @@ async function start(): Promise<void> {
     program: remoteDesktopProgram,
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => agentHost.computerControl(sessionId, 'take-over'),
-    onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    onIndicatorChange: (...change) => computerOverlay.setRemoteDesktop(...change),
     onPrivacyInput: () => computerOverlay.revealPrivacy(),
     onPrivacyApplied: () => computerOverlay.raisePrivacy(),
     onPointerInput: (event, onPrimaryDisplay) =>

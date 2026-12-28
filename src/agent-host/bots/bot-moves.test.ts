@@ -29,6 +29,7 @@ import {
   type BotRemoteCall,
   type BotRequest,
 } from '@shared/bots'
+import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentManager } from '../agents'
@@ -99,6 +100,7 @@ interface Computer {
 let root: string
 let running: Computer[]
 /** What the network between the two computers does with a move. */
+let homeCheck: BotRemoteAnswer
 let deliver: (bundle: BotMoveBundle) => Promise<BotRemoteAnswer>
 /** Runs in place of clearing the chats' sessions away on the computer the Bot leaves. */
 let cut: ((keep: () => Promise<unknown>) => Promise<never>) | null
@@ -208,6 +210,7 @@ async function start(
     sessions: bridge as BotSessionBridge,
     memoryDir: (botId) => path.join(dir, 'memory', botId),
     remote: async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
+      if (call.kind === 'has_bot') return homeCheck
       if (call.kind === 'move_bot') return deliver(call.bundle)
       if (call.kind !== 'list_targets') return { ok: true, data: null }
       return {
@@ -447,6 +450,199 @@ describe('moving a Bot to another computer', () => {
     expectKept(studio)
   })
 
+  async function loseReply(): Promise<BotMoveBundle> {
+    const send = deliver
+    const sent: BotMoveBundle[] = []
+    deliver = async (bundle) => {
+      const wire = botMoveBundle(JSON.parse(JSON.stringify(bundle)))
+      sent.push(wire)
+      await laptop.bots.moveIn(wire, 'studio')
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+    deliver = send
+    return sent[0]!
+  }
+
+  const persona: HostSyncBotPersonaItem = {
+    kind: 'bot_persona',
+    id: BOT,
+    name: 'Mover',
+    handle: 'mover',
+    description: '',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    agentId: 'claude-code',
+    model: null,
+    effort: null,
+    roleMarkdown: '',
+    limits: { ...DEFAULT_BOT_LIMITS },
+  }
+
+  it('allows takeover after sync confirms a pending move', async () => {
+    await loseReply()
+    const { homeClaimedAt } = await laptop.bots.get(BOT)
+    await studio.bots.syncUpsertPersona({
+      ...persona,
+      homeClaimedAt,
+      relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+    })
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    await quit(laptop)
+    await studio.bots.syncUpsertPersona({ ...persona, forceInstantiate: true })
+    const local = await studio.bots.get(BOT)
+    expect(local.relocatedTo).toBeUndefined()
+    expect(local.paused).toBe(false)
+    expect((await studio.bots.setPaused(BOT, true)).pendingMove).toBeUndefined()
+    expect((await studio.bots.setPaused(BOT, false)).paused).toBe(false)
+  })
+
+  it('lists all Bots when one pending move cannot be read', async () => {
+    const other = 'bot-moving02'
+    await studio.bots.syncUpsertPersona({ ...persona, id: other, name: 'Other', handle: 'other' })
+    await studio.bots.setPaused(BOT, true)
+    await writeFile(path.join(studio.dir, 'bots', BOT, 'move-out.json'), '{')
+    const { bots } = await studio.bots.list()
+    expect(bots.map((bot) => bot.id).sort()).toEqual([BOT, other])
+    expect(bots.find((bot) => bot.id === BOT)?.pendingMove).toBeUndefined()
+    expect(studio.logs.some((log) => log.level === 'warn' && log.message.includes(BOT))).toBe(true)
+    await expect(studio.bots.setPaused(BOT, false)).rejects.toThrow()
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+  })
+
+  it('reserves resume for a move decision after a restart', async () => {
+    await loseReply()
+    studio = await restart(studio, 'laptop')
+    await expect(studio.bots.setPaused(BOT, false)).rejects.toThrow(/laptop/)
+    await expect(studio.bots.update(BOT, { paused: false })).rejects.toThrow(/laptop/)
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    expect(move).toMatchObject({ hostId: 'laptop', hostName: 'laptop', at: expect.any(Number) })
+    homeCheck = { ok: true, data: true }
+    await expect(studio.bots.keepHere(BOT, move.moveId, true)).rejects.toThrow(/laptop/)
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    await laptop.bots.delete(BOT, false)
+    homeCheck = { ok: true, data: false }
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+    expect((await studio.bots.get(BOT)).pendingMove).toBeUndefined()
+  })
+
+  it('moves elsewhere after confirming an offline destination', async () => {
+    deliver = async () => ({ ok: false, code: 'timeout', message: 'Disconnected' })
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Disconnected')
+    studio = await restart(studio, 'attic')
+    await expect(studio.bots.moveHome(BOT, 'attic')).rejects.toThrow(/laptop/)
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    homeCheck = { ok: false, code: 'offline', message: 'Disconnected' }
+    await expect(studio.bots.keepHere(BOT, move.moveId, false)).resolves.toEqual({
+      confirmOffline: true,
+    })
+    await expect(studio.bots.keepHere(BOT, 'stale', true)).rejects.toThrow()
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    await studio.bots.keepHere(BOT, move.moveId, true)
+    studio = await restart(studio, 'attic')
+    const local = await studio.bots.get(BOT)
+    expect(local.paused).toBe(false)
+    expect(local.homeClaimedAt).toBeGreaterThan(0)
+    expect(local.pendingMove).toBeUndefined()
+    const attic = await start('attic', 'studio')
+    deliver = async (bundle) => ({ ok: true, data: await attic.bots.moveIn(bundle, 'studio') })
+    await studio.bots.moveHome(BOT, 'attic')
+    expect((await attic.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('resumes a verified move after both computers restart', async () => {
+    const file = path.join(studio.dir, 'bots', BOT, 'workspace', 'note.txt')
+    await writeFile(file, 'original')
+    await loseReply()
+    studio = await restart(studio, 'laptop')
+    laptop = await restart(laptop, 'studio')
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    const claimed = (await laptop.bots.get(BOT)).homeClaimedAt
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expectKept(studio)
+    expect((await laptop.bots.get(BOT)).homeClaimedAt).toBe(claimed)
+    expect(
+      await readFile(path.join(laptop.dir, 'bots', BOT, 'workspace', 'note.txt'), 'utf8'),
+    ).toBe('original')
+  })
+
+  it('matches a move to its original sender and contents', async () => {
+    const file = path.join(studio.dir, 'bots', BOT, 'workspace', 'note.txt')
+    await writeFile(file, 'first')
+    const bundle = await loseReply()
+    await expect(laptop.bots.moveIn(bundle, 'another')).rejects.toThrow()
+    await writeFile(file, 'other')
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('other')
+    await writeFile(file, 'first')
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+  })
+
+  it('finishes the original move after a return is requested during delivery', async () => {
+    const send = deliver
+    deliver = async (bundle) => {
+      const result = await send(bundle)
+      if (bundle.toHostId !== 'laptop') return result
+      await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow()
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+    deliver = send
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    expectKept(studio)
+  })
+
+  it('keeps the source when the recipient moves on', async () => {
+    await loseReply()
+    laptop = await restart(laptop, 'attic')
+    const attic = await start('attic', 'studio')
+    const send = deliver
+    deliver = async (bundle) => ({ ok: true, data: await attic.bots.moveIn(bundle, 'laptop') })
+    await laptop.bots.moveHome(BOT, 'attic')
+    deliver = send
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    expect(await has(laptop)).toBe(false)
+    expect((await attic.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('keeps an unrelated Bot with the same id separate', async () => {
+    const bundle = await loseReply()
+    await laptop.bots.delete(BOT, false)
+    const replacement = { ...bundle, bot: { ...bundle.bot, name: 'Another' } }
+    Reflect.deleteProperty(replacement.bot, 'moveId')
+    await laptop.bots.moveIn(replacement, 'elsewhere')
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+    expect(await has(studio)).toBe(true)
+    expect((await laptop.bots.get(BOT)).name).toBe('Another')
+  })
+
+  it('keeps the source when a move destination was deleted', async () => {
+    await loseReply()
+    await laptop.bots.delete(BOT, false)
+    laptop = await restart(laptop, 'studio')
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+    expect(await has(studio)).toBe(true)
+    expect(await has(laptop)).toBe(false)
+  })
+
+  it('retries a move interrupted before delivery', async () => {
+    const send = deliver
+    deliver = async () => ({ ok: false, code: 'offline', message: 'Disconnected' })
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Disconnected')
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    deliver = send
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+  })
+
   it('leaves the chats open when the other computer refuses', async () => {
     deliver = async () => ({ ok: false, message: 'No room' }) as BotRemoteAnswer
     await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('No room')
@@ -631,6 +827,22 @@ describe('the work sessions of a Bot that moves (#9919)', () => {
     expect(sessions.botRefOf('work-copy')?.botName).toBe('Mover')
     expect(homeOf('work-other')).toBe('laptop')
   }
+
+  it('resumes a paused Bot with its work history after a restart', async () => {
+    await computers.studio!.bots.setPaused(BOT, true)
+    deliver = async (bundle) => {
+      await computers.laptop!.bots.moveIn(bundle, 'device-studio')
+      return { ok: false, code: 'failed', message: 'Disconnected' }
+    }
+    await expect(computers.studio!.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Disconnected')
+    await reach('studio', 'laptop')
+    await reach('laptop', 'studio')
+    deliver = to()
+    await computers.studio!.bots.moveHome(BOT, 'laptop')
+    expect(homeOf('work-own')).toBe('laptop')
+    expect((await computers.laptop!.bots.get(BOT)).paused).toBe(true)
+    expect((await computers.laptop!.bots.workOf(BOT)).map((item) => item.id)).toEqual(['req-own'])
+  })
 
   it('belong to it again once it is back, under the name it has by then', async () => {
     await computers.studio!.bots.moveHome(BOT, 'laptop')
@@ -837,6 +1049,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
       expect(caught, label).not.toBeNull()
       expect(caught!.message, label).toContain('laptop')
       expect(caught!.message, label).toContain(srcBotDir)
+      expect(await readdir(srcBotDir), label).not.toContain('move-out.json')
 
       // Only one Bot is active (on laptop), even after restarting studio, and original files stay on disk.
       expect(await has(laptop), label).toBe(true)

@@ -669,6 +669,38 @@ describe('ComputerOverlay', () => {
     expect(mocks.shortcuts.size).toBe(0)
   })
 
+  it('keeps the stop shortcuts while a privacy cover outlasts the indicator', () => {
+    const remoteDesktopControl = vi.fn()
+    const privacyPass = vi.fn()
+    const { overlay } = createOverlay({ remoteDesktopControl, privacyPass })
+    overlay.setRemoteDesktop({
+      mode: 'control',
+      deviceName: 'Phone',
+      viewerCount: 1,
+      covered: true,
+    })
+    const { passKeys } = privacyPass.mock.lastCall![0]
+    expect(passKeys.length).toBeGreaterThan(0)
+
+    overlay.setRemoteDesktop(null, true)
+    expect(mocks.createdWindows[0]!.isDestroyed()).toBe(true)
+    expect(privacyPass).toHaveBeenLastCalledWith({ passRects: [], passKeys })
+    for (const press of mocks.shortcuts.values()) press()
+    expect(remoteDesktopControl.mock.calls).toEqual(passKeys.map(() => ['rd-disconnect']))
+
+    overlay.setRemoteDesktop(null, false)
+    expect(mocks.shortcuts.size).toBe(0)
+    expect(privacyPass).toHaveBeenLastCalledWith({ passRects: [], passKeys: [] })
+  })
+
+  it('unregisters the shortcuts on quit even if the cover outlasted the indicator', () => {
+    const { overlay } = createOverlay()
+    overlay.setRemoteDesktop(null, true)
+    expect(mocks.shortcuts.size).toBeGreaterThan(0)
+    mocks.appEmitter.emit('will-quit')
+    expect(mocks.shortcuts.size).toBe(0)
+  })
+
   it('keeps the top indicator pill visible with content protection and sourceHostName while a remote Agent holds this computer (#5903)', () => {
     mocks.focused = true
     const { overlay } = createOverlay()

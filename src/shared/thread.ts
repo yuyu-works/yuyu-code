@@ -3289,6 +3289,8 @@ export function askedAccessOf(request: {
 }
 
 export interface PendingPermission {
+  /** Additional details shortened by the host. Older hosts omit the list. */
+  clippedDetails?: ('content' | 'locations')[]
   requestId: string
   /** Redacted by the host for use outside the app. Never sufficient for inline approval. */
   commandPreview?: string

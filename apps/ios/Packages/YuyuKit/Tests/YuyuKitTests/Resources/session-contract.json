@@ -130,6 +130,7 @@
               {"id": "reject-once", "name": "Reject", "kind": "reject_once"},
               {"id": "reject-always", "name": "Always reject", "kind": "reject_always"}
             ],
+            "clippedDetails": [],
             "risky": false
           },
           "permissionResult": null, "rawInput": "pnpm test --filter login",
@@ -214,6 +215,7 @@
               {"id": "reject-once", "name": "Reject", "kind": "reject_once"},
               {"id": "reject-always", "name": "Always reject", "kind": "reject_always"}
             ],
+            "clippedDetails": [],
             "risky": false
           },
           "permissionResult": null, "rawInput": "pnpm test --filter login",

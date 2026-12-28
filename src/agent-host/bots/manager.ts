@@ -1287,6 +1287,8 @@ export class BotManager {
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
     })
     this.moves = new BotMoves({
+      scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
+      returnAssistantCards: (bot) => this.returnAssistantCards(bot),
       pendingWebhooks: (botId) => this.webhookSessions.pendingCount(botId),
       deps: this.deps,
       storage: this.storage,
@@ -4830,6 +4832,7 @@ export class BotManager {
       : undefined
     return {
       ...baseBot,
+      ...(await this.moves.pendingView(latestBot)),
       ...(viewRouting ? { routing: viewRouting } : {}),
       // Always there, so a client can tell a Kettu that knows it from an older one.
       ownTools: latestBot.ownTools ?? [],
@@ -5665,6 +5668,7 @@ export class BotManager {
     await this.writeBot(botId, async () => {
       const current = this.bots.get(botId)
       if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
+      if (changes.paused === false) await this.moves.checkResume(botId)
       const { grants: nextGrants } = this.validChanges(current, changes)
       const next: Bot = { ...describedBy(current, changes) }
       if (changes.name !== undefined) next.name = changes.name.trim()
@@ -6755,40 +6759,7 @@ export class BotManager {
 
     if (incomingRelocation) {
       if (!current) return { status: 'skipped' }
-      let savedRelocated: Bot | null = null
-      await this.writeBot(current.id, async () => {
-        const latest = this.bots.get(current.id)
-        if (!latest) return
-        const next: Bot = {
-          ...latest,
-          paused: true,
-          unread: false,
-          relocatedTo: incomingRelocation,
-          updatedAt: now,
-        }
-        savedRelocated = await saveBotPatch(this.bots, this.storage, latest, next)
-      })
-      if (!savedRelocated) return { status: 'skipped' }
-      await this.channels.syncAll()
-      const relocated = this.bots.get(current.id) ?? savedRelocated
-      if (botPersonalBotId(this.deps.settings().bots) === current.id) {
-        await this.deps
-          .updateBotGlobalSettings?.({ personalBotId: null })
-          .catch((error: unknown) => {
-            this.deps.log(
-              'warn',
-              `Could not clear personalBotId for relocated Bot ${current.id}: ${(error as Error).message}`,
-            )
-          })
-        this.deps.emit({
-          type: 'bot.personalChanged',
-          personalBotId: null,
-          routingMode: botRoutingMode(this.deps.settings().bots),
-        })
-        await this.returnAssistantCards(relocated)
-      }
-      await this.emitBotChanged(this.bots.get(current.id) ?? relocated)
-      return { status: 'updated' }
+      return this.moves.applySyncedRelocation(current, incomingRelocation, now)
     }
 
     const resolvedSyncedAvatar = await this.avatars.resolveSynced(
@@ -6848,6 +6819,7 @@ export class BotManager {
           next.homeClaimedAt = item.homeClaimedAt
         }
         if (item.forceInstantiate) {
+          await this.moves.checkResume(latest.id)
           delete next.relocatedTo
           next.paused = false
           next.homeClaimedAt = Math.max(
@@ -7407,6 +7379,10 @@ export class BotManager {
    */
   moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
     return this.moves.moveHome(botId, hostId, skipUnread)
+  }
+
+  keepHere(botId: string, moveId: string, confirmOffline: boolean) {
+    return this.moves.keepHere(botId, moveId, confirmOffline)
   }
 
   /**

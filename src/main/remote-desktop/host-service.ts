@@ -172,8 +172,8 @@ export interface RemoteDesktopHostServiceDeps {
   getComputerHold?: () => ComputerHold | null
   /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
   pauseComputerUse?: (sessionId: string) => void | Promise<void>
-  /** Notified whenever the top-of-screen indicator pill should show, update, or hide. */
-  onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
+  /** The cover can outlast the indicator and still needs the stop shortcut. */
+  onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null, covered: boolean) => void
   /** Notified right before a remote pointer event is injected into this computer. */
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** This computer's clipboard, where it can be shared. */
@@ -1478,9 +1478,11 @@ export class RemoteDesktopHostService {
     this.syncIndicator()
     this.broadcastStatus()
 
-    if (!covered && hadRemoteController && this.deps.getSettings().autoLockOnDisconnect) {
+    // The helper locks as it quits, but a stalled one is killed with its cover.
+    if (stopping && this.privacy.cover.covered)
+      await this.privacy.cover.lockBeforeStop().catch(() => {})
+    else if (!covered && hadRemoteController && this.deps.getSettings().autoLockOnDisconnect)
       await Promise.resolve(this.lockScreen()).catch(() => {})
-    }
   }
 
   /** Disposes all active viewers and stops the underlying helper process. */
@@ -4588,9 +4590,10 @@ export class RemoteDesktopHostService {
   private syncIndicator(): void {
     this.syncClipboard()
     const indicator = this.getIndicatorState()
-    const encoded = JSON.stringify(indicator)
+    const { covered } = this.privacy.cover
+    const encoded = JSON.stringify([indicator, covered])
     if (encoded === this.lastIndicatorJson) return
     this.lastIndicatorJson = encoded
-    this.deps.onIndicatorChange?.(indicator)
+    this.deps.onIndicatorChange?.(indicator, covered)
   }
 }
