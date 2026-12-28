@@ -1,5 +1,5 @@
 import {
-  currentCryptoPrimitives, encodeBase64Url, HostClosedError, HostConnection, RELAY_URL,
+  currentCryptoPrimitives, encodeBase64Url, HostClosedError, HostConnection, isTeamLeaveStep, RELAY_URL,
   yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
 } from '@yuyu/kit';
 import test from 'node:test';
@@ -121,7 +121,7 @@ function platformSetup(options = {}) {
       snapshot: () => ({ locked: f.locked === true }),
       get lockCount() { return f.lockCount; },
     },
-    AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN,
+    AccountService, AccountSession, AccountError, ACCOUNT_ORIGIN, isTeamLeaveStep,
     yuyuSiteUrl, yuyuShownName, YUYU_HOST, YUYU_CONTACT_EMAIL,
     SecureAccountVault: function () { return f.vault; },
     SecureSessionVault: class { constructor() { assert.fail('the official service has no secrets of its own to keep'); } },
@@ -158,7 +158,7 @@ function platformSetup(options = {}) {
           const response = f.respond ? await f.respond(request) : {
             status: 200, body: JSON.stringify(request.path === '/api/v1/me' ? reading : tokenBody),
           };
-          return { responseCode: response.status, result: response.body };
+          return { responseCode: response.status, result: response.body, header: response.headers };
         },
         destroy: () => { f.destroyed++; },
       }),
@@ -172,6 +172,15 @@ function platformSetup(options = {}) {
   f.session = f.platform.accountSession;
   return f;
 }
+
+test('the hosted team leave transport passes Retry-After without exposing other headers', async () => {
+  const f = platformSetup();
+  await f.login();
+  f.respond = () => ({ status: 429, body: '', headers: { 'Retry-After': '42', Other: 'unused' } });
+  const path = '/api/v1/teams/00000000-0000-4000-8000-000000000001/leave/preview';
+  const response = await f.session.request({ path, method: 'POST', body: '{}', canSend: () => true });
+  assert.deepEqual(response.headers, { 'retry-after': '42' });
+});
 
 test('HarmonyOS OAuth contract, PKCE S256, profile and plan usage are used end to end', async () => {
   const f = setup();
