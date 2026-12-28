@@ -89,7 +89,7 @@ import { differingHostKeys } from './ssh-bookmarks'
 
 import {
   CONFIG_FILE_MODE,
-  failSafePersistedConfig,
+  mergeConfigEdit,
   loadSyncConfigFile,
   writeSyncConfigFile,
   type PersistedSyncConfig,
@@ -350,7 +350,8 @@ interface AccountSync {
   readonly accountId: string
   readonly dir: string
   config: PersistedSyncConfig
-  configSource: string | null
+  storedConfig: PersistedSyncConfig
+  queuedConfig?: PersistedSyncConfig
   configNotice: string | null
   configBlocked: boolean
   reset: VaultReset | null
@@ -1272,9 +1273,9 @@ export class ConfigSyncService {
     acct.confirmRequested = false
     if (!enabled) {
       acct.lastError = null
-      this.activeManagerOf(acct)?.pauseWrites()
     }
     await this.saveConfig(acct)
+    if (!enabled) this.activeManagerOf(acct)?.pauseWrites()
     const manager = await this.managerOf(acct)
     if (enabled && manager && !this.needsAccountConfirm(acct)) {
       if (await this.keyStore.hasKey(acct.accountId)) {
@@ -1857,7 +1858,7 @@ export class ConfigSyncService {
           reset,
           keyEpoch: 0,
           config: read.config,
-          configSource: read.kind === 'ok' ? read.source : null,
+          storedConfig: structuredClone(read.config),
           configNotice: 'notice' in read ? read.notice : null,
           configBlocked: read.kind === 'corrupt-unquarantined',
           confirmRequested: false,
@@ -1913,25 +1914,44 @@ export class ConfigSyncService {
   }
 
   private async writeSyncFile(path: string, value: unknown, acct?: AccountSync): Promise<void> {
-    const serialized = `${JSON.stringify(value, null, 2)}\n`
+    const edit = acct ? structuredClone(acct.config) : undefined
+    const base = acct?.queuedConfig ?? acct?.storedConfig
+    if (acct) acct.queuedConfig = edit
     const run = async (): Promise<void> => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      if (acct) {
-        if (acct.configBlocked) throw new Error(acct.configNotice!)
-        try {
-          await writeSyncConfigFile(path, serialized, acct.configSource)
-        } catch (error) {
-          // The pending edit may have relaxed a policy. Discard queued edits too.
-          acct.config = failSafePersistedConfig()
-          acct.configBlocked = true
-          this.activeManagerOf(acct)?.pauseWrites()
-          acct.configNotice = 'Sync preferences could not be saved. Restart to reload them.'
-          throw error
+      try {
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+        if (!acct || !base || !edit) {
+          await writeFileAtomic(path, JSON.stringify(value, null, 2) + '\n', CONFIG_FILE_MODE)
+          return
         }
-        acct.configSource = serialized
+        if (acct.configBlocked) throw new Error(acct.configNotice!)
+        const latest = await loadSyncConfigFile(path, {
+          now: () => this.now(),
+          log: this.deps.log ?? defaultLog,
+        })
+        if (latest.kind === 'failed') throw new UnreadFileError(path, latest.reason)
+        if ('notice' in latest && (!acct.configNotice || latest.kind === 'corrupt-unquarantined')) {
+          acct.configNotice = latest.notice
+          acct.configBlocked = latest.kind === 'corrupt-unquarantined'
+          acct.storedConfig = latest.config
+          this.activeManagerOf(acct)?.pauseWrites()
+          throw new Error(latest.notice)
+        }
+        const source = latest.kind === 'ok' ? latest.source : null
+        const disk = latest.kind === 'ok' ? latest.config : acct.storedConfig
+        const merged = mergeConfigEdit(base, edit, disk)
+        const serialized = JSON.stringify(merged, null, 2) + '\n'
+        await writeSyncConfigFile(path, serialized, source)
+        acct.storedConfig = merged
         acct.configNotice = null
-      } else {
-        await writeFileAtomic(path, serialized, CONFIG_FILE_MODE)
+      } finally {
+        // Only the last queued edit owns the live snapshot. A failed save restores the last
+        // committed values, including policies, without disabling sync or blocking a retry.
+        if (acct && acct.queuedConfig === edit) {
+          delete acct.queuedConfig
+          acct.config = structuredClone(acct.storedConfig)
+          this.activeManagerOf(acct)?.setRequireExecutableGate(acct.config.requireExecutableGate)
+        }
       }
     }
     const next = this.saveQueue.then(run, run)

@@ -1,7 +1,7 @@
 // Which vault and which key a computer may write with: after a reset, a lost or an older store, and
 // when several computers set sync up.
 
-import { access, chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeSyncItemId, resolveSyncPageMode } from '@shared/config-sync'
@@ -51,6 +51,48 @@ function blockWrites(...files: string[]): () => void {
 }
 
 describe('setting up a key', () => {
+  it('keeps sync running across a failed save and merges the next edit with disk', async () => {
+    const computer = await device()
+    const sync = service(computer, new FakeSyncGateway(), { id: 'acc' })
+    await sync.enableFresh()
+    const path = join(computer.dir, 'sync', 'acc', 'config.json')
+    const unblock = blockWrites(path)
+    try {
+      await expect(sync.setDomainEnabled('skills', false)).rejects.toMatchObject({ code: 'ENOSPC' })
+      expect(await sync.getState()).toMatchObject({ enabled: true, coreDomains: { skills: true } })
+    } finally {
+      unblock()
+    }
+    const external = JSON.parse(await readFile(path, 'utf8'))
+    external.coreDomains.memory = false
+    external.requireExecutableGate = true
+    await writeFile(path, JSON.stringify(external))
+    const expected = {
+      enabled: true,
+      requireExecutableGate: true,
+      coreDomains: { skills: false, memory: false },
+    }
+    expect(await sync.setDomainEnabled('skills', false)).toMatchObject(expected)
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject(expected)
+    sync.stop()
+  })
+
+  it('pauses and preserves damaged preferences found during a save', async () => {
+    const computer = await device()
+    const sync = service(computer, new FakeSyncGateway(), { id: 'acc' })
+    await sync.enableFresh()
+    const path = join(computer.dir, 'sync', 'acc', 'config.json')
+    await writeFile(path, '{invalid')
+    await expect(sync.setAutoTrustKeyHandoff(true)).rejects.toThrow()
+    expect(await sync.getState()).toMatchObject({
+      enabled: false,
+      autoTrustPairedKeyHandoff: false,
+      requireExecutableGate: true,
+    })
+    await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    sync.stop()
+  })
+
   it('refuses a recovery code of another vault and keeps the key it has', async () => {
     const gateway = new FakeSyncGateway()
     const first = await device()

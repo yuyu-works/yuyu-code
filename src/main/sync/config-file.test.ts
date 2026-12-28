@@ -4,6 +4,7 @@
 import {
   access,
   chmod,
+  link,
   mkdir,
   mkdtemp,
   readdir,
@@ -34,6 +35,7 @@ import {
   loadSyncConfigFile,
   parsePersistedSyncConfig,
 } from './config-file'
+import { t } from '../i18n'
 import { InMemorySyncKeyStore } from './crypto'
 import type { LocalSyncAdapter } from './manager'
 import { ConfigSyncService } from './service'
@@ -153,20 +155,9 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
     await setup.setAutoTrustKeyHandoff(false)
     await setup.setRequireExecutableGate(true)
     await setup.setDomainEnabled('secrets', false)
+    setup.stop()
     const corruptPayload = '{"version": 1, "enabled": true, BROKEN_JSON'
     await writeFile(configPath, corruptPayload, { mode: 0o600 })
-    try {
-      await expect(setup.setAutoTrustKeyHandoff(true)).rejects.toThrow()
-      await expect(setup.setRequireExecutableGate(false)).rejects.toThrow()
-      expect(await setup.getState()).toMatchObject({
-        enabled: false,
-        autoTrustPairedKeyHandoff: false,
-        requireExecutableGate: true,
-      })
-      expect(await readFile(configPath, 'utf8')).toBe(corruptPayload)
-    } finally {
-      setup.stop()
-    }
 
     // 2. Restart with invalid JSON: must warn, quarantine, fail closed, and not rewrite config.json.
     const warnings: string[] = []
@@ -224,7 +215,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
       for (const key of CONFIG_SYNC_OPTIONAL_KEYS) {
         expect(state.optionalDomains[key], `optional domain ${key}`).toBe(false)
       }
-      expect(state.error).toContain(backups[0]!)
+      expect(state.error).toBe(t('settings.syncDamaged'))
 
       // Unrelated reads/status/recovery calls must NOT recreate or overwrite sync/config.json.
       await restarted.getState()
@@ -358,8 +349,7 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
       expect(state.relayPushEnabled).toBe(false)
       expect(state.botPersonasBackupOnly).toBe(true)
       expect(state.coreDomains.secrets).toBe(false)
-      expect(state.error).toContain('999')
-      expect(state.error).toContain('config.corrupt-1735400000000.json')
+      expect(state.error).toBe(t('settings.syncDamaged'))
 
       // Status / syncNow must not recreate sync/config.json.
       await service.syncNow()
@@ -431,10 +421,9 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
         expect(state.autoTrustPairedKeyHandoff).toBe(false)
         expect(state.requireExecutableGate).toBe(true)
         expect(state.coreDomains.secrets).toBe(false)
-        expect(state.error).toContain('could not be backed up')
-
+        expect(state.error).toBe(t('settings.syncBackupFailed'))
         await expect(roService.setAutoTrustKeyHandoff(true)).rejects.toThrow(
-          /could not be backed up/i,
+          t('settings.syncBackupFailed'),
         )
         expect(await readFile(roConfigPath, 'utf8')).toBe('{broken-ro')
       } finally {
@@ -471,16 +460,27 @@ describe('account sync preferences', () => {
   })
 
   it.skipIf(process.platform === 'win32')(
-    'refuses linked preferences on read and write',
+    'reads and saves linked preferences and folders',
     async () => {
-      const dir = await makeTempDir()
-      const file = join(dir, 'config.json')
-      const target = join(dir, 'other')
-      await writeFile(target, '{"version":1}')
-      await symlink(target, file)
-      expect((await loadSyncConfigFile(file, { now: Date.now, log: console })).kind).toBe('failed')
-      await expect(writeSyncConfigFile(file, '{}', null)).rejects.toThrow()
-      expect(await readFile(target, 'utf8')).toBe('{"version":1}')
+      for (const kind of ['hard', 'soft', 'folder']) {
+        const dir = await makeTempDir()
+        const folder = join(dir, 'storage')
+        await mkdir(folder)
+        const target = join(folder, 'config.json')
+        const source = '{"version":1,"enabled":true}'
+        await writeFile(target, source)
+        const file =
+          kind === 'folder' ? join(dir, 'linked', 'config.json') : join(dir, 'config.json')
+        if (kind === 'folder') await symlink(folder, join(dir, 'linked'))
+        else if (kind === 'soft') await symlink(target, file)
+        else await link(target, file)
+        const read = await loadSyncConfigFile(file, { now: Date.now, log: console })
+        expect(read).toMatchObject({ kind: 'ok', config: { enabled: true } })
+        const updated = '{"version":1,"enabled":false}'
+        await writeSyncConfigFile(file, updated, source)
+        expect(await readFile(file, 'utf8')).toBe(updated)
+        if (kind !== 'hard') expect(await readFile(target, 'utf8')).toBe(updated)
+      }
     },
   )
 })

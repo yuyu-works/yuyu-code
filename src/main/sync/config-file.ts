@@ -2,7 +2,7 @@
 // back to fail-safe security policies so damaged configuration never relaxes sync protections.
 
 import { constants } from 'node:fs'
-import { lstat, open, readdir, rename, rm } from 'node:fs/promises'
+import { open, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
@@ -11,6 +11,7 @@ import {
   type ConfigSyncCoreDomain,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
+import { t } from '../i18n'
 import { writeFileAtomic } from '../json-file'
 
 export const CONFIG_FILE_VERSION = 1
@@ -210,6 +211,30 @@ export function parsePersistedSyncConfig(
   }
 }
 
+// Apply just this edit to the latest disk state. Domain switches are independent choices.
+export function mergeConfigEdit(
+  base: PersistedSyncConfig,
+  edited: PersistedSyncConfig,
+  disk: PersistedSyncConfig,
+): PersistedSyncConfig {
+  const result = structuredClone(disk)
+  for (const key of Object.keys(edited) as (keyof PersistedSyncConfig)[]) {
+    if (key === 'coreDomains' || key === 'optionalDomains') continue
+    if (edited[key] !== base[key]) Object.assign(result, { [key]: edited[key] })
+  }
+  for (const key of CONFIG_SYNC_CORE_DOMAINS) {
+    if (edited.coreDomains[key] !== base.coreDomains[key])
+      result.coreDomains[key] = edited.coreDomains[key]
+  }
+  for (const key of CONFIG_SYNC_OPTIONAL_KEYS) {
+    if (edited.optionalDomains[key] !== base.optionalDomains[key])
+      result.optionalDomains[key] = edited.optionalDomains[key]
+  }
+  if (result.enabled || (base.resumeAfterReset && !edited.resumeAfterReset))
+    delete result.resumeAfterReset
+  return result
+}
+
 async function latestQuarantinedConfig(configPath: string): Promise<string | null> {
   const dir = dirname(configPath)
   try {
@@ -229,20 +254,12 @@ async function latestQuarantinedConfig(configPath: string): Promise<string | nul
 const MAX_CONFIG_BYTES = 1024 * 1024
 
 async function readConfigText(file: string): Promise<string | null> {
-  for (const dir of [dirname(dirname(file)), dirname(file)]) {
-    const info = await lstat(dir).catch(missing)
-    if (!info) return null
-    if (!info.isDirectory()) throw new Error('Expected a sync directory')
-  }
-  const before = await lstat(file).catch(missing)
+  const before = await stat(file).catch(missing)
   if (!before) return null
-  if (!before.isFile() || before.nlink !== 1 || before.size > MAX_CONFIG_BYTES) {
+  if (!before.isFile() || before.size > MAX_CONFIG_BYTES) {
     throw new Error('Expected a regular sync configuration file within the size limit')
   }
-  const handle = await open(
-    file,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-  )
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   try {
     const current = await handle.stat()
     if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino) {
@@ -284,7 +301,8 @@ export async function writeSyncConfigFile(
   if (Buffer.byteLength(text) > MAX_CONFIG_BYTES || (await readConfigText(file)) !== source) {
     throw new Error('Sync configuration changed or exceeded the size limit')
   }
-  await writeFileAtomic(file, text, CONFIG_FILE_MODE)
+  const target = (await realpath(file).catch(missing)) ?? file
+  await writeFileAtomic(target, text, CONFIG_FILE_MODE)
 }
 
 async function quarantineConfig(file: string, now = Date.now()): Promise<string> {
@@ -328,16 +346,16 @@ export async function loadSyncConfigFile(
   if (source === null) {
     if (existingBackup) {
       const backupName = basename(existingBackup)
-      const notice =
+      const message =
         `sync/config.json was previously quarantined to ${backupName}; ` +
         'sync remains paused with fail-safe security policies until reconfigured.'
-      options.log.warn(notice)
+      options.log.warn(message)
       return {
         kind: 'quarantined',
         config: failSafePersistedConfig(),
         backupPath: existingBackup,
         reason: 'previous config quarantined',
-        notice,
+        notice: t('settings.syncDamaged'),
       }
     }
     return { kind: 'missing', config: defaultPersistedConfig() }
@@ -365,9 +383,7 @@ export async function loadSyncConfigFile(
       config: failSafePersistedConfig(),
       backupPath,
       reason: problemReason,
-      notice:
-        `sync/config.json was invalid (${problemReason}) and moved to ${basename(backupPath)}; ` +
-        'sync was paused with fail-safe security policies until reconfigured.',
+      notice: t('settings.syncDamaged'),
     }
   } catch (error) {
     options.log.error('Could not move invalid sync/config.json aside', error)
@@ -375,9 +391,7 @@ export async function loadSyncConfigFile(
       kind: 'corrupt-unquarantined',
       config: failSafePersistedConfig(),
       reason: problemReason,
-      notice:
-        `sync/config.json is invalid (${problemReason}) and could not be backed up; ` +
-        'sync is paused with fail-safe security policies and changes cannot be saved.',
+      notice: t('settings.syncBackupFailed'),
     }
   }
 }
