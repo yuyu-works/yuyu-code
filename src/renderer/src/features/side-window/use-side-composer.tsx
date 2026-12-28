@@ -44,7 +44,7 @@ export function useSideComposer(): SideComposer | null {
         : null
     }),
   )
-  const holds = useSideWindow(mainId, (window) => window.setup?.readOnly === true)
+  const holds = useSideWindow(mainId, (window) => window.setup?.readOnly ?? true)
   const mainMode = useThreadsStore((s) => {
     const mode = (s.replicas[mainId]?.state?.session.config ?? NO_CONFIG).find(
       (option) => option.category === 'mode',
@@ -80,7 +80,7 @@ export function useSideComposer(): SideComposer | null {
         },
       ],
       onApprovalChange: (id) => {
-        if (holds && (id === 'read' || id === 'follow')) pick(id)
+        if (id === 'follow' || (id === 'read' && holds)) pick(id)
       },
       onApprovalCycle: () => {
         if (holds) pick(own.access === 'read' ? 'follow' : 'read')

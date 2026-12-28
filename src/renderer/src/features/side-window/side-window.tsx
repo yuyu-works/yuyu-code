@@ -95,7 +95,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
     [side?.id, sessionId], // eslint-disable-line react-hooks/exhaustive-deps -- its id is all it takes.
   )
   const pane = useSidePane(side)
-  const readable = side !== undefined && asksHere(setup)
+  const readable = side !== undefined && (asksHere(setup) || sideAsked(side) || setup === null)
   return (
     <section
       ref={frame}
@@ -128,6 +128,8 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
               key={side.id}
               sessionId={side.id}
               embedded
+              // Keep the thread and its stored draft, but no send handler until the host can answer.
+              lockedBar={!asksHere(setup) && <></>}
               blank={<Blank sessionId={sessionId} side={side} />}
             />
           </SideChatContext>
@@ -542,11 +544,7 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
     return (
       <div className="ks-side__cannot">
         <h3>{way === 'old' ? t('side.old.title') : t('side.none.title', { agent })}</h3>
-        <p>
-          {way === 'cached' || way === 'uncached'
-            ? t('side.access.cannotHold', { agent })
-            : t('side.none.body')}
-        </p>
+        <p>{t('side.none.body')}</p>
       </div>
     )
   }

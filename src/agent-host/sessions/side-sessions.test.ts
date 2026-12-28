@@ -10,7 +10,7 @@ import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
-import { returnedFile, sessionsFile } from '../storage'
+import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import type { SessionEvents } from './deps'
 
 interface Sent {
@@ -71,6 +71,7 @@ describe('side chats', () => {
         config: [{ ...structuredClone(MODE), value }],
       }),
       forkSession,
+      sideQuestion: async () => ({ text: 'It parses the input.', synthetic: false }),
       prompt: (acpSessionId: string, blocks: PromptBlock[]) =>
         new Promise((resolve) => {
           sent.push({
@@ -190,6 +191,62 @@ describe('side chats', () => {
     // A side chat has none of its own.
     expect(h.sessions.sides.list(side.id).way).toBe('none')
     await expect(h.sessions.sides.open(side.id)).rejects.toThrow()
+  })
+
+  it.each([
+    ['a workflow step', { origin: 'task', stepAllowedPaths: ['src/**'] }],
+    ['a routine', { origin: 'routine', permissionPolicy: { source: 'explicit', level: 'auto' } }],
+    [
+      'a Bot work session',
+      { origin: 'bot_work', bot: { botId: 'bot', role: 'work', visibility: 'project' } },
+    ],
+    ['a session started by a Bot', { origin: 'user', startedBy: 'bot-main' }],
+    [
+      'a remote dispatch',
+      { origin: 'user', remoteStartedBy: { hostId: 'host', sessionId: 'caller' } },
+    ],
+  ] satisfies [string, Partial<SessionRecord>][])(
+    'opens a read-only side chat for %s',
+    async (_, fields) => {
+      const h = harness()
+      const main = await h.running()
+      Object.assign(h.sessions.toolRecord(main.id)!, fields)
+      expect(h.sessions.sides.list(main.id).way).not.toBe('none')
+      const side = await h.sessions.sides.open(main.id)
+      expect(side.side).toMatchObject({ of: main.id, access: 'read' })
+      const record = h.sessions.toolRecord(side.id)!
+      expect(record.origin).toBe('user')
+      for (const key of ['permissionPolicy', 'stepAllowedPaths', 'startedBy', 'remoteStartedBy']) {
+        expect(record).not.toHaveProperty(key)
+      }
+    },
+  )
+
+  it('keeps subagents out of side chats', async () => {
+    const h = harness()
+    const main = await h.running()
+    h.sessions.toolRecord(main.id)!.origin = 'subagent'
+    expect(h.sessions.sides.list(main.id).way).toBe('none')
+    await expect(h.sessions.sides.open(main.id)).rejects.toThrow()
+  })
+
+  it('answers a Bot main chat through side questions without opening a side session', async () => {
+    const h = harness()
+    const main = await h.running()
+    const record = h.sessions.toolRecord(main.id)!
+    record.origin = 'bot_main'
+    record.bot = { botId: 'bot', role: 'main' }
+    expect(h.sessions.sides.list(main.id).way).toBe('none')
+    await expect(h.sessions.sides.open(main.id)).rejects.toThrow()
+    h.sessions.assertUserWritable(main.id)
+    await h.sessions.sideAsk(main.id, 'What does it do?', null, null)
+    await vi.waitFor(async () => {
+      const { session } = await h.sessions.open(main.id)
+      expect(session.sideChat?.entries[0]).toMatchObject({
+        status: 'answered',
+        answer: 'It parses the input.',
+      })
+    })
   })
 
   it('forks a running session with the first question and leaves that session alone', async () => {
