@@ -48,7 +48,7 @@ struct HomeView: View {
       if key.activity {
         let live = RunningNowItem.items(in: app)
         return HomeContent(
-          runningCount: live.count { $0.group == .running },
+          runningCount: live.count { $0.group == .running && !$0.host.isCutOff },
           activity: HomeActivity(app, hosts: hosts, live: live))
       }
       return HomeContent.build(app, hosts: hosts, botOrder: botOrder, limits: limits, previous: previous)
