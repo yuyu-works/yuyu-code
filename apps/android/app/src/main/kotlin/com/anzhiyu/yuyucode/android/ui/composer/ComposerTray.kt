@@ -93,6 +93,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -403,6 +404,18 @@ fun YuyuGlassComposerTray(
             }
         }
     }
+}
+
+// The parent has already removed the IME and system insets. Use the remaining
+// height at measurement time, including during the keyboard animation.
+private fun Modifier.leaveRoomBelow(height: Dp) = layout { measurable, constraints ->
+    val available = if (constraints.hasBoundedHeight) {
+        (constraints.maxHeight - height.roundToPx()).coerceAtLeast(constraints.minHeight)
+    } else {
+        constraints.maxHeight
+    }
+    val child = measurable.measure(constraints.copy(maxHeight = available))
+    layout(child.width, child.height) { child.placeRelative(0, 0) }
 }
 
 /**
@@ -959,36 +972,47 @@ fun ComposerTray(
             )
         }
 
-        val shareHeader = sessionState.queuedPrompts.isNotEmpty() &&
-            (view?.queuePaused == true || (sessionState.queuedPrompts.size > 1 && queuePresentation.expanded))
-        if (!shareHeader) BoardWorkButton(board, imeVisible, openBoard, Modifier.fillMaxWidth())
-
-        // 3. Message queue preview above the composer (default collapsed, expand on tap).
-        AnimatedVisibility(
-            visible = sessionState.queuedPrompts.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+        val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
+        val draftLine = with(density) { 26.sp.toDp().coerceAtLeast(26.dp) }
+        val fieldMinimum = 40.dp + 8.dp + draftLine + if (hasSecondaryChips) 40.dp else 0.dp
+        val hasCards = sessionState.attachments.isNotEmpty() || uploading
+        // Tray and card padding (33dp), then one attachment row and its gap if present.
+        val trayMinimum = 33.dp + fieldMinimum + if (hasCards) 72.dp else 0.dp
+        Column(
+            modifier = Modifier.fillMaxWidth().leaveRoomBelow(trayMinimum).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            QueuedPromptsStrip(
-                board = board,
-                openBoard = openBoard,
-                prompts = sessionState.queuedPrompts,
-                paused = view?.queuePaused == true,
-                isRunning = sessionState.isRunning,
-                expanded = queuePresentation.expanded,
-                imeVisible = imeVisible,
-                sendingPromptId = sessionState.sendingQueuedPromptId,
-                supportsQueueReorder = hostState.supportsQueueReorder,
-                ownDeviceName = hostState.deviceName,
-                sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
-                onToggleExpanded = { queuePresentation = queuePresentation.toggle() },
-                onCollapse = { queuePresentation = queuePresentation.collapse() },
-                onResumeQueue = { sessionModel.resumeQueue() },
-                onSendNow = { sessionModel.sendQueuedNow(it) },
-                onEditPrompt = { sessionModel.editQueuedPrompt(it) },
-                onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
-                onReorderPrompt = { plan, onSettled -> sessionModel.moveQueuedPrompt(plan, onSettled) },
-            )
+            val shareHeader = sessionState.queuedPrompts.isNotEmpty() &&
+                (view?.queuePaused == true || (sessionState.queuedPrompts.size > 1 && queuePresentation.expanded))
+            if (!shareHeader) BoardWorkButton(board, imeVisible, openBoard, Modifier.fillMaxWidth())
+
+            // 3. Message queue preview above the composer (default collapsed, expand on tap).
+            AnimatedVisibility(
+                visible = sessionState.queuedPrompts.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                QueuedPromptsStrip(
+                    board = board,
+                    openBoard = openBoard,
+                    prompts = sessionState.queuedPrompts,
+                    paused = view?.queuePaused == true,
+                    isRunning = sessionState.isRunning,
+                    expanded = queuePresentation.expanded,
+                    imeVisible = imeVisible,
+                    sendingPromptId = sessionState.sendingQueuedPromptId,
+                    supportsQueueReorder = hostState.supportsQueueReorder,
+                    ownDeviceName = hostState.deviceName,
+                    sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
+                    onToggleExpanded = { queuePresentation = queuePresentation.toggle() },
+                    onCollapse = { queuePresentation = queuePresentation.collapse() },
+                    onResumeQueue = { sessionModel.resumeQueue() },
+                    onSendNow = { sessionModel.sendQueuedNow(it) },
+                    onEditPrompt = { sessionModel.editQueuedPrompt(it) },
+                    onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
+                    onReorderPrompt = { plan, onSettled -> sessionModel.moveQueuedPrompt(plan, onSettled) },
+                )
+            }
         }
 
         // 3.9 Pending next-turn or handoff provider switch banner
@@ -1312,15 +1336,15 @@ fun ComposerTray(
                         },
                     )
                 },
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp)
+                    .leaveRoomBelow(fieldMinimum + 8.dp)
+                    .verticalScroll(rememberScrollState()),
             )
             if (sessionState.pendingSend != null) {
                 UnsureSendNotice(words = host.unsureWords, modifier = Modifier.padding(horizontal = 4.dp))
             }
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
-            val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
-
             if (hasSecondaryChips) {
                 ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) { maxChipWidth ->
                     draftGitHubChips.forEach { chip ->
@@ -1385,6 +1409,8 @@ fun ComposerTray(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // Measure the action row first. The editor scrolls in the space left over.
+                    .weight(1f, fill = false)
                     .padding(horizontal = 6.dp)
                     .heightIn(min = 26.dp, max = 148.dp)
                     .then(
