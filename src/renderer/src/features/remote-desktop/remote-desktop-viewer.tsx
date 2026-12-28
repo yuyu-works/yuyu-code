@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -287,8 +288,11 @@ export function RemoteDesktopViewer({
   const consent = session?.relayConsent
   const viewerId = session?.viewerId ?? null
   const privacy = session?.privacy
-  const privacyControl =
-    privacy && privacyButton(privacy, phase === 'live' && viewerId !== null, isWeb)
+  const privacyLive = phase === 'live' && viewerId !== null
+  const privacyControl = privacy && privacyButton(privacy, privacyLive, isWeb)
+  const privacyReasonId = useId()
+  const showPrivacyReason =
+    privacyLive && privacy?.state === 'on' && !privacy.removable && privacy.pending === null
   const privacyTitle =
     privacy?.state === 'on'
       ? privacy.removable
@@ -1016,11 +1020,30 @@ export function RemoteDesktopViewer({
                 <DropdownMenuCheckboxItem
                   checked={privacyControl.pressed}
                   disabled={privacyControl.disabled}
-                  title={privacyTitle}
+                  title={privacyControl.disabled ? undefined : privacyTitle}
+                  aria-label={t('viewer.privacyScreen')}
+                  aria-describedby={showPrivacyReason ? privacyReasonId : undefined}
+                  className={
+                    showPrivacyReason
+                      ? 'data-disabled:opacity-100 [&>svg]:mt-1 [&>svg]:self-start [&>svg]:opacity-40'
+                      : undefined
+                  }
                   onCheckedChange={handleTogglePrivacy}
                 >
                   <Icon icon={ComputerProtectionIcon} size={15} />
-                  {t('viewer.privacyScreen')}
+                  <span className="flex min-w-0 grow flex-col">
+                    <span className={showPrivacyReason ? 'opacity-40' : undefined}>
+                      {t('viewer.privacyScreen')}
+                    </span>
+                    {showPrivacyReason && (
+                      <span
+                        id={privacyReasonId}
+                        className="w-0 min-w-full text-small text-tertiary whitespace-normal wrap-anywhere"
+                      >
+                        {privacyTitle}
+                      </span>
+                    )}
+                  </span>
                 </DropdownMenuCheckboxItem>
               )}
             </DropdownMenuContent>
