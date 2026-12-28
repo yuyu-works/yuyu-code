@@ -749,7 +749,7 @@ internal fun HomeTreeSessionRow(
     } else {
         ""
     }
-    val leadingActions = remember(session, task, pinSpec, online, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, pinSpec, online, pinLabel, readLabel, colors.info, colors.control) {
         if (!online) {
             emptyList()
         } else if (session != null) {
@@ -759,7 +759,7 @@ internal fun HomeTreeSessionRow(
                         SwipeRowAction(
                             icon = YuyuIcon.Pin,
                             label = pinLabel,
-                            backgroundColor = colors.usageOrange,
+                            backgroundColor = colors.info,
                             onClick = { latestOnOpenPinSessionSheet(session) },
                         ),
                     )
@@ -778,7 +778,7 @@ internal fun HomeTreeSessionRow(
                 SwipeRowAction(
                     icon = YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnOpenPinTaskSheet(task) },
                 ),
             )

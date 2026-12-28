@@ -38,7 +38,8 @@ html[data-embed] {
   border-top-color: var(--text-primary);
 }
 
-/* What a new version changed: a bar in the left margin, a changed section's heading tagged. */
+/* What a new version changed: a bar in the left margin, a changed section's heading tagged.
+   color-role: the next rule gives the passage being written its orange. */
 .kd-prose > [data-changed]::before,
 .kd-prose > [data-step]::before,
 .kd-gone::before,
@@ -199,6 +200,7 @@ html[data-embed] {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+/* color-role: the caret of an agent at work, not the user's */
 .kd-agent-caret {
   position: relative;
   display: inline-block;

@@ -396,7 +396,7 @@ struct SurfacesPage: View {
       SurfaceTab(
         icon: .terminal, name: model.name(info), state: state,
         dot: state == .asks
-          ? Palette.attDot : info.busy && info.exitCode == nil ? Palette.online : unseen ? Palette.control : nil,
+          ? Palette.attDot : info.busy && info.exitCode == nil ? Palette.fox : unseen ? Palette.control : nil,
         note: info.exitCode.map(String.init) ?? (stale ? "!" : nil))
     }
     .buttonStyle(.plain)
@@ -465,7 +465,7 @@ struct SurfacesPage: View {
       Label("Reference in conversation", image: .chatAdd)
     }
     if info.owner == nil, info.agentAllowed == true {
-      Button {
+      Button(role: .destructive) {
         Task {
           do { try await host.client.revokeTerminalAccess(sessionId, terminalId: info.id) } catch {
             model.failed(error)

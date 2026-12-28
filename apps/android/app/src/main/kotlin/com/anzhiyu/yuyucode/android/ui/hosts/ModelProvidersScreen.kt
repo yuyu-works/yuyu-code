@@ -218,7 +218,7 @@ fun ModelProvidersScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (loading && providers.isNotEmpty()) {
                         Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                            DotMatrix(size = 14.dp, color = colors.control)
+                            DotMatrix(size = 14.dp, color = colors.ink3)
                         }
                     } else {
                         HostTopBarIconButton(
@@ -300,7 +300,7 @@ fun ModelProvidersScreen(
                                         )
                                     }
                                     if (importing) {
-                                        DotMatrix(size = 14.dp, color = colors.control)
+                                        DotMatrix(size = 14.dp, color = colors.ink3)
                                     } else {
                                         YuyuButton(
                                             text = YuyuStrings.t("Import"),
@@ -756,7 +756,7 @@ fun ModelProviderDetailScreen(
                                 },
                             )
                             if (testing) {
-                                DotMatrix(size = 16.dp, color = colors.control)
+                                DotMatrix(size = 16.dp, color = colors.ink3)
                             }
                         }
 
@@ -863,7 +863,7 @@ fun ModelProviderDetailScreen(
                                     }
                                 }
                                 if (refreshingBalance) {
-                                    DotMatrix(size = 15.dp, color = colors.control)
+                                    DotMatrix(size = 15.dp, color = colors.ink3)
                                 } else {
                                     YuyuButton(
                                         text = YuyuStrings.t("Refresh"),
@@ -984,7 +984,7 @@ fun ModelProviderDetailScreen(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (syncingModels) {
-                                DotMatrix(size = 14.dp, color = colors.control)
+                                DotMatrix(size = 14.dp, color = colors.ink3)
                             } else {
                                 YuyuButton(
                                     text = YuyuStrings.t("Sync"),
@@ -1584,7 +1584,6 @@ private fun AddModelProviderSheet(
                                 title = YuyuStrings.t("Custom API provider"),
                                 subtitle = YuyuStrings.t("Any OpenAI-compatible or Anthropic-compatible endpoint"),
                                 icon = YuyuIcon.Sliders,
-                                iconTint = colors.primaryInk,
                                 onClick = { applyPreset(null) },
                             )
                         }
@@ -1723,7 +1722,7 @@ private fun AddModelProviderSheet(
                                             }
                                         },
                                     )
-                                    if (testing) DotMatrix(size = 14.dp, color = colors.control)
+                                    if (testing) DotMatrix(size = 14.dp, color = colors.ink3)
                                 }
 
                                 testResult?.let { res ->

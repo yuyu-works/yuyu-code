@@ -322,6 +322,11 @@ export struct YuyuHomeCard {
     return this.data.state === 'run' || this.data.stacked ? this.palette.ink : this.palette.ink3;
   }
 
+  private separateWaitingAction(): boolean {
+    return (this.language === 'en' || this.textSizeIndex > 2) && this.data.state === 'wait' && !!this.data.tag &&
+      !!this.data.subtitle && !this.data.counts && !this.data.line;
+  }
+
   private isBatch(): boolean {
     return !!(this.data.stacked && this.data.face && this.data.counts);
   }
@@ -341,6 +346,10 @@ export struct YuyuHomeCard {
           this.data.unread || this.data.state === 'new' ? 600 : FontWeight.Normal)
         .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .opacity(this.data.away ? AWAY_LEFT : 1);
+      if (this.separateWaitingAction()) {
+        Text(this.data.subtitle).fontSize(scaledFont(13.5, this.textSizeIndex))
+          .lineHeight(scaledFont(18, this.textSizeIndex) + 'fp').fontColor(this.palette.att).width('100%');
+      }
       Row({ space: this.isBatch() || this.data.unfold ? 0 : 4 }) {
         if (this.data.line) {
           WorkflowLineText({ line: this.data.line!, lines: this.textSizeIndex > 2 ? 3 : 1, placed: !this.data.unfold,
@@ -366,6 +375,8 @@ export struct YuyuHomeCard {
                 Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
                   .fontColor(this.palette.ink3);
               }
+            } else if (this.separateWaitingAction()) {
+              Span(this.data.detail ?? '').fontColor(this.palette.ink3);
             } else {
               Span(this.data.subtitle).fontColor(this.subtitleColor());
               if (this.data.detail) {
@@ -390,7 +401,8 @@ export struct YuyuHomeCard {
               .flexShrink(1);
             YuyuIcon({ icon: this.data.expanded ? 'chevron-down' : 'chevron-right',
               iconSize: 12, tint: this.palette.ink3 });
-          }.padding({ left: 8, right: 5 }).constraintSize({ minHeight: 20, maxWidth: '65%' })
+          }.padding({ left: 8, right: 5 })
+            .constraintSize({ minHeight: 20, maxWidth: this.separateWaitingAction() ? '100%' : '65%' })
             .borderRadius(10).backgroundColor(this.palette.subtle)
             .responseRegion({ x: -4, y: -12, width: '110%', height: 44 })
             .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.data.tag)

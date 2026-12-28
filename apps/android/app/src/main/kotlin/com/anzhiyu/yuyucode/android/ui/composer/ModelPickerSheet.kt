@@ -816,7 +816,7 @@ fun ModelPickerSheet(
                                     if (loading && isOnline) {
                                         DotMatrix(
                                             size = 18.dp,
-                                            color = colors.control,
+                                            color = colors.ink3,
                                         )
                                         Text(
                                             text = YuyuStrings.t("Loading models…"),

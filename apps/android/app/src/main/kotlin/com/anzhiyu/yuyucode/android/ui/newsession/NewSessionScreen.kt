@@ -1979,6 +1979,7 @@ private fun NewSessionComposerBar(
                                     Text(
                                         text = YuyuStrings.t("Choose agent"),
                                         style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                        // color-role: words to press, also when the agent could not be read
                                         color = colors.control,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
@@ -2544,7 +2545,7 @@ private fun WorkflowTaskConfigSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(vertical = 8.dp),
             ) {
-                DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 Text(text = YuyuStrings.t("Loading workflows…"), style = YuyuType.facts, color = colors.ink3)
             }
         } else if (workflows.isEmpty()) {

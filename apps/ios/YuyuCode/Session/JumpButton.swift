@@ -50,7 +50,7 @@ struct JumpButton: View {
       WaitDot()
     case .newBelow:
       Image(icon: .chevronDown).font(Typography.icon(14))
-        .foregroundStyle(Palette.fox)
+        .foregroundStyle(Palette.control)
         .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? 0 : beat) { content, y in
           content.offset(y: y)
         } keyframes: { _ in

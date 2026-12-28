@@ -887,7 +887,7 @@ export const KETTU_THEME_FALLBACKS: ThemeFallbackRule[] = [
   { token: 'subagent-stopped-border', fallback: 'border-subtle' },
   { token: 'subagent-failed', fallback: 'danger' },
   { token: 'subagent-failed-border', fallback: 'border-subtle' },
-  { token: 'status-dot-running', fallback: 'control-on' },
+  { token: 'status-dot-running', fallback: 'send' },
   { token: 'status-dot-active', fallback: 'send' },
   { token: 'status-dot-waiting', fallback: 'attention-dot' },
   { token: 'status-dot-done', fallback: 'success' },

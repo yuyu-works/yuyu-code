@@ -83,11 +83,11 @@
 :is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='quiet']:hover {
   background: var(--bg-hover);
 }
-:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention'] {
-  color: var(--attention);
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='warning'] {
+  color: var(--warning);
 }
-:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='attention']:hover {
-  background: color-mix(in srgb, var(--attention-dot) 14%, transparent);
+:is(.kettu-settings, .kettu-sd) .k-host-update-link[data-tone='warning']:hover {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
 }
 @keyframes k-fleet-pulse-focus {
   0% {

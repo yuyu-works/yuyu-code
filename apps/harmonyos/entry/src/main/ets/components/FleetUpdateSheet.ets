@@ -7,6 +7,9 @@ import type {
   UpdateConfirmationAction,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { showAppAlert } from '../state/AppAlert';
+import type { AgentUpdateGroup, AgentUpdateTarget } from '../yuyu/parity/YuyuAgentUpdates';
+import { computersWords } from '../yuyu/parity/YuyuComputersText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -62,14 +65,14 @@ export struct FleetUpdateBanner {
     if (this.visible()) {
       Row({ space: 10 }) {
         if (this.summary().overallPhase === 'running' || this.summary().overallPhase === 'checking') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         } else {
           YuyuIcon({
             icon: this.summary().overallPhase === 'done' ? 'check-circle'
               : this.summary().overallPhase === 'attention' ? 'alert' : 'download',
             iconSize: 18,
             tint: this.summary().overallPhase === 'done' ? this.palette.success
-              : this.summary().overallPhase === 'attention' ? this.palette.warning : this.palette.control,
+              : this.summary().overallPhase === 'attention' ? this.palette.att : this.palette.control,
           });
         }
         Column({ space: 2 }) {
@@ -87,11 +90,11 @@ export struct FleetUpdateBanner {
       }
       .padding({ left: 14, right: 14, top: 11, bottom: 11 })
       .borderRadius(14)
-      .backgroundColor(this.summary().overallPhase === 'attention' ? this.palette.warningTint
+      .backgroundColor(this.summary().overallPhase === 'attention' ? this.palette.attTint
         : this.summary().overallPhase === 'done' ? this.palette.successTint : this.palette.controlTint)
       .border({
         width: 0.5,
-        color: this.summary().overallPhase === 'attention' ? this.palette.warning
+        color: this.summary().overallPhase === 'attention' ? this.palette.attRing
           : this.summary().overallPhase === 'done' ? this.palette.success : this.palette.control,
       })
       .width('100%')
@@ -103,12 +106,117 @@ export struct FleetUpdateBanner {
 @Component
 export struct FleetUpdateSheet {
   @ObjectLink store: AppStore;
+  @Prop showAgentUpdates: boolean = false;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onClose: () => void = () => {};
 
   @State showSkipped: boolean = false;
+  @State private agentCheckError: string = '';
+  private asking?: AgentUpdateGroup;
+
+  aboutToDisappear(): void {
+    this.asking = undefined;
+  }
+
+  private agents(): AgentUpdateGroup[] {
+    if (!this.showAgentUpdates) return [];
+    const revision = this.store.hostAdminRevision;
+    void revision;
+    return this.store.agentUpdates().groups();
+  }
+
+  private canUpdateAll(): boolean {
+    return this.canUpdateComputers() || this.agents().some(group => group.canUpdate);
+  }
+
+  private updateAllAction(): () => void {
+    const computers = this.canUpdateComputers() ? this.store.fleetUpdateAction() : undefined;
+    const agents = this.agents().filter(group => group.canUpdate);
+    return (): void => {
+      computers?.();
+      if (agents.length) this.store.agentUpdates().start(agents);
+    };
+  }
+
+  private checkAll(): void {
+    void this.store.fleetCheckAll();
+    if (!this.showAgentUpdates) return;
+    this.agentCheckError = '';
+    void this.store.agentUpdates().check().catch((error: Error): void => {
+      this.agentCheckError = error.message;
+    });
+  }
+
+  private agentState(row: AgentUpdateTarget): string {
+    const words = computersWords(this.language);
+    const admin = hostAdminStrings(this.language);
+    if (row.phase === 'waiting') return admin.updateWaitingIdle;
+    if (row.phase === 'updating') return words.updatingAgent;
+    if (row.phase === 'failed') return row.error ? words.agentUpdateFailed + ' · ' + row.error : words.agentUpdateFailed;
+    if (row.phase === 'updated') return admin.updateCompleted;
+    return '';
+  }
+
+  private askUpdate(group: AgentUpdateGroup): void {
+    if (this.asking || !this.showAgentUpdates) return;
+    const targets = this.store.agentUpdates().eligible(group);
+    if (!targets.length) return;
+    const shown: AgentUpdateGroup = { name: group.name, targets, pending: group.pending,
+      canUpdate: group.canUpdate, retry: group.retry };
+    this.asking = shown;
+    const words = computersWords(this.language);
+    const admin = hostAdminStrings(this.language);
+    const lines = targets.map((row: AgentUpdateTarget): string => {
+      const version = (row.from || admin.unknown) + ' → ' + row.to;
+      return row.computer + ' · ' + row.name + ' ' + version + (row.command ? '\n' + row.command : '');
+    });
+    const current = (): boolean => this.asking === shown;
+    const dismiss = (): void => { if (current()) this.asking = undefined; };
+    showAppAlert(this.getUIContext(), {
+      title: words.confirmAgentUpdate,
+      message: lines.join('\n\n') + '\n\n' + words.waitForSessions,
+      primaryButton: { value: admin.cancel, action: dismiss },
+      secondaryButton: { value: group.retry ? admin.retry : words.updateAgent, action: (): void => {
+        dismiss();
+        this.store.agentUpdates().start([shown]);
+      } },
+    }, current, dismiss);
+  }
+
+  @Builder
+  private AgentRow(group: AgentUpdateGroup) {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        Text(group.name)
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink).layoutWeight(1);
+        if (group.canUpdate) {
+          Button(group.retry ? hostAdminStrings(this.language).retry : computersWords(this.language).updateAgent)
+            .height(34).padding({ left: 14, right: 14 })
+            .fontSize(scaledFont(13, this.textSizeIndex)).fontWeight(600)
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(17)
+            .onClick((): void => this.askUpdate(group));
+        }
+      }.width('100%');
+      ForEach(group.targets, (target: AgentUpdateTarget) => {
+        Column({ space: 3 }) {
+          Text(target.computer)
+            .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink);
+          Text(`${target.from || hostAdminStrings(this.language).unknown} → ${target.to}`)
+            .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
+          if (target.phase !== 'available') {
+            Text(this.agentState(target))
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontColor(target.phase === 'failed' ? this.palette.dangerStrong : this.palette.ink2);
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start);
+      }, (target: AgentUpdateTarget): string => JSON.stringify(target));
+    }
+    .width('100%').padding(12).borderRadius(12)
+    .backgroundColor(this.palette.subtle);
+  }
 
   private summary(): FleetUpdateSummary {
     const _rev = this.store.hostUpdatesRevision;
@@ -129,7 +237,7 @@ export struct FleetUpdateSheet {
     return (): void => { void send().catch((): void => {}); };
   }
 
-  private canUpdateAll(): boolean {
+  private canUpdateComputers(): boolean {
     return supportedFleetStrategy(this.store.fleetStrategy) && this.summary().triggerableCount > 0;
   }
 
@@ -172,7 +280,7 @@ export struct FleetUpdateSheet {
       .padding({ left: 10, right: 10 })
       .fontSize(scaledFont(12, this.textSizeIndex))
       .fontWeight(this.store.fleetStrategy === strategy ? 600 : FontWeight.Normal)
-      .fontColor(this.store.fleetStrategy === strategy ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.store.fleetStrategy === strategy ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.store.fleetStrategy === strategy ? this.palette.control : this.palette.subtle)
       .borderRadius(15)
       .onClick((): void => this.store.setFleetUpdateStrategy(strategy));
@@ -197,19 +305,19 @@ export struct FleetUpdateSheet {
           Text(this.phaseLabel(item))
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(item.phase === 'failed' ? this.palette.dangerStrong
-              : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.warning
+              : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.att
                 : item.phase === 'updated' ? this.palette.success : this.palette.ink2);
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
 
         if (item.phase === 'downloading' || item.phase === 'restarting' || item.phase === 'checking') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         } else if (item.phase === 'ready') {
           Button(hostAdminStrings(this.language).updateRestartNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
-            .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(14)
+            .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
             .onClick(this.update(item.id, 'restart'));
         } else if (item.phase === 'available' || item.phase === 'failed') {
@@ -242,7 +350,7 @@ export struct FleetUpdateSheet {
             if (item.confirmation.choices.includes('whenIdle')) {
               Button(hostAdminStrings(this.language).updateRestartWhenIdle)
                 .height(30).padding({ left: 10, right: 10 }).fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(12)
+                .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
                 .enabled(!this.store.hostUpdateBusy(item.id))
                 .onClick(this.update(item.id, 'whenIdle'));
             }
@@ -271,7 +379,7 @@ export struct FleetUpdateSheet {
           ? hostAdminStrings(this.language).updateHostConfirmWindows
           : hostAdminStrings(this.language).updateHostConfirmMac)
           .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontColor(this.palette.warning);
+          .fontColor(this.palette.att);
       }
 
       if (item.phase === 'waitingForIdle' || (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id))) {
@@ -296,7 +404,8 @@ export struct FleetUpdateSheet {
     Column({ space: 14 }) {
       // Header
       Row() {
-        Text(hostAdminStrings(this.language).fleetSheetTitle)
+        Text(this.showAgentUpdates ? hostAdminStrings(this.language).hostManageUpdates :
+          hostAdminStrings(this.language).fleetSheetTitle)
           .fontSize(scaledFont(17, this.textSizeIndex))
           .fontWeight(600)
           .fontColor(this.palette.ink);
@@ -330,18 +439,18 @@ export struct FleetUpdateSheet {
           .borderRadius(12)
           .enabled(!this.store.fleetCheckingAll && this.canCheck())
           .layoutWeight(1)
-          .onClick((): void => { void this.store.fleetCheckAll(); });
+          .onClick((): void => this.checkAll());
 
         Button(hostAdminStrings(this.language).fleetUpdateAll)
           .height(38)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(600)
-          .fontColor(this.palette.primaryInk)
+          .fontColor(this.canUpdateAll() ? this.palette.onFill : this.palette.ink)
           .backgroundColor(this.canUpdateAll() ? this.palette.control : this.palette.disabled)
           .borderRadius(12)
           .enabled(this.canUpdateAll())
           .layoutWeight(1)
-          .onClick(this.store.fleetUpdateAction());
+          .onClick(this.updateAllAction());
       }
       .width('100%');
 
@@ -358,6 +467,19 @@ export struct FleetUpdateSheet {
           ForEach(this.summary().primaryHosts, (item: FleetHostSnapshot) => {
             this.HostRow(item);
           }, (item: FleetHostSnapshot): string => `${item.id}:${item.phase}:${item.downloadPercent}:${this.store.hostUpdatesRevision}`);
+
+          if (this.showAgentUpdates && (this.agents().length || this.agentCheckError)) {
+            Text(computersWords(this.language).agentUpdates)
+              .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink2)
+              .width('100%').padding({ top: 6 });
+            if (this.agentCheckError) {
+              Text(this.agentCheckError)
+                .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.dangerStrong).width('100%');
+            }
+            ForEach(this.agents(), (group: AgentUpdateGroup) => {
+              this.AgentRow(group);
+            }, (group: AgentUpdateGroup): string => JSON.stringify(group));
+          }
 
           if (this.summary().skippedHosts.length > 0) {
             Row({ space: 6 }) {

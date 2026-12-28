@@ -2046,7 +2046,7 @@ struct SessionScreen: View {
               art: Image(icon: PullRequestLook.icon(state)).font(Typography.icon(17))
                 .foregroundStyle(PullRequestLook.color(state)),
               value: pr.failing ? String(localized: "Checks failed") : PullRequestLook.stateName(state).capitalized,
-              warm: pr.failing
+              tone: pr.failing ? Palette.danger : Palette.ink3
             ) { open(.pullRequest(PullRequestTarget(url: pr.url))) }
           }))
     } else if let pr = prs.first {

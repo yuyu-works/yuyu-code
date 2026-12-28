@@ -68,7 +68,7 @@ private struct AddressStep: View {
           title: Text(verbatim: flow.title),
           detail: flow.isSetByCompany ? Text(verbatim: yuyuText("Your company filled this in for you.")) : nil
         ) {
-          Tile(icon: .serverStack, tone: .blue, size: .large)
+          Tile(icon: .serverStack, tone: .neutral, size: .large)
         }
         .padding(.top, 8)
         .formBareRow(inset: 0)

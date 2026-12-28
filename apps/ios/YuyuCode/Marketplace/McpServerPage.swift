@@ -318,7 +318,7 @@ struct McpServerPage: View {
         HStack(spacing: 10) {
           Image(icon: .alert)
             .font(Typography.icon(16, .semibold))
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
           Text(verbatim: McpWords.changedBanner(changes))
             .font(Typography.scaled(13.5, relativeTo: .footnote))
             .foregroundStyle(Palette.ink)
@@ -406,7 +406,7 @@ struct McpServerPage: View {
               .foregroundStyle(Palette.ink)
             Text(verbatim: oauthDetail(connection: connection, check: check))
               .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(oauthIsWarning(connection: connection, check: check) ? Palette.att : Palette.ink3)
+              .foregroundStyle(oauthIsWarning(connection: connection, check: check) ? Palette.warning : Palette.ink3)
           }
           Spacer(minLength: 8)
         }
@@ -593,9 +593,9 @@ private struct McpInstalledHero: View {
     }
     switch check {
     case .needsSignIn?:
-      return (String(localized: "Sign in expired"), .fox, .alert)
+      return (String(localized: "Sign in expired"), .warn, .alert)
     case .keysHeld?:
-      return (McpWords.keysHeld, .fox, .alert)
+      return (McpWords.keysHeld, .warn, .alert)
     case .error?:
       return (String(localized: "Error"), .bad, .alertCircle)
     case .checking?:

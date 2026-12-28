@@ -1087,10 +1087,10 @@ internal fun QuestionsRequestBody(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .clip(shape)
-                            .background(if (hasTyped) colors.attTint else colors.card)
+                            .background(if (hasTyped) colors.controlTint else colors.card)
                             .border(
                                 width = if (hasTyped) 1.25.dp else 0.75.dp,
-                                color = if (hasTyped) colors.fox else colors.line,
+                                color = if (hasTyped) colors.control else colors.line,
                                 shape = shape,
                             )
                             .clickable { writingCustom = true }
@@ -1101,7 +1101,7 @@ internal fun QuestionsRequestBody(
                         YuyuIconView(
                             icon = YuyuIcon.Edit,
                             size = 16.dp,
-                            tint = if (hasTyped) colors.att else colors.ink3,
+                            tint = if (hasTyped) colors.primaryInk else colors.ink3,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                         Text(
@@ -2471,11 +2471,7 @@ private fun WorkflowProposalRequestBody(
                 onTextLayout = { if (!titleExpanded && it.hasVisualOverflow) titleCut = true },
                 softWrap = true,
             )
-            YuyuTag(
-                text = YuyuStrings.tf("%lld steps", s.workflow.steps.size),
-                color = colors.primaryInk,
-                background = colors.primaryBg,
-            )
+            YuyuTag(text = YuyuStrings.tf("%lld steps", s.workflow.steps.size))
             if (!isSave) {
                 YuyuTag(
                     text = s.pace.rawValue.replaceFirstChar { it.uppercase() },
@@ -2722,10 +2718,10 @@ internal fun SelectableOptionCard(
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clip(shape)
-            .background(if (selected) colors.attTint else colors.card)
+            .background(if (selected) colors.controlTint else colors.card)
             .border(
                 width = if (selected) 1.25.dp else 0.75.dp,
-                color = if (selected) colors.fox else colors.line,
+                color = if (selected) colors.control else colors.line,
                 shape = shape,
             )
             .clickable(enabled = enabled, onClick = onClick)
@@ -2756,8 +2752,8 @@ internal fun SelectableOptionCard(
                     )
                     YuyuTag(
                         text = YuyuStrings.t("Recommended"),
-                        color = colors.att,
-                        background = if (selected) colors.card else colors.attTint,
+                        color = colors.primaryInk,
+                        background = if (selected) colors.card else colors.primaryBg,
                     )
                 }
             } else {
@@ -2790,9 +2786,9 @@ internal fun SelectableOptionCard(
 private fun PermissionRiskTag(risk: PermissionRisk) {
     val colors = Palette.colors
     val isDestructive = risk == PermissionRisk.DESTRUCTIVE
-    val fg = if (isDestructive) colors.dangerStrong else colors.att
-    val bg = if (isDestructive) colors.dangerTint else colors.attTint
-    val borderColor = if (isDestructive) colors.dangerBorder else colors.attRing
+    val fg = if (isDestructive) colors.dangerStrong else colors.warning
+    val bg = if (isDestructive) colors.dangerTint else colors.warningTint
+    val borderColor = if (isDestructive) colors.dangerBorder else colors.warning.copy(alpha = 0.3f)
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
@@ -3735,8 +3731,8 @@ private fun ChoiceIndicator(multi: Boolean, selected: Boolean) {
             .padding(top = 2.dp)
             .size(18.dp)
             .clip(shape)
-            .background(if (selected) colors.fox else Color.Transparent)
-            .border(1.5.dp, if (selected) colors.fox else colors.lineStrong, shape),
+            .background(if (selected) colors.control else Color.Transparent)
+            .border(1.5.dp, if (selected) colors.control else colors.lineStrong, shape),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
@@ -3766,8 +3762,8 @@ private fun SelectableFormChip(
         modifier = Modifier
             .heightIn(min = 36.dp)
             .clip(shape)
-            .background(if (selected) colors.attTint else colors.subtle)
-            .border(if (selected) 1.dp else 0.8.dp, if (selected) colors.fox else colors.line, shape)
+            .background(if (selected) colors.controlTint else colors.subtle)
+            .border(if (selected) 1.dp else 0.8.dp, if (selected) colors.control else colors.line, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
@@ -4745,9 +4741,9 @@ private fun BotChangeRequestBody(
             if (widerIndices.isNotEmpty()) {
                 com.anzhiyu.yuyucode.android.ui.bots.BotMiniTag(
                     text = YuyuStrings.t("Wider than proposer"),
-                    fg = colors.att,
-                    bg = colors.attTint,
-                    border = colors.attRing,
+                    fg = colors.warning,
+                    bg = colors.warningTint,
+                    border = colors.warning.copy(alpha = 0.3f),
                 )
             }
         }
@@ -5007,7 +5003,7 @@ private fun BotChangeRequestBody(
                         YuyuIconView(
                             icon = com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels.grantKindIcon(row.grant),
                             size = 13.dp,
-                            tint = if (idx in widerIndices) colors.att else colors.ink2,
+                            tint = if (idx in widerIndices) colors.warning else colors.ink2,
                             modifier = Modifier.padding(top = 3.dp),
                         )
                         Column(

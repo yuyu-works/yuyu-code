@@ -62,6 +62,11 @@
   color: var(--on-fill);
   font-variant-numeric: tabular-nums;
 }
+/* The Marketplace's: a sign-in or a setting is missing there, which no agent waits for. */
+.kettu-overview-badge__pill[data-tone='warning'] {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+}
 .kettu-overview-badge__dot {
   display: none;
 }
@@ -78,6 +83,9 @@
   border-radius: var(--status-dot-radius);
   background: var(--status-dot-waiting);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__dot[data-tone='warning'] {
+  background: var(--warning);
 }
 /* Marketplace sidebar update dot: single quiet 7px blue dot centered in the 16px trailing status
    slot so it aligns with Routines and session indicators. */

@@ -285,7 +285,7 @@ fun SshServersScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (probing) {
                                 Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                    DotMatrix(size = 14.dp, color = colors.control)
+                                    DotMatrix(size = 14.dp, color = colors.ink3)
                                 }
                             } else if (activeServers.isNotEmpty()) {
                                 HostTopBarIconButton(
@@ -551,8 +551,8 @@ fun SshServersScreen(
                                                     if (isLeased) {
                                                         YuyuTag(
                                                             text = YuyuStrings.t("Leased"),
-                                                            color = colors.att,
-                                                            background = colors.attTint,
+                                                            color = colors.success,
+                                                            background = colors.successTint,
                                                         )
                                                     }
                                                 }
@@ -826,7 +826,7 @@ fun SshServerDetailScreen(
                                 enabled = !probing,
                                 onClick = onProbe,
                             )
-                            if (probing) DotMatrix(size = 14.dp, color = colors.control)
+                            if (probing) DotMatrix(size = 14.dp, color = colors.ink3)
                             if (probe != null && (probe.status == SshProbeStatus.NEW_FINGERPRINT || probe.status == SshProbeStatus.MISMATCH)) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Review fingerprint"),
@@ -1687,8 +1687,8 @@ private fun SshAuditLogSubPage(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         YuyuTag(
                                             text = auditActionLabel(rec.action),
-                                            color = if (rec.ok) colors.primaryInk else colors.dangerStrong,
-                                            background = if (rec.ok) colors.primaryBg else colors.dangerTint,
+                                            color = if (rec.ok) colors.info else colors.dangerStrong,
+                                            background = if (rec.ok) colors.infoTint else colors.dangerTint,
                                         )
                                         Text(
                                             text = rec.servers.joinToString(", "),

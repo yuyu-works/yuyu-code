@@ -404,7 +404,7 @@ export struct BotsTabView {
       .padding({ left: 16, right: 16 })
       .height('100%')
       .justifyContent(FlexAlign.Center)
-      .backgroundColor(bot.paused ? this.palette.online : this.palette.warning)
+      .backgroundColor(this.palette.info)
       .enabled(this.store.isHostConnected(bot.hostId) && !this.store.isBotActionBusy(botPauseActionKey(bot.hostId, bot.id)))
       .opacity(this.store.isHostConnected(bot.hostId) && !this.store.isBotActionBusy(botPauseActionKey(bot.hostId, bot.id)) ? 1 : 0.45)
       .onClick((): void => {
@@ -465,7 +465,7 @@ export struct BotsTabView {
           Text(`${this.totalRunning()} ${botStrings(this.strings.language).working}`)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.success);
+            .fontColor(this.palette.att);
           if (this.hostsPhrase().length > 0) {
             Text(`· ${this.hostsPhrase()}`)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
@@ -759,12 +759,12 @@ export struct BotsTabView {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.control });
+          YuyuIcon({ icon: 'sparkles', iconSize: 16, tint: this.palette.ink2 });
         }
         .width(34)
         .height(34)
         .borderRadius(10)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(personalAgentCopy(this.strings.language).assistantSetupTitle)

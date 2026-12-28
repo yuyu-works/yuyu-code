@@ -1082,8 +1082,8 @@ export struct SurfacesPage {
         .width('100%');
 
       Row({ space: 10 }) {
-        Row() { YuyuIcon({ icon: 'terminal', iconSize: 16, tint: this.palette.control }); }
-          .width(34).height(34).borderRadius(10).backgroundColor(this.palette.controlTint)
+        Row() { YuyuIcon({ icon: 'terminal', iconSize: 16, tint: this.palette.iconInk }); }
+          .width(34).height(34).borderRadius(10).backgroundColor(this.palette.subtle)
           .justifyContent(FlexAlign.Center);
         Text(this.copy().newTerminal)
           .fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);

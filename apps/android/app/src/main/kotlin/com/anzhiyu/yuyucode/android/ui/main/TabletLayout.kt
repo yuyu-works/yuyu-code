@@ -1728,7 +1728,7 @@ private fun TabletWorkbenchHeader(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (action.loading) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         } else {
                             YuyuIconView(
                                 icon = action.icon,
@@ -2623,7 +2623,7 @@ private fun ShortcutsGroupList(
                     Text(
                         text = category.localizedTitle(),
                         style = YuyuType.section.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.primaryInk,
+                        color = colors.ink3,
                         modifier = Modifier.padding(horizontal = 6.dp),
                     )
                     val cardShape = RoundedCornerShape(20.dp)

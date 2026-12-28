@@ -160,7 +160,7 @@ fun AddPanelSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Marketplace, size = 20.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.Marketplace, size = 20.dp, tint = colors.iconInk)
                 Text(
                     text = YuyuStrings.t("Find plugins in Marketplace"),
                     style = YuyuType.rowTitle.copy(fontWeight = FontWeight.Medium),

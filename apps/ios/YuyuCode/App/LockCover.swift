@@ -155,7 +155,7 @@ private struct RecentsIconBadge: View {
       .resizable()
       .frame(width: 72, height: 72)
       .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.32), radius: 12, y: 10)
+      .shadow(color: Color(red: 20 / 255, green: 30 / 255, blue: 60 / 255).opacity(0.32), radius: 12, y: 10)
       .accessibilityHidden(true)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }

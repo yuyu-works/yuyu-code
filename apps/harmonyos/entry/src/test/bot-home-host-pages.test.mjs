@@ -291,7 +291,7 @@ test('ProjectBotsAtWorkSheet drops avatar and Open button after first frame when
 
 const projectParts = {
   ...workflowParts(), formatCount, homeWorkflowLine: () => undefined,
-  ...baseParts,
+  ...baseParts, IOS_PARITY_UI: false,
   botWorkAskedInChats: () => new Set(),
   openRequestHeadline: () => '',
   archiveSessionOnly: () => {},

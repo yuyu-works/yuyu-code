@@ -11,7 +11,7 @@ export interface ListNotice {
 export function AgentSubscriptionPill({ notice }: { notice: ListNotice }) {
   return (
     <Pill
-      tone={notice.subscription === 'stopped' ? 'error' : 'attention'}
+      tone={notice.subscription === 'stopped' ? 'error' : 'warning'}
       className={cn(
         'k-num max-w-full px-2! text-small! whitespace-normal!',
         notice.subscription === 'stopped' && 'k-badge-error',
@@ -32,7 +32,7 @@ export function StoppedSubscriptionInfo({
   return (
     <>
       {since && <span className="k-num text-ui text-secondary">{since}</span>}
-      {signInHint && <span className="text-ui text-attention">{signInHint}</span>}
+      {signInHint && <span className="text-ui text-warning">{signInHint}</span>}
     </>
   )
 }

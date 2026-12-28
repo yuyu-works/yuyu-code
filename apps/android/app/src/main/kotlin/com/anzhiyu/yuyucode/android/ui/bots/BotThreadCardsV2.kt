@@ -323,7 +323,7 @@ fun BotDeliveryCard(
                 YuyuIconView(
                     icon = YuyuIcon.Pr,
                     size = 16.dp,
-                    tint = if (needsAction) colors.att else colors.control,
+                    tint = if (needsAction) colors.att else colors.ink2,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
@@ -353,14 +353,14 @@ fun BotDeliveryCard(
                         needsAction -> colors.att
                         liveDelivery.isPassed -> colors.ink2
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.fox
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.att
                         else -> colors.success
                     },
                     bg = when {
                         needsAction -> colors.attTint
                         liveDelivery.isPassed -> colors.subtle
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.controlTint
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.attTint
                         else -> colors.successTint
                     },
                 )

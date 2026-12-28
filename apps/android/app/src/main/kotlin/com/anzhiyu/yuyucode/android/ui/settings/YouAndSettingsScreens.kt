@@ -188,6 +188,7 @@ import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.formatOwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.ui.hosts.routePillColors
+import com.anzhiyu.yuyucode.android.ui.hosts.updateBadgeColors
 import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerCard
 import com.anzhiyu.yuyucode.android.ui.instances.activeServerCondition
 import com.anzhiyu.yuyucode.android.ui.instances.keepsSignIn
@@ -1380,12 +1381,8 @@ fun YouScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (badge != null) {
-                                        val isFox = badge.tone == com.anzhiyu.yuyucode.android.app.HostUpdateBadge.Tone.Fox
-                                        YuyuTag(
-                                            text = badge.label,
-                                            color = if (isFox) colors.att else colors.primaryInk,
-                                            background = if (isFox) colors.attTint else colors.primaryBg,
-                                        )
+                                        val (ink, tint) = updateBadgeColors(badge.tone)
+                                        YuyuTag(text = badge.label, color = ink, background = tint)
                                     }
                                     Text(
                                         text = formatHostReachShort(hostUi, relaySnapshot, app.regions.main),
@@ -1874,18 +1871,10 @@ private fun YouSignedInAccountCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (instance.isSelfHosted && account.instanceAdmin) {
-                        YuyuTag(
-                            text = YuyuInstanceStrings.t("Server admin"),
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = YuyuInstanceStrings.t("Server admin"))
                     } else if (!instance.isSelfHosted) {
                         account.plan?.let { plan ->
-                            YuyuTag(
-                                text = plan.name,
-                                color = colors.primaryInk,
-                                background = colors.primaryBg,
-                            )
+                            YuyuTag(text = plan.name)
                         }
                     }
                 }
@@ -2002,7 +1991,7 @@ private fun YouSignInPromptCard(
             Text(
                 text = signedOutReason.localizedNotice(),
                 style = YuyuType.facts,
-                color = colors.att,
+                color = colors.warning,
             )
         }
 
@@ -2474,7 +2463,7 @@ private fun AccountSettingsSubScreen(
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         }
                     }
                 } else {
@@ -2547,11 +2536,7 @@ private fun AccountSettingsSubScreen(
                         )
                         if (signedIn.instanceAdmin) {
                             Spacer(Modifier.height(6.dp))
-                            YuyuTag(
-                                text = YuyuInstanceStrings.t("Server admin"),
-                                color = colors.primaryInk,
-                                background = colors.primaryBg,
-                            )
+                            YuyuTag(text = YuyuInstanceStrings.t("Server admin"))
                         }
                     }
                 }
@@ -2659,11 +2644,7 @@ private fun AccountSettingsSubScreen(
                         SettingsGroupSection(
                             header = YuyuStrings.t("Account limits"),
                             headerTrailing = {
-                                YuyuTag(
-                                    text = plan.name,
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = plan.name)
                             },
                             footer = YuyuStrings.t("Every app signed in to your account counts as a device, your computers included."),
                             contentPadding = PaddingValues(14.dp),
@@ -2752,7 +2733,7 @@ private fun AccountSettingsSubScreen(
                                 ) {
                                     DotMatrix(
                                         size = 16.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                     Text(
                                         text = if (YuyuStrings.isChinese()) "正在读取设备列表…" else "Loading devices…",
@@ -3047,11 +3028,7 @@ private fun AccountClientRow(
             )
         }
         if (client.current) {
-            YuyuTag(
-                text = if (YuyuStrings.isChinese()) "这台设备" else "This device",
-                color = colors.primaryInk,
-                background = colors.primaryBg,
-            )
+            YuyuTag(text = if (YuyuStrings.isChinese()) "这台设备" else "This device")
         } else if (busy) {
             DotMatrix(
                 size = 16.dp,
@@ -3177,7 +3154,7 @@ private fun OfficialRegionPickerRow(
                 Text(
                     text = YuyuStrings.t("Sponsored · Supports Remote Desktop"),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.primaryInk,
+                    color = colors.ink2,
                 )
                 Text(
                     text = YuyuStrings.t("Used when direct and P2P connections fail. Any signed-in account can use it."),
@@ -3369,11 +3346,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.t("Pro"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Pro"))
                             }
                             YuyuCard(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3447,11 +3420,7 @@ private fun OfficialRelayRegionPickerSheet(
                                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.ink2,
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.t("Free · Unlimited"),
-                                    color = colors.success,
-                                    background = colors.successTint,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Free · Unlimited"))
                             }
                             YuyuCard(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3699,7 +3668,7 @@ private fun ConnectionSettingsSubScreen(
                             ui.activeInstance.name,
                         ),
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             } else {
@@ -3795,7 +3764,7 @@ private fun ConnectionSettingsSubScreen(
                         title = calloutTitle,
                         text = calloutBody,
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }
@@ -4158,8 +4127,8 @@ private fun NotificationsSettingsSubScreen(
                 item(key = "notif_denied_banner") {
                     YuyuCard(
                         modifier = Modifier.fillMaxWidth(),
-                        backgroundColor = colors.attTint,
-                        borderColor = colors.attRing,
+                        backgroundColor = colors.warningTint,
+                        borderColor = colors.warning.copy(alpha = 0.25f),
                         cornerRadius = 15.dp,
                         padding = PaddingValues(14.dp),
                     ) {
@@ -4171,10 +4140,10 @@ private fun NotificationsSettingsSubScreen(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.fox.copy(alpha = 0.14f)),
+                                    .background(colors.limitWarn.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.fox)
+                                YuyuIconView(icon = YuyuIcon.BellOff, size = 18.dp, tint = colors.warning)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 SelectionContainer {
@@ -4386,7 +4355,6 @@ private fun NotificationsSettingsSubScreen(
                                     YuyuStrings.t("Show active sessions and pending requests in the status bar and on the Lock Screen")
                             },
                             icon = if (oemEnv.supportsNativeFluidCloud) YuyuIcon.Cloud else YuyuIcon.Activity,
-                            iconTint = if (oemEnv.supportsNativeFluidCloud) colors.control else colors.iconInk,
                             checked = liveUpdates,
                             enabled = controlsActive,
                             onCheckedChange = { on ->
@@ -4663,6 +4631,7 @@ private fun AppearanceSettingsSubScreen(
                                 if (themeState.brokenActiveTheme != null) {
                                     YuyuTag(
                                         text = YuyuStrings.t("Needs attention"),
+                                        // color-role: a theme that does not load is a warning
                                         color = colors.warning,
                                         background = colors.warningTint,
                                     )

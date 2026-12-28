@@ -489,7 +489,6 @@ private fun HostAgentsManagePage(
                             title = YuyuStrings.t("Manage Harnesses"),
                             subtitle = YuyuStrings.t("Install, update or inspect agent runtimes on this computer"),
                             icon = YuyuIcon.Package,
-                            iconTint = colors.primaryInk,
                             onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Harnesses)) },
                         )
                     }
@@ -598,7 +597,7 @@ private fun AgentSummaryRow(
             }
             Spacer(Modifier.height(2.dp))
             if (sessionDefault) {
-                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.ink3)
             }
             Text(
                 text = subtitle,
@@ -917,7 +916,7 @@ private fun HostHarnessesManagePage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Terminal, size = 18.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Terminal, size = 18.dp, tint = colors.iconInk)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = YuyuStrings.t("Environment"),
@@ -1281,7 +1280,7 @@ private fun HarnessItemCard(
                 BrokenReason(agent, maxLines = 4)
             }
             if (isRunning) {
-                DotMatrix(size = 16.dp, color = colors.control)
+                DotMatrix(size = 16.dp, color = colors.ink3)
             } else if (agent.isBroken) {
                 YuyuTag(
                     text = YuyuStrings.t("Can't run"),
@@ -1647,7 +1646,7 @@ fun HarnessDetailScreen(
                                 BrokenReason(harness)
                             }
                             if (isRunning) {
-                                DotMatrix(size = 16.dp, color = colors.control)
+                                DotMatrix(size = 16.dp, color = colors.ink3)
                             }
                         }
 
@@ -1667,7 +1666,7 @@ fun HarnessDetailScreen(
                                         YuyuStrings.t("Install or update in progress")
                                     },
                                     style = YuyuType.facts,
-                                    color = if (harness.task?.state == "failed") colors.dangerStrong else colors.primaryInk,
+                                    color = if (harness.task?.state == "failed") colors.dangerStrong else colors.ink2,
                                     modifier = Modifier.weight(1f),
                                 )
                                 YuyuButton(
@@ -1953,7 +1952,7 @@ fun HarnessLogScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when {
-                            isRunning -> DotMatrix(size = 20.dp, color = colors.control)
+                            isRunning -> DotMatrix(size = 20.dp, color = colors.ink3)
                             isFailed -> YuyuIconView(icon = YuyuIcon.XCircle, size = 24.dp, tint = colors.dangerStrong)
                             else -> YuyuIconView(icon = YuyuIcon.CheckCircle, size = 24.dp, tint = colors.ok)
                         }
@@ -2964,11 +2963,7 @@ private fun HostRemoteAccessPage(
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             if (isCurrent) {
-                                                YuyuTag(
-                                                    text = YuyuStrings.t("This device"),
-                                                    color = colors.primaryInk,
-                                                    background = colors.primaryBg,
-                                                )
+                                                YuyuTag(text = YuyuStrings.t("This device"))
                                             } else if (st?.isOtherAccount(device) == true) {
                                                 YuyuTag(
                                                     text = YuyuStrings.t("Another Kettu account"),
@@ -3297,10 +3292,9 @@ private fun AutomaticRelayRegionsContent(
                             main = relayMain,
                         )
                         val isConnected = region.connection.state == "connected"
-                        val isConnecting = region.connection.state == "connecting" || region.connection.state == "reconnecting"
-                        val dotColor = when {
-                            isConnected -> colors.success
-                            isConnecting -> colors.warning
+                        val dotColor = when (region.connection.state) {
+                            "connected" -> colors.success
+                            "reconnecting" -> colors.warning
                             else -> colors.ink3
                         }
                         Row(
@@ -3332,10 +3326,15 @@ private fun AutomaticRelayRegionsContent(
                                     background = if (rtt < 80) colors.successTint else colors.subtle,
                                 )
                             } else {
+                                val (ink, tint) = when (region.connection.state) {
+                                    "connected" -> colors.success to colors.successTint
+                                    "connecting" -> colors.ink2 to colors.subtle
+                                    else -> colors.warning to colors.warningTint
+                                }
                                 YuyuTag(
                                     text = localizedRelayState(region.connection.state),
-                                    color = if (isConnected) colors.success else colors.warning,
-                                    background = if (isConnected) colors.successTint else colors.warningTint,
+                                    color = ink,
+                                    background = tint,
                                 )
                             }
                         }
@@ -3583,7 +3582,7 @@ private fun OwnRelayStatusRow(
     val state = link?.state
     val dotColor = when (state) {
         "connected" -> colors.ok
-        "connecting", null -> colors.warning
+        "connecting", null -> colors.ink3
         else -> colors.dangerStrong
     }
     val statusLine = when (state) {
@@ -3890,10 +3889,10 @@ private fun HostUpdatesPage(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(colors.primaryBg),
+                                    .background(colors.subtle),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Rocket, size = 21.dp, tint = colors.primaryInk)
+                                YuyuIconView(icon = YuyuIcon.Rocket, size = 21.dp, tint = colors.iconInk)
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -4049,7 +4048,6 @@ private fun HostUpdatesPage(
                         title = YuyuStrings.t("Harness updates"),
                         subtitle = YuyuStrings.t("Check updates for Claude Code, Codex and other installed agents"),
                         icon = YuyuIcon.Package,
-                        iconTint = colors.primaryInk,
                         enabled = online && !isRestarting,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Harnesses)) },
                     )
@@ -4124,7 +4122,7 @@ private fun HostUpdateCardHeader(
             }
         }
         if (loading) {
-            DotMatrix(size = 16.dp, color = colors.control)
+            DotMatrix(size = 16.dp, color = colors.ink3)
         }
     }
 }
@@ -5597,11 +5595,7 @@ private fun MemoryPerLayerOverridesSection(
                         color = colors.ink,
                     )
                     if (overrideCount > 0) {
-                        YuyuTag(
-                            text = YuyuStrings.tf("%lld overridden", overrideCount.toLong()),
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = YuyuStrings.tf("%lld overridden", overrideCount.toLong()))
                     }
                 }
                 Text(
@@ -6589,7 +6583,7 @@ private fun HostSharingPage(
                     HostBanner(
                         text = YuyuInstanceStrings.t("Your company doesn’t allow publishing pages online."),
                         icon = YuyuIcon.ShieldCheck,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }
@@ -6709,8 +6703,8 @@ private fun HostSharingPage(
                                         }
                                         YuyuTag(
                                             text = item.openTo?.let { localizedShareAccess(it) } ?: YuyuStrings.t("Taken down"),
-                                            color = colors.primaryInk,
-                                            background = colors.primaryBg,
+                                            color = if (item.takenDown) colors.dangerStrong else colors.info,
+                                            background = if (item.takenDown) colors.dangerTint else colors.infoTint,
                                         )
                                     }
 
@@ -7225,7 +7219,7 @@ private fun HostReportProblemPage(
                             YuyuIconView(icon = YuyuIcon.CheckCircle, size = 24.dp, tint = colors.success)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = YuyuStrings.t("Report submitted"), style = YuyuType.rowTitle, color = colors.ink)
-                                Text(text = done.id, style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.primaryInk)
+                                Text(text = done.id, style = YuyuType.code.copy(fontWeight = FontWeight.SemiBold), color = colors.ink2)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -7629,7 +7623,7 @@ private fun CodexDeviceSignIn(
         } else if (online) {
             if (code == null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                     Text(if (zh) "正在获取设备码…" else "Getting a device code…", style = YuyuType.facts, color = colors.ink2)
                 }
             } else {
@@ -7918,7 +7912,7 @@ fun AgentDetailScreen(
                         Text(YuyuStrings.tf("Viewing %@", label), style = YuyuType.facts, color = colors.ink3)
                         if (hostUi.reportsDefaultAgent && a.eligibleForDefault(hostUi.disabledAgentIds)) {
                             if (a.id == hostUi.defaultAgentId) {
-                                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.primaryInk)
+                                Text(YuyuStrings.t("New session default"), style = YuyuType.facts, color = colors.ink3)
                             } else {
                                 YuyuButton(
                                     text = YuyuStrings.t("Set as default for new sessions"),
@@ -10585,7 +10579,7 @@ fun HostNotificationsScreen(
                     HostBanner(
                         text = YuyuStrings.t("Demo host preview: notification toggles are local only."),
                         icon = YuyuIcon.Info,
-                        tone = "info",
+                        tone = "neutral",
                     )
                 }
             }
@@ -10990,7 +10984,7 @@ internal fun HostLoadingCard(text: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DotMatrix(size = 15.dp, color = colors.control)
+            DotMatrix(size = 15.dp, color = colors.ink3)
             Text(text = text, style = YuyuType.facts, color = colors.ink2)
         }
     }

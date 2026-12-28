@@ -120,11 +120,11 @@ internal fun CardSessionRow(
         leading = if (!interactive) emptyList() else listOfNotNull(
             SwipeRowAction(if (node.ownUnread) YuyuIcon.MailOpen else YuyuIcon.Mail, readLabel, colors.control, onClick = ::unread),
             if (pinSpec == null) null else SwipeRowAction(
-                YuyuIcon.Pin, YuyuStrings.t("Pin"), colors.usageOrange, onClick = ::openPinPlaces,
+                YuyuIcon.Pin, YuyuStrings.t("Pin"), colors.info, onClick = ::openPinPlaces,
             ),
         ),
         archive = if (!interactive) null else SwipeRowAction(
-            YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.violet, onClick = ::archive,
+            YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.info, onClick = ::archive,
         ),
         delete = if (!interactive) null else SwipeRowAction(
             YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = { delete = true },

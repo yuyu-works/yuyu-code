@@ -307,7 +307,7 @@ struct MarketYouPage: View {
                 .lineLimit(1)
               Pill(
                 refused ? Text("Changes requested") : Text("In review"),
-                tone: refused ? .bad : .warn)
+                tone: refused ? .warn : .neutral)
             }
             Text(
               refused
@@ -539,12 +539,12 @@ struct MarketYouPage: View {
   private func listingStatusPill(listing: MineListing, refused: Bool) -> (label: String, tone: Tone) {
     if listing.takenDown != nil { return (String(localized: "Taken down"), .bad) }
     if refused || listing.reviewVersions.contains(where: { $0.status == .refused }) {
-      return (String(localized: "Changes requested"), .bad)
+      return (String(localized: "Changes requested"), .warn)
     }
     if listing.reviewVersions.contains(where: { $0.status == .held })
       || (listing.current == nil && listing.versions.contains(where: { $0.status == .held }))
     {
-      return (String(localized: "In review"), .warn)
+      return (String(localized: "In review"), .neutral)
     }
     if listing.isWithdrawn { return (String(localized: "Withdrawn"), .neutral) }
     switch listing.visibility {

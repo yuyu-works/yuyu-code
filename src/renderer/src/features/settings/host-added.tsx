@@ -6,7 +6,7 @@ import { Trans } from '@renderer/components/trans'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { changeHost, hostHasDualRelay, mainRelayOrigin, platformName, routeText } from './host-text'
 import { Pill, SetButton } from './controls'
@@ -101,7 +101,7 @@ export function Added({
         ) : access.eligible ? (
           <HostAccessChoice access={access} disabled={busy} />
         ) : (
-          <div className="k-inset k-inset--callout k-inset--info">
+          <div className="k-inset k-inset--callout">
             <Icon icon={Shield01Icon} size={16} />
             <span>
               <Trans
@@ -152,9 +152,7 @@ export function Added({
           onClick={access.checked ? () => void submit() : undefined}
           autoFocus={updated}
           disabled={!valid || busy || access.waiting || (access.checked && !access.ready)}
-          icon={
-            busy || access.waiting ? <TurnDots phase="working" className="size-3" /> : undefined
-          }
+          icon={busy || access.waiting ? <WaitDots className="size-3 text-current" /> : undefined}
         >
           {t(access.checked ? 'hosts.twoWay.request' : 'hosts.add.done')}
         </SetButton>

@@ -187,20 +187,21 @@ export struct MarketStatusPill {
   }
 }
 
-/** Inline attention marker (orange alert icon + short note). Never draws a left border stripe. */
+/** An inline warning (yellow), or a review that waits for the user (orange). Never draws a left border stripe. */
 @Component
 export struct MarketWarnTag {
   @Prop text: string = '';
+  @Prop waits: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop textSizeIndex: number = 2;
 
   build() {
     Row({ space: 4 }) {
-      YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.palette.att });
+      YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.waits ? this.palette.att : this.palette.warning });
       Text(this.text)
         .fontSize(scaledFont(12, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.att)
+        .fontColor(this.waits ? this.palette.att : this.palette.warning)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis });
     }

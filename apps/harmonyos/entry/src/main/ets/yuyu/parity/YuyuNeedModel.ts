@@ -16,6 +16,7 @@ export interface NeedHost {
 // refresh failures and methods missing on an older computer.
 export interface NeedRead {
   hostId: string;
+  cardVersion?: string;
   phase?: 'reading' | 'failed' | 'ready';
   missing?: string[];
 }
@@ -69,6 +70,7 @@ export interface NeedView {
   running: NeedJob[];
   paused: NeedJob[];
   days: OverviewDoneDayGroup<NeedDone>[];
+  handled: NeedDone[];
   batch: NeedItem[];
   unreadHosts: string[];
   notes: NeedNotice[];
@@ -81,6 +83,12 @@ function scopedKey(hostId: string, key: string): string {
 
 export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
+}
+
+// Rebuild the card whenever its send check would reject a replacement.
+export function needCardIdentity(item: NeedItem): string {
+  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.askedAt,
+    item.botHomeHostId, item.botId, item.request]);
 }
 
 export function batchIdentity(item: NeedItem): string {
@@ -134,7 +142,9 @@ export function needView(input: NeedInput, now: number): NeedView {
       resolved.set(key, Math.max(resolved.get(key) ?? 0, line.at));
     }
   }
-  const days = groupResolvedByDay<NeedDone>(done, (line: NeedDone): number => line.at, needKey, now);
+  const handled = done.filter(row => row.kind === 'team');
+  const history = done.filter(row => row.kind !== 'team');
+  const days = groupResolvedByDay<NeedDone>(history, (line: NeedDone): number => line.at, needKey, now);
   const waiting: NeedReview[] = [];
   const messages: NeedReview[] = [];
   const batch: NeedItem[] = [];
@@ -161,6 +171,6 @@ export function needView(input: NeedInput, now: number): NeedView {
   const running = input.jobs.filter((job: NeedJob): boolean => job.state === 'running');
   const paused = input.jobs.filter((job: NeedJob): boolean => job.state === 'paused');
   const empty = !input.hostsUnread && notes.length === 0 && input.teams.length === 0 && waiting.length === 0 &&
-    messages.length === 0 && running.length === 0 && paused.length === 0 && days.length === 0;
-  return { teams: input.teams, waiting, messages, running, paused, days, batch, unreadHosts, notes, empty };
+    messages.length === 0 && running.length === 0 && paused.length === 0 && days.length === 0 && handled.length === 0;
+  return { teams: input.teams, waiting, messages, running, paused, days, handled, batch, unreadHosts, notes, empty };
 }

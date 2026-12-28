@@ -8,11 +8,13 @@ import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError } from '../../state/HostSessions';
 import { buildRoutineRunsParams, parseRoutineRun, parseRoutineRunPage } from '../../state/RoutineProtocol';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import type { ThemePalette } from '../../theme/Palette';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { routineCopy, routineDeleteSessionsNote, routineDeleteTitle } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { openRoutineRequest, performRoutineAction, routineAt, routineChanged, routineRevision } from './YuyuRoutineActions';
+import { canCopyRoutine } from './YuyuRoutinesModel';
 import type { RoutineAction } from './YuyuRoutinesModel';
 import { RoutineReading, YuyuRoutinesPage } from './YuyuRoutinesPage';
 
@@ -27,6 +29,7 @@ interface RoutineCall {
 }
 
 interface RoutineDeletion {
+  locks: number;
   hostId: string;
   id: string;
   name: string;
@@ -45,19 +48,25 @@ function missingMethod(error: Error): boolean {
 export struct YuyuRoutinesRoute {
   @ObjectLink @Watch('sync') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('sync') account: AccountViewState = initialAccountState();
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('lockChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @Prop @Watch('sync') scopeHostId: string = '';
+  @Prop @Watch('visibilityChanged') pageVisible: boolean = true;
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop topInset: number = 0;
+  @Prop root: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop reduceMotion: boolean = false;
   onLeave: () => void = () => {};
   onNewRoutine: (hostId: string, example?: RoutineExample) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRunSession?: (hostId: string, sessionId: string) => void;
 
   @State private actionGeneration: number = 0;
+  private locks: number = securityLock.lockCount;
   @State private pendingDelete: RoutineDeletion | null = null;
   @State private deleting: boolean = false;
   private busy: Set<string> = new Set();
@@ -73,6 +82,23 @@ export struct YuyuRoutinesRoute {
   private offEvent?: () => void;
 
   aboutToAppear(): void {
+    this.visibilityChanged();
+  }
+
+  private lockChanged(): void {
+    if (this.security.locked || this.locks !== securityLock.lockCount) {
+      this.locks = securityLock.lockCount;
+      this.pendingDelete = null;
+      this.actionGeneration++;
+    }
+  }
+
+  private visibilityChanged(): void {
+    if (!this.pageVisible) {
+      this.pause();
+      return;
+    }
+    if (this.offConnection) return;
     this.offConnection = this.store.onHostConnectionChange(() => this.sync());
     this.offEvent = this.store.onHostEvent((id, event) => {
       if (event.type !== 'routine.run' || !this.store.isHostConnected(id)) return;
@@ -91,21 +117,30 @@ export struct YuyuRoutinesRoute {
   }
 
   aboutToDisappear(): void {
+    this.pause();
+    this.visible.clear();
+    this.selected = '';
+  }
+
+  private pause(): void {
     this.offConnection?.();
     this.offEvent?.();
     this.offConnection = undefined;
     this.offEvent = undefined;
+    this.actionGeneration++;
     this.pendingDelete = null;
     for (const key of Array.from(this.reads.keys())) this.cancel(key);
     this.connections.clear();
-    this.visible.clear();
     this.support = [];
-    this.selected = '';
+  }
+
+  private owner(id: string): string {
+    return JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner(),
+      this.store.hostPairingKey(id)]);
   }
 
   private stamp(id: string): string {
-    return JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner(),
-      this.store.hostConnectionGeneration(id), this.store.isHostConnected(id)]);
+    return JSON.stringify([this.owner(id), this.store.hostConnectionGeneration(id), this.store.isHostConnected(id)]);
   }
 
   private cancel(key: string): void {
@@ -117,7 +152,8 @@ export struct YuyuRoutinesRoute {
   private sync(): void {
     if (!this.offConnection) return;
     const store = this.store;
-    const hostIds = new Set(store.hosts.map(h => h.id));
+    const hosts = this.scopeHostId ? store.hosts.filter(h => h.id === this.scopeHostId) : store.hosts;
+    const hostIds = new Set(hosts.map(h => h.id));
     const routineKeys = new Set(store.routines.map(r => JSON.stringify([r.hostId, r.id])));
     for (const id of Array.from(this.connections.keys())) {
       if (hostIds.has(id) && this.stamp(id) === this.connections.get(id)) continue;
@@ -134,7 +170,7 @@ export struct YuyuRoutinesRoute {
         if (!routineKeys.has(JSON.stringify([hostId, id]))) items.delete(id);
       });
     });
-    for (const h of store.hosts) {
+    for (const h of hosts) {
       const id = h.id;
       if (this.connections.has(id)) continue;
       this.connections.set(id, this.stamp(id));
@@ -157,6 +193,7 @@ export struct YuyuRoutinesRoute {
   }
 
   private refresh(id: string): void {
+    if (!this.offConnection) return;
     if (this.store.hostsUnread || this.store.unreadableHostIds.length) void this.store.restoreHosts();
     const hosts = this.support.filter(r => (!id || id === r.hostId) && this.store.isHostConnected(r.hostId));
     const failed = hosts.filter(r => r.phase === 'failed' || (!r.phase && this.store.routinesErrorByHost[r.hostId]));
@@ -169,6 +206,7 @@ export struct YuyuRoutinesRoute {
   }
 
   private async read(id: string, routineId: string = ''): Promise<void> {
+    if (!this.offConnection) return;
     const row = this.support.find(r => r.hostId === id);
     if (!row || !this.store.isHostConnected(id) || this.store.routinesUnsupportedByHost?.[id]) return;
     const key = JSON.stringify([id, routineId]);
@@ -244,9 +282,12 @@ export struct YuyuRoutinesRoute {
   private async act(
     action: RoutineAction, hostId: string, id: string, enabled: boolean = false, confirm?: RoutineDeletion,
   ): Promise<void> {
-    const key = JSON.stringify([hostId, id]);
-    if (!this.offConnection || this.busy.has(key)) return;
-    if (confirm && (this.pendingDelete?.token !== confirm.token || confirm.connection !== this.stamp(hostId))) {
+    const owner = this.owner(hostId);
+    const key = JSON.stringify([owner, hostId, id]);
+    if (!this.offConnection || this.busy.has(key) || this.security.locked || securityLock.isLocked) return;
+    const locks = securityLock.lockCount;
+    if (confirm && (this.pendingDelete?.token !== confirm.token || confirm.connection !== this.stamp(hostId) ||
+      confirm.locks !== locks)) {
       if (this.pendingDelete?.token === confirm.token) this.pendingDelete = null;
       return;
     }
@@ -260,22 +301,33 @@ export struct YuyuRoutinesRoute {
       this.store.showToast(routineChanged(this.language), '', undefined, 'alert');
       return;
     }
+    const support = this.support.find(r => r.hostId === hostId);
+    if (action === 'duplicate') {
+      const ready = support?.phase ? support.phase === 'ready' :
+        this.store.routinesLoadedByHost[hostId] === true && !this.store.routinesErrorByHost[hostId];
+      if (!support || !canCopyRoutine(ready, support.missing)) return;
+    }
     const connection = this.stamp(hostId);
     if (action === 'delete' && !confirm) {
       if (!this.pendingDelete) this.pendingDelete = {
-        hostId, id, connection, name: row.name, sessions: row.sessions, revision: routineRevision(row), token: ++this.generation,
+        hostId, id, locks, connection, name: row.name, sessions: row.sessions, revision: routineRevision(row), token: ++this.generation,
       };
       return;
     }
     const visit = this.offConnection;
-    const connected = (): boolean => this.offConnection === visit && this.online(hostId) && connection === this.stamp(hostId);
+    const connected = (): boolean => !securityLock.isLocked && !this.security.locked && locks === securityLock.lockCount &&
+      this.offConnection === visit && this.online(hostId) && connection === this.stamp(hostId);
     this.busy.add(key);
     if (confirm) this.deleting = true;
     try {
       await performRoutineAction(this.store, action, row, enabled, this.language, connected,
-        (host, session) => this.onOpenSession(host, session));
+        this.onRunSession ?? this.onOpenSession);
       if (confirm && this.pendingDelete?.token === confirm.token) this.pendingDelete = null;
     } catch (e) {
+      if (connected() && support && (action === 'duplicate' || action === 'toggle') && missingMethod(e as Error)) {
+        support.missing = support.missing.concat(action === 'toggle' ? 'routines.update' : 'routines.create');
+        this.support = this.support.slice();
+      }
       if (connected()) this.store.showToast((e as Error).message, '', undefined, 'alert');
     } finally {
       if (confirm) this.deleting = false;
@@ -287,7 +339,7 @@ export struct YuyuRoutinesRoute {
   private DeleteConfirmModal(target: RoutineDeletion) {
     Stack({ alignContent: Alignment.Center }) {
       Scrim({ tint: this.palette.scrim, onBack: (): void => {
-        if (!this.deleting) this.pendingDelete = null;
+        if (!this.deleting && this.pendingDelete?.token === target.token) this.pendingDelete = null;
       } });
       Column({ space: 12 }) {
         Text(routineDeleteTitle(target.name, this.language)).fontSize(16.5).fontWeight(600).fontColor(this.palette.ink);
@@ -297,7 +349,9 @@ export struct YuyuRoutinesRoute {
             Text(routineCopy(this.language).cancel).fontSize(14).fontColor(this.palette.ink);
           }
           .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle).enabled(!this.deleting)
-          .onClick((): void => { if (!this.deleting) this.pendingDelete = null; });
+          .onClick((): void => {
+            if (!this.deleting && this.pendingDelete?.token === target.token) this.pendingDelete = null;
+          });
           Button({ type: ButtonType.Normal }) {
             Text(this.deleting ? routineCopy(this.language).deleting : routineCopy(this.language).delete)
               .fontSize(14).fontWeight(600).fontColor('#FFFFFF');
@@ -330,6 +384,7 @@ export struct YuyuRoutinesRoute {
         });
       } else {
         YuyuRoutinesPage({
+          root: this.root, scopeHostId: this.scopeHostId,
           store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
           textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
           onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),

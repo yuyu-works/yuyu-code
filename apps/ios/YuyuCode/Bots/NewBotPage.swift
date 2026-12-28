@@ -115,7 +115,7 @@ struct NewBotPage: View {
           HStack(alignment: .top, spacing: 8) {
             Image(icon: .alert)
               .font(Typography.icon(14))
-              .foregroundStyle(Palette.att)
+              .foregroundStyle(Palette.warning)
               .padding(.top, 2)
             Text(
               "\(notice.fromName) is no longer available. Home computer switched to \(notice.toName).",
@@ -539,7 +539,7 @@ struct NewBotPage: View {
           } label: {
             MenuValue(
               text: Text(verbatim: BotV2Labels.grantLevelShort(level))
-                .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
+                .foregroundStyle(level == .full ? Palette.warning : Palette.ink2)
             )
             .font(Typography.scaled(14, .medium, relativeTo: .footnote))
             .frame(minHeight: 32)

@@ -74,7 +74,7 @@ struct IdleBotsSheet: View {
             HStack {
               Spacer()
               if working {
-                DotMatrix(phase: .chase, size: 14)
+                DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
               } else {
                 Text("Delete ^[\(picked.count) selected Bot](inflect: true)")
                   .fontWeight(.semibold)

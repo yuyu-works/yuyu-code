@@ -33,7 +33,7 @@ function loadStoreClass() {
     .replace(/^export /gm, '');
   const noop = () => {};
   const deps = {
-    ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
+    ...kit, IOS_PARITY_UI: false, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official',
     securityLock: { isLocked: false, snapshot: () => ({ confirmFullAccess: true }) },
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     ...drafts,

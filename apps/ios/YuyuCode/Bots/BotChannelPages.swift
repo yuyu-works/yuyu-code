@@ -151,7 +151,8 @@ extension BotChannelConnectionState {
   fileprivate var tone: Tone {
     switch self {
     case .connected: .ok
-    case .connecting, .reconnecting: .warn
+    case .connecting: .neutral
+    case .reconnecting: .warn
     case .error: .bad
     case .off: .neutral
     }

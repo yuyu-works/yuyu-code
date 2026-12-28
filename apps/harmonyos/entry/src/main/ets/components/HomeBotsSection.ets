@@ -245,23 +245,13 @@ export struct HomeBotsSection {
           .backgroundColor(this.palette.raised)
           .border({ width: 1.5, color: this.palette.app })
           .position({ x: 38, y: 38 });
-        } else if (bot.status === 'running' && !bot.paused) {
+        } else if (!bot.paused && (bot.status === 'running' || (bot.activeCount > 0 && this.botWaitingCount(bot) === 0))) {
           RunningCornerBadge({
             palette: this.palette,
             ringColor: this.palette.app,
             reduceMotion: this.store.reduceMotion,
           })
             .position({ x: 38, y: 40 });
-        } else if (bot.activeCount > 0 && !bot.paused && this.botWaitingCount(bot) === 0) {
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'check', iconSize: 9, tint: '#FFFFFF' });
-          }
-          .width(16)
-          .height(16)
-          .borderRadius(8)
-          .backgroundColor(this.palette.ok)
-          .border({ width: 1.5, color: this.palette.app })
-          .position({ x: 40, y: 40 });
         }
       }
       .width(54)

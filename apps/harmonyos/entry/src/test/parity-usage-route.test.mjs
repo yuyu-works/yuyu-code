@@ -297,6 +297,79 @@ function plan(email = 'user@example.invalid', credit = 'credit') {
   }];
 }
 
+test('quota actions follow the place with expired credentials, including live status changes', async t => {
+  const other = { ...plan()[0], id: 'codex~work', limits: [], limitsError: '401 private details' };
+  const f = route(t, '', new Map([['a', plan()], ['b', [other]]]));
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  f.failed.clear();
+  f.props().onRefresh('');
+  await settle();
+  const [card] = f.board().accounts;
+  assert.deepEqual(card.places.map(p => p.hostId), ['a', 'b']);
+  const actions = () => model.usageAgentLinks(f.props().input, '', card.key);
+  const [login] = actions();
+  assert.equal(login?.kind, 'signIn');
+  assert.doesNotMatch(JSON.stringify(f.props().input), /private details/);
+  f.props().onOpenAgent(login);
+  assert.deepEqual(opened, [['b', 'codex~work']]);
+  const change = limitsError => {
+    for (const handler of f.events) handler('b', { raw: { type: 'agent.status', status: { ...other, limitsError } } });
+  };
+  change('certificate expired');
+  assert.deepEqual(actions(), []);
+  f.props().onOpenAgent(login);
+  assert.equal(opened.length, 1);
+  change('verification required (403)');
+  const [verify] = actions();
+  assert.equal(verify?.kind, 'verify');
+  f.props().onSelectHost('a');
+  f.props().onOpenAgent(verify);
+  assert.equal(opened.length, 1);
+});
+
+test('only a confirmed empty list opens agents, and a signed-in account without a reading is not empty', async t => {
+  const plans = new Map();
+  const f = route(t, 'a', plans);
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  const empty = () => model.usageAgentLinks(f.props().input, 'a', '');
+  await settle();
+  const [link] = empty();
+  assert.equal(link?.kind, 'agents');
+  f.props().onOpenAgent(link);
+  assert.deepEqual(opened, [['a', undefined]]);
+  const signedIn = { ...plan()[0], id: 'unused', capabilities: { reports: true }, limits: [] };
+  plans.set('a', [signedIn]);
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(empty(), []);
+  f.props().onOpenAgent(link);
+  assert.equal(opened.length, 1);
+  assert.equal(f.board().accounts[0].state, 'notYet');
+  assert.equal(limits.reportedPlans('a', [signedIn, { ...signedIn, credentialExpired: true }]).cards.length, 0);
+});
+
+test('an unused expired account and a provider requiring verification open their own agents', async t => {
+  const f = route(t, 'a', new Map([['a', [
+    { id: 'claude', state: 'ready', name: 'Claude', credentialExpired: true },
+    { id: 'opencode~one', state: 'ready', name: 'OC', providers: [
+      { id: 'model', name: 'Model', usage: { state: 'error', limits: [], balances: [], observedAt: 1, error: 'verify account' } },
+    ] },
+  ]]]));
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  const links = f.board().accounts.flatMap(card => model.usageAgentLinks(f.props().input, 'a', card.key));
+  assert.deepEqual(links.map(l => l.kind), ['signIn', 'verify']);
+  for (const link of links) f.props().onOpenAgent(link);
+  assert.deepEqual(opened, [['a', 'claude'], ['a', 'opencode~one']]);
+  f.accountSession.sessionGeneration++;
+  f.props().onOpenAgent(links[0]);
+  assert.equal(opened.length, 2);
+});
+
 function intercept(f, method, run) {
   const request = f.store.requestHost.bind(f.store);
   f.store.requestHost = async (host, name, params, start, valid) => {

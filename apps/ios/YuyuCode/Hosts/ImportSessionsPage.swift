@@ -72,20 +72,20 @@ struct ImportSessionsPage: View {
       Section {
         if state.interrupted {
           Text("It’s unclear which sessions were imported. Check before continuing.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         } else if !state.sending && state.total > 0 && !state.incomplete {
           progress
         }
         if state.incomplete {
           Text("Some sessions couldn’t be read. The list may be incomplete.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
         if state.loadFailed {
-          Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.att)
+          Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.warning)
         }
         if state.copyStorageFailed {
           Text("Copy history is unavailable on this device. Refresh before importing.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
         if state.loadFailed || state.incomplete || state.copyStorageFailed {
           Button("Refresh") { Task { await state.refresh() } }
@@ -198,7 +198,7 @@ struct ImportSessionsPage: View {
             }
             reasons(session)
               .font(.footnote)
-              .foregroundStyle(Palette.att)
+              .foregroundStyle(Palette.warning)
               .multilineTextAlignment(.leading)
               .fixedSize(horizontal: false, vertical: true)
           }

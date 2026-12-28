@@ -81,7 +81,7 @@ const parts = {
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/SessionStrings.ets'),
   scaledFont: (n, index) => n * index / 2, $r: name => name, getAppVersionName: () => '1.0',
-  emptySecuritySnapshot: () => ({ loaded: false }),
+  securityLock: { lockCount: 0, isLocked: false }, emptySecuritySnapshot: () => ({ loaded: false }),
   emptyInstanceSnapshot: () => ({ activeId: 'current', activeInstance: { name: 'Office' }, policy: { ...policy } }),
   emptyRelaySnapshot: () => ({ relayOn: true, ownRows: [] }),
   accountMessage: () => 'Try later',
@@ -153,6 +153,19 @@ test('the page stays disabled, then renders signed out and full at large sizes i
   }
 });
 
+test('a signed-out company profile shows the active server host below its name', () => {
+  const page = mount('en', { ...signedOut, mode: 'self-hosted', instanceId: 'current' }, true, true);
+  page.instance.policy = { ...policy, isPrivateInstance: true };
+  page.instance.activeInstance = { name: 'Office', origin: 'https://work.example.org:8443' };
+  assert.match(textOn(page), /Office work\.example\.org:8443/);
+  assert.doesNotMatch(textOn(page), /https:\/\//);
+  page.instance.activeInstance = { name: 'Studio', origin: 'https://studio.example.org' };
+  assert.match(textOn(page), /Studio studio\.example\.org/);
+  assert.doesNotMatch(textOn(page), /work\.example\.org/);
+  page.account = { ...signedIn, mode: 'self-hosted' };
+  assert.doesNotMatch(textOn(page), /studio\.example\.org/);
+});
+
 test('switching servers drops stale actions and respects company restrictions', () => {
   const page = mount('en', signedIn, true, true);
   const actions = [];
@@ -205,12 +218,14 @@ test('sign-in progress opens Account and binding errors offer device management 
     const events = [];
     page.onOpen = key => events.push(key);
     page.onManageDevices = () => events.push('devices');
+    page.onAccount = action => events.push(action);
     press(page, page.strings.navAccount);
+    press(page, page.strings.actionCancel);
     for (const error of ['device_limit', 'revocation']) {
       page.account = { ...signedOut, error };
       press(page, kit.YUYU_HOST);
     }
-    assert.deepEqual(events, ['account', 'devices', 'devices']);
+    assert.deepEqual(events, ['account', 'cancel', 'devices', 'devices']);
     page.instance.policy.isPrivateInstance = true;
     assert.ok(!textOn(page).includes(kit.YUYU_HOST));
   }
@@ -227,4 +242,25 @@ test('old star buttons cannot act for a replacement GitHub account', () => {
   page.store.starStateByHost.a.ghAccount = 'after';
   star.press();
   assert.deepEqual(events, []);
+});
+
+test('a displayed account action cannot carry over to a later sign-in or an unlocked screen', () => {
+  const page = mount('en', signedIn);
+  const events = [];
+  page.onAccount = intent => events.push(intent);
+  page.actionKey = 'first';
+  const signOut = page.menu().find(row => row.danger);
+  page.actionKey = 'next';
+  signOut.action();
+  page.account = { ...signedOut, status: 'signingIn', busy: true };
+  const cancel = controls(page).find(c => c.label === page.strings.actionCancel);
+  page.actionKey = 'third';
+  cancel.press();
+  page.account = signedOut;
+  const signIn = controls(page).find(c => c.label === youWords('en').signIn);
+  parts.securityLock.lockCount++;
+  signIn.press();
+  assert.deepEqual(events, []);
+  press(page, youWords('en').signIn);
+  assert.deepEqual(events, ['signIn']);
 });

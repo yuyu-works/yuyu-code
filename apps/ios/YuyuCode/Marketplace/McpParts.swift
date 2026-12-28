@@ -5,7 +5,7 @@ import SwiftUI
 // with a dot (`.st`), the small tags (`.htag`), the gray line at a group's end (`.gline`) and a
 // file's path.
 
-/// A small tag on its tint (`.htag`): amber for what needs the user, blue, red, green or gray.
+/// A small tag on its tint (`.htag`): orange for what waits for the user, yellow for a problem, blue, red, green or gray.
 struct McpTag: View {
   let text: Text
   var tone: Tone? = .warn

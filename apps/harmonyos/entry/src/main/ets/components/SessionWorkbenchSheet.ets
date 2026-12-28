@@ -8,6 +8,7 @@
 
 import { backSteps } from '../state/BackSteps';
 import {
+  IOS_PARITY_UI,
   changesTileText,
   isSessionAtWork,
   isSubSessionRunning,
@@ -319,6 +320,26 @@ export struct SessionWorkbenchGrid {
     return changesTileText(this.changedFiles, pr?.number, c.subChangedCount, c.subNoChanges);
   }
 
+  private subSessionTile(): WorkbenchTileDescriptor {
+    const c = this.copy();
+    const subs = this.subSessions();
+    const needsYou = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
+    const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
+    return {
+      id: 'tile:subSessions',
+      kind: 'subSessions',
+      icon: 'subsession',
+      title: c.tileSubSessions,
+      subtitle: needsYou > 0
+        ? fmtWb(needsYou === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${needsYou}`]])
+        : (subs.length > 0 ? `${subs.length}` : c.subNone),
+      agentRunning: runningSubs,
+      highlight: false,
+      dashed: false,
+      badgeDot: needsYou > 0 ? this.palette.attDot : '',
+    };
+  }
+
   private tiles(): WorkbenchTileDescriptor[] {
     const c = this.copy();
     const hasSession = this.sessionId.length > 0;
@@ -472,25 +493,7 @@ export struct SessionWorkbenchGrid {
       });
     }
 
-    // 9. Sub-sessions (session-scoped)
-    if (hasSession) {
-      const subs = this.subSessions();
-      const needsYou = subs.filter((s: SessionSummary): boolean => sessionNeedsAnswer(s)).length;
-      const runningSubs = subs.some((s: SessionSummary): boolean => isSessionAtWork(s));
-      out.push({
-        id: 'tile:subSessions',
-        kind: 'subSessions',
-        icon: 'subsession',
-        title: c.tileSubSessions,
-        subtitle: needsYou > 0
-          ? fmtWb(needsYou === 1 ? c.subNeedsYouOne : c.subNeedsYouOther, [['count', `${needsYou}`]])
-          : (subs.length > 0 ? `${subs.length}` : c.subNone),
-        agentRunning: runningSubs,
-        highlight: false,
-        dashed: false,
-        badgeDot: needsYou > 0 ? this.palette.attDot : '',
-      });
-    }
+    if (hasSession) out.push(this.subSessionTile());
 
     // 10. Requests (session-scoped)
     if (hasSession) {
@@ -557,7 +560,17 @@ export struct SessionWorkbenchGrid {
   }
 
   private tileRows(): WorkbenchTileDescriptor[][] {
-    const all = this.tiles();
+    let all = this.tiles();
+    if (IOS_PARITY_UI && this.sessionId) {
+      const swarm = all.find(tile => tile.kind === 'swarm');
+      const subagent = this.sessionSummary()?.origin === 'subagent';
+      all = all.filter(tile => {
+        if (tile.kind === 'swarm') return false;
+        if (tile.kind === 'subSessions' && subagent) return false;
+        return !this.onSessionAction || (tile.kind !== 'subSessions' && tile.kind !== 'requests');
+      });
+      if (swarm) all.splice(all.findIndex(tile => tile.kind === 'board'), 0, swarm);
+    }
     const rows: WorkbenchTileDescriptor[][] = [];
     for (let i = 0; i < all.length; i += 3) {
       rows.push(all.slice(i, i + 3));
@@ -598,9 +611,12 @@ export struct SessionWorkbenchGrid {
 
         Blank().layoutWeight(1);
 
-        if (tile.agentRunning) {
+        if (IOS_PARITY_UI && tile.agentRunning) {
+          Text(this.copy().swarmLanesStateRunning).fontSize(11).fontColor(this.palette.att)
+            .backgroundColor(this.palette.attTint).padding({ left: 4, right: 4 }).borderRadius(8);
+        } else if (tile.agentRunning) {
           TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12 });
-        } else if (tile.badgeDot.length > 0) {
+        } else if (!IOS_PARITY_UI && tile.badgeDot.length > 0) {
           Column().width(7).height(7).borderRadius(3.5).backgroundColor(tile.badgeDot);
         }
       }
@@ -654,7 +670,8 @@ export struct SessionWorkbenchGrid {
   }
 
   @Builder
-  private SessionActionRow(icon: string, label: string, trailingText: string, showPie: boolean, action: WorkbenchSessionAction) {
+  private SessionActionRow(icon: string, label: string, trailingText: string, showPie: boolean,
+    action: WorkbenchSessionAction | 'subSessions' | 'requests') {
     Row({ space: 10 }) {
       YuyuIcon({ icon, iconSize: 16, tint: this.palette.ink2 });
       Text(label)
@@ -677,8 +694,19 @@ export struct SessionWorkbenchGrid {
     .padding({ left: 14, right: 12, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
     .onClick((): void => {
-      this.onSessionAction?.(action);
+      if (action === 'subSessions' || action === 'requests') {
+        this.onSelectPanel({ kind: action, title: label });
+      } else {
+        this.onSessionAction?.(action);
+      }
     });
+  }
+
+  @Builder
+  private SubSessionRow() {
+    ForEach([this.subSessionTile()], (tile: WorkbenchTileDescriptor) => {
+      this.SessionActionRow(tile.icon, tile.title, tile.subtitle, false, 'subSessions');
+    }, (tile: WorkbenchTileDescriptor): string => JSON.stringify([tile.title, tile.subtitle]));
   }
 
   @Builder
@@ -724,11 +752,13 @@ export struct SessionWorkbenchGrid {
           }, (row: WorkbenchTileDescriptor[], idx: number): string => `r:${idx}:${row.map((t: WorkbenchTileDescriptor): string => `${t.id}:${t.subtitle}:${t.badgeDot}:${t.agentRunning}`).join(',')}`);
         }.width('100%');
 
-        // 4-row Session Actions Card (shown when inside a session and handler provided)
+        // Session actions are available only in a session with a handler.
         if (this.sessionId.length > 0 && this.onSessionAction !== undefined) {
           Column({ space: 0 }) {
-            this.SessionActionRow('side-chat', this.copy().rowSideChat, '', false, 'sideChat');
-            Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+            if (!IOS_PARITY_UI || panelThread(this.store, this.sessionId)?.sideChat !== undefined) {
+              this.SessionActionRow('side-chat', this.copy().rowSideChat, '', false, 'sideChat');
+              Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+            }
             this.SessionActionRow(
               'plan',
               this.copy().rowOutline,
@@ -737,8 +767,15 @@ export struct SessionWorkbenchGrid {
               'outline',
             );
             Divider().color(this.palette.lineSubtle).margin({ left: 40 });
-            this.SessionActionRow('search', this.copy().rowFindInSession, '', false, 'findInSession');
-            Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+            if (IOS_PARITY_UI) {
+              if (this.sessionSummary()?.origin !== 'subagent') {
+                this.SubSessionRow();
+                Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+              }
+            } else {
+              this.SessionActionRow('search', this.copy().rowFindInSession, '', false, 'findInSession');
+              Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+            }
             this.SessionActionRow(
               'info',
               this.copy().rowSessionInfo,
@@ -746,6 +783,12 @@ export struct SessionWorkbenchGrid {
               true,
               'sessionInfo',
             );
+            if (IOS_PARITY_UI) {
+              Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+              this.SessionActionRow('activity', this.copy().tileRequests, '', false, 'requests');
+              Divider().color(this.palette.lineSubtle).margin({ left: 40 });
+              this.SessionActionRow('search', this.copy().rowFindInSession, '', false, 'findInSession');
+            }
           }
           .width('100%')
           .borderRadius(14)

@@ -105,7 +105,7 @@ export function RoundCard({ view, round }: { view: TaskView; round: RoundView })
         </p>
       )}
       {round.missingTools && round.missingTools.length > 0 && (
-        <p className="text-small text-(--attention)" data-selectable="">
+        <p className="text-small text-warning" data-selectable="">
           {t('inspector.toolsNotCarried', {
             host: round.hostName ?? round.hostId ?? '',
             names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
@@ -159,6 +159,7 @@ function RoundState({
   const { t } = useTranslation('tasks')
   if (backward && round.state === 'done') {
     return (
+      // color-role: a result that sends the work back, such as a review that did not pass
       <Badge variant="warning">
         <Glyph icon={ArrowTurnBackwardIcon} size={12} />
         {outcome}
@@ -187,17 +188,17 @@ function RoundState({
       return <Badge variant="error">{t('state.failed')}</Badge>
     case 'picking':
       return (
-        <Badge variant="info">
+        <Badge variant="attention">
           <TurnDots phase="thinking" />
           {t('timeline.picking')}
         </Badge>
       )
     default:
       if (round.state === 'working' && round.awaitingUser) {
-        return <Badge variant="warning">{t('state.needsYou')}</Badge>
+        return <Badge variant="attention">{t('state.needsYou')}</Badge>
       }
       return (
-        <Badge variant="info">
+        <Badge variant="attention">
           <TurnDots phase="working" />
           {t('state.running')}
         </Badge>

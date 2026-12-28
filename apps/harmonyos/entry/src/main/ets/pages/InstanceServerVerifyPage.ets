@@ -1884,7 +1884,7 @@ export struct InstanceCertVerifyPage {
       Row({ space: 10 }) {
         TurnDots({
           phase: 'fetch',
-          color: this.palette().control,
+          color: this.palette().ink3,
           dotGridSize: 16,
           reduceMotion: this.store.reduceMotion,
         });
@@ -2357,7 +2357,7 @@ export struct InstanceCertVerifyPage {
   private FingerprintCheckCard() {
     Column({ space: 0 }) {
       Row({ space: 8 }) {
-        YuyuIcon({ icon: 'shield', iconSize: 17, tint: this.palette().control });
+        YuyuIcon({ icon: 'shield', iconSize: 17, tint: this.palette().iconInk });
         Text(this.copy().certSelfSignedNote)
           .fontSize(this.ts(13))
           .lineHeight(this.ts(18.5))
@@ -2603,7 +2603,7 @@ export struct InstanceCertVerifyPage {
       if (this.step3Model().iconKind === 'dots') {
         TurnDots({
           phase: 'fetch',
-          color: this.palette().control,
+          color: this.palette().ink3,
           dotGridSize: 24,
           reduceMotion: this.store.reduceMotion,
         });

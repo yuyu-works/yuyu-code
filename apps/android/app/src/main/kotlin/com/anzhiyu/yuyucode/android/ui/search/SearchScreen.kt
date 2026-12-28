@@ -525,7 +525,7 @@ fun SearchScreen(
                 if (searchingRemote) {
                     DotMatrix(
                         size = 15.dp,
-                        color = colors.control,
+                        color = colors.ink3,
                     )
                 } else if (query.isNotEmpty()) {
                     Box(
@@ -737,7 +737,7 @@ fun SearchScreen(
                         ) {
                             DotMatrix(
                                 size = 13.dp,
-                                color = colors.control,
+                                color = colors.ink3,
                             )
                             Text(
                                 text = YuyuStrings.tf("Indexing conversations (%lld/%lld)…", idx.done, idx.total),

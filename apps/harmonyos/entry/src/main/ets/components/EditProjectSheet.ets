@@ -22,6 +22,9 @@ import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { securityLock } from '../state/SecurityLockStore';
+import { discoveredRepositories, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
+import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
@@ -102,6 +105,8 @@ export struct EditProjectSheet {
   onDismiss: () => void = () => {};
   onSaved: () => void = () => {};
   onRequestRemove: () => void = () => {};
+  canSubmit?: () => boolean;
+  takeStart?: () => ProjectEditStart | undefined;
 
   @State private nameDraft: string = '';
   @State private iconDraft: ProjectIcon | undefined = undefined;
@@ -128,6 +133,12 @@ export struct EditProjectSheet {
     this.discoveredRepos = (this.project.repositories ?? []).slice();
     this.openedIgnored = (this.project.ignoreRepositories ?? []).slice();
     this.ignoredDraft = this.openedIgnored.slice();
+    const start = this.takeStart?.();
+    if (!start || securityLock.snapshot().locked) return;
+    if (start.action === 'rescan') void this.rescan();
+    if (start.action === 'add' && this.hostOnline()) this.folderBrowserOpen = true;
+    if (start.action === 'ignore' && start.repository &&
+      this.visibleDiscoveredRepos().some(repo => repo.path === start.repository)) this.ignoreRepo(start.repository);
   }
 
   private lang(): AppLanguage {
@@ -176,33 +187,20 @@ export struct EditProjectSheet {
     this.iconDraft = icon;
   }
 
-  /** A found repository as the ignore list names it: relative to the project, with `/`. */
-  private ignoreKey(repoPath: string): string {
-    const root = this.project.path.replace(/[\\/]+$/, '').replace(/\\/g, '/') + '/';
-    const found = repoPath.replace(/\\/g, '/');
-    return found.startsWith(root) ? found.slice(root.length) : repoPath;
-  }
-
   private visibleDiscoveredRepos(): ProjectRepository[] {
-    const out: ProjectRepository[] = [];
-    for (let i = 0; i < this.discoveredRepos.length; i++) {
-      const repo = this.discoveredRepos[i];
-      if (repo.path === this.project.path) continue;
-      if (repo.source !== 'discovered') continue;
-      if (this.ignoredDraft.includes(this.ignoreKey(repo.path))) continue;
-      if (this.foldersDraft.includes(repo.path)) continue;
-      out.push(repo);
-    }
-    return out;
+    return discoveredRepositories(this.project, this.discoveredRepos, this.foldersDraft, this.ignoredDraft);
   }
 
   private async rescan(): Promise<void> {
-    if (this.rescanning || !this.hostOnline()) return;
+    const current = this.canSubmit;
+    if (this.rescanning || !this.hostOnline() || (current && !current())) return;
     this.rescanning = true;
     this.errorMessage = '';
     const params: ProjectRescanParams = { path: this.project.path };
     try {
-      const raw = await this.store.requestHost(this.hostId, 'projects.rescan', params);
+      const raw = await this.store.requestHost(this.hostId, 'projects.rescan', params, undefined, current,
+        current ? 'noReplay' : undefined);
+      if (current && !current()) return;
       if (raw !== null && typeof raw === 'object') {
         const res = raw as RawRescanResponse;
         const proj = res.project;
@@ -242,7 +240,7 @@ export struct EditProjectSheet {
   }
 
   private ignoreRepo(repoPath: string): void {
-    const key = this.ignoreKey(repoPath);
+    const key = repositoryKey(this.project.path, repoPath);
     if (!this.ignoredDraft.includes(key)) {
       this.ignoredDraft = this.ignoredDraft.concat([key]);
     }
@@ -257,7 +255,7 @@ export struct EditProjectSheet {
     if (!this.foldersDraft.includes(folderPath)) {
       this.foldersDraft = this.foldersDraft.concat([folderPath]);
     }
-    this.restoreIgnoredRepo(this.ignoreKey(folderPath));
+    this.restoreIgnoredRepo(repositoryKey(this.project.path, folderPath));
   }
 
   private removeExtraFolder(folderPath: string): void {
@@ -265,7 +263,8 @@ export struct EditProjectSheet {
   }
 
   private async save(): Promise<void> {
-    if (this.saving || !this.hostOnline()) return;
+    const allowed = this.canSubmit;
+    if (this.saving || !this.hostOnline() || (allowed && !allowed())) return;
     this.saving = true;
     this.errorMessage = '';
     // Only what was changed here goes out, so the rest stays as it is on the computer.
@@ -273,7 +272,7 @@ export struct EditProjectSheet {
     const generation = this.store.hostConnectionGeneration(hostId);
     const params: ProjectUpdateParams = { path: this.project.path };
     let base: Project | undefined;
-    const current = (): boolean => this.hostId === hostId && this.project.path === params.path &&
+    const current = (): boolean => (!allowed || allowed()) && this.hostId === hostId && this.project.path === params.path &&
       this.store.hostConnectionGeneration(hostId) === generation &&
       (base === undefined || this.store.projectFor(hostId, params.path) === base);
     if (this.nameEdited()) {
@@ -296,9 +295,11 @@ export struct EditProjectSheet {
             withEdits(this.openedIgnored, this.ignoredDraft, base.ignoreRepositories ?? []);
         }
       }
+      if (allowed && !allowed()) return;
       if (!current()) throw new Error('');
       await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
       await this.store.refreshHostProjects(hostId);
+      if (allowed && !allowed()) return;
       this.onSaved();
       this.onDismiss();
     } catch (error) {
@@ -491,7 +492,7 @@ export struct EditProjectSheet {
               Column({ space: 0 }) {
                 // Primary root
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: this.project.isRepository ? 'branch' : 'folder', iconSize: 16, tint: this.palette.control });
+                  YuyuIcon({ icon: this.project.isRepository ? 'branch' : 'folder', iconSize: 16, tint: this.palette.iconInk });
                   Column({ space: 2 }) {
                     Row({ space: 6 }) {
                       Text(this.folderFallbackName())
@@ -503,10 +504,10 @@ export struct EditProjectSheet {
                         .flexShrink(1);
                       Text(homeNewSessionStrings(this.lang()).primaryRoot)
                         .fontSize(scaledFont(11, this.store.textSizeIndex))
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(6)
-                        .backgroundColor(this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
                     }
                     Text(this.project.path)
                       .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -700,6 +701,7 @@ export struct EditProjectSheet {
               .fontColor(this.palette.dangerStrong)
               .backgroundColor(this.palette.dangerTint)
               .onClick((): void => {
+                if (this.canSubmit && !this.canSubmit()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });

@@ -76,7 +76,7 @@ export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
 
 /**
  * Marketplace nav row end (dual-tier):
- * - Fox-orange count pill when blocking/review items exist (`attention`)
+ * - Yellow count pill when something needs a sign-in, a setting or a look (`attention`)
  * - Single quiet 7px Kettu-blue dot when only routine updates are available (`updates`)
  */
 export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSignal }) {
@@ -86,10 +86,15 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
     const label = t('nav.marketplaceAttention', { count: signal.count })
     return (
       <>
-        <span className="kettu-overview-badge__pill" title={label} aria-label={label}>
+        <span
+          className="kettu-overview-badge__pill"
+          data-tone="warning"
+          title={label}
+          aria-label={label}
+        >
           {formatBadgeCount(signal.count)}
         </span>
-        <span aria-hidden className="kettu-overview-badge__dot" />
+        <span aria-hidden className="kettu-overview-badge__dot" data-tone="warning" />
       </>
     )
   }

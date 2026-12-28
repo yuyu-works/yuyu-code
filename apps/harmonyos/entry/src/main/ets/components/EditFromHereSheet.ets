@@ -97,16 +97,16 @@ export struct EditFromHereSheet {
 
       Column({ space: 9 }) {
         if (this.facts.running) {
-          this.FactRow('stop', sessionStrings(this.language).editFromHereStopsTurn, this.palette.att);
+          this.FactRow('stop', sessionStrings(this.language).editFromHereStopsTurn, this.palette.ink3);
         }
         if (this.facts.tasks > 0) {
-          this.FactRow('activity', this.tasksText(), this.palette.att);
+          this.FactRow('activity', this.tasksText(), this.palette.ink3);
         }
         if (this.facts.files > 0) {
           this.FactRow(
             'file-edit',
             this.filesText(),
-            this.facts.filesBack ? this.palette.att : this.palette.ink3,
+            this.palette.ink3,
           );
         }
         if (this.facts.commands) {
@@ -130,7 +130,7 @@ export struct EditFromHereSheet {
 
       if (this.busy) {
         Row({ space: 10 }) {
-          TurnDots({ color: this.palette.control, dotGridSize: 16, phase: 'edit' });
+          TurnDots({ color: this.palette.ink3, dotGridSize: 16, phase: 'edit' });
           Text(sessionStrings(this.language).editFromHereConfirm)
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink2);

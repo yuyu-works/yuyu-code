@@ -83,7 +83,7 @@ struct BotDeliveryCard: View {
       HStack(spacing: 8) {
         Image(icon: .pr)
           .font(Typography.icon(15, .medium))
-          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.primaryInk)
+          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.ink2)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: entry.title.isEmpty ? entry.projectName : entry.title)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
@@ -199,7 +199,7 @@ struct BotNoticeCard: View {
       } label: {
         HStack(spacing: 8) {
           if status == .running {
-            DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+            DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
           } else {
             Image(icon: .taskDaily).font(Typography.icon(13)).foregroundStyle(Palette.ink2)
           }
@@ -1535,7 +1535,7 @@ struct BotWorkReadOnlyBar: View {
             .fixedSize()
           }
           if isRunning {
-            DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+            DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
           }
         }
         .padding(.top, 1)

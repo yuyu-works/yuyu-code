@@ -999,7 +999,7 @@ export struct McpServerPage {
     if (c.state === 'connected') return this.palette.success;
     if (c.state === 'needs-sign-in' || c.held === true) return this.palette.warning;
     if (c.state === 'error') return this.palette.danger;
-    return this.palette.control;
+    return this.palette.ink3;
   }
 
   private filteredTools(): McpToolInfo[] {
@@ -1314,18 +1314,20 @@ export struct McpServerPage {
 
   private summaryStatusFg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.ink3;
-    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
+    if (this.waitsForKeys()) return this.palette.warning;
+    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
     const c = this.effectiveCheck();
-    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.att;
+    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warning;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.danger;
     return this.palette.success;
   }
 
   private summaryStatusBg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.subtle;
-    if (this.waitsForKeys() || mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
+    if (this.waitsForKeys()) return this.palette.warningTint;
+    if (mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
     const c = this.effectiveCheck();
-    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.attTint;
+    if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warningTint;
     if (c?.state === 'error' || this.connection?.state === 'error') return this.palette.dangerTint;
     return this.palette.successTint;
   }
@@ -1642,7 +1644,7 @@ export struct McpServerPage {
                 if (this.terminalDriftTotal() > 0) {
                   Text(`· ${this.ms().terminalDriftCount.replace('{n}', String(this.terminalDriftTotal()))}`)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.att);
+                    .fontColor(this.palette.warning);
                 }
               }
               .padding({ top: 2 })
@@ -1773,6 +1775,7 @@ export struct McpServerPage {
             .width('100%');
         } else if (mcpToolChangesHeld(this.toolChanges)) {
           MarketWarnTag({
+            waits: true,
             text: this.mks().mcpToolsChangedBanner.replace('{n}', String(mcpToolChangesCount(this.toolChanges))),
             palette: this.palette,
             textSizeIndex: this.store.textSizeIndex,
@@ -2190,7 +2193,7 @@ export struct McpServerPage {
               if (tool.held === true) {
                 Text(this.ms().toolHeldHint)
                   .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.warning);
+                  .fontColor(this.palette.att);
               }
             }
             .alignItems(HorizontalAlign.Start)
@@ -2200,8 +2203,8 @@ export struct McpServerPage {
               Button(this.ms().reviewTools)
                 .height(28)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontColor(this.palette.warning)
-                .backgroundColor(this.palette.warningTint)
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.controlTint)
                 .borderRadius(8)
                 .onClick((): void => { this.reviewSheetOpen = true; });
             } else {
@@ -2723,7 +2726,7 @@ export struct McpServerPage {
 
       if (this.loading && this.server === null) {
         Column() {
-          TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 22 });
+          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22 });
         }
         .width('100%')
         .layoutWeight(1)

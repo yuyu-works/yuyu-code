@@ -156,7 +156,7 @@ private fun Step(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        DotMatrix(size = 14.dp, color = Palette.colors.control)
+                        DotMatrix(size = 14.dp, color = Palette.colors.ink3)
                         Text(
                             text = YuyuStrings.t("Waiting for you to agree on the computer"),
                             style = YuyuType.facts,

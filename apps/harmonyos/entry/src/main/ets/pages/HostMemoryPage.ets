@@ -949,10 +949,10 @@ export struct HostMemoryPage {
                           .replace('{n}', String(countMemoryLayerOverrides(this.providersConfig()))))
                           .fontSize(scaledFont(11, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.ink2)
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.controlTint);
+                          .backgroundColor(this.palette.subtle);
                       }
                     }
                     .alignItems(VerticalAlign.Center);

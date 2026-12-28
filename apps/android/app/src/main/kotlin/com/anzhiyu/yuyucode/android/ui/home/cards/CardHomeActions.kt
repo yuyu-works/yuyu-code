@@ -90,14 +90,14 @@ internal fun CardHomeControls(
         ),
         if (canPin) SwipeRowAction(
             if (pinned && chat != null) YuyuIcon.Unpin else YuyuIcon.Pin,
-            YuyuStrings.t(if (pinned && chat != null) "Unpin" else "Pin"), colors.usageOrange, onClick = ::pin,
+            YuyuStrings.t(if (pinned && chat != null) "Unpin" else "Pin"), colors.info, onClick = ::pin,
         ) else null,
     )
     val erase = if (editable && canRemove) SwipeRowAction(
         YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = ::delete,
     ) else null
     val store = if (editable && canRemove) SwipeRowAction(
-        YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.violet, onClick = ::archive,
+        YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.info, onClick = ::archive,
     ) else null
 
     HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier, horizontalInset = 12.dp) { close ->

@@ -275,7 +275,7 @@ export struct WorkflowLibraryPage {
                   (row: LibraryRow): string => JSON.stringify([row, row.entry ? this.usage(row.entry) : '', this.lang]),
                 );
               } else if (this.readProblem().length === 0 && !this.store.workflowsLoadedByHost[this.hostId]) {
-                TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+                TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
               } else if (this.readProblem().length === 0 && this.searchText.trim().length > 0) {
                 Text(noMatchingWorkflows(this.lang)).fontSize(15).fontColor(this.palette.ink2).padding(16);
               } else if (this.readProblem().length === 0) {
@@ -395,13 +395,13 @@ export struct WorkflowLibraryPage {
         YuyuIcon({
           icon: workflowAwaitsApproval(wf) ? 'alert-circle' : 'flowchart',
           iconSize: 18,
-          tint: workflowAwaitsApproval(wf) ? this.palette.warning : this.palette.control,
+          tint: workflowAwaitsApproval(wf) ? this.palette.att : this.palette.ink2,
         });
       }
       .width(36)
       .height(36)
       .borderRadius(10)
-      .backgroundColor(workflowAwaitsApproval(wf) ? this.palette.warningTint : this.palette.controlTint);
+      .backgroundColor(workflowAwaitsApproval(wf) ? this.palette.attTint : this.palette.subtle);
 
       Column({ space: 3 }) {
         Row({ space: 6 }) {
@@ -417,10 +417,10 @@ export struct WorkflowLibraryPage {
             Text(workflowApprovalLabel(wf.approval, this.lang))
               .fontSize(11)
               .fontWeight(600)
-              .fontColor(this.palette.warning)
+              .fontColor(this.palette.att)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(7)
-              .backgroundColor(this.palette.warningTint);
+              .backgroundColor(this.palette.attTint);
           }
         }
         .width('100%')
@@ -460,7 +460,7 @@ export struct WorkflowLibraryPage {
     .backgroundColor(this.palette.card)
     .border({
       width: workflowAwaitsApproval(wf) ? 1 : 0.75,
-      color: workflowAwaitsApproval(wf) ? this.palette.warning : this.palette.lineSubtle,
+      color: workflowAwaitsApproval(wf) ? this.palette.attRing : this.palette.lineSubtle,
     })
     .alignItems(VerticalAlign.Center)
     .onClick((): void => this.onOpenWorkflow(wf.hostId, wf.id));
@@ -515,7 +515,7 @@ export struct WorkflowLibraryPage {
 
         if (this.allowPublicMarketplace && this.store.isHostConnected(this.hostId)) {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: 'marketplace', iconSize: 17, tint: this.palette.control });
+            YuyuIcon({ icon: 'marketplace', iconSize: 17, tint: this.palette.iconInk });
             Text(workflowFromMarketplace(this.lang))
               .layoutWeight(1).fontSize(14).fontWeight(500).fontColor(this.palette.ink);
             YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });

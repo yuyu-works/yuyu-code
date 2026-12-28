@@ -1,6 +1,6 @@
-import { allBotChats, defaultBotChat, isBotChatDefaultCandidate } from '../../../../../../yuyu_kit/src/main/ets/index';
+import { allBotChats, canPinSessionSummary, defaultBotChat, isBotChatDefaultCandidate } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { BotChat, BotView, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
-import { attachListChildren } from './YuyuHomeModel';
+import { attachListChildren, dispatchedByBot, homeCan } from './YuyuHomeModel';
 import type { HomeInput, HomeTab } from './YuyuHomeModel';
 import { homeWords } from './YuyuHomeText';
 import { listCan, listGroups, listMatches, projectWork, sessionActions, workRow } from './YuyuProjectListModel';
@@ -61,20 +61,16 @@ function dispatched(input: BotChatsInput, language: string): ListRow[] {
   const sessions = input.workPath !== undefined ?
     projectWork(input.home, input.workHostId ?? input.hostId, input.workPath) : input.home.botSessions ?? [];
   const hidden = new Set<string>(input.home.dustHiddenSessionIds ?? []);
-  const rows = new Map<string, ListRow>();
-  for (const session of sessions) {
-    const ref = session.bot;
-    if (session.origin !== 'bot_work' || ref?.botId !== input.botId || (ref.homeHostId || session.hostId) !== input.hostId ||
-      session.archivedAt !== undefined || hidden.has(session.id)) continue;
+  const sent = dispatchedByBot(sessions, hidden).get(input.hostId + '/' + input.botId) ?? [];
+  return sent.map((session: SessionSummary): ListRow => {
     const row = workRow(session, input.home);
     if (!scoped) {
       row.project = session.scratch || !session.projectPath ? homeWords(language).noProject :
         input.home.projectsByHost[session.hostId]?.find(project => project.path === session.projectPath)?.name ||
         session.projectName || session.projectPath;
     }
-    rows.set(session.id, row);
-  }
-  return Array.from(rows.values());
+    return row;
+  });
 }
 
 export function botChatsView(input: BotChatsInput, requested: HomeTab, query: string,
@@ -133,16 +129,35 @@ export function chatActions(input: BotChatsInput, row: ListRow): ChatAction[] {
   return actions;
 }
 
-export function botSwipeActions(input: BotChatsInput, row: ListRow): ListAction[] {
-  if (!row.chat) {
-    const phase = tabPhase(input, 'sent');
-    if (phase !== 'ready') return [];
-    if (input.workPath !== undefined && input.workHostId && input.workHostId !== input.hostId) {
-      if (!input.workMissing) return [];
-      return sessionActions({ hostId: input.workHostId, hostName: input.hostName, phase, missing: input.workMissing }, row);
-    }
-    return sessionActions(input, row);
+// A project is scoped to one worker. The Bot's full list can mix many workers.
+function workSource(input: BotChatsInput, row: ListRow): ListSource | undefined {
+  const session = row.session;
+  const phase = tabPhase(input, 'sent');
+  if (phase !== 'ready' || session?.origin !== 'bot_work' || session.archivedAt !== undefined ||
+    session.hostId !== row.hostId || session.bot?.botId !== input.botId ||
+    (session.bot.homeHostId || row.hostId) !== input.hostId) return undefined;
+  if (input.workPath !== undefined) {
+    if (row.hostId !== (input.workHostId ?? input.hostId) || session.projectPath !== input.workPath) return undefined;
+    if (row.hostId === input.hostId) return input;
+    if (!input.workMissing) return undefined;
+    return { hostId: row.hostId, hostName: input.hostName, phase, missing: input.workMissing };
   }
+  if (row.hostId === input.hostId) return input;
+  const worker = input.home.hosts.find(h => h.id === row.hostId);
+  const reading = input.home.readings.find(r => r.hostId === row.hostId);
+  if (!worker || !reading || !homeCan(worker, reading, 'sessions.list')) return undefined;
+  return { hostId: worker.id, hostName: worker.name, phase, missing: reading.missing };
+}
+
+export function workActions(input: BotChatsInput, row: ListRow): ListAction[] {
+  const source = workSource(input, row);
+  if (!source || !listCan(source, 'sessions.list')) return [];
+  // Keep legacy pins removable even when Home cannot display a new pin for this work.
+  return sessionActions(source, row).filter(action => action !== 'pin' || canPinSessionSummary(row.session));
+}
+
+export function botSwipeActions(input: BotChatsInput, row: ListRow): ListAction[] {
+  if (!row.chat) return workActions(input, row);
   const actions: ListAction[] = [];
   for (const action of chatActions(input, row)) {
     if (action !== 'rename' && action !== 'makeMain') actions.push(action);

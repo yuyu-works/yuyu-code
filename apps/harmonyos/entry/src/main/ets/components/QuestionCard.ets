@@ -23,6 +23,13 @@ import { RequestAgentHeading, RequestChoiceMark, RequestDoneLine } from './Reque
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
+/** The enclosing page may keep unfinished, non-secret answers across card replacements. */
+export interface QuestionDraft {
+  read: () => QuestionAnswer[];
+  write: (answers: QuestionAnswer[]) => void;
+  discard: () => void;
+}
+
 @Component
 export struct QuestionCard {
   @Prop question: AgentQuestion;
@@ -37,6 +44,7 @@ export struct QuestionCard {
   @Prop nested: boolean = false;
   @Prop fieldAnchorPrefix: string = '';
   @State answers: QuestionAnswer[] = [];
+  draft?: QuestionDraft;
   @State currentIndex: number = 0;
   @State expandedSettled: boolean = false;
   @State private pendingRev: number = 0;
@@ -49,6 +57,10 @@ export struct QuestionCard {
 
   private inputFieldId(): string {
     return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:q-input` : '';
+  }
+
+  aboutToAppear(): void {
+    if (this.draft) this.answers = this.draft.read();
   }
 
   aboutToDisappear(): void {
@@ -92,6 +104,10 @@ export struct QuestionCard {
 
   private save(answer: QuestionAnswer): void {
     this.answers = this.answers.filter((item: QuestionAnswer): boolean => item.question !== answer.question).concat([answer]);
+    if (this.draft) {
+      const prompts = this.allPrompts();
+      this.draft.write(this.answers.filter(item => prompts[item.question] && !prompts[item.question].secret));
+    }
   }
 
   private toggle(prompt: QuestionPrompt, index: number, choice: number): void {

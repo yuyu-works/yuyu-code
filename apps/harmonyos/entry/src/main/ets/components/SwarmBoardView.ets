@@ -154,14 +154,6 @@ export struct SwarmBoardView {
     }
   }
 
-  private needsYouBg(): string {
-    return this.isDark ? '#2DFB6A00' : '#FEF1DC';
-  }
-
-  private needsYouFg(): string {
-    return this.isDark ? '#FFB35C' : '#B45309';
-  }
-
   @Builder
   private MessageCard(msg: SwarmBoardMessage) {
     Row({ space: 10 }) {
@@ -194,10 +186,10 @@ export struct SwarmBoardView {
             Text(this.copy().swarmBoardNeedsYou)
               .fontSize(10.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.needsYouFg())
+              .fontColor(this.palette.att)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(5)
-              .backgroundColor(this.needsYouBg())
+              .backgroundColor(this.palette.attTint)
               .maxLines(1);
           } else if (msg.kind === 'handoff') {
             Text(this.copy().swarmBoardHandoff)
@@ -427,7 +419,7 @@ export struct SwarmBoardView {
             Text(this.copy().swarmBoardLive)
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink3)
               .maxLines(1)
               .padding({ left: 6 })
               .flexShrink(0);

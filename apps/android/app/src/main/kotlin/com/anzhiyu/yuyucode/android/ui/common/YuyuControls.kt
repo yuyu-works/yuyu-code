@@ -639,7 +639,7 @@ fun ConnectionStatusDot(
                 drawCircle(color = colors.online, radius = r, center = center)
             }
             HostLinkVisual.Connecting -> {
-                val c = colors.control
+                val c = colors.ink3
                 if (pulsing) {
                     drawCircle(color = c.copy(alpha = (1f - pulse) * 0.45f), radius = r + pulse * r * 1.4f, center = center)
                 }
@@ -698,7 +698,7 @@ fun PlanProgressRing(
                 style = Stroke(width = stroke),
             )
             drawArc(
-                color = if (completed >= total) colors.ok else colors.control,
+                color = if (completed >= total) colors.ok else colors.fox,
                 startAngle = -90f,
                 sweepAngle = 360f * ratio,
                 useCenter = false,

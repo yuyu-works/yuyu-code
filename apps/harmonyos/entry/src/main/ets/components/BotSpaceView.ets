@@ -359,7 +359,7 @@ export struct BotSpaceView {
               Row() {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -511,7 +511,7 @@ export struct BotSpaceView {
             Row() {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.control,
+                color: this.palette.ink3,
                 dotGridSize: 16,
                 reduceMotion: this.store.reduceMotion,
               });

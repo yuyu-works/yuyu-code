@@ -178,9 +178,9 @@ private fun PairingsCard(
     onSecondAction: () -> Unit = {},
 ) {
     val colors = Palette.colors
-    YuyuCard(modifier = modifier.fillMaxWidth(), backgroundColor = colors.attTint, borderColor = colors.attRing) {
+    YuyuCard(modifier = modifier.fillMaxWidth(), backgroundColor = colors.warningTint, borderColor = colors.warning.copy(alpha = 0.25f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            YuyuIconView(icon = YuyuIcon.AlertCircle, size = 18.dp, tint = colors.att)
+            YuyuIconView(icon = YuyuIcon.AlertCircle, size = 18.dp, tint = colors.warning)
             Text(title, style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.padding(start = 8.dp))
         }
         for (line in lines) {

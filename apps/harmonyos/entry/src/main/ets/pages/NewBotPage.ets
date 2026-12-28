@@ -47,6 +47,7 @@ import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import {
@@ -899,7 +900,7 @@ export struct NewBotPage {
             if (this.homeSwitchedNotice.length > 0) {
               ListItem() {
                 Row({ space: 8 }) {
-                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                  YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
                   Text(this.homeSwitchedNotice)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
@@ -907,9 +908,9 @@ export struct NewBotPage {
                 }
                 .width('100%')
                 .padding(12)
-                .backgroundColor(this.palette.attTint)
+                .backgroundColor(this.palette.warningTint)
                 .borderRadius(12)
-                .border({ width: 0.5, color: this.palette.attRing });
+                .border({ width: 0.5, color: withAlpha(this.palette.warning, 0.3) });
               }
             }
 
@@ -1195,7 +1196,7 @@ export struct NewBotPage {
           if (this.homeSwitchedNotice.length > 0) {
             ListItem() {
               Row({ space: 8 }) {
-                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.att });
+                YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.warning });
                 Text(this.homeSwitchedNotice)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
@@ -1203,9 +1204,9 @@ export struct NewBotPage {
               }
               .width('100%')
               .padding(12)
-              .backgroundColor(this.palette.attTint)
+              .backgroundColor(this.palette.warningTint)
               .borderRadius(12)
-              .border({ width: 0.5, color: this.palette.attRing });
+              .border({ width: 0.5, color: withAlpha(this.palette.warning, 0.3) });
             }
           }
 
@@ -1285,9 +1286,9 @@ export struct NewBotPage {
                       Text(botV2Strings(this.lang()).alwaysAllowedBadge)
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .backgroundColor(this.palette.controlTint)
+                        .backgroundColor(this.palette.subtle)
                         .borderRadius(999);
                     } else if (g.kind === 'ssh') {
                       BotSshLevelPill({

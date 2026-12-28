@@ -8,7 +8,7 @@ import {
   useTaskStopAction,
 } from '@renderer/features/board/scheduled-task-control'
 import { useStopTask } from '@renderer/features/board/use-stop-task'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, scheduledTime } from '@renderer/lib/format'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -95,7 +95,7 @@ function ScheduledTaskRow({
                 onClick={stop}
               >
                 {stopping ? (
-                  <TurnDots phase="working" className="size-2.5" />
+                  <WaitDots className="size-2.5 text-current" />
                 ) : (
                   <Glyph icon={StopIcon} size={12} data-icon="inline-start" />
                 )}
@@ -105,7 +105,7 @@ function ScheduledTaskRow({
             {mode === 'ask_agent' && (
               <Button type="button" variant="outline" size="xs" disabled={stopping} onClick={stop}>
                 {stopping ? (
-                  <TurnDots phase="working" className="size-2.5" />
+                  <WaitDots className="size-2.5 text-current" />
                 ) : (
                   <Glyph icon={Message01Icon} size={12} data-icon="inline-start" />
                 )}
@@ -126,7 +126,7 @@ function ScheduledTaskRow({
                 onClick={onRestart}
               >
                 {restarting ? (
-                  <TurnDots phase="working" className="size-2.5" />
+                  <WaitDots className="size-2.5 text-current" />
                 ) : (
                   <Glyph icon={RefreshIcon} size={12} data-icon="inline-start" />
                 )}

@@ -283,7 +283,7 @@ internal fun BotProjectsSheet(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(icon = YuyuIcon.Folder, size = 18.dp, tint = colors.folder)

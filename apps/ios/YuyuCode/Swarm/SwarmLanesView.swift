@@ -137,9 +137,9 @@ struct SwarmLanesView: View {
       }
       if lanes.needsYouCount > 0 {
         HStack(spacing: 5) {
-          SwarmPulseDot(color: SwarmPalette.laneWarnFg)
+          SwarmPulseDot(color: SwarmPalette.laneAskFg)
           Text(SwarmHeaderChip.needsYouLabel(lanes.needsYouCount))
-            .foregroundStyle(SwarmPalette.laneWarnFg)
+            .foregroundStyle(SwarmPalette.laneAskFg)
         }
       }
       if lanes.workingCount == 0 && lanes.needsYouCount == 0 {
@@ -246,11 +246,11 @@ struct SwarmLanesView: View {
               let isWaiting = activeTask?.status == .waiting
               Text(isWaiting ? "Needs you" : "Idle")
                 .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-                .foregroundStyle(isWaiting ? SwarmPalette.laneWarnFg : Palette.ink2)
+                .foregroundStyle(isWaiting ? SwarmPalette.laneAskFg : Palette.ink2)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(
-                  isWaiting ? SwarmPalette.laneWarnBg : SwarmPalette.laneFill,
+                  isWaiting ? SwarmPalette.laneAskBg : SwarmPalette.laneFill,
                   in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                 )
                 .fixedSize()
@@ -463,12 +463,12 @@ struct SwarmLanesView: View {
   private func waitingFlag(compact: Bool) -> some View {
     HStack(spacing: 3) {
       SwarmTriangleMark()
-        .fill(SwarmPalette.laneWarnFg)
+        .fill(SwarmPalette.laneAskFg)
         .frame(width: 8, height: 7)
       if !compact {
         Text("Needs you")
           .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-          .foregroundStyle(SwarmPalette.laneWarnFg)
+          .foregroundStyle(SwarmPalette.laneAskFg)
       }
     }
     .padding(.horizontal, compact ? 4 : 6)
@@ -599,7 +599,7 @@ struct SwarmLanesView: View {
     switch status {
     case .done: SwarmPalette.laneDoneBg
     case .running: SwarmPalette.laneRunBg
-    case .waiting: SwarmPalette.laneWarnBg
+    case .waiting: SwarmPalette.laneAskBg
     case .failed: SwarmPalette.laneDangerBg
     }
   }
@@ -608,7 +608,7 @@ struct SwarmLanesView: View {
     switch status {
     case .done: Palette.ink2
     case .running: SwarmPalette.laneRunFg
-    case .waiting: SwarmPalette.laneWarnFg
+    case .waiting: SwarmPalette.laneAskFg
     case .failed: SwarmPalette.laneDangerFg
     }
   }

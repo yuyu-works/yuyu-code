@@ -510,7 +510,7 @@ class LiveUpdatesController(
         palette: YuyuColors,
     ): Notification.ProgressStyle {
         val waitingColor = palette.attDot.toArgb()
-        val runningColor = palette.control.toArgb()
+        val runningColor = palette.fox.toArgb()
         val completedColor = palette.ok.toArgb()
         val pendingColor = palette.track.toArgb()
         val activeColor = if (phase == LiveUpdatePhase.WAITING) waitingColor else runningColor
@@ -699,11 +699,11 @@ internal enum class LiveTerminalBarSpec {
 /** D4：统一解析流体云各生命周期语义强调色（WAITING 为狐狸橙 attDot）。 */
 internal fun resolveLiveAccentColorArgb(phase: LiveUpdatePhase, palette: YuyuColors): Int = when (phase) {
     LiveUpdatePhase.WAITING -> palette.attDot.toArgb()
-    LiveUpdatePhase.RUNNING -> palette.control.toArgb()
+    LiveUpdatePhase.RUNNING -> palette.fox.toArgb()
     LiveUpdatePhase.DONE -> palette.ok.toArgb()
     LiveUpdatePhase.ERROR -> palette.dangerStrong.toArgb()
     LiveUpdatePhase.BACKGROUND -> palette.ink3.toArgb()
-    LiveUpdatePhase.IDLE -> palette.fox.toArgb()
+    LiveUpdatePhase.IDLE -> palette.ink3.toArgb()
 }
 
 /** Promotable Android 16 notification template selected for active Live Update states. */

@@ -272,7 +272,7 @@ private fun PlanListPopover(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isCurrent) colors.controlTint else colors.card.copy(alpha = 0f))
+                        .background(if (isCurrent) colors.attTint else colors.card.copy(alpha = 0f))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -338,7 +338,7 @@ private fun PlanStepMark(
                 val inset = stroke / 2f
                 val arcSize = Size(size.width - stroke, size.height - stroke)
                 drawArc(
-                    color = colors.control.copy(alpha = 0.22f),
+                    color = colors.fox.copy(alpha = 0.22f),
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -347,7 +347,7 @@ private fun PlanStepMark(
                     style = Stroke(width = stroke),
                 )
                 drawArc(
-                    color = colors.control.copy(alpha = alpha),
+                    color = colors.fox.copy(alpha = alpha),
                     startAngle = -90f,
                     sweepAngle = 220f,
                     useCenter = false,
@@ -356,7 +356,7 @@ private fun PlanStepMark(
                     style = Stroke(width = stroke, cap = StrokeCap.Round),
                 )
                 drawCircle(
-                    color = colors.control.copy(alpha = alpha),
+                    color = colors.fox.copy(alpha = alpha),
                     radius = 2.2.dp.toPx(),
                     center = Offset(size.width / 2f, size.height / 2f),
                 )

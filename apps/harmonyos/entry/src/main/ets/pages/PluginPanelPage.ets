@@ -889,7 +889,7 @@ export struct PluginPanelPage {
             .fontSize(16).fontWeight(600).fontColor(this.palette.ink)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.acting) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 15 });
           } else {
             this.MoreButton();
           }

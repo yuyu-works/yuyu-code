@@ -357,7 +357,7 @@ fun TaskScreen(
                         YuyuIcon.Flowchart, YuyuStrings.t("This workflow is gone"),
                         YuyuStrings.t("It was deleted, or its computer no longer lists it."),
                     )
-                    online && failure == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { DotMatrix(size = 20.dp) }
+                    online && failure == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { DotMatrix(size = 20.dp, color = Palette.colors.ink3) }
                     else -> TaskCenteredState(
                         if (online) YuyuIcon.Alert else YuyuIcon.WifiOff, YuyuStrings.t("Couldn’t open this workflow"),
                         failure ?: YuyuStrings.t("Its computer isn't connected. It shows again once it is."),
@@ -676,7 +676,7 @@ fun TaskScreen(
                                     covered = footHeight,
                                 )
                             } else if (chart && online) {
-                                Box(Modifier.fillMaxWidth().heightIn(min = 220.dp), contentAlignment = Alignment.Center) { DotMatrix(size = 20.dp) }
+                                Box(Modifier.fillMaxWidth().heightIn(min = 220.dp), contentAlignment = Alignment.Center) { DotMatrix(size = 20.dp, color = Palette.colors.ink3) }
                             } else {
                                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     for (row in rows) key(row.id) {
@@ -1079,7 +1079,7 @@ fun TaskDocumentScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             errorText != null || currentDoc == null -> {
@@ -1172,11 +1172,7 @@ fun TaskDocumentScreen(
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
-                                YuyuTag(
-                                    text = YuyuStrings.tf("%lld open", openThreads.size),
-                                    color = colors.control,
-                                    background = colors.controlTint,
-                                )
+                                YuyuTag(text = YuyuStrings.tf("%lld open", openThreads.size))
                                 YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                             }
                         }

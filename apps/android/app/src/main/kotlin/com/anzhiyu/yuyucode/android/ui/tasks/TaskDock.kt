@@ -246,7 +246,7 @@ private fun TaskNeedIcon(need: TaskNeed, size: Dp) {
         is TaskNeed.Review -> YuyuIconView(icon = YuyuIcon.FileView, size = size, tint = colors.att)
         is TaskNeed.Person -> YuyuIconView(icon = YuyuIcon.User, size = size, tint = colors.att)
         is TaskNeed.Asking -> YuyuIconView(icon = YuyuIcon.Help, size = size, tint = colors.att)
-        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = size, tint = colors.att)
+        is TaskNeed.Blocked -> YuyuIconView(icon = YuyuIcon.Clock, size = size, tint = colors.limitWarn)
         is TaskNeed.Stuck -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.dangerStrong)
         is TaskNeed.EndMerge -> YuyuIconView(icon = YuyuIcon.Merge, size = size, tint = colors.dangerStrong)
         is TaskNeed.CircuitBreaker -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = size, tint = colors.warning)
@@ -1182,7 +1182,7 @@ internal fun TaskDocumentCompareSheet(
                         .height(220.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             error != null -> {

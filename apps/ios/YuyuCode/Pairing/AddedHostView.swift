@@ -150,7 +150,7 @@ private struct AddedHostPage: View {
         }
         .padding(.top, 44)
 
-        Banner(tone: .blue, icon: .shieldCheck) {
+        Banner(tone: .neutral, icon: .shieldCheck) {
           Text(
             "\(Text("One-way connection:").fontWeight(.semibold)) This \(UIDevice.current.model) can access \(host.info.name). \(host.info.name) does not gain access to this \(UIDevice.current.model)."
           )

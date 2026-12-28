@@ -211,7 +211,6 @@ private object WidgetPalette {
     // Kettu blue tint (#3C85E9 light / #4D8DFF dark) for Allow once, Allow, and + New primary pills.
     val primaryBlueBg = ColorProvider(day = Color(0x1F3C85E9), night = Color(0x334D8DFF))
     val primaryBlueInk = ColorProvider(day = Color(0xFF0A59CC), night = Color(0xFF8AB8FF))
-    val controlBlue = ColorProvider(day = Color(0xFF3C85E9), night = Color(0xFF4D8DFF))
 
     val waitingAccent = ColorProvider(day = Color(0xFFC2410C), night = Color(0xFFFB8A55))
     val waitingDot = ColorProvider(day = Color(0xFFFA5615), night = Color(0xFFFA6E28))
@@ -1052,7 +1051,7 @@ private fun SessionsWidgetHeader(
                     style = TextStyle(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = WidgetPalette.controlBlue,
+                        color = WidgetPalette.waitingAccent,
                     ),
                     maxLines = 1,
                     modifier = GlanceModifier.defaultWeight(),

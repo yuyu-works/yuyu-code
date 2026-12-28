@@ -17,7 +17,7 @@ struct ConfirmOnComputerView: View {
       if let verificationCode {
         PairCodeDigits(code: verificationCode, ground: PairingBlock.color)
         HStack(spacing: 8) {
-          DotMatrix(size: 14, tint: Palette.control)
+          DotMatrix(size: 14, tint: Palette.ink3)
           Text("Waiting for you to agree on the computer", tableName: "Yuyu")
         }
         .font(.footnote)
@@ -67,6 +67,7 @@ struct PairingFailureView: View {
           } label: {
             PairingNote(
               text: Text("If Local Network is off for Yuyu Code, turn it on in Settings.", tableName: "Yuyu")
+                // color-role: a link to Settings, not the failure
                 .foregroundStyle(Palette.primaryInk))
           }
         }

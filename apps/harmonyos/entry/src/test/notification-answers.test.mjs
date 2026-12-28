@@ -595,12 +595,12 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
     },
   };
   const lock = run(strip(read('state/SecurityLockStore.ets').replace(/^export \{.*\};$/gm, '')), names, 'securityLock');
-  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', {});
+  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', { ...kit });
   const Pairing = part('pages/Index.ets', '  consumePairingLink', '  private qualifyDeepLinkSessionId', {
     instanceStore: { activePolicy: () => ({ allowPairing: true }) },
   });
   Object.assign(page, {
-    pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
+    navStack: [], pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
     consumeTeamInvite() {},
     onSecurityChange: Page.prototype.onSecurityChange, consumePairingLink: Pairing.prototype.consumePairingLink,
   });

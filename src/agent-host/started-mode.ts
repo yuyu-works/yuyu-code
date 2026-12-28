@@ -11,6 +11,7 @@
 import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
+  QODER_MODES,
   isFullAccessMode,
   type HarnessId,
 } from '@shared/agents'
@@ -110,6 +111,8 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   codex: CODEX_MODES.map((mode) => mode.id),
   deepseek: DSH_MODES,
   codebuddy: CODEBUDDY_MODES,
+  qoder: QODER_MODES,
+  'qoder-cn': QODER_MODES,
   antigravity: AGY_MODES,
   grok: GROK_MODES,
   pi: PI_MODES,
@@ -309,6 +312,8 @@ export function defaultMode(harness: RankedHarness): string {
       return CODEX_DEFAULT
     case 'deepseek':
       return DSH_DEFAULT
+    case 'qoder':
+    case 'qoder-cn':
     case 'codebuddy':
       return 'default'
     case 'antigravity':
@@ -408,6 +413,19 @@ function modeKeys(
       return isClaudeMode(mode)
         ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
         : null
+    case 'qoder':
+    case 'qoder-cn':
+      if (mode === 'yolo')
+        return {
+          name: 'codebuddy.mode.fullAccess.name',
+          description: 'codebuddy.mode.fullAccess.description',
+        }
+      if (mode !== 'default' && mode !== 'acceptEdits' && mode !== 'auto' && mode !== 'dontAsk')
+        return null
+      return {
+        name: `codebuddy.mode.${mode}.name`,
+        description: `codebuddy.mode.${mode}.description`,
+      }
     case 'codebuddy': {
       if (!Object.hasOwn(CODEBUDDY_MODE_KEYS, mode)) return null
       const key = CODEBUDDY_MODE_KEYS[mode as CodebuddyMode]

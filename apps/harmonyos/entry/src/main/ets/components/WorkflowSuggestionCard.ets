@@ -303,7 +303,7 @@ export struct WorkflowSuggestionCard {
               .layoutWeight(1);
             if (this.readingFile) {
               TurnDots({
-                phase: 'chase', color: this.palette.fox, dotGridSize: 14, reduceMotion: this.store.reduceMotion,
+                phase: 'chase', color: this.palette.ink3, dotGridSize: 14, reduceMotion: this.store.reduceMotion,
               });
             } else if (this.file.length === 0) {
               YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });

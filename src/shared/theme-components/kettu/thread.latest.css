@@ -12,7 +12,7 @@
   background: var(--bg-app);
 }
 .face[data-mark='ended'] {
-  color: var(--thread-fox);
+  color: var(--status-dot-unread);
 }
 .face[data-mark='failed'] {
   color: var(--danger);

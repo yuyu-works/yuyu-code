@@ -387,7 +387,7 @@ private struct SuggestionProgress: View {
       switch state {
       case .done: Image(icon: .check).foregroundStyle(Palette.ok)
       case .failed: Image(icon: .xCircle).foregroundStyle(Palette.dangerStrong)
-      case .running: ProgressView().controlSize(.small).loadingInk(Palette.control)
+      case .running: ProgressView().controlSize(.small).loadingInk(Palette.fox)
       case .waiting, .unknown: Image(icon: .circle).foregroundStyle(Palette.lineStrong)
       }
     }
@@ -619,7 +619,7 @@ private struct SuggestionDetails: View {
           HStack(spacing: 8) {
             Text(verbatim: workflow.shownName(step.id)).foregroundStyle(Palette.ink).lineLimit(1)
             if step.by == .agent && step.youReview {
-              Text("You review").yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.warning)
+              Text("You review").yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
             } else if !step.reviewOf.isEmpty {
               Text("Reviews \(TaskWords.list(step.reviewOf.map(workflow.shownName)))")
                 .yuyuFont(.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
@@ -628,7 +628,7 @@ private struct SuggestionDetails: View {
           Spacer(minLength: 6)
           HStack(spacing: 6) {
             if step.by == .you {
-              Image(icon: .user).font(Typography.icon(14)).foregroundStyle(Palette.warning)
+              Image(icon: .user).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
               Text("You")
             } else if index == 0 {
               AgentMark(card.agentId, size: 15)

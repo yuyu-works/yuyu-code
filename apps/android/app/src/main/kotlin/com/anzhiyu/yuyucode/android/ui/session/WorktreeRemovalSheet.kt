@@ -342,7 +342,7 @@ private fun Facts(
     }
     if (inspected == null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
             Text(YuyuStrings.t("Checking the worktree…"), style = YuyuType.body, color = colors.ink3)
         }
         return
@@ -350,7 +350,7 @@ private fun Facts(
     // A delivery's computer says itself why it refused: the session may be back at work.
     val refusal = state.failure?.message?.takeIf { it.isNotBlank() && (question.delivery != null || !state.changed) }
     if (state.changed && refusal == null) {
-        Fact(YuyuIcon.Alert, colors.att, YuyuStrings.t("The worktree changed since you looked."))
+        Fact(YuyuIcon.Alert, colors.warning, YuyuStrings.t("The worktree changed since you looked."))
     }
     if (inspected.others.isNotEmpty()) {
         Others(inspected.others.size, stopOthers, onStopOthers, question.removable && loose.isEmpty())
@@ -358,7 +358,7 @@ private fun Facts(
     when {
         // Nothing is removed while the drive is away, so nothing is lost either.
         inspected.isUnreachable ->
-            Fact(YuyuIcon.Alert, colors.att, YuyuStrings.t("Could not be checked. Its drive may not be connected."))
+            Fact(YuyuIcon.Alert, colors.warning, YuyuStrings.t("Could not be checked. Its drive may not be connected."))
         inspected.isAtStake -> AtStake(question, inspected, files, loose)
         question.dropsBranch ->
             Fact(YuyuIcon.CheckCircle, colors.ok, YuyuStrings.t("Holds nothing that is saved nowhere else"))
@@ -487,7 +487,7 @@ private fun AtStake(
     if (commits.onBranch > 0) {
         Fact(
             YuyuIcon.Upload,
-            colors.control,
+            colors.ink2,
             strong(
                 if (commits.onBranch == 1) {
                     "%@ isn't pushed. It stays on the branch, which is kept."
@@ -501,7 +501,7 @@ private fun AtStake(
     commits.elsewhere.forEach { kept ->
         Fact(
             YuyuIcon.Upload,
-            colors.control,
+            colors.ink2,
             strong(
                 if (kept.count == 1) {
                     "%@ isn't pushed. It stays on the branch %@."

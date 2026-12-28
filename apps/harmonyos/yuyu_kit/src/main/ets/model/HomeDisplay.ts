@@ -459,7 +459,11 @@ export interface HomePinnedSection {
   runningCount: number;
 }
 
-/** Optional Bot and Bot-pin inputs for building the complete Home snapshot. */
+/**
+ * Pass these inputs (even an empty object) for the complete Home layout with
+ * separate session and task pin sections. Callers building just the project
+ * rows omit them and count every session and task in its original project.
+ */
 export interface HomePinInputs {
   bots?: ReadonlyArray<BotView>;
   botPinsByHost?: Record<string, Record<string, BotPinEntry>>;
@@ -678,7 +682,9 @@ export function buildHomeProjectsSnapshot(
   for (let i = 0; i < allNodes.length; i++) {
     const node = allNodes[i];
     if (!hostMap.has(node.hostId)) continue;
-    const scope = effectiveSessionPinScope(node.pinnedAt, node.pinScope);
+    // The project-only signature predates separate pin sections. Its callers
+    // present their own pins and still need these nodes for totals and unread state.
+    const scope = pinInputs === undefined ? null : effectiveSessionPinScope(node.pinnedAt, node.pinScope);
     if (scope === 'sidebar') {
       topPinnedNodes.push({
         node,
@@ -1167,7 +1173,7 @@ export function smartSwitchComputerSelection(input: SmartHostSwitchInput): Smart
   }
 
   // 2. Agent preservation
-  let agentId = '';
+  let agentId: string;
   let agentMissing = false;
   const fallbackAgent = (): string => {
     if (input.defaultAgentId.length > 0 &&

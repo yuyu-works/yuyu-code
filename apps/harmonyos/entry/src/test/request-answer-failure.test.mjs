@@ -75,6 +75,7 @@ function loadAppStoreClass() {
 function createSheetHarness(items, lang = 'en') {
   const src = read('components/RequestSheet.ets');
   const methods = extractMethods(src, [
+    'pagerId',
     'items',
     'safeIndex',
     'current',
@@ -88,7 +89,7 @@ function createSheetHarness(items, lang = 'en') {
     'onItemsChanged',
   ]);
   const deps = {
-    ...kit,
+    ...kit, IOS_PARITY_UI: false,
     ...botFeedback,
     ...requestFeedback,
     overviewStrings: () => ({ detailItemChanged: 'changed' }),

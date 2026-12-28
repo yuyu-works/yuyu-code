@@ -63,7 +63,6 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.HostUpdateBadge
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
 import java.util.concurrent.atomic.AtomicBoolean
@@ -451,7 +450,7 @@ fun HostDashboardScreen(
                         title = YuyuStrings.tf("%@ is restarting to install an update.", hostUi.name),
                         text = YuyuStrings.t("This device will reconnect automatically once it finishes."),
                         icon = YuyuIcon.Refresh,
-                        tone = "info",
+                        tone = "neutral",
                         actionLabel = YuyuStrings.t("Details"),
                         onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -499,7 +498,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.t("Waiting to restart"),
                             icon = YuyuIcon.Clock,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -512,7 +511,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.tf("Downloading %@ (%lld%%)", target, pct),
                             icon = YuyuIcon.Download,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1046,8 +1045,8 @@ fun HostDashboardScreen(
                         title = YuyuStrings.t("Updates"),
                         icon = YuyuIcon.Download,
                         tagText = updateBadge?.label,
-                        tagColor = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.att else colors.primaryInk,
-                        tagBg = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.attTint else colors.primaryBg,
+                        tagColor = updateBadgeColors(updateBadge?.tone).first,
+                        tagBg = updateBadgeColors(updateBadge?.tone).second,
                         enabled = online || hostUi.isRestartingForUpdate,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                     )
@@ -1378,7 +1377,7 @@ fun HostLoadScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (hostUi.linkVisual == HostLinkVisual.Online) {
-                                DotMatrix(size = 22.dp, color = colors.control)
+                                DotMatrix(size = 22.dp, color = colors.ink3)
                                 Text(
                                     text = YuyuStrings.t("Waiting for live metrics…"),
                                     style = YuyuType.facts,
@@ -1396,7 +1395,7 @@ fun HostLoadScreen(
                     }
                 }
             } else {
-                // 实时双折线图卡片（CPU 蓝线 + Memory 橙/压力色线）
+                // 实时双折线图卡片（CPU 蓝线 + Memory 紫/压力色线）
                 item {
                     val now = System.currentTimeMillis()
                     val filtered = remember(live?.readings, window) {
@@ -1405,7 +1404,7 @@ fun HostLoadScreen(
                     val memLineColor = when (load.memory.level) {
                         LoadLevel.CRITICAL -> colors.dangerStrong
                         LoadLevel.WARN -> colors.limitWarn
-                        LoadLevel.OK -> colors.fox
+                        LoadLevel.OK -> colors.violet
                     }
 
                     val powerSpec = buildHostPowerDisplaySpec(load.power)
@@ -1475,19 +1474,15 @@ fun HostLoadScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.control)
+                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.ink2)
                             Text(text = "CPU", style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
                             if (load.container) {
-                                YuyuTag(
-                                    text = YuyuStrings.t("Container quota"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Container quota"))
                             }
                             Text(
                                 text = "${load.cpu.percent.roundToInt()}%",
                                 style = YuyuType.navTitle,
-                                color = colors.control,
+                                color = colors.ink,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1612,7 +1607,7 @@ fun HostLoadScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.control)
+                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.ink2)
                                 Text(
                                     text = YuyuStrings.t("Network"),
                                     style = YuyuType.rowTitle,
@@ -2115,7 +2110,7 @@ private fun AddProjectPathBrowserSheet(
         ) {
             if (loading && folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.ink3)
                 }
             } else if (folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2952,7 +2947,7 @@ private fun HostSessionRow(
                 YuyuIconView(
                     icon = YuyuIcon.Pin,
                     size = 15.dp,
-                    tint = if (session.isPinned) colors.usageOrange else colors.ink3,
+                    tint = if (session.isPinned) colors.control else colors.ink3,
                 )
             }
         }

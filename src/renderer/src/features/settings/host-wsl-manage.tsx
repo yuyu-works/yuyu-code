@@ -42,7 +42,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissWslUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -298,7 +298,7 @@ export function WslKettuRow({ host, version }: { host: WslHost; version: string 
       }
     >
       {updating ? (
-        <TurnDots phase="working" />
+        <WaitDots />
       ) : waitingIdle ? (
         <span className="inline-flex items-center gap-2">
           <BackgroundDots />

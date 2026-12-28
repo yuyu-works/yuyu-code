@@ -261,18 +261,10 @@ private fun MultiRelayChainRow(
                 )
                 when (entry.kind) {
                     RelayUiModel.ChainSlotKind.OFFICIAL -> {
-                        YuyuTag(
-                            text = "Pro",
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = "Pro")
                     }
                     RelayUiModel.ChainSlotKind.COMMUNITY -> {
-                        YuyuTag(
-                            text = YuyuStrings.t("Free · Unlimited"),
-                            color = colors.success,
-                            background = colors.successTint,
-                        )
+                        YuyuTag(text = YuyuStrings.t("Free · Unlimited"))
                     }
                     RelayUiModel.ChainSlotKind.OWN -> {
                         if (!entry.ownConfig?.pin.isNullOrBlank() || entry.ownReport?.pinned == true) {

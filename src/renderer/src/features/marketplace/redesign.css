@@ -226,13 +226,13 @@
   flex: none;
 }
 .mx-tweak-mock__dot--running {
-  background: var(--status-dot-running, var(--control-on));
+  background: var(--status-dot-running, var(--send));
 }
 .mx-tweak-mock__dot--done {
   background: var(--status-dot-done, var(--success));
 }
 .mx-tweak-mock__dot--waiting {
-  background: var(--status-dot-waiting, var(--warning));
+  background: var(--status-dot-waiting, var(--attention-dot));
 }
 .mx-tweak-mock__main {
   position: relative;

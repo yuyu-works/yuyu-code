@@ -76,7 +76,7 @@ export struct HostDiagnosticsBanners {
     Column({ space: 8 }) {
       if (this.diag()?.recording !== undefined) {
         Row({ space: 10 }) {
-          TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
           Column({ space: 2 }) {
             Text(hostAdminStrings(this.language).recordingBannerTitle)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
@@ -85,7 +85,7 @@ export struct HostDiagnosticsBanners {
             Text(formatRecordingElapsed(this.diag()?.recording?.startedAt ?? this.nowMs, this.nowMs))
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.fox);
+              .fontColor(this.palette.ink3);
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);
@@ -95,16 +95,16 @@ export struct HostDiagnosticsBanners {
             .padding({ left: 12, right: 12 })
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.palette.fox)
+            .fontColor(this.palette.onFill)
+            .backgroundColor(this.palette.control)
             .borderRadius(16)
             .enabled(!this.stopping)
             .onClick((): void => { void this.stopAndOpenReport(); });
         }
         .padding(12)
         .borderRadius(14)
-        .backgroundColor(this.palette.attTint)
-        .border({ width: 0.75, color: this.palette.attRing })
+        .backgroundColor(this.palette.subtle)
+        .border({ width: 0.75, color: this.palette.line })
         .width('100%');
       }
 
@@ -269,7 +269,7 @@ export struct HostDiagnosticsSection {
           YuyuIcon({
             icon: this.diag().recording !== undefined ? 'stop-circle' : 'activity',
             iconSize: 18,
-            tint: this.diag().recording !== undefined ? this.palette.fox : this.palette.control,
+            tint: this.palette.ink2,
           });
           Column({ space: 2 }) {
             Text(this.diag().recording !== undefined
@@ -277,7 +277,7 @@ export struct HostDiagnosticsSection {
               : hostAdminStrings(this.language).recordStepsTitle)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.diag().recording !== undefined ? this.palette.fox : this.palette.ink);
+              .fontColor(this.palette.ink);
             Text(this.diag().recording !== undefined
               ? `${hostAdminStrings(this.language).recordingBannerTitle} · ${formatRecordingElapsed(this.diag().recording!.startedAt, this.nowMs)}`
               : hostAdminStrings(this.language).recordStepsSubtitle)
@@ -324,7 +324,7 @@ export struct HostDiagnosticsSection {
               ? `${hostVerboseHoursLeft(this.verboseUntil(), this.nowMs)} ${hostAdminStrings(this.language).detailedRecordsHoursLeft}`
               : hostAdminStrings(this.language).detailedRecordsSubtitle)
               .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(isHostVerboseActive(this.verboseUntil(), this.nowMs) ? this.palette.control : this.palette.ink3);
+              .fontColor(this.palette.ink3);
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1);

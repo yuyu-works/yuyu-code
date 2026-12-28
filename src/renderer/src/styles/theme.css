@@ -196,7 +196,7 @@
   --border-color-default: var(--border-default);
   --border-color-subtle: var(--border-subtle);
   --border-color-strong: var(--border-strong);
-  /* A focused field's line: the fox at full strength. */
+  /* A focused field's line: the blue of controls at full strength. */
   --border-color-focused: var(--focus);
   --color-attention: var(--attention);
   --color-attention-dot: var(--attention-dot);
@@ -905,7 +905,7 @@
   --prose-scale: 1;
 }
 
-/* The keyboard focus ring: the fox at half strength, 1.5 px, 2 px clear of the element. */
+/* The keyboard focus ring: the blue of controls at half strength, 1.5 px, 2 px clear of the element. */
 @utility focus-ring {
   &:focus-visible {
     outline: var(--border-width-focus) solid var(--focus-ring-color);

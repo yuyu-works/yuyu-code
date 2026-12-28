@@ -217,8 +217,8 @@ private struct TaskNeedDock: View {
   @ViewBuilder private var icon: some View {
     switch need {
     case .review: WaitDot(size: 7).padding(.horizontal, 3)
-    case .person: Image(icon: .user).font(Typography.icon(17)).foregroundStyle(Palette.limitWarn)
-    case .asking: Image(icon: .help).font(Typography.icon(17)).foregroundStyle(Palette.limitWarn)
+    case .person: Image(icon: .user).font(Typography.icon(17)).foregroundStyle(Palette.attDot)
+    case .asking: Image(icon: .help).font(Typography.icon(17)).foregroundStyle(Palette.attDot)
     case .blocked: Image(icon: .clock).font(Typography.icon(17)).foregroundStyle(Palette.limitWarn)
     case .stuck: Image(icon: .alertCircle).font(Typography.icon(17)).foregroundStyle(Palette.dangerStrong)
     case .endMerge: Image(icon: .merge).font(Typography.icon(17)).foregroundStyle(Palette.dangerStrong)

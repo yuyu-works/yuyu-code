@@ -146,7 +146,8 @@ import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { formatCount } from '../state/CountWords';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings, grantLevelTitle, grantLevelTone, sshLevelTitle, sshLevelTone } from '../theme/BotV2Strings';
+import { botV2Strings, grantLevelTitle, sshLevelTitle } from '../theme/BotV2Strings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
@@ -1308,17 +1309,17 @@ export struct RequestDock {
           break;
         }
         case 'settings':
-          outcome = await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep');
+          outcome = await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep', this.check);
           break;
         case 'surface':
-          outcome = await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny');
+          outcome = await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny', this.check);
           break;
         case 'file_access':
           outcome = await this.store.declineFileAccess(this.sessionId, req.entryId);
           break;
         case 'device':
           outcome = await this.store.answerDeviceAccess(
-            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'));
+            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'), this.check);
           break;
         case 'project_mcp': {
           const choice = actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use');
@@ -1338,6 +1339,7 @@ export struct RequestDock {
             req.entry?.botChange?.bot.keepSessions,
             undefined,
             decision === 'confirm' ? ['tools'] : undefined,
+            this.check,
           );
           outcome = {};
           break;
@@ -1367,6 +1369,7 @@ export struct RequestDock {
               : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
             decision !== 'decline' ? ['handoff'] : undefined,
+            this.check,
           );
           outcome = {};
           break;
@@ -2481,18 +2484,18 @@ export struct RequestDock {
                 }, (p: string, idx: number): string => `fa-dock-${idx}-${p}`);
               }
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().control });
+                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().ink2 });
                 Text(requestStrings(this.lang).fileAccessAway
                   .replace('{host}', this.hostName.length > 0 ? this.hostName : requestStrings(this.lang).fileAccessThisMac))
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.approvalPalette().control)
+                  .fontColor(this.approvalPalette().ink2)
                   .layoutWeight(1);
               }
               .width('100%')
               .padding({ left: 9, right: 9, top: 7, bottom: 7 })
               .borderRadius(10)
-              .backgroundColor(this.approvalPalette().controlTint)
+              .backgroundColor(this.approvalPalette().subtle)
               .alignItems(VerticalAlign.Center);
             }
             .width('100%')
@@ -2919,17 +2922,17 @@ export struct RequestDock {
                           .fontSize(scaledFont(10.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().control
+                            ? this.approvalPalette().ink2
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).ink
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).ink))
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).ink
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).ink))
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
                           .backgroundColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().controlTint
+                            ? this.approvalPalette().subtle
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).tint
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).tint));
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).tint
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).tint));
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
@@ -3154,7 +3157,7 @@ export struct RequestDock {
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.approvalPalette().control, dotGridSize: 16 });
+              TurnDots({ phase: 'chase', color: this.approvalPalette().ink3, dotGridSize: 16 });
               Text(requestStrings(this.lang).workflowStarting)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink2);

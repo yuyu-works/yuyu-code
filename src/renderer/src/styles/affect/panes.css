@@ -920,11 +920,14 @@
   display: none;
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-app);
 }
+:is(.kp-stab__dot, .kp-stab__badge)[data-tone='new'] {
+  background: var(--status-dot-unread);
+}
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='fox'] {
-  background: var(--status-dot-active);
+  background: var(--status-dot-waiting);
 }
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='live'] {
-  background: var(--status-dot-live);
+  background: var(--status-dot-running);
 }
 :is(.kp-stab__dot, .kp-stab__badge)[data-tone='info'] {
   background: var(--info);

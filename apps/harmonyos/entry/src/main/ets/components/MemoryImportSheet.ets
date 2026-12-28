@@ -305,10 +305,10 @@ export struct MemoryImportSheet {
                         .fontColor(this.palette.ink);
                       Text(`${src.entries.length}`)
                         .fontSize(scaledFont(11.5, this.textSizeIndex))
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                         .borderRadius(8)
-                        .backgroundColor(this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
                     }
                     Text(src.projectName || src.project)
                       .fontSize(scaledFont(11.5, this.textSizeIndex))

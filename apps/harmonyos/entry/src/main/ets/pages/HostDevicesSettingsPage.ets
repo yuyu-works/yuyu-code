@@ -229,7 +229,7 @@ export struct HostDevicesSettingsPage {
             } else {
               ForEach(this.allowedIds, (id: string) => {
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'phone', iconSize: 18, tint: this.palette.control });
+                  YuyuIcon({ icon: 'phone', iconSize: 18, tint: this.palette.iconInk });
                   Column({ space: 2 }) {
                     Text(this.displayNameFor(id)).fontSize(14.5).fontWeight(600).fontColor(this.palette.ink);
                     Text(id).fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3)

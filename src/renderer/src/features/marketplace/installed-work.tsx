@@ -62,6 +62,8 @@ export interface Waiting {
   /** What is wrong, in a few words, and the rest of it for a tooltip. */
   line: string
   note?: string | null
+  /** It failed or was recalled; everything else waits for a sign-in, a setting or a look. */
+  broken?: boolean
   action: ReactNode
   open: () => void
 }
@@ -158,7 +160,7 @@ function waitingOf(
     plugins: readonly InstalledYuyuPlugin[] | null
   },
   asks: Asks,
-): Pick<Waiting, 'line' | 'note' | 'action'> | null {
+): Pick<Waiting, 'line' | 'note' | 'broken' | 'action'> | null {
   const { name, open } = thing
   const view = (run: () => void = open) => (
     <FixButton label={t('marketplace:market.do.view')} name={name} run={run} />
@@ -212,6 +214,7 @@ function waitingOf(
           note: t(`marketplace:mcp.fix.${check.reason}`, {
             defaultValue: t('marketplace:redesign.installed.connErrorNote'),
           }),
+          broken: true,
           action: (
             <FixButton
               label={t('common:actions.retry')}
@@ -254,6 +257,7 @@ function waitingOf(
         return {
           line: t('marketplace:recall.mark'),
           note: recallText(plugin.recall.reason, currentLocale()),
+          broken: true,
           action: view(),
         }
       }
@@ -275,6 +279,7 @@ function waitingOf(
         return {
           line: t('marketplace:market.is.stopped'),
           note: t('marketplace:plugin.page.crashed'),
+          broken: true,
           action: <PluginFix plugin={plugin} name={name} run={() => reloadPlugin(scope, plugin)} />,
         }
       }
@@ -282,6 +287,7 @@ function waitingOf(
         return {
           line: t('marketplace:plugin.state.program'),
           note: plugin.program?.problem,
+          broken: true,
           action: (
             <PluginFix plugin={plugin} name={name} run={() => startPluginProgram(scope, plugin)} />
           ),
@@ -311,6 +317,7 @@ function waitingOf(
         return {
           line: t('marketplace:recall.mark'),
           note: recallText(native.recall.reason, currentLocale()),
+          broken: true,
           action: view(),
         }
       }
@@ -318,6 +325,7 @@ function waitingOf(
       return {
         line: t('marketplace:market.is.stopped'),
         note: native.runState.detail ?? t('marketplace:redesign.installed.nativeFailedNote'),
+        broken: true,
         action: (
           <FixButton
             label={t('marketplace:market.do.restart')}

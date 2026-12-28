@@ -22,8 +22,9 @@ struct PopItem {
   /// Optional short secondary line under `name`, e.g. why a disabled choice cannot be picked yet.
   var note: String?
   var value: String?
-  /// The value in the attention orange.
-  var warm = false
+  /// The value's color, where it says a state: orange for what waits for the user, yellow for a
+  /// warning, red for a failure.
+  var tone = Palette.ink3
   /// Drawn at the row's end, before the check, such as moving dots or an unread dot.
   var tail: AnyView?
   var on = false
@@ -42,21 +43,22 @@ struct PopItem {
   static func tiles(_ items: [PopItem]) -> PopItem { PopItem(kind: .tiles(items)) }
 
   static func row(
-    _ name: String, icon: ImageResource? = nil, note: String? = nil, value: String? = nil, warm: Bool = false,
-    on: Bool = false, danger: Bool = false, disabled: Bool = false, stays: Bool = false,
+    _ name: String, icon: ImageResource? = nil, note: String? = nil, value: String? = nil,
+    tone: Color = Palette.ink3, on: Bool = false, danger: Bool = false, disabled: Bool = false, stays: Bool = false,
     action: @escaping @MainActor () -> Void
   ) -> PopItem {
     PopItem(
-      icon: icon, name: name, note: note, value: value, warm: warm, on: on, danger: danger, disabled: disabled,
+      icon: icon, name: name, note: note, value: value, tone: tone, on: on, danger: danger, disabled: disabled,
       stays: stays, action: action)
   }
 
   /// A row with its own mark in place of an icon.
   static func row<Art: View>(
-    _ name: String, art: Art, value: String? = nil, warm: Bool = false, on: Bool = false, disabled: Bool = false,
+    _ name: String, art: Art, value: String? = nil, tone: Color = Palette.ink3, on: Bool = false,
+    disabled: Bool = false,
     action: @escaping @MainActor () -> Void
   ) -> PopItem {
-    PopItem(art: AnyView(art), name: name, value: value, warm: warm, on: on, disabled: disabled, action: action)
+    PopItem(art: AnyView(art), name: name, value: value, tone: tone, on: on, disabled: disabled, action: action)
   }
 
   /// The row with a mark of its own at its end.
@@ -560,7 +562,7 @@ private struct PopCard: View {
               .foregroundStyle(ink)
             if let value = item.value {
               Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline))
-                .foregroundStyle(item.warm ? Palette.att : Palette.ink3).minimumScaleFactor(0.7)
+                .foregroundStyle(item.tone).minimumScaleFactor(0.7)
             }
           }
         }

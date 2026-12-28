@@ -94,7 +94,7 @@ import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { ExportFormats, MenuSlot } from '@renderer/features/slots/menu-slot'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
@@ -565,7 +565,7 @@ export function SessionMenuItems({
             }}
           >
             {regeneratingTitle ? (
-              <TurnDots phase="working" className="size-3.5" />
+              <WaitDots className="size-3.5 text-current" />
             ) : (
               <MenuGlyph icon={SparklesIcon} />
             )}

@@ -1,6 +1,7 @@
 // Visual decision cards & fullscreen comparison modal (`request_decision` / `decisions.answer` / `decisions.undo`),
 // ported 1:1 from Kettu for iOS DecisionCards.swift & mobile-full-hifi g5-requests.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import {
   AnswerNotShown,
@@ -913,19 +914,21 @@ export struct DecisionDock {
         }
       });
 
-      // Secondary row: Compare (if visual), None of these, Ask for another version
-      Row({ space: 6 }) {
+      // Scale the two starting widths with the labels. Keep the 1:1.1 split on each line that fits.
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         if (decisionHasVisualPreviews(this.entry)) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 4 }) {
               YuyuIcon({ icon: 'fit', iconSize: 13, tint: this.palette.control });
               Text(requestStrings(this.lang).decisionCompare)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .textAlign(TextAlign.Center).flexShrink(1)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.control);
             }
           }
-          .height(36)
+          .constraintSize({ minHeight: 36 })
           .padding({ left: 10, right: 10 })
           .borderRadius(11)
           .backgroundColor(this.palette.controlTint)
@@ -946,12 +949,13 @@ export struct DecisionDock {
             }
             Text(requestStrings(this.lang).decisionNoneOfThese)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .textAlign(TextAlign.Center).flexShrink(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
           }
         }
-          .layoutWeight(1)
-          .height(36)
+          .width(scaledFont(80, this.textSizeIndex) + 'fp').flexGrow(1)
+          .constraintSize({ minHeight: 36 })
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)
@@ -972,12 +976,13 @@ export struct DecisionDock {
             }
             Text(requestStrings(this.lang).decisionAskAnother)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .textAlign(TextAlign.Center).flexShrink(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
           }
         }
-          .layoutWeight(1.1)
-          .height(36)
+          .width(scaledFont(88, this.textSizeIndex) + 'fp').flexGrow(1.1)
+          .constraintSize({ minHeight: 36 })
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)

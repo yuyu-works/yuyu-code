@@ -165,10 +165,10 @@ struct ComputerLiveView: View {
       // Context row: app badge + app name + Live pill
       HStack(spacing: 8) {
         RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .fill(Palette.primaryBg)
+          .fill(Palette.subtle)
           .frame(width: 26, height: 26)
           .overlay {
-            Image(icon: .apps).font(Typography.icon(14)).foregroundStyle(Palette.primaryInk)
+            Image(icon: .apps).font(Typography.icon(14)).foregroundStyle(Palette.iconInk)
           }
         Text(verbatim: appDisplayName)
           .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))

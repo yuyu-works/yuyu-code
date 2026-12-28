@@ -23,6 +23,7 @@ export interface DevicePreviewText {
   noDevices: string;
   noTools: string;
   refreshOwner: string;
+  reconnectToStop: string;
   previewReleased: string;
   previewCodec: string;
   previewLegacy: string;
@@ -54,6 +55,7 @@ const EN: DevicePreviewText = {
   noDevices: 'No devices found. Connect a phone or start a simulator.',
   noTools: 'No devices found. Connect a phone or install Xcode or the Android SDK.',
   refreshOwner: 'Device or session unavailable. Refresh the device list.',
+  reconnectToStop: 'Reconnect the preview to stop this turn.',
   previewReleased: 'This session no longer holds the device. Refresh the device list.',
   previewCodec: 'Video decoding is unavailable. Showing snapshots.',
   previewLegacy: 'This computer only supports snapshots.',
@@ -85,6 +87,7 @@ const ZH: DevicePreviewText = {
   noDevices: '未发现设备。请连接手机或启动模拟器。',
   noTools: '未发现设备。请连接手机，或安装 Xcode 或 Android SDK。',
   refreshOwner: '找不到设备或所属会话，请刷新设备列表。',
+  reconnectToStop: '请先重连设备预览，再停止本轮。',
   previewReleased: '设备已不属于此会话，请刷新设备列表。',
   previewCodec: '当前设备无法解码视频，已改为逐张刷新。',
   previewLegacy: '这台电脑只支持逐张刷新。',

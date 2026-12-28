@@ -18,7 +18,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { TurnDots } from '../turn-dots'
+import { WaitDots } from '../turn-dots'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { problemText } from '@renderer/lib/host-words'
 import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
@@ -398,7 +398,11 @@ export function WorkflowLaunchCard({
                 disabled={planning || !refineInput.trim()}
                 onClick={() => void runAiPlan(refineInput, true)}
               >
-                {planning ? <TurnDots phase="working" /> : <Glyph icon={SparklesIcon} size={11} />}
+                {planning ? (
+                  <WaitDots className="text-current" />
+                ) : (
+                  <Glyph icon={SparklesIcon} size={11} />
+                )}
                 <span>{t('newSession.workflow.aiRefineButton')}</span>
               </Button>
             </div>
@@ -482,7 +486,11 @@ export function WorkflowLaunchCard({
             onClick={() => void runAiPlan(planInput, false)}
             className="shrink-0"
           >
-            {planning ? <TurnDots phase="working" /> : <Glyph icon={SparklesIcon} size={13} />}
+            {planning ? (
+              <WaitDots className="text-current" />
+            ) : (
+              <Glyph icon={SparklesIcon} size={13} />
+            )}
             <span>
               {planning
                 ? t('newSession.workflow.aiPlanning')

@@ -313,7 +313,7 @@ export struct MarketplaceSkillPage {
 
       if (this.loading && this.skill === null) {
         Column() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .padding({ top: 72 })
@@ -539,7 +539,7 @@ export struct MarketplaceSkillPage {
                 if (row.conflicts.length > 0) {
                   Text(this.ms().skillTerminalConflicts.replace('{names}', row.conflicts.join(', ')))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.att);
+                    .fontColor(this.palette.warning);
                 }
                 if (row.error !== null && row.error.length > 0) {
                   Text(row.error)

@@ -392,7 +392,7 @@ fun OverviewDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Artifacts, size = 17.dp, tint = colors.control)
+                                    YuyuIconView(icon = YuyuIcon.Artifacts, size = 17.dp, tint = colors.iconInk)
                                     Text(
                                         text = art.title.ifBlank { YuyuStrings.t("Artifact") },
                                         style = YuyuType.buttonSmall,
@@ -416,7 +416,7 @@ fun OverviewDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Doc, size = 17.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Doc, size = 17.dp, tint = colors.iconInk)
                                             Text(text = d.title, style = YuyuType.buttonSmall, color = colors.ink, modifier = Modifier.weight(1f))
                                             YuyuIconView(icon = YuyuIcon.ChevronRight, size = 15.dp, tint = colors.faint)
                                         }
@@ -458,7 +458,7 @@ fun OverviewDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Link, size = 17.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Link, size = 17.dp, tint = colors.iconInk)
                                             Text(text = d.title, style = YuyuType.buttonSmall, color = colors.ink, modifier = Modifier.weight(1f))
                                             YuyuIconView(icon = YuyuIcon.External, size = 14.dp, tint = colors.faint)
                                         }
@@ -483,7 +483,7 @@ fun OverviewDetailScreen(
                                         val (icon, tint) = when (step.state) {
                                             StepState.DONE -> YuyuIcon.CheckCircle to colors.ok
                                             StepState.RUNNING -> YuyuIcon.Play to colors.fox
-                                            StepState.NEEDS_YOU -> YuyuIcon.AlertCircle to colors.limitWarn
+                                            StepState.NEEDS_YOU -> YuyuIcon.AlertCircle to colors.attDot
                                             StepState.ERROR -> YuyuIcon.XCircle to colors.dangerStrong
                                             else -> YuyuIcon.Circle to colors.faint
                                         }
@@ -667,7 +667,7 @@ private fun OverviewDetailBucketBadge(bucket: OverviewBucket) {
     val (label, fg, bg) = when (bucket) {
         OverviewBucket.NeedsYou -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         OverviewBucket.Ready -> Triple(YuyuStrings.t("Ready to deliver"), colors.success, colors.successTint)
-        OverviewBucket.Running -> Triple(YuyuStrings.t("Running"), colors.fox, colors.attTint)
+        OverviewBucket.Running -> Triple(YuyuStrings.t("Running"), colors.att, colors.attTint)
         OverviewBucket.Background ->
             Triple(YuyuStrings.t("Still running in background"), colors.ink2, colors.subtle)
         OverviewBucket.Stopped -> Triple(YuyuStrings.t("Stopped"), colors.ink2, colors.subtle)

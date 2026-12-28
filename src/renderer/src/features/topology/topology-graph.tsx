@@ -1032,9 +1032,7 @@ function EndNode({
         <span className="topo-node__name">
           {end.name}
           {end.self && !isWeb && (center || tile) && (
-            <span className="topo-badge" data-self="">
-              {t('remote.topology.thisComputer')}
-            </span>
+            <span className="topo-badge">{t('remote.topology.thisComputer')}</span>
           )}
         </span>
         {(!compact || center) && sub && <span className="topo-node__sub">{sub}</span>}

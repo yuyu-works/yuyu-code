@@ -1,5 +1,5 @@
 import { utf8Encode } from '../crypto/BaseEncoding';
-import type { DeviceReportFile, ReportRange } from '../model/HostAdminModels';
+import type { DeviceReportFile, RecordedSpan, ReportRange } from '../model/HostAdminModels';
 
 export interface ReportOwner {
   scope: string;
@@ -64,6 +64,21 @@ interface PhoneEvent {
   code: ConnectionEvent;
 }
 
+export function phoneLogBounds(range: ReportRange, now: number): RecordedSpan | undefined {
+  let from = now - 3600000;
+  let to = now;
+  if (range.kind === 'span') {
+    if (range.from === undefined || range.to === undefined) return undefined;
+    from = range.from;
+    to = Math.min(now, range.to);
+  } else if (range.kind === 'today') {
+    from = new Date(now).setHours(0, 0, 0, 0);
+  } else if (range.kind === 'twoDays') {
+    from = now - 48 * 3600000;
+  }
+  return { from, to };
+}
+
 /** In-memory only. No names, addresses, exceptions, session text or system logs. */
 export class PhoneReportLog {
   private owner: ReportOwner | null = null;
@@ -81,18 +96,9 @@ export class PhoneReportLog {
 
   text(owner: ReportOwner, range: ReportRange, now: number = Date.now()): string {
     if (this.owner === null || !sameReportOwner(owner, this.owner)) return '';
-    let from = now - 3600000;
-    let to = now;
-    if (range.kind === 'span') {
-      if (range.from === undefined || range.to === undefined) return '';
-      from = range.from;
-      to = Math.min(now, range.to);
-    } else if (range.kind === 'today') {
-      from = new Date(now).setHours(0, 0, 0, 0);
-    } else if (range.kind === 'twoDays') {
-      from = now - 48 * 3600000;
-    }
-    return this.events.filter((e: PhoneEvent): boolean => e.time >= from && e.time <= to)
+    const span = phoneLogBounds(range, now);
+    if (!span) return '';
+    return this.events.filter((e: PhoneEvent): boolean => e.time >= span.from && e.time <= span.to)
       .map((e: PhoneEvent): string => new Date(e.time).toISOString() + ' connection ' + e.code).join('\n');
   }
 }

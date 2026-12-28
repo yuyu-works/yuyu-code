@@ -6,6 +6,7 @@ import { openApp } from './app-store.mjs';
 function connected(keys = []) {
   const disk = new Map([['botsTabPinnedKeys', keys]]);
   const { store } = openApp(disk, {
+    IOS_PARITY_UI: false,
     writeStoredStringListPref: (key, value) => disk.set(key, value.slice()),
   });
   store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });

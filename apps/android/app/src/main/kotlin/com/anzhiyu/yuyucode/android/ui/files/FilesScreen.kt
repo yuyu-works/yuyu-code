@@ -596,7 +596,7 @@ fun FilesPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             loadError != null -> {
@@ -625,7 +625,7 @@ fun FilesPanelScreen(
                     }
                     searchingContent -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                         }
                     }
                     searchError != null -> {
@@ -1350,7 +1350,7 @@ private fun FileTreeRowItem(
             YuyuIconView(
                 icon = if (isOpen) YuyuIcon.FolderOpen else YuyuIcon.Folder,
                 size = 18.dp,
-                tint = if (folderHasChanges) colors.fox else colors.control,
+                tint = if (folderHasChanges) colors.warning else colors.control,
             )
         } else {
             Spacer(Modifier.width(14.dp))
@@ -1377,7 +1377,7 @@ private fun FileTreeRowItem(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(colors.fox.copy(alpha = 0.8f)),
+                    .background(colors.warning),
             )
         }
     }
@@ -1939,7 +1939,7 @@ fun FileViewerScreen(
             when {
                 loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 errorText != null -> {
@@ -2306,10 +2306,10 @@ internal fun InlineMediaPlayer(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Music, size = 30.dp, tint = colors.primaryInk)
+                    YuyuIconView(icon = YuyuIcon.Music, size = 30.dp, tint = colors.ink2)
                 }
                 Text(text = title, style = YuyuType.navTitle, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
@@ -2697,10 +2697,10 @@ private fun ApkFileActionPane(
             modifier = Modifier
                 .size(56.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Package, size = 28.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Package, size = 28.dp, tint = colors.ink2)
         }
 
         SelectionContainer {

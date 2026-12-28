@@ -360,12 +360,6 @@
   margin-top: 2px;
   color: var(--muted);
 }
-:is(.kettu-settings, .kettu-sd) .k-inset--info {
-  background: color-mix(in srgb, var(--accent) 8%, var(--frame));
-}
-:is(.kettu-settings, .kettu-sd) .k-inset--info > svg {
-  color: var(--accent);
-}
 :is(.kettu-settings, .kettu-sd) .k-inset--warn {
   background: var(--settings-warn-bg);
   color: var(--settings-warn-ink);

@@ -426,7 +426,7 @@ private fun SwarmBoardMessageCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            // Semantic tag: amber "Needs you" ONLY while approval is pending (`QUESTION`); subtle "Handoff" for briefs.
+            // Semantic tag: orange "Needs you" ONLY while approval is pending (`QUESTION`); subtle "Handoff" for briefs.
             when (message.kind) {
                 SwarmBoardMessageKind.QUESTION -> {
                     Box(

@@ -307,6 +307,12 @@ div + .mkt-lines--next {
 .mkt-pc small [data-tone='bad'] {
   color: var(--danger);
 }
+.mkt-pc small [data-tone='warn'],
+.mkt-dotted [data-tone='warn'],
+.mkt-over small [data-tone='warn'],
+.mkt-over .mkt-box__b > p[data-tone='warn'] {
+  color: var(--warning);
+}
 .mkt-pc > .mkt-b {
   flex: none;
 }

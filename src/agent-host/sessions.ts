@@ -141,6 +141,7 @@ import {
   ANTIGRAVITY_FULL_ACCESS,
   isExternalAgent,
   isFullAccessMode,
+  isQoder,
   isUnrestrictedSandboxMode,
   type HarnessId,
 } from '@shared/agents'
@@ -1112,6 +1113,7 @@ import {
 import { setUserStartOptions, roleFitsAgent, isRoleSuggestion } from './sessions/user-start-options'
 import {
   isSyntheticOnlyConfig,
+  setSyntheticMode,
   modeOptionId,
   resetFirstStart,
   finishFirstStart,
@@ -19131,6 +19133,32 @@ export class SessionManager {
       await this.letGo(live).catch(() => {})
       throw routineStartCancelled()
     }
+    // Qoder can decline Auto or restrict untrusted projects. Keep its narrower
+    // answer instead of retrying another mode or holding the first message.
+    const harness = harnessOf(agentId)
+    if (isQoder(harness) && isRanked(harness)) {
+      const actual = effectiveModeOf(agentId, live.thread.session.config)
+      const key =
+        actual && (actual.optionId in live.startValues ? actual.optionId : SYNTHETIC_MODE_ID)
+      const wanted = key && live.startValues[key]
+      if (
+        actual &&
+        key &&
+        typeof wanted === 'string' &&
+        (modeRank(harness, actual.value) ?? 1) < (modeRank(harness, wanted) ?? 1)
+      ) {
+        const current = live.thread.session.config
+        const notice = lostValuesNotice(
+          lostValues(wantedStartOptions({ [key]: wanted }, current, []), current),
+          { subject: 'start' },
+        )
+        if (notice) this.emitNotice(live, { kind: 'notice', ...notice })
+        live.startValues[key] = actual.value
+        if (live.record.origin === 'task' || live.record.remoteStartedBy) {
+          this.syncTaskModeOverride(live, actual.value)
+        }
+      }
+    }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
     assertHeldToRead(live, this.deps.agents)
     if (gone()) {
@@ -19577,8 +19605,7 @@ export class SessionManager {
       try {
         let next: ConfigOption[]
         if (targetId === SYNTHETIC_MODE_ID) {
-          await connection.setMode(live.record.acpSessionId, value as string)
-          next = activeConfig.map((o): ConfigOption => (o.id === targetId ? { ...o, value } : o))
+          next = await setSyntheticMode(live, connection, value as string, held)
         } else if (this.shouldRecreateEmptyAgyMode(live, connection, activeOption, value)) {
           next = mergeConfig(
             activeConfig,
@@ -19613,7 +19640,14 @@ export class SessionManager {
             this.touch(live.id)
           }
         }
-        if (canRemember(id, activeOption) && !mapped && value === asked) {
+        if (
+          canRemember(id, activeOption) &&
+          !mapped &&
+          value === asked &&
+          (!isQoder(harness) ||
+            activeOption.category !== 'mode' ||
+            next.some((o) => o.id === targetId && o.value === value))
+        ) {
           this.deps.options?.chose(
             agentId,
             activeOption,
@@ -19674,10 +19708,7 @@ export class SessionManager {
   ): Promise<void> {
     let config: ConfigOption[]
     if (option.id === SYNTHETIC_MODE_ID) {
-      await connection.setMode(live.record.acpSessionId, value)
-      config = live.thread.session.config.map((current) =>
-        current.id === option.id ? { ...current, value } : current,
-      )
+      config = await setSyntheticMode(live, connection, value)
     } else {
       config = mergeConfig(
         live.thread.session.config,
@@ -20088,7 +20119,7 @@ export class SessionManager {
       }
       return
     }
-    const optionId = modeOptionId(agentId)
+    const optionId = modeOptionId(agentId, config)
     if (optionId === null) return
     // Native Pi (when Kettu-managed permission modes are off) and Pi < 1.0.0 omit the `mode`
     // option; never inject a phantom start mode into `startValues`.
@@ -20162,7 +20193,7 @@ export class SessionManager {
       }
       return
     }
-    const optionId = modeOptionId(agentId)
+    const optionId = modeOptionId(agentId, live.thread.session.config)
     if (optionId === null) return
     const option = live.thread.session.config.find(
       (candidate) => candidate.id === optionId && candidate.type === 'select',
@@ -41600,11 +41631,8 @@ export class SessionManager {
         }
         live.used = true
         if (optionId === SYNTHETIC_MODE_ID) {
-          await connection.setMode(live.record.acpSessionId, value as string)
+          const next = await setSyntheticMode(live, connection, value as string)
           if (live.closing || this.live.get(sessionId) !== live) return
-          const next = live.thread.session.config.map((o): ConfigOption =>
-            o.id === SYNTHETIC_MODE_ID ? { ...o, value } : o,
-          )
           if (isTakeoverCarry(live.record.carry)) {
             live.record.carry = {
               ...live.record.carry,

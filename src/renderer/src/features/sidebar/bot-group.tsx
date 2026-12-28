@@ -1541,7 +1541,7 @@ function BotRowSub({
       break
     case 'external':
       content = (
-        <span className="kettu-bot-row__tag" data-tone="attention">
+        <span className="kettu-bot-row__tag" data-tone="warning">
           {t(`external.line.${line.state}`)}
         </span>
       )

@@ -533,17 +533,17 @@ export struct TaskDock {
           .fontColor(this.approvalPalette().ink2);
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'arrow-right', iconSize: 14, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'arrow-right', iconSize: 14, tint: this.approvalPalette().onFill });
             Text(workflowCopy(this.lang).askingOpenSession)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
         }
         .height(38)
         .width('100%')
         .borderRadius(11)
-        .backgroundColor(this.approvalPalette().fox)
+        .backgroundColor(this.approvalPalette().control)
         .enabled(item.sessionId !== undefined && item.sessionId.length > 0)
         .onClick((): void => {
           if (this.onOpenSession !== undefined && item.sessionId !== undefined && item.sessionId.length > 0) {

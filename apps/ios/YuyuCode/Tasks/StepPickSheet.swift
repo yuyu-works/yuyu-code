@@ -169,9 +169,9 @@ struct StepPickSheet<Footer: View>: View {
       } else {
         switch planLimitDisplayMode {
         case .used:
-          Pill(Text(verbatim: "\(window.limit.barName) \(window.formattedPercent(in: .used))"), tone: .fox)
+          Pill(Text(verbatim: "\(window.limit.barName) \(window.formattedPercent(in: .used))"), tone: .warn)
         case .left:
-          Pill(Text("\(window.limit.barName) \(window.shownPercent(in: .left))% left"), tone: .fox)
+          Pill(Text("\(window.limit.barName) \(window.shownPercent(in: .left))% left"), tone: .warn)
         }
       }
     }

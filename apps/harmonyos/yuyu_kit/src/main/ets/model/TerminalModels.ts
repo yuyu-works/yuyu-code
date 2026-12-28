@@ -12,7 +12,7 @@ export const TERMINAL_LOCK_AWAY_MS: number = 5 * 60 * 1000;
 
 export const TERMINAL_BG: string = '#111214';
 export const TERMINAL_FG: string = '#D7DAE0';
-export const TERMINAL_CARET: string = '#F2581B';
+export const TERMINAL_CARET: string = '#5B9AFF';
 export const TERMINAL_CARET_TEXT: string = '#FFFFFF';
 export const TERMINAL_SELECTION: string = '#477FA8E8';
 

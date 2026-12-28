@@ -115,7 +115,7 @@ struct WorkflowPage: View {
 
   private func approval(_ entry: WorkflowEntry) -> some View {
     Section {
-      Banner(tone: .warn, icon: .shield) {
+      Banner(tone: .fox, icon: .shield) {
         VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: approvalText(entry))
           if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
@@ -316,7 +316,7 @@ struct WorkflowPage: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-      if step.youReview || step.by == .you { Pill(Text("You approve"), tone: .fox) }
+      if step.youReview || step.by == .you { Pill(Text("You approve")) }
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -367,7 +367,7 @@ struct WorkflowPage: View {
           let skill = kept?.skills.first { $0.name == name || $0.id == name }
           useRow(
             art: MarketTileArt.skillArt(skill?.name ?? name), name: MarketText.title(skill?.name ?? name),
-            state: skill == nil ? Text("Not installed").foregroundStyle(Palette.att) : Text("Ready"))
+            state: skill == nil ? Text("Not installed").foregroundStyle(Palette.warning) : Text("Ready"))
         }
       } header: {
         Text("Uses")
@@ -387,11 +387,11 @@ struct WorkflowPage: View {
   }
 
   private func serverState(_ server: MarketServer?) -> Text {
-    guard let server else { return Text("Not installed").foregroundStyle(Palette.att) }
+    guard let server else { return Text("Not installed").foregroundStyle(Palette.warning) }
     if !server.on { return Text("Off") }
     guard server.spec.oauthFlow != nil else { return Text("Ready") }
     if case .connected? = connections[server.id] { return Text("Ready") }
-    return Text("Not signed in").foregroundStyle(Palette.att)
+    return Text("Not signed in").foregroundStyle(Palette.warning)
   }
 
   private static func unique(_ names: [String]) -> [String] {

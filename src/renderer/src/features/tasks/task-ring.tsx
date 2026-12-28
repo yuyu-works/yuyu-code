@@ -11,7 +11,7 @@ type Segment = StepState | 'off'
 const STROKE: Record<Segment, string> = {
   done: 'stroke-(--thread-done)',
   running: 'stroke-(--thread-fox)',
-  needs_you: 'stroke-warning',
+  needs_you: 'stroke-(--attention-dot)',
   error: 'stroke-danger',
   waiting: 'stroke-(--shell-line-strong)',
   not_reached: 'stroke-(--shell-line-strong)',
@@ -29,9 +29,9 @@ function taskSegments(task: Ringed, away: boolean): Segment[] {
 }
 
 /**
- * A task's progress as the plan chip's ring draws a plan: a piece per step, green done, fox orange
- * running, amber waiting for you, red stuck, gray not reached. While its computer is away only what
- * was done is known, so no piece says it runs.
+ * A task's progress as the plan chip's ring draws a plan: a piece per step, green done, orange
+ * running or waiting for you, red stuck, gray not reached. While its computer is away only what was
+ * done is known, so no piece says it runs.
  */
 export function TaskRing({
   task,

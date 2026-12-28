@@ -16,10 +16,10 @@ import { programRows } from './plugin-program-rows'
 
 const MARK = {
   running: 'ok',
-  starting: 'ok',
+  starting: 'off',
   stopped: 'off',
-  down: 'warn',
-  failed: 'warn',
+  down: 'bad',
+  failed: 'bad',
 } as const satisfies Record<ProgramState, string>
 
 /** Says that the program stays down, and why. */
@@ -32,7 +32,7 @@ export function PluginProgramBanner({ plugin }: { plugin: InstalledYuyuPlugin })
   const name = program.own ? programName(program.own) : t('plugin.program.heading')
   return (
     <ItemAlert
-      tone="amber"
+      tone="red"
       title={t(
         program.state === 'down' ? 'plugin.program.downTitle' : 'plugin.program.failedTitle',
         { name },

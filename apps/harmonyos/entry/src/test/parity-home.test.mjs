@@ -53,6 +53,17 @@ test('stack counts color each phrase and announce the full summary without the a
   assert.deepEqual(all(card, 'Span').map(span => span.fontColor[0]), ['ink3']);
 });
 
+test('what waits for the user is counted in white on orange, on a row and beside a heading', () => {
+  const colors = { ink: 'ink', att: 'att', attTint: 'attTint', attDot: 'attDot' };
+  for (const page of [
+    open(cards.YuyuHomeCard, { palette: colors, data: { title: 'Work', subtitle: 'Needs you', state: 'wait', waiting: 2 } }),
+    open(cards.YuyuHomeHeading, { palette: colors, data: { title: 'Code', waiting: 2 } }),
+  ]) {
+    const { set } = textNodes(page).find(node => node.text === '2');
+    assert.deepEqual([set.fontColor[0], set.backgroundColor[0]], ['Color.White', 'attDot']);
+  }
+});
+
 const now = 1732000000000;
 const host = (id, extra = {}) => ({ id, name: 'Computer ' + id, connection: 'direct', ...extra });
 const session = (hostId, name, extra = {}) => ({
@@ -479,6 +490,48 @@ test('a project with only Bot work still opens, counting running sessions inside
   assert.equal(all(page, 'BotAvatarView').length, 2);
 });
 
+test('English waiting actions get the full line before tappable sub-session and member counts', () => {
+  const children = Array.from({ length: 12 }, (_, i) => session('a', 'part' + i, {
+    parentId: 'parent', phase: i === 0 ? 'needs_you' : 'idle', pendingRequestCount: i === 0 ? 1 : 0,
+  }));
+  const members = Array.from({ length: 8 }, (_, i) => ({
+    name: 'Analyst' + i, colorKey: 'purple', sessionId: null, summary: null, working: false, needsYou: i < 2,
+  }));
+  for (const [subtitle, tag, child, data] of [
+    ['1 sub-session needs you', '12 sub-sessions', 'part0', {
+      sessions: [session('a', 'parent', { pinnedAt: 5 }), ...children],
+    }],
+    ['2 members need you', '8 members', 'Analyst0', {
+      sessions: [session('a', 'lead', { pinnedAt: 6 })], swarmBySession: { 'a/lead': members },
+    }],
+  ]) {
+    const page = makePage({ language: 'en', textSizeIndex: 6, input: input(data) });
+    const disclosure = () => all(page, 'Row').find(row => row.accessibilityText?.[0] === tag);
+    const label = textNodes(page).find(node => node.text === subtitle);
+    assert.ok(label, subtitle);
+    assert.equal(label.set.width[0], '100%');
+    assert.equal(label.set.maxLines, undefined);
+    assert.equal(label.set.textOverflow, undefined);
+    assert.equal(disclosure().constraintSize[0].maxWidth, '100%');
+    assert.ok(!textOn(page).includes(child));
+    disclosure().onClick[0]();
+    assert.ok(textOn(page).includes(child), textOn(page));
+    disclosure().onClick[0]();
+    assert.ok(!textOn(page).includes(child));
+    page.textSizeIndex = 2;
+    assert.equal(disclosure().constraintSize[0].maxWidth, '100%');
+    assert.equal(textNodes(page).find(node => node.text === subtitle)?.set.width[0], '100%');
+  }
+});
+
+test('a chat that asks whether to start a workflow says that once in large text too', () => {
+  const page = makePage({ language: 'en', textSizeIndex: 6, input: input({ workflowAsks: ['a/parent'], sessions: [
+    session('a', 'parent', { phase: 'needs_you', pendingRequestCount: 1 }), session('a', 'part', { parentId: 'parent' }),
+  ] }) });
+  assert.match(textOn(page), /parent Needs your decision\s+· Start a workflow\? 1 sub-session/);
+  assert.doesNotMatch(textOn(page), /Needs approval/);
+});
+
 test('nested sessions, swarm members and subagents stay inside their parent', () => {
   const chosen = [];
   const page = makePage({ input: input({
@@ -775,4 +828,23 @@ test('headings do not count a workflow as running while its computer is out of r
   assert.deepEqual(counts({}), [2, 2]);
   assert.deepEqual(counts({ signal: 'reconnecting' }), [2, 2]);
   assert.deepEqual(counts({ connection: 'offline' }), [1, 1]);
+});
+
+test('a separately pinned workflow shows its progress and requests on Home', () => {
+  for (const needsYou of [false, true]) {
+    const task = { id: 'ship', hostId: 'a', title: 'Ship it', projectName: 'Code', projectPath: '/code',
+      status: 'running', running: !needsYou, needsYou, pinnedAt: now, pinScope: 'sidebar',
+      from: { sessionId: 'source' }, createdAt: now, updatedAt: now, agents: ['codex'], steps: [
+        { id: 'build', name: 'Build', state: 'done', rounds: 1 },
+        { id: 'review', name: 'Review', state: needsYou ? 'needs_you' : 'running', rounds: 1 },
+      ] };
+    const page = makePage({ input: input({ sessions: [session('a', 'source')], tasks: [task] }) });
+    const pins = model.homeView(page.input).sections.find(section => section.kind === 'pinned');
+    assert.deepEqual(pins.blocks[0].lines.map(line => line.key), ['a/task/ship']);
+    const row = page.card(pins.blocks[0], pins.blocks[0].lines[0], 'ship', []);
+    assert.equal(row.line.lead, needsYou ? 'Needs you' : 'Running');
+    assert.equal(row.line.place, '2/2');
+    assert.match(row.accessibilityLabel, /Review.*Code.*2\/2/);
+    assert.match(textOn(page), /Ship it.*Review.*2\/2/);
+  }
 });

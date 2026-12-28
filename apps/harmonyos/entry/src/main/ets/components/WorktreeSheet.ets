@@ -170,7 +170,7 @@ export struct WorktreeSheet {
 
         if (this.mode === 'local') {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'folder', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'folder', iconSize: 18, tint: this.palette.iconInk });
             Text(workflowCopy(this.lang).worktreeLocalDetail)
               .fontSize(13.5)
               .lineHeight(19)

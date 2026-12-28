@@ -180,7 +180,7 @@
   background: var(--mark);
 }
 .ksd__find--cur {
-  background: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+  background: color-mix(in srgb, var(--control-on) 45%, transparent);
 }
 .ksd__sel {
   background: var(--diff-selection-bg);

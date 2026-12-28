@@ -163,7 +163,7 @@ private fun StepRow(suggestion: WorkflowSuggestion, index: Int, step: WorkflowSt
     val person = step.by == StepBy.YOU
     val first = index == 0 && !person
     val note = when {
-        step.by == StepBy.AGENT && step.youReview -> YuyuStrings.t("You review") to colors.warning
+        step.by == StepBy.AGENT && step.youReview -> YuyuStrings.t("You review") to colors.ink2
         step.reviewOf.isNotEmpty() ->
             YuyuStrings.tf("Reviews %@", listed(step.reviewOf.map(suggestion::stepName))) to colors.ink3
         else -> null
@@ -223,6 +223,6 @@ private fun WorkflowFile(suggestion: WorkflowSuggestion, host: HostModel, back: 
             YuyuStrings.t("Couldn't read the file") + "\n" + wrong, Modifier.padding(vertical = 24.dp),
             style = cardText(14.5, 21.0), color = colors.ink2,
         )
-        else -> Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) { DotMatrix() }
+        else -> Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) { DotMatrix(color = Palette.colors.ink3) }
     }
 }

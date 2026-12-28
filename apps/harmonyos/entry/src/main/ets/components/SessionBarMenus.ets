@@ -21,6 +21,7 @@ import type {
   SessionViewer,
 } from '@yuyu/kit';
 import {
+  IOS_PARITY_UI,
   buildPinMenuModel,
   canPinSessionSummary,
   canRemoveWorktree,
@@ -47,6 +48,8 @@ import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { pinPlaceLabel, pinStrings, pinUpdateFirstLabel } from '../theme/PinStrings';
 import type { YuyuStrings } from '../theme/Strings';
+import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { projectStrings } from '../theme/ProjectStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
@@ -150,7 +153,7 @@ export struct SessionBarMenuLayer {
   @Prop @Watch('resetSubLevel') menu: SessionBarMenuKind = 'none';
   @Prop topOffset: number = 56;
   @Prop bottomClearance: number = 128;
-  @Prop sessionId: string = '';
+  @Prop @Watch('sessionChanged') sessionId: string = '';
   @Prop summary: SessionSummary | undefined = undefined;
   @Prop thread: SessionThread | undefined = undefined;
   @Prop host: HostSummary | undefined = undefined;
@@ -172,6 +175,7 @@ export struct SessionBarMenuLayer {
   @Prop canFork: boolean = true;
   @Prop canMute: boolean = false;
   @Prop isMuted: boolean = false;
+  @Prop showProject: boolean = false;
   @Prop hasBot: boolean = false;
   @Prop outlineCount: number = 0;
   @Prop supportsBranches: boolean = false;
@@ -183,6 +187,7 @@ export struct SessionBarMenuLayer {
   @Prop isDark: boolean = false;
   @State private showingPullRequests: boolean = false;
   @State private showingSwitchAgents: boolean = false;
+  @State private showingMore: boolean = false;
   @State private showingPinPlaces: boolean = false;
   @State private overlayWidth: number = 390;
   @State private overlayHeight: number = 800;
@@ -206,6 +211,8 @@ export struct SessionBarMenuLayer {
   onRemoveWorktree: () => void = () => {};
   onArchive: () => void = () => {};
   onDelete: () => void = () => {};
+  onOpenProject?: (hostId: string, path: string | null) => void;
+  onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenBotChat: (botId: string) => void = () => {};
   onDetachBotSession: () => void = () => {};
   onOpenParentSession: (fullSessionId: string) => void = () => {};
@@ -215,7 +222,20 @@ export struct SessionBarMenuLayer {
   onOpenExport: () => void = () => {};
   onOpenDelegate: () => void = () => {};
 
+  sessionChanged(): void {
+    if (IOS_PARITY_UI) this.resetSubLevel();
+  }
+
+  private back(): void {
+    if (IOS_PARITY_UI && this.showingSwitchAgents) this.showingSwitchAgents = false;
+    else if (IOS_PARITY_UI && this.showingPullRequests) this.showingPullRequests = false;
+    else if (IOS_PARITY_UI && this.showingPinPlaces) this.showingPinPlaces = false;
+    else if (IOS_PARITY_UI && this.showingMore) this.showingMore = false;
+    else this.onClose();
+  }
+
   resetSubLevel(): void {
+    this.showingMore = false;
     this.showingPullRequests = false;
     this.showingSwitchAgents = false;
     this.showingPinPlaces = false;
@@ -395,7 +415,7 @@ export struct SessionBarMenuLayer {
   build() {
     if (this.menu !== 'none') {
       Stack({ alignContent: Alignment.Top }) {
-        BackStep({ over: false, onBack: (): void => this.onClose() });
+        BackStep({ over: false, onBack: (): void => this.back() });
         if (this.menu === 'panel') {
           this.PanelMenuCard();
         } else if (this.menu === 'session' && this.summary !== undefined) {
@@ -623,15 +643,319 @@ export struct SessionBarMenuLayer {
   // MARK: Session Title Menu (centered 286vp glass card)
 
   @Builder
+  private FindAction() {
+    GlassMenuRow({
+      icon: 'search',
+      label: sessionStrings(this.strings.language).findInSession,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onOpenFind(); },
+    });
+  }
+
+  @Builder
+  private OutlineBranchAndSideChat() {
+    GlassMenuRow({
+      icon: 'plan',
+      label: sessionStrings(this.strings.language).outlineAction,
+      trailingText: this.outlineCount > 0 ? `${this.outlineCount}` : '',
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onOpenOutline(); },
+    });
+    if (this.supportsBranches) {
+      GlassMenuRow({
+        icon: 'branch',
+        label: sessionStrings(this.strings.language).branchesAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onOpenBranches(); },
+      });
+    }
+    if (this.thread?.sideChat !== undefined) {
+      GlassMenuRow({
+        icon: 'side-chat',
+        label: sessionStrings(this.strings.language).sideChat,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onOpenSideChat(); },
+      });
+    }
+  }
+
+  @Builder
+  private InfoAction() {
+    GlassMenuRow({
+      icon: 'info',
+      label: sessionStrings(this.strings.language).sessionInfo,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onOpenInfo(); },
+    });
+  }
+
+  @Builder
+  private NameAndPin() {
+    GlassMenuRow({
+      icon: 'edit',
+      label: sessionStrings(this.strings.language).renameAction,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onStartRename(); },
+    });
+    if (this.pinMenuModel().canPin) {
+      GlassMenuRow({
+        icon: 'pin',
+        label: pinStrings(this.strings.language).pinAction,
+        showChevron: true,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.showingPinPlaces = true; },
+      });
+    }
+  }
+
+  @Builder
+  private ForkAction() {
+    if (this.canFork) {
+      GlassMenuRow({
+        icon: 'git-fork',
+        label: sessionStrings(this.strings.language).forkAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onFork(); },
+      });
+    }
+  }
+
+  @Builder
+  private NewChildAction() {
+    GlassMenuRow({
+      icon: 'subsession',
+      label: sessionStrings(this.strings.language).newSubSession,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onNewSubSession(); },
+    });
+  }
+
+  @Builder
+  private ReadAction() {
+    GlassMenuRow({
+      icon: 'circle',
+      label: this.summary?.unread
+        ? sessionStrings(this.strings.language).markAsRead
+        : sessionStrings(this.strings.language).markAsUnread,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onToggleUnread(); },
+    });
+  }
+
+  @Builder
+  private MuteAction() {
+    if (this.canMute) {
+      GlassMenuRow({
+        icon: this.isMuted ? 'bell' : 'bell-off',
+        label: this.isMuted
+          ? sessionStrings(this.strings.language).unmuteAction
+          : sessionStrings(this.strings.language).muteAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onToggleMute(); },
+      });
+    }
+  }
+
+  @Builder
+  private PullRequestActions() {
+    if (this.pullRequests().length > 1) {
+      GlassMenuRow({
+        icon: 'pr',
+        label: sessionStrings(this.strings.language).pullRequests,
+        trailingText: `${this.pullRequests().length}`,
+        showChevron: true,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.showingPullRequests = true; },
+      });
+    } else if (this.pullRequests().length === 1) {
+      GlassMenuRow({
+        icon: 'pr',
+        label: sessionStrings(this.strings.language).openPullRequest.replace(
+          '{n}', `${this.pullRequests()[0].number}`),
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => {
+          const url = this.pullRequests()[0].url;
+          this.onClose();
+          this.onOpenPullRequest(url);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private SwitchAndDelegate() {
+    if (!this.isSubAgent() && !this.isStep() && !this.isRunningNow() &&
+      !goneWorktreeHidesComposer(this.summary) && this.switchableAgents().length > 0) {
+      GlassMenuRow({
+        icon: 'swap',
+        label: sessionStrings(this.strings.language).switchAgentAction,
+        showChevron: true,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.showingSwitchAgents = true; },
+      });
+    }
+    if (!this.isSubAgent() && !this.isStep()) {
+      GlassMenuRow({
+        icon: 'computer',
+        label: sessionStrings(this.strings.language).delegateAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onOpenDelegate(); },
+      });
+    }
+  }
+
+  @Builder
+  private StopAndRetry() {
+    if (this.isRunningNow()) {
+      GlassMenuRow({
+        icon: 'stop',
+        label: sessionStrings(this.strings.language).stopAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onStop(); },
+      });
+    }
+    if (this.canRetryNow()) {
+      GlassMenuRow({
+        icon: 'refresh',
+        label: sessionStrings(this.strings.language).retryAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onRetry(); },
+      });
+    }
+  }
+
+  @Builder
+  private CopyResumeAction() {
+    if (this.resumeCommand() !== null) {
+      GlassMenuRow({
+        icon: 'copy',
+        label: sessionStrings(this.strings.language).copyResumeCommand,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => {
+          const cmd = this.resumeCommand();
+          this.onClose();
+          if (cmd !== null) this.onCopyResumeCommand(cmd);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ExportAction() {
+    GlassMenuRow({
+      icon: 'upload',
+      label: sessionStrings(this.strings.language).exportAction,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => { this.onClose(); this.onOpenExport(); },
+    });
+  }
+
+  @Builder
+  private CopyAndRemoveActions() {
+    GlassMenuRow({
+      icon: 'copy',
+      label: sessionStrings(this.strings.language).copySessionId,
+      isDark: this.isDark,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onPress: (): void => {
+        const rawId = rawSessionIdOf(this.summary?.id ?? this.sessionId);
+        this.onClose();
+        this.onCopySessionId(rawId);
+      },
+    });
+    if (!this.isStep() && !this.hasParent() && canRemoveWorktree(this.summary?.worktree)) {
+      GlassMenuRow({
+        icon: 'folder-remove',
+        label: sessionStrings(this.strings.language).removeWorktreeAction,
+        isDark: this.isDark,
+        palette: this.palette,
+        textSizeIndex: this.textSizeIndex,
+        onPress: (): void => { this.onClose(); this.onRemoveWorktree(); },
+      });
+    }
+  }
+
+  @Builder
+  private MoreSubMenu() {
+    Scroll() {
+      Column() {
+        GlassMenuRow({
+          icon: 'back',
+          label: sessionStrings(this.strings.language).more,
+          isDark: this.isDark,
+          palette: this.palette,
+          textSizeIndex: this.textSizeIndex,
+          onPress: (): void => this.back(),
+        });
+        GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+        this.OutlineBranchAndSideChat();
+        this.NewChildAction();
+        this.ForkAction();
+        this.SwitchAndDelegate();
+        this.ReadAction();
+        GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+        this.CopyResumeAction();
+        this.CopyAndRemoveActions();
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+    .scrollBar(BarState.Off)
+    .constraintSize({ maxHeight: this.maxCardHeight() - 10 })
+    .width('100%');
+  }
+
+  @Builder
   private SessionMenuCard() {
     Column() {
       Column() {
-        if (this.showingPullRequests) {
+      if (this.showingPullRequests) {
         this.PullRequestsSubMenu();
       } else if (this.showingSwitchAgents) {
         this.SwitchAgentsSubMenu();
       } else if (this.showingPinPlaces) {
         this.PinPlacesSubMenu();
+      } else if (IOS_PARITY_UI && this.showingMore) {
+        this.MoreSubMenu();
       } else {
         Scroll() {
           Column() {
@@ -690,8 +1014,22 @@ export struct SessionBarMenuLayer {
               GlassMenuRule({ palette: this.palette, isDark: this.isDark });
             }
 
-            // Contextual parent / bot rows
-            if (this.isBotWork()) {
+            if (IOS_PARITY_UI && this.summary?.task?.taskId && this.onOpenTask) {
+              GlassMenuRow({
+                icon: 'flowchart',
+                label: projectStrings(this.strings.language).openTask,
+                isDark: this.isDark,
+                palette: this.palette,
+                textSizeIndex: this.textSizeIndex,
+                onPress: (): void => {
+                  const summary = this.summary;
+                  if (!summary?.task?.taskId || summary.id !== this.sessionId) return;
+                  this.onClose();
+                  this.onOpenTask?.(summary.hostId, summary.task.taskId);
+                },
+              });
+              GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+            } else if (this.isBotWork()) {
               if (this.hasBot && this.summary?.bot?.botId) {
                 GlassMenuRow({
                   icon: 'bot',
@@ -731,231 +1069,65 @@ export struct SessionBarMenuLayer {
               GlassMenuRule({ palette: this.palette, isDark: this.isDark });
             }
 
-            // Group 1: Find, Outline, Branches, Side chat, Session info
-            GlassMenuRow({
-              icon: 'search',
-              label: sessionStrings(this.strings.language).findInSession,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onOpenFind(); },
-            });
-            GlassMenuRow({
-              icon: 'plan',
-              label: sessionStrings(this.strings.language).outlineAction,
-              trailingText: this.outlineCount > 0 ? `${this.outlineCount}` : '',
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onOpenOutline(); },
-            });
-            if (this.supportsBranches) {
-              GlassMenuRow({
-                icon: 'branch',
-                label: sessionStrings(this.strings.language).branchesAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onOpenBranches(); },
-              });
-            }
-            if (this.thread?.sideChat !== undefined) {
-              GlassMenuRow({
-                icon: 'side-chat',
-                label: sessionStrings(this.strings.language).sideChat,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onOpenSideChat(); },
-              });
-            }
-            GlassMenuRow({
-              icon: 'info',
-              label: sessionStrings(this.strings.language).sessionInfo,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onOpenInfo(); },
-            });
-
-            GlassMenuRule({ palette: this.palette, isDark: this.isDark });
-
-            // Group 2: Rename, Pin, Fork, New sub-session, Unread, Mute, PRs, Stop, Retry
-            GlassMenuRow({
-              icon: 'edit',
-              label: sessionStrings(this.strings.language).renameAction,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onStartRename(); },
-            });
-            if (this.pinMenuModel().canPin) {
-              GlassMenuRow({
-                icon: 'pin',
-                label: pinStrings(this.strings.language).pinAction,
-                showChevron: true,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.showingPinPlaces = true; },
-              });
-            }
-            if (this.canFork) {
-              GlassMenuRow({
-                icon: 'git-fork',
-                label: sessionStrings(this.strings.language).forkAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onFork(); },
-              });
-            }
-            GlassMenuRow({
-              icon: 'subsession',
-              label: sessionStrings(this.strings.language).newSubSession,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onNewSubSession(); },
-            });
-            GlassMenuRow({
-              icon: 'circle',
-              label: this.summary?.unread
-                ? sessionStrings(this.strings.language).markAsRead
-                : sessionStrings(this.strings.language).markAsUnread,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onToggleUnread(); },
-            });
-            if (this.canMute) {
-              GlassMenuRow({
-                icon: this.isMuted ? 'bell' : 'bell-off',
-                label: this.isMuted
-                  ? sessionStrings(this.strings.language).unmuteAction
-                  : sessionStrings(this.strings.language).muteAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onToggleMute(); },
-              });
-            }
-            if (this.pullRequests().length > 1) {
-              GlassMenuRow({
-                icon: 'pr',
-                label: sessionStrings(this.strings.language).pullRequests,
-                trailingText: `${this.pullRequests().length}`,
-                showChevron: true,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.showingPullRequests = true; },
-              });
-            } else if (this.pullRequests().length === 1) {
-              GlassMenuRow({
-                icon: 'pr',
-                label: sessionStrings(this.strings.language).openPullRequest.replace(
-                  '{n}', `${this.pullRequests()[0].number}`),
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => {
-                  const url = this.pullRequests()[0].url;
-                  this.onClose();
-                  this.onOpenPullRequest(url);
-                },
-              });
-            }
-            if (!this.isSubAgent() && !this.isStep() && !this.isRunningNow() &&
-              !goneWorktreeHidesComposer(this.summary) && this.switchableAgents().length > 0) {
-              GlassMenuRow({
-                icon: 'swap',
-                label: sessionStrings(this.strings.language).switchAgentAction,
-                showChevron: true,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.showingSwitchAgents = true; },
-              });
-            }
-            if (!this.isSubAgent() && !this.isStep()) {
-              GlassMenuRow({
-                icon: 'computer',
-                label: sessionStrings(this.strings.language).delegateAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onOpenDelegate(); },
-              });
-            }
-            if (this.isRunningNow()) {
-              GlassMenuRow({
-                icon: 'stop',
-                label: sessionStrings(this.strings.language).stopAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onStop(); },
-              });
-            }
-            if (this.canRetryNow()) {
-              GlassMenuRow({
-                icon: 'refresh',
-                label: sessionStrings(this.strings.language).retryAction,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => { this.onClose(); this.onRetry(); },
-              });
-            }
-
-            GlassMenuRule({ palette: this.palette, isDark: this.isDark });
-
-            // Group 3: Copy resume command, Copy session ID, Remove worktree, Archive, Delete
-            if (this.resumeCommand() !== null) {
-              GlassMenuRow({
-                icon: 'copy',
-                label: sessionStrings(this.strings.language).copyResumeCommand,
-                isDark: this.isDark,
-                palette: this.palette,
-                textSizeIndex: this.textSizeIndex,
-                onPress: (): void => {
-                  const cmd = this.resumeCommand();
-                  this.onClose();
-                  if (cmd !== null) this.onCopyResumeCommand(cmd);
-                },
-              });
-            }
-            GlassMenuRow({
-              icon: 'upload',
-              label: sessionStrings(this.strings.language).exportAction,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => { this.onClose(); this.onOpenExport(); },
-            });
-            GlassMenuRow({
-              icon: 'copy',
-              label: sessionStrings(this.strings.language).copySessionId,
-              isDark: this.isDark,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-              onPress: (): void => {
-                const rawId = rawSessionIdOf(this.summary?.id ?? this.sessionId);
-                this.onClose();
-                this.onCopySessionId(rawId);
-              },
-            });
-            if (!this.isStep()) {
-              if (!this.hasParent() && canRemoveWorktree(this.summary?.worktree)) {
+            if (IOS_PARITY_UI) {
+              if (this.showProject) {
                 GlassMenuRow({
-                  icon: 'folder-remove',
-                  label: sessionStrings(this.strings.language).removeWorktreeAction,
+                  icon: 'folder',
+                  label: homeNewSessionStrings(this.strings.language).openProject,
                   isDark: this.isDark,
                   palette: this.palette,
                   textSizeIndex: this.textSizeIndex,
-                  onPress: (): void => { this.onClose(); this.onRemoveWorktree(); },
+                  onPress: (): void => {
+                    const session = this.summary;
+                    if (!session || session.id !== this.sessionId) return;
+                    this.onClose();
+                    this.onOpenProject?.(session.hostId, session.scratch ? null : session.projectPath);
+                  },
                 });
+              }
+              if (this.isRunningNow() || this.canRetryNow()) {
+                this.StopAndRetry();
+              }
+              if (this.showProject || this.isRunningNow() || this.canRetryNow()) {
+                GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+              }
+              this.NameAndPin();
+              this.MuteAction();
+              GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+              this.FindAction();
+              this.InfoAction();
+              this.ExportAction();
+              this.PullRequestActions();
+              GlassMenuRow({
+                icon: 'more',
+                label: sessionStrings(this.strings.language).more,
+                showChevron: true,
+                isDark: this.isDark,
+                palette: this.palette,
+                textSizeIndex: this.textSizeIndex,
+                onPress: (): void => { this.showingMore = true; },
+              });
+            } else {
+              this.FindAction();
+              this.OutlineBranchAndSideChat();
+              this.InfoAction();
+              GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+              this.NameAndPin();
+              this.ForkAction();
+              this.NewChildAction();
+              this.ReadAction();
+              this.MuteAction();
+              this.PullRequestActions();
+              this.SwitchAndDelegate();
+              this.StopAndRetry();
+              GlassMenuRule({ palette: this.palette, isDark: this.isDark });
+              this.CopyResumeAction();
+              this.ExportAction();
+              this.CopyAndRemoveActions();
+            }
+            if (!this.isStep()) {
+              if (IOS_PARITY_UI) {
+                GlassMenuRule({ palette: this.palette, isDark: this.isDark });
               }
               if (!this.hasParent()) {
                 GlassMenuRow({

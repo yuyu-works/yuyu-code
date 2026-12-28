@@ -247,7 +247,7 @@ export function DraftPage({ review, flow }: { review: PublishReview; flow: Publi
         onBack={review.leave}
         standing={
           refusal ? (
-            <StandingTag tone="red">{t('marketplace:market.publish.refused')}</StandingTag>
+            <StandingTag tone="amber">{t('marketplace:market.publish.refused')}</StandingTag>
           ) : review.heldVersion ? (
             <StandingTag tone="gray">{t('marketplace:market.publish.inReview')}</StandingTag>
           ) : (
@@ -398,7 +398,7 @@ export function DraftPage({ review, flow }: { review: PublishReview; flow: Publi
           </ItemNotice>
         )}
         {reason && (
-          <ItemAlert tone="red" title={reason.title} line={reason.line}>
+          <ItemAlert title={reason.title} line={reason.line}>
             {agentFix}
           </ItemAlert>
         )}
@@ -428,7 +428,11 @@ export function DraftPage({ review, flow }: { review: PublishReview; flow: Publi
           </>
         )}
         {review.writeError && (
-          <ItemAlert title={t('marketplace:publishPage.writeFailed')} line={review.writeError}>
+          <ItemAlert
+            tone="red"
+            title={t('marketplace:publishPage.writeFailed')}
+            line={review.writeError}
+          >
             <MarketButton onClick={review.clearWriteError}>
               {t('marketplace:market.do.close')}
             </MarketButton>

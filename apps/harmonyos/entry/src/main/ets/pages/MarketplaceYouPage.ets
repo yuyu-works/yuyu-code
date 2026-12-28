@@ -173,14 +173,14 @@ export struct MarketplaceYouPage {
   private listingStatusFg(item: MarketplacePublishedItem): string {
     if (item.reviewStatus === 'published') return this.palette.success;
     if (item.reviewStatus === 'not_approved' || item.reviewStatus === 'taken_down') return this.palette.danger;
-    if (item.reviewStatus === 'in_review') return this.palette.att;
+    if (item.reviewStatus === 'in_review') return this.palette.warning;
     return this.palette.ink3;
   }
 
   private listingStatusBg(item: MarketplacePublishedItem): string {
     if (item.reviewStatus === 'published') return this.palette.successTint;
     if (item.reviewStatus === 'not_approved' || item.reviewStatus === 'taken_down') return this.palette.dangerTint;
-    if (item.reviewStatus === 'in_review') return this.palette.attTint;
+    if (item.reviewStatus === 'in_review') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -360,7 +360,7 @@ export struct MarketplaceYouPage {
 
         if (this.loading && this.publishedResult === null) {
           Column() {
-            TurnDots({ color: this.palette.control });
+            TurnDots({ color: this.palette.ink3 });
           }
           .width('100%')
           .padding({ top: 72 })
@@ -421,7 +421,7 @@ export struct MarketplaceYouPage {
 
               Column({ space: 12 }) {
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'globe', iconSize: 17, tint: this.palette.control });
+                  YuyuIcon({ icon: 'globe', iconSize: 17, tint: this.palette.iconInk });
                   Text(this.ms().publishedBenefitPublic)
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontColor(this.palette.ink2)
@@ -431,7 +431,7 @@ export struct MarketplaceYouPage {
                 .alignItems(VerticalAlign.Top);
 
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'lock', iconSize: 17, tint: this.palette.control });
+                  YuyuIcon({ icon: 'lock', iconSize: 17, tint: this.palette.iconInk });
                   Text(this.ms().publishedBenefitPrivate)
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontColor(this.palette.ink2)
@@ -441,7 +441,7 @@ export struct MarketplaceYouPage {
                 .alignItems(VerticalAlign.Top);
 
                 Row({ space: 10 }) {
-                  YuyuIcon({ icon: 'shield-check', iconSize: 17, tint: this.palette.control });
+                  YuyuIcon({ icon: 'shield-check', iconSize: 17, tint: this.palette.iconInk });
                   Text(this.ms().publishedBenefitReview)
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontColor(this.palette.ink2)

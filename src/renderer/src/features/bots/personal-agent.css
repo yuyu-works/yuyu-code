@@ -12,11 +12,11 @@
   height: 16px;
   padding: 0 5px;
   border-radius: calc(var(--radius) * 2 / 3);
-  background: var(--control-on-tint);
+  background: var(--bg-selected);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   line-height: 16px;
-  color: var(--control-on);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 

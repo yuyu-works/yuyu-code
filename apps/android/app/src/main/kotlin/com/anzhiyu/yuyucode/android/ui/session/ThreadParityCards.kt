@@ -500,7 +500,7 @@ internal fun RemoteDelegationRow(
                 }
                 stopped -> Text(text = YuyuStrings.t("Stopped"), style = YuyuType.tag, color = colors.ink3)
                 hostOffline && !done -> Text(text = YuyuStrings.t("Offline"), style = YuyuType.tag, color = colors.ink3)
-                running -> DotMatrix(size = 11.dp, color = colors.info, animated = true)
+                running -> DotMatrix(size = 11.dp, color = colors.fox, animated = true)
                 background != null -> BackgroundTasksMark(session = background, size = 11.dp)
                 done -> Text(text = YuyuStrings.t("Done"), style = YuyuType.tag, color = colors.ink3)
             }

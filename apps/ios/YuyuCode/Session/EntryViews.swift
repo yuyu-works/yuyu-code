@@ -1617,7 +1617,7 @@ struct ThreadArtifactCard: View {
     .raised(.card, in: shape)
     .overlay {
       if isWriting {
-        shape.strokeBorder(Palette.control.opacity(0.45), lineWidth: 1)
+        shape.strokeBorder(Palette.fox.opacity(0.45), lineWidth: 1)
       }
     }
     .opacity(live ? 1 : 0.55)
@@ -1634,10 +1634,10 @@ struct ThreadArtifactCard: View {
           Text(verbatim: "·")
             .foregroundStyle(Palette.ink3)
         }
-        DotMatrix(phase: .write, size: 10, tint: Palette.control)
+        DotMatrix(phase: .write, size: 10)
         Text("Writing…")
           .fontWeight(.medium)
-          .foregroundStyle(Palette.control)
+          .foregroundStyle(Palette.att)
         if let v = entry.version ?? artifact?.version {
           Text(verbatim: "· v\(v)")
             .foregroundStyle(Palette.ink3)

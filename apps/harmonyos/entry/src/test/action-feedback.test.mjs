@@ -169,7 +169,7 @@ test('ArtifactsTabView.restoreBatch reports one counted failure message and lets
     failRemaining = false;
     calls.length = 0;
     toasts[0].onAction();
-    await new Promise((r) => setTimeout(r, 15));
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls, [['a2', 'undelete'], ['a3', 'undelete']]);
     assert.equal(toasts.length, 1, 'Successful retry must not add another error toast');
   }
@@ -193,7 +193,7 @@ test('ArtifactsTabView.restoreBatch reports one counted failure message and lets
 
 // 3 & 4a. HomeSessionsTab.handleProjectMove (projects.setPinnedOrder & moveProject)
 test('HomeSessionsTab.handleProjectMove reports failures and bumps tick on pinned_order and host_move', async () => {
-  const Harness = buildClassFromMethods('pages/HomeSessionsTab.ets', ['handleProjectMove'], {
+  const Harness = buildClassFromMethods('pages/HomeSessionsTab.ets', ['handleProjectMove', 'applyReorder'], {
     computeHomeProjectReorder: (_items, from, to) => {
       if (from === 0 && to === 1) return { kind: 'pinned_order', hostId: 'h1', order: ['p2', 'p1'] };
       return { kind: 'host_move', hostId: 'h1', projectPath: '/b', beforePath: '/a' };
@@ -223,7 +223,7 @@ test('HomeSessionsTab.handleProjectMove reports failures and bumps tick on pinne
       },
     });
     h.handleProjectMove([], 0, 1, true);
-    await new Promise((r) => setTimeout(r, 10));
+    await Promise.resolve();
     assert.equal(toasts.length, 1, `pinned_order failure must toast (${lang})`);
     assert.match(toasts[0].msg, expectedRegex);
     assert.ok(h.tick > 0, 'tick must advance so list snaps back to true order');
@@ -249,7 +249,7 @@ test('HomeSessionsTab.handleProjectMove reports failures and bumps tick on pinne
       },
     });
     h.handleProjectMove([], 1, 0, true);
-    await new Promise((r) => setTimeout(r, 10));
+    await Promise.resolve();
     assert.equal(toasts.length, 1, `host_move failure must toast (${lang})`);
     assert.match(toasts[0].msg, expectedRegex);
     assert.ok(h.tick > 0, 'tick must advance so list snaps back to true order');
@@ -270,6 +270,7 @@ test('AppStore preserves error reasons for moveProjectResult and reports failure
     'setSessionMutedResult',
     'toggleSessionMutedAction',
   ], {
+    IOS_PARITY_UI: false,
     recordSet: (rec, key, val) => ({ ...rec, [key]: val }),
   });
 
