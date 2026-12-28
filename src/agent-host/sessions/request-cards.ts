@@ -722,13 +722,16 @@ export class RequestCards {
     }
     if (report) {
       const pending = (live.record.workflowReturns ??= [])
-      if (pending.some((item) => item.taskId === delivery.taskId)) return
       const waiting = live.record.archivedAt !== undefined
-      pending.push({
+      const item = {
         taskId: delivery.taskId,
         text: report,
         ...(waiting ? { waiting: entry } : {}),
-      })
+      }
+      // A step done again ends the task again: its newer report replaces one not read yet.
+      const unread = pending.findIndex((other) => other.taskId === delivery.taskId)
+      if (unread < 0) pending.push(item)
+      else pending[unread] = item
       if (waiting) {
         this.host.persist(live)
         return
@@ -743,7 +746,8 @@ export class RequestCards {
     if (live.record.archivedAt !== undefined) return
     for (const item of live.record.workflowReturns ?? []) {
       if (!item.waiting) continue
-      this.showDelivery(live, item.waiting)
+      // The thread may have been read back since, and counts on from the entries it holds.
+      this.showDelivery(live, { ...item.waiting, id: this.host.nextId(live) })
       delete item.waiting
     }
     this.host.persist(live)

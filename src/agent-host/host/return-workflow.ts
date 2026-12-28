@@ -1,3 +1,4 @@
+import { plainLine } from '@shared/plain-line'
 import type { FromSession } from '@shared/thread'
 import type { TaskView } from '@shared/workflow'
 import type { AgentHost } from '../host'
@@ -14,6 +15,14 @@ type DeliveryHost = Pick<
   AgentHost,
   'agents' | 'bots' | 'diagnostics' | 'dispatcher' | 'sessions' | 'tasks' | 'workflowSuggestions'
 >
+
+/** The first line with something to say, without its Markdown: a card has one line for it. */
+function conclusionOf(outcome: FinalStepOutcome | undefined): string | undefined {
+  const text = outcome?.round.note?.trim() || outcome?.latestReply?.trim() || ''
+  const lines = text.split('\n').filter((line) => plainLine(line))
+  const line = lines.find((item) => !/^\s*#{1,6}\s/.test(item)) ?? lines[0]
+  return line && plainLine(line)
+}
 
 /** Return the card to its source and decide whether a report should start another turn. */
 export async function returnWorkflow(
@@ -79,14 +88,13 @@ export async function returnWorkflow(
     )
     const reportText = formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
     if (hold) {
-      const last = finalSteps.at(-1)
-      const conclusion = last?.round.note?.trim() || last?.latestReply?.trim()
+      const conclusion = conclusionOf(finalSteps.at(-1))
       await host.sessions.taskDelivered(
         from.sessionId,
         {
           ...delivery,
           heldForUser: true,
-          ...(conclusion ? { conclusion: conclusion.split('\n')[0] } : {}),
+          ...(conclusion ? { conclusion } : {}),
         },
         reportText,
       )

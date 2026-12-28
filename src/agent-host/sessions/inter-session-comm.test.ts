@@ -347,6 +347,16 @@ describe('independent inter-session communication channel', () => {
     title: 'Child',
     ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1 },
   }
+  const delivery = {
+    taskId: 'review',
+    title: 'Review',
+    status: 'done' as const,
+    steps: 1,
+    durationMs: 123,
+    written: null,
+    deliverables: [],
+    heldForUser: true,
+  }
 
   it('holds a completed workflow for the next user message without starting a turn', async () => {
     const { sessions, fake, diagnostics } = setup(true)
@@ -400,20 +410,7 @@ describe('independent inter-session communication channel', () => {
     await sessions.load()
     const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
     await sessions.archive(id, false, { withoutAgent: true })
-    await sessions.taskDelivered(
-      id,
-      {
-        taskId: 'review',
-        title: 'Review',
-        status: 'done',
-        steps: 1,
-        durationMs: 123,
-        written: null,
-        deliverables: [],
-        heldForUser: true,
-      },
-      'Review passed',
-    )
+    await sessions.taskDelivered(id, delivery, 'Review passed')
     expect((await sessions.open(id)).entries.some((e) => e.kind === 'task_delivery')).toBe(false)
     await sessions.unarchive(id)
     expect(
@@ -422,6 +419,39 @@ describe('independent inter-session communication channel', () => {
     expect(fake.prompts).toHaveLength(0)
     await sessions.prompt(id, [{ type: 'text', text: 'Next?' }])
     await vi.waitFor(() => expect(fake.prompts[0]?.text).toContain('Review passed'))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('returns the newer result of a workflow that ended twice', async () => {
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    for (const conclusion of ['First result', 'Second result'])
+      await sessions.taskDelivered(id, { ...delivery, conclusion }, conclusion)
+    const cards = (await sessions.open(id)).entries.filter((e) => e.kind === 'task_delivery')
+    expect(cards.map((card) => card.conclusion)).toEqual(['First result', 'Second result'])
+    await sessions.prompt(id, [{ type: 'text', text: 'Next?' }])
+    await vi.waitFor(() => expect(fake.prompts[0]?.text).toContain('Second result'))
+    expect(fake.prompts[0]!.text).not.toContain('First result')
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('keeps a result that waited through a restart apart from the next message', async () => {
+    const first = setup(true)
+    await first.sessions.load()
+    const { id } = await first.sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await first.sessions.archive(id, false, { withoutAgent: true })
+    await first.sessions.taskDelivered(id, delivery, 'Review passed')
+    first.sessions.shutdown()
+    await first.sessions.flush()
+
+    const { sessions, fake } = setup(true)
+    await sessions.load()
+    await sessions.unarchive(id)
+    await sessions.prompt(id, [{ type: 'text', text: 'Next?' }])
+    await vi.waitFor(() => expect(fake.prompts[0]?.text).toContain('Review passed'))
+    const kinds = (await sessions.open(id)).entries.map((entry) => entry.kind)
+    expect(kinds.filter((kind) => kind !== 'notice')).toEqual(['task_delivery', 'user'])
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
   })
 
