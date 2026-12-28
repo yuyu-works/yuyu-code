@@ -1823,7 +1823,7 @@ export class ClaudeConnection implements AgentConnection {
         )
       }
     }
-    // A hidden session may reuse the user's model list, never their sign-in helpers or env.
+    // Hidden sessions use the user sign-in and models unless a provider is isolated.
     let forwardedUserSettings: Record<string, unknown> | null = null
     if (
       (bare || hidden === 'limits') &&
