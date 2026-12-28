@@ -5,11 +5,7 @@ import type { BotPageCursor } from '@shared/bot-paging'
 
 /** Lists the host holds whole and saves entry by entry. */
 export type BotListKind =
-  | 'chat'
-  | 'channel_group'
-  | 'channel_peer'
-  | 'handoff_deletion'
-  | 'request_deletion'
+  'chat' | 'channel_group' | 'channel_peer' | 'handoff_deletion' | 'request_deletion'
 
 export interface BotListRow {
   id: string
