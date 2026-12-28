@@ -754,3 +754,27 @@ test('Home fades only inside the dock and request clearance in both themes', () 
     }
   }
 });
+
+test('Routines fades behind the dock like Home while Library and Computers end above it', () => {
+  const { YuyuShellTabs } = load(path + 'ShellTabs.ets', parts);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const data = store();
+    const tabs = open(YuyuShellTabs, { ...ui, palette, store: data, requestBar() {} });
+    const fade = () => all(tabs, 'Column').find(node => node.linearGradient);
+    for (const height of [0, 44, 72]) {
+      data.requestBarHeight = height;
+      tabs.currentTab = 0;
+      const home = fade();
+      tabs.currentTab = 2;
+      const routines = fade();
+      assert.ok(routines, 'Routines needs the dock fade');
+      assert.deepEqual(routines.linearGradient, home.linearGradient);
+      assert.equal(routines.height[0], dock.computeDockContentClearance(ui.bottomInset, height));
+      assert.equal(routines.hitTestBehavior[0], 'HitTestMode.None');
+      for (const tab of [1, 3]) {
+        tabs.currentTab = tab;
+        assert.equal(fade(), undefined);
+      }
+    }
+  }
+});

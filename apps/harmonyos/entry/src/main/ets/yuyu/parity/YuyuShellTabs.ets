@@ -178,7 +178,7 @@ export struct YuyuShellTabs {
         }
         .width('100%').height('100%').visibility(tab === this.currentTab ? Visibility.Visible : Visibility.None);
       }, (tab: number): string => this.owner + '/' + tab);
-      if (this.currentTab === 0) {
+      if (this.currentTab === 0 || this.currentTab === 2) {
         // Fade inside the list's end clearance. The last row stops above the transparent edge.
         Column().width('100%').height(this.contentSpace())
           .linearGradient({ angle: 180, colors: [
