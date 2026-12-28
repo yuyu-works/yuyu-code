@@ -617,7 +617,7 @@ fun FileEditorScreen(
                     Text(
                         text = YuyuStrings.t("Save"),
                         style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (dirty && !overLimit) Color.White else colors.ink3,
+                        color = if (dirty && !overLimit) colors.onFill else colors.ink3,
                     )
                 }
             }

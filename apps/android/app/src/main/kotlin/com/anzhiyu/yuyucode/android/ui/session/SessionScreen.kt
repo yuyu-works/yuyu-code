@@ -4454,7 +4454,7 @@ private fun SideChatSheet(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AskingIcon(press, icon = YuyuIcon.ArrowUp, size = 16.dp, tint = Color.White)
+                    AskingIcon(press, icon = YuyuIcon.ArrowUp, size = 16.dp, tint = if (canSend) colors.onFill else Color.White)
                 }
             }
         }

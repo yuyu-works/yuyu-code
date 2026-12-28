@@ -1417,7 +1417,7 @@ private fun GitJourneyStrip(steps: List<GitJourneyStep>) {
             val (fill, halo, ink) = when (step.tone) {
                 GitJourneyStep.Tone.TODO -> Triple(colors.card, null, colors.disabled)
                 GitJourneyStep.Tone.HOLD -> Triple(colors.warning, colors.warning.copy(alpha = 0.16f), Color.White)
-                GitJourneyStep.Tone.NOW -> Triple(colors.control, colors.primaryBg, Color.White)
+                GitJourneyStep.Tone.NOW -> Triple(colors.control, colors.primaryBg, colors.onFill)
                 GitJourneyStep.Tone.DONE -> Triple(colors.ok, null, Color.White)
                 GitJourneyStep.Tone.FAIL -> Triple(colors.dangerStrong, colors.dangerStrong.copy(alpha = 0.16f), Color.White)
                 GitJourneyStep.Tone.MERGED -> Triple(colors.ghMerged, null, Color.White)
@@ -1537,14 +1537,14 @@ private fun GitTickBox(
         contentAlignment = Alignment.Center,
     ) {
         if (checked) {
-            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = colors.onFill)
         } else if (partial) {
             Box(
                 modifier = Modifier
                     .width(9.dp)
                     .height(2.dp)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(colors.onFill),
             )
         }
     }

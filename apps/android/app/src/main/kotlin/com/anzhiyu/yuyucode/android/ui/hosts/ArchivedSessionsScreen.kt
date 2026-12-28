@@ -956,7 +956,7 @@ private fun ArchivedSessionRowItem(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (selected) {
-                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
                             }
                         }
                     }

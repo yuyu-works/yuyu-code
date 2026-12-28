@@ -237,7 +237,7 @@ fun SwarmYouMark(
             if (initial != null) {
                 Text(
                     text = initial,
-                    color = Color.White,
+                    color = Color.White, // color-role: the fallback avatar keeps its white mark
                     fontSize = (size.value * 0.56f).sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = (size.value * 0.56f).sp,
@@ -247,7 +247,7 @@ fun SwarmYouMark(
                 YuyuIconView(
                     icon = YuyuIcon.User,
                     size = size * 0.62f,
-                    tint = Color.White,
+                    tint = Color.White, // color-role: the fallback avatar keeps its white mark
                 )
             }
         }

@@ -2285,7 +2285,7 @@ private fun CompactTermIconKey(
         YuyuIconView(
             icon = icon,
             size = 15.dp,
-            tint = if (active) Color.White else LiveTermFg,
+            tint = if (active) colors.onFill else LiveTermFg,
         )
     }
 }
@@ -2311,7 +2311,7 @@ private fun CompactTermKey(
             fontFamily = YuyuMonoFont,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = if (active) Color.White else LiveTermFg,
+            color = if (active) colors.onFill else LiveTermFg,
         )
     }
 }

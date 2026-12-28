@@ -523,10 +523,10 @@ private fun <T> Segments(
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (on) DarkYuyuColors.switchOn else Color.Transparent),
+                    .background(if (on) DarkYuyuColors.control else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
-                CellLabel(label, width / options.size, if (on) Color.White else HudInkMuted)
+                CellLabel(label, width / options.size, if (on) DarkYuyuColors.onFill else HudInkMuted)
             }
         }
     }
@@ -609,12 +609,12 @@ private class PanelTile(
 private fun Tile(tile: PanelTile, width: Float) {
     val on = tile.on == true
     val ink = when {
-        on -> Color.White
+        on -> DarkYuyuColors.onFill
         tile.warning -> DarkYuyuColors.danger
         else -> HudInk
     }
     val fill = when {
-        on -> DarkYuyuColors.switchOn
+        on -> DarkYuyuColors.control
         tile.warning -> DarkYuyuColors.dangerStrong.copy(alpha = 0.2f)
         else -> PanelFill
     }
@@ -741,7 +741,7 @@ private fun StatusRow(
                     .widthIn(min = 72.dp)
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
                     .clip(PanelShape)
-                    .background(DarkYuyuColors.switchOn)
+                    .background(DarkYuyuColors.control)
                     .clickable(enabled = !session.takingOver, role = Role.Button, onClick = onTakeOver)
                     .alpha(if (session.takingOver) 0.5f else 1f)
                     .padding(horizontal = 14.dp),
@@ -750,7 +750,7 @@ private fun StatusRow(
                 Text(
                     text = YuyuStrings.t(if (controller != null) "Take Over" else "Control (remote desktop)"),
                     style = YuyuType.buttonSmall,
-                    color = Color.White,
+                    color = DarkYuyuColors.onFill,
                     softWrap = false,
                     maxLines = 1,
                 )

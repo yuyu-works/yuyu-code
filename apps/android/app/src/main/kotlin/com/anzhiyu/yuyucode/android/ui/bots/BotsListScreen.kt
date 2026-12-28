@@ -350,7 +350,7 @@ fun BotsListScreen(
                             .clickable { openNewBot(template = null) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = Color.White)
+                        YuyuIconView(icon = YuyuIcon.Plus, size = 16.dp, tint = colors.onFill)
                     }
                 }
             }
@@ -397,7 +397,7 @@ fun BotsListScreen(
                                     .clickable { openNewBot(template = null) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Plus, size = 17.dp, tint = Color.White)
+                                YuyuIconView(icon = YuyuIcon.Plus, size = 17.dp, tint = colors.onFill)
                             }
                         }
                     }
