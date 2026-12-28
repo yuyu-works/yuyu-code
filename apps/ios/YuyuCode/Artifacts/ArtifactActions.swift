@@ -10,6 +10,7 @@ import WebKit
 struct ArtifactMenuItems: View {
   let host: HostModel
   let artifact: ArtifactSummary
+  let sharing: ArtifactSharing
   /// The version on screen, when the viewer shows one other than the latest.
   var version: Int?
   /// Its page on Kettu, when it is published there.
@@ -134,32 +135,24 @@ struct ArtifactMenuItems: View {
     case .sheet:
       exportLink(.excel, version: version, text: Text("Export as Excel…"))
       exportLink(.csv, version: version, text: Text("Export as CSV…"))
-      typedPdfLink(version: version)
     case .web, .canvas:
-      ShareLink(
-        item: ArtifactPDF(client: host.client, id: artifact.id, version: version, title: artifact.title),
-        preview: SharePreview(artifact.title)
-      ) {
-        Label {
-          Text("Export as PDF…")
-        } icon: {
-          Image(icon: .pdf)
-        }
-      }
+      EmptyView()
     }
-  }
-
-  private func typedPdfLink(version: Int) -> some View {
-    ShareLink(
-      item: ArtifactTypedPDF(
-        client: host.client, id: artifact.id, version: version, kind: artifact.kind, title: artifact.title),
-      preview: SharePreview(artifact.title)
-    ) {
-      Label {
-        Text("Export as PDF…")
-      } icon: {
-        Image(icon: .pdf)
+    if artifact.kind == .web || artifact.kind == .canvas || artifact.kind == .sheet {
+      let request = ArtifactExportRequest(
+        host: host, id: artifact.id, version: version, title: artifact.title, kind: artifact.kind)
+      Button {
+        sharing.export(request)
+      } label: {
+        Label("Export as PDF…", image: .pdf)
       }
+      .disabled(!request.canPrint || sharing.busy)
+      Button {
+        sharing.export(request, preview: true)
+      } label: {
+        Label { Text("Share preview image", tableName: "Yuyu") } icon: { Image(icon: .image) }
+      }
+      .disabled(!request.canPrint || sharing.busy)
     }
   }
 
@@ -198,63 +191,6 @@ struct ArtifactMenuItems: View {
         host.actionError = host.words(for: error)
       }
     }
-  }
-}
-
-/// A version of a page or a canvas as a PDF, printed on the phone from the page as the viewer
-/// shows it, when the share sheet asks for it.
-struct ArtifactPDF: Transferable {
-  let client: HostClient
-  let id: String
-  let version: Int
-  let title: String
-  var hostId: String? = nil
-  var sessionId: String? = nil
-
-  static var transferRepresentation: some TransferRepresentation {
-    FileRepresentation(exportedContentType: .pdf) { export in
-      let data = try await export.render()
-      let file = try ArtifactFiles.write(data, title: export.title, ext: "pdf")
-      return SentTransferredFile(file)
-    }
-  }
-
-  /// Renders the PDF bytes directly for explicit share sheet forwarding.
-  @MainActor func renderData() async throws -> Data {
-    try await render()
-  }
-
-  /// The page in a locked-down web view inside the window, under the app's views, then printed.
-  @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
-    // One with no page to print would come out as an empty sheet.
-    guard try await !handler.content(version).isUnknown,
-      let configuration = await ArtifactWeb.configuration(handler),
-      let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
-    else { throw ArtifactFiles.failure }
-    let guardian = ArtifactWebGuard(origin: handler.origin)
-    let view = ArtifactWeb.webView(configuration, guard: guardian)
-    view.frame = CGRect(x: 0, y: 0, width: 820, height: 1160)
-    view.isUserInteractionEnabled = false
-    // Behind the app's own views, so it draws unseen; a snapshot keeps a lowered alpha.
-    window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
-    let url = handler.url(version: version)
-    guardian.home = url
-    let loaded = AsyncStream<Void> { continuation in
-      guardian.onLoaded = { continuation.yield() }
-      guardian.onStopped = { continuation.finish() }
-    }
-    view.load(URLRequest(url: url))
-    // A page whose CDN never answers is printed with what it drew by then.
-    await withTaskGroup(of: Void.self) { group in
-      group.addTask { for await _ in loaded { return } }
-      group.addTask { try? await Task.sleep(for: .seconds(8)) }
-      await group.next()
-      group.cancelAll()
-    }
-    try? await Task.sleep(for: .milliseconds(500))
-    return try await view.pdf()
   }
 }
 
@@ -314,26 +250,7 @@ struct ArtifactPNG: Transferable {
   }
 }
 
-/// A typed version printed to PDF on the host via `artifacts.printPdf`, when the share sheet asks.
-struct ArtifactTypedPDF: Transferable {
-  let client: HostClient
-  let id: String
-  let version: Int
-  let kind: ArtifactKind
-  let title: String
-
-  static var transferRepresentation: some TransferRepresentation {
-    FileRepresentation(exportedContentType: .pdf) { export in
-      let exported = try await export.client.exportTypedArtifact(
-        export.id, version: export.version, kind: export.kind, format: .pdf, title: export.title)
-      return SentTransferredFile(
-        try ArtifactFiles.write(exported.data, title: exported.title, ext: exported.fileExtension))
-    }
-  }
-}
-
-/// A typed version exported on the host to one of its type's formats, when the share sheet asks.
-/// Non-PDF formats use `artifacts.export`; PDF routes to `artifacts.printPdf`.
+/// A non-PDF format converted by the host.
 struct ArtifactConversion: Transferable {
   let client: HostClient
   let id: String
@@ -344,6 +261,7 @@ struct ArtifactConversion: Transferable {
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .data) { export in
+      guard export.kind.exportRoute(for: export.format) == .hostExport else { throw ArtifactFiles.failure }
       let exported = try await export.client.exportTypedArtifact(
         export.id, version: export.version, kind: export.kind, format: export.format, title: export.title)
       return SentTransferredFile(
