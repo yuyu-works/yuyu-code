@@ -33,7 +33,7 @@ The browser extension is released on its own and still differs: its buttons are 
 At work and waiting:
 
 - The app's own work is no agent's: installing, saving, loading, checking a server or waiting for a sign-in in the browser are gray, and a progress bar is blue. A spinner inside a button takes the button's ink. On the desktop `TurnDots` is for an agent at work, `WaitDots` for the app.
-- Working and waiting are both orange. Moving dots mean work, a still dot or the words "Needs you" a wait.
+- Working and waiting are both orange. Moving dots mean work, a still dot or the words "Needs you" a wait. On the phones a count of what waits is white on `attDot`, and a count of what works never is, so that the two cannot be mixed up.
 - A program that runs in a terminal is orange like an agent, its new output blue, its question for a password orange.
 - What waits for somebody else is gray: a version in the Marketplace's review, a pull request that needs a reviewer, checks that still run on GitHub.
 - Something that is up is green: a computer online, a server connected, the relay, the account or the theme in use, an access that is granted. A computer that is being connected to is gray, one being reconnected to or reached over a backup route yellow, one that failed red.
