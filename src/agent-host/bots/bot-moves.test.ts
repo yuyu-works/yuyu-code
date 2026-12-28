@@ -29,6 +29,7 @@ import {
   type BotRemoteCall,
   type BotRequest,
 } from '@shared/bots'
+import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentManager } from '../agents'
@@ -449,6 +450,51 @@ describe('moving a Bot to another computer', () => {
     deliver = send
     return sent[0]!
   }
+
+  const persona: HostSyncBotPersonaItem = {
+    kind: 'bot_persona',
+    id: BOT,
+    name: 'Mover',
+    handle: 'mover',
+    description: '',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    agentId: 'claude-code',
+    model: null,
+    effort: null,
+    roleMarkdown: '',
+    limits: { ...DEFAULT_BOT_LIMITS },
+  }
+
+  it('allows takeover after sync confirms a pending move', async () => {
+    await loseReply()
+    const { homeClaimedAt } = await laptop.bots.get(BOT)
+    await studio.bots.syncUpsertPersona({
+      ...persona,
+      homeClaimedAt,
+      relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+    })
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    await quit(laptop)
+    await studio.bots.syncUpsertPersona({ ...persona, forceInstantiate: true })
+    const local = await studio.bots.get(BOT)
+    expect(local.relocatedTo).toBeUndefined()
+    expect(local.paused).toBe(false)
+    expect((await studio.bots.setPaused(BOT, true)).pendingMove).toBeUndefined()
+    expect((await studio.bots.setPaused(BOT, false)).paused).toBe(false)
+  })
+
+  it('lists all Bots when one pending move cannot be read', async () => {
+    const other = 'bot-moving02'
+    await studio.bots.syncUpsertPersona({ ...persona, id: other, name: 'Other', handle: 'other' })
+    await studio.bots.setPaused(BOT, true)
+    await writeFile(path.join(studio.dir, 'bots', BOT, 'move-out.json'), '{')
+    const { bots } = await studio.bots.list()
+    expect(bots.map((bot) => bot.id).sort()).toEqual([BOT, other])
+    expect(bots.find((bot) => bot.id === BOT)?.pendingMove).toBeUndefined()
+    expect(studio.logs.some((log) => log.level === 'warn' && log.message.includes(BOT))).toBe(true)
+    await expect(studio.bots.setPaused(BOT, false)).rejects.toThrow()
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+  })
 
   it('reserves resume for a move decision after a restart', async () => {
     await loseReply()

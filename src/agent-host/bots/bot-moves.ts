@@ -182,9 +182,17 @@ export class BotMoves {
     return path.join(this.host.storage.botDir(botId), 'move-out.json')
   }
 
+  async clearPendingAfterRelocation(botId: string): Promise<void> {
+    if (this.isMoving(botId)) return
+    await rm(this.pendingFile(botId), { force: true })
+  }
+
   async pendingView(bot: Bot): Promise<Pick<BotView, 'pendingMove'>> {
     if (!bot.paused || bot.relocatedTo) return {}
-    const move = await pendingMove(this.pendingFile(bot.id))
+    const move = await pendingMove(this.pendingFile(bot.id)).catch((error: unknown) => {
+      this.host.deps.log('warn', `Could not read pending move for Bot ${bot.id}: ${String(error)}`)
+      return null
+    })
     if (!move) return {}
     const { moveId, hostId, hostName, at } = move
     return { pendingMove: { moveId, hostId, hostName, at } }

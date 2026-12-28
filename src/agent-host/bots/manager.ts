@@ -6742,6 +6742,7 @@ export class BotManager {
           updatedAt: now,
         }
         savedRelocated = await saveBotPatch(this.bots, this.storage, latest, next)
+        if (savedRelocated) await this.moves.clearPendingAfterRelocation(current.id)
       })
       if (!savedRelocated) return { status: 'skipped' }
       await this.channels.syncAll()
