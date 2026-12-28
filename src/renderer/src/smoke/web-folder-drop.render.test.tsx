@@ -203,16 +203,14 @@ describe('web folder drop rejection (#11989)', () => {
       fireEvent.drop(view.getByTestId('drop-zone'), { dataTransfer })
       expireEntries()
     })
-    await settle()
-
     await waitFor(() => {
       const items = draftAttachments(SESSION)
       expect(items).toHaveLength(1)
       expect(items[0]?.name).toBe('notes.txt')
       expect(items[0]?.status).toBe('ready')
+      expect(view.container.textContent).toMatch(/folder/i)
     })
     expect(addedRequests.filter((r) => r.method === 'attachments.add')).toHaveLength(1)
-    expect(view.container.textContent).toMatch(/folder/i)
   })
 
   it('keeps the main-process grant path for dropped folders on desktop', async () => {
