@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { isSessionAtWork, sessionNeedsAnswer } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { directSubagentsOf, isSessionAtWork, sessionNeedsAnswer } from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as waitingText from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { openApp } from './app-store.mjs';
 
 const strings = load('theme/Strings.ets');
 const parts = {
@@ -15,7 +16,7 @@ const { YuyuComputersPage } = load('yuyu/parity/YuyuComputersPage.ets', parts);
 const { ComputerScopeCapsule } = load('components/ComputerPicker.ets', parts);
 const { SubSessionsPage } = load('components/SubagentViews.ets', parts);
 const { SessionWorkbenchGrid } = load('components/SessionWorkbenchSheet.ets', {
-  ...waitingText, ...load('theme/WorkbenchSwarmStrings.ets'), isSessionAtWork, sessionNeedsAnswer,
+  ...waitingText, ...load('theme/WorkbenchSwarmStrings.ets'), directSubagentsOf, isSessionAtWork, sessionNeedsAnswer,
 });
 const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
   ...parts, PersistentStorage: { persistProp() {} },
@@ -45,10 +46,17 @@ for (const count of [1, 2, 8]) {
   });
 
   test(`the workbench subtitle counts ${count} waiting sub-sessions and omits idle ones`, () => {
+    const { store } = openApp();
+    const sessionId = 'h1/parent';
+    store.swarmCoordinatorIdFor = () => null;
+    store.sessions = [{ id: sessionId, hostId: 'h1' }];
+    store.readySession = sessionId;
+    store.subSessions = ['idle', ...Array(count).fill('needs_you')].map((phase, i) => ({
+      id: 'h1/child-' + i, hostId: 'h1', parentId: sessionId, origin: 'subagent', phase, updatedAt: i,
+    }));
     const grid = Object.assign(new SessionWorkbenchGrid.struct(), {
-      store: { hasSwarmFor: () => false, activeThread: {} }, palette: {}, sessionId: 'parent',
+      store, palette: {}, sessionId,
       changesSubtitle: () => '', projectArtifactCount: () => 0, browserTabs: () => [],
-      subSessions: () => [{ phase: 'idle' }, ...Array(count).fill({ phase: 'needs_you' })],
     });
     const subtitle = language => {
       grid.strings = strings.stringsFor(language);
@@ -56,6 +64,13 @@ for (const count of [1, 2, 8]) {
     };
     assert.equal(subtitle('en'), english);
     assert.equal(subtitle('zh-CN'), count + ' 项待处理');
+
+    const boardRunning = () => grid.tiles().find(tile => tile.kind === 'board').agentRunning;
+    assert.equal(boardRunning(), false);
+    store.threads[sessionId] = { sessionId, background: [{ id: 'task', kind: 'shell', status: 'running' }] };
+    assert.equal(boardRunning(), true);
+    store.readySession = null;
+    assert.equal(boardRunning(), false);
   });
 
   test(`waiting captions agree across the wide page, computers and sub-sessions for ${count}`, () => {

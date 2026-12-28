@@ -3008,6 +3008,8 @@ data class BackgroundTask(
     val startedAt: Double = 0.0,
     val endedAt: Double? = null,
     val summary: String? = null,
+    val daemon: Boolean? = null,
+    val schedule: JsonObject? = null,
 ) {
     @Serializable(with = BackgroundTaskStatusSerializer::class)
     enum class Status(val rawValue: String) {

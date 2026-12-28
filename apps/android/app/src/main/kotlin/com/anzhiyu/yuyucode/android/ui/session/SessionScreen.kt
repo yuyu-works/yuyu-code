@@ -184,6 +184,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
+import com.anzhiyu.yuyucode.android.ui.board.BoardWorkButton
+import com.anzhiyu.yuyucode.android.ui.board.rememberBoardWork
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
@@ -2452,6 +2454,15 @@ fun SessionScreen(
 
                     // Bottom interactive tray: RequestDock (including direct bot_work approval per #4795) vs legacy fallback bar vs Archived vs Subagent read-only vs BotWork watch-only bar vs ComposerTray
                     if (openFailure == null) {
+                        val board = rememberBoardWork(sessionRef, host, hostState, sessionState)
+                        val openBoard: () -> Unit = {
+                            if (tabletWorkbench != null) tabletWorkbench.open(SessionPanelKind.Board)
+                            else onNavigate(AppRoute.SessionPanel(sessionRef, SessionPanelKind.Board))
+                        }
+                        if (!isSubagent && !isArchived && (showsRequestDock || (isBotWorkSession && botSessionRef != null))) {
+                            val ime by rememberImeVisibleState()
+                            BoardWorkButton(board, ime, openBoard, Modifier.fillMaxWidth())
+                        }
                         val botHomeOnline = botHomeState?.effectiveLinkVisual() == HostLinkVisual.Online
                         Box(
                             modifier = Modifier.fillMaxWidth(),
@@ -2654,6 +2665,8 @@ fun SessionScreen(
                             }
                         } else {
                             ComposerTray(
+                                board = board,
+                                openBoard = openBoard,
                                 sessionModel = sessionModel,
                                 host = host,
                                 onNavigate = onNavigate,

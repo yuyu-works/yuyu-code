@@ -1134,8 +1134,11 @@ function mapBackgroundTasks(value: unknown): BackgroundTask[] | undefined {
     const status: BackgroundTaskStatus =
       rawStatus === 'running' || rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'stopped'
         ? rawStatus : 'other';
+    const schedule = optionalObject(raw.schedule);
     const task: BackgroundTask = {
       id,
+      daemon: raw.daemon === true,
+      schedule: schedule === undefined ? undefined : { mode: text(schedule.mode) },
       kind: text(raw.kind) || 'other',
       title: text(raw.title),
       status,
@@ -6805,6 +6808,7 @@ export class LiveSessions {
       waitsOnBackground: raw.phase === 'waiting_background' ? true : undefined,
       backgroundWork: still === undefined ? undefined : work.kind === 'background',
       backgroundTasks: work.tasks,
+      stillRunning: still,
       interrupted: raw.interrupted !== undefined && raw.interrupted !== null ? true : undefined,
     };
   }
@@ -7043,6 +7047,16 @@ function mapBotWorkBackup(value: unknown): BotWorkBackup | undefined {
   return { agentId, name, options };
 }
 
+function workingSwarmSessions(raw: WireObject | undefined): string[] | undefined {
+  const members = raw?.members;
+  if (!Array.isArray(members)) return undefined;
+  const sessions: string[] = [];
+  for (const item of members) {
+    const member = optionalObject(item);
+    if (member?.state === 'working' && member.role !== 'coordinator') sessions.push(text(member.sessionId));
+  }
+  return sessions;
+}
 
 function buildMappedThread(
   raw: WireThread,
@@ -7097,6 +7111,8 @@ function buildMappedThread(
       title: threadTitle, agentId: threadAgentId, projectPath: threadProjectPath,
       sideChat: mapSideChatView(raw.session.sideChat),
       background: mapBackgroundTasks(raw.session.background),
+      hasSwarm: optionalObject(raw.session.swarm) !== undefined,
+      workingSwarmSessions: workingSwarmSessions(optionalObject(raw.session.swarm)),
       suggestion: queueWaiting ? undefined : text(raw.session.suggestion).trim() || undefined,
       status: text(raw.session.status) as SessionStatus,
       updatedAt: optionalNumber(raw.session.updatedAt),
