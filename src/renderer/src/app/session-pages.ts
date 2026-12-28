@@ -1,11 +1,11 @@
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import type { SessionSnapshot } from '@shared/thread'
 import { hostListed } from '@renderer/app/host-sessions'
 import { followRemoteAsks, fromHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
 import { useBotsStore } from '@renderer/stores/bots'
 import { PagePrefetch } from '@renderer/stores/page-prefetch'
 import { keepSessionPages } from '@renderer/stores/session-pages'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 
 /** What the connections to other hosts tell of. */
@@ -23,7 +23,7 @@ export function initSessionPages(): SessionPagesHosts | null {
   const prefetch = new PagePrefetch({
     sessions: (hostId) =>
       Object.values(useSessionsStore.getState().byId).filter(
-        (summary) => hostOfPath(summary.projectPath) === hostId,
+        (summary) => hostOfSession(summary) === hostId,
       ),
     botMains: (hostId) => {
       const { byId, homes } = useBotsStore.getState()
@@ -32,11 +32,17 @@ export function initSessionPages(): SessionPagesHosts | null {
       )
       return new Set(mains.filter((id) => id !== null))
     },
-    kept: (hostId) => sessionPages.list(hostId),
+    kept: async (hostId) =>
+      (await sessionPages.list(hostId)).map((page) => ({
+        ...page,
+        sessionId: sessionKey(hostId, page.sessionId),
+      })),
     followed: (sessionId) => sessionId in useThreadsStore.getState().replicas,
     read: (hostId, sessionId) => {
       // Not through `hostAt`, whose requests are ones the user waits for.
-      const request = cancellable(hostId, 'sessions.snapshot', { sessionId })
+      const request = cancellable(hostId, 'sessions.snapshot', {
+        sessionId: rawSessionId(sessionId),
+      })
       return {
         answer: request.answer.then(
           (result) => fromHost(hostId, 'sessions.snapshot', result, sessionId) as SessionSnapshot,

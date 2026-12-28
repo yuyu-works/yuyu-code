@@ -27,6 +27,7 @@ export function resolveStartConfig(
       entry?.noLevels,
       entry?.speeds,
       entry?.noSpeeds,
+      entry?.rememberedEfforts,
       role,
     )
   }

@@ -20,6 +20,7 @@ import type { Platform } from '@shared/platform'
 import { createExec, type Exec, type ExecResult } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit } from './api'
+import { isWorktreeExternallyGone } from './held-work'
 import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
 
@@ -1217,6 +1218,7 @@ describe('createWorktreeGit', () => {
       try {
         const state = await worktrees.inspect(project, record)
         expect(state).toMatchObject({ exists: false, merged: true, outOfReach: true })
+        expect(isWorktreeExternallyGone(state)).toBe(false)
         expect(worktreeUnsettled(state)).toBe('unknown')
         expect(worktreeUnsettled(state, true)).toBe('unknown')
         for (const expected of [seen, state]) {

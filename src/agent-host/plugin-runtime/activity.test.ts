@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRedactor } from '@shared/log/redact'
 import { observeStorageWrites } from '../storage'
 import { tempFolder } from '../testing/temp'
@@ -18,6 +19,7 @@ const OTHER = 'pba9876543210'
 
 let root: string
 let now = 1_000
+const stores: PluginActivityStore[] = []
 
 beforeEach(async () => {
   root = await tempFolder('kettu-activity-')
@@ -26,14 +28,20 @@ beforeEach(async () => {
   now = 1_000
 })
 
+afterEach(async () => {
+  await Promise.all(stores.splice(0).map((item) => item.flush()))
+})
+
 function store() {
   const redact = createRedactor()
-  return new PluginActivityStore({
+  const created = new PluginActivityStore({
     folder: (pluginId) => path.join(root, pluginId),
     clean: (target) => redact(target),
     log: () => {},
     now: () => now,
   })
+  stores.push(created)
+  return created
 }
 
 const network = (target: string, extra: Partial<PluginActivityFact> = {}): PluginActivityFact => ({
@@ -75,19 +83,29 @@ describe('what a plugin did', () => {
   it('is written once for a busy plugin, not at each call', async () => {
     const written = vi.fn()
     const stop = observeStorageWrites(root, written)
-    const set = vi.spyOn(globalThis, 'setTimeout')
+    // Count only timers scheduled in this store's async scope: other tests in the same worker may
+    // leave callbacks behind that schedule unrelated 5000 ms timers during our awaits.
+    const activity = store()
+    const scope = new AsyncLocalStorage<PluginActivityStore>()
+    const realSetTimeout = globalThis.setTimeout
+    const ownTimers: ReturnType<typeof setTimeout>[] = []
+    const set = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((...args: unknown[]) => {
+      const handle = Reflect.apply(realSetTimeout, globalThis, args) as ReturnType<
+        typeof setTimeout
+      >
+      if (scope.getStore() === activity && args[1] === ACTIVITY_WRITE_MS) ownTimers.push(handle)
+      return handle
+    }) as typeof setTimeout)
     const cleared = vi.spyOn(globalThis, 'clearTimeout')
     try {
-      const activity = store()
-      for (let i = 0; i < 10_000; i++) activity.record(PLUGIN, network('api.example.com'))
-      // Capture the store's timer before other work in this worker can schedule one.
-      const timers = set.mock.calls.flatMap(([, ms], i) =>
-        ms === ACTIVITY_WRITE_MS ? [set.mock.results[i]!.value as unknown] : [],
-      )
-      expect(timers).toHaveLength(1)
-      await expect(stat(file())).rejects.toMatchObject({ code: 'ENOENT' })
-      await activity.flush()
-      expect(cleared.mock.calls.map(([timer]) => timer)).toContain(timers[0])
+      await scope.run(activity, async () => {
+        for (let i = 0; i < 10_000; i++) activity.record(PLUGIN, network('api.example.com'))
+        expect(ownTimers).toHaveLength(1)
+        await expect(stat(file())).rejects.toMatchObject({ code: 'ENOENT' })
+        await activity.flush()
+        expect(ownTimers).toHaveLength(1)
+        expect(cleared).toHaveBeenCalledWith(ownTimers[0])
+      })
       expect(written).toHaveBeenCalledExactlyOnceWith({ file: file(), ok: true })
       await activity.flush()
       expect(written).toHaveBeenCalledTimes(1)

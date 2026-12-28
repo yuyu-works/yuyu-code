@@ -403,11 +403,23 @@ public struct AccountService: Sendable {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
   }
 
+  var canAskReportAssistant: Bool { instance.isOfficial && base == Self.production }
+
+  func supportsReportAssistant(_ accessToken: String) async -> Bool {
+    guard canAskReportAssistant else { return false }
+    let path = "/api/v1/reports/capabilities"
+    var request = URLRequest(url: base.appending(path: "api/v1/reports/capabilities"))
+    request.httpMethod = "GET"
+    request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    let body = try? await send(request, path: path, expectedStatus: 200)
+    return body?["assistantConsent"]?.stringValue == "v1"
+  }
+
   /// Sends a problem report of this device: the zip it packed, what the user wrote and the app's
   /// version and platform. The report's id, as `KR-` and six characters.
   public func submitReport(
     _ accessToken: String, bundle: Data, description: String, version: String, platform: String,
-    language: String? = nil
+    language: String? = nil, assistantConsent: Bool = false, submissionID: UUID? = nil
   ) async throws -> String {
     let boundary = "kettu-\(UUID().uuidString)"
     var request = URLRequest(url: base.appending(path: "api/v1/reports"))
@@ -415,14 +427,28 @@ public struct AccountService: Sendable {
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     request.setValue(language ?? Self.defaultLanguage, forHTTPHeaderField: "Accept-Language")
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-    request.httpBody = Self.multipart(
-      boundary: boundary, fields: [("description", description), ("version", version), ("platform", platform)],
-      file: (name: "bundle", filename: "report.zip", type: "application/zip", data: bundle))
-    let body = try await send(request, path: "/api/v1/reports")
-    guard let id = body?["id"]?.stringValue, id.wholeMatch(of: /KR-[0-9A-HJKMNP-TV-Z]{6}/) != nil else {
-      throw unexpected("/api/v1/reports")
+    var fields = [("description", description), ("version", version), ("platform", platform)]
+    let optedIn = assistantConsent && canAskReportAssistant
+    if canAskReportAssistant && (submissionID != nil || optedIn) {
+      fields.append(("submissionId", (submissionID ?? UUID()).uuidString.lowercased()))
     }
-    return id
+    if optedIn { fields.append(("assistantConsent", "v1")) }
+    request.httpBody = Self.multipart(
+      boundary: boundary, fields: fields,
+      file: (name: "bundle", filename: "report.zip", type: "application/zip", data: bundle))
+    do {
+      let body = try await send(request, path: "/api/v1/reports")
+      guard let id = body?["id"]?.stringValue, id.wholeMatch(of: /KR-[0-9A-HJKMNP-TV-Z]{6}/) != nil else {
+        throw unexpected("/api/v1/reports")
+      }
+      return id
+    } catch is AccountNetworkError where optedIn {
+      throw ReportUnconfirmed()
+    } catch let error as AccountServiceError
+      where optedIn && (!(400..<500).contains(error.status) || error.status == 408)
+    {
+      throw ReportUnconfirmed()
+    }
   }
 
   /// `multipart/form-data` (RFC 7578) with text fields and one file.
@@ -709,6 +735,9 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
 
   public var errorDescription: String? { message }
 }
+
+/// The opted-in upload may already have created a report and granted permission.
+public struct ReportUnconfirmed: Error {}
 
 /// The service could not be reached, or did not answer in time.
 public struct AccountNetworkError: Error, Hashable, Sendable, LocalizedError {

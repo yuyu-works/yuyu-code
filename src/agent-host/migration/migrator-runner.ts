@@ -242,6 +242,17 @@ export class MigratorRunner {
     return raw.replace(/\/+$/, '')
   }
 
+  private async writeManifest(manifest: MigratorReleaseManifest): Promise<void> {
+    const partial = this.manifestPath + '.partial-' + randomBytes(6).toString('hex')
+    try {
+      await writeFile(partial, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+      await rename(partial, this.manifestPath)
+    } catch (error) {
+      await rm(partial, { force: true }).catch(() => {})
+      throw error
+    }
+  }
+
   private fetcher(): typeof globalThis.fetch {
     if (this.options.fetchImpl) return this.options.fetchImpl
     const getEnv = this.options.getEnv ?? (() => process.env)
@@ -272,7 +283,11 @@ export class MigratorRunner {
         version: parsed.manifest.version,
         sizeBytes: bundleBytes.byteLength,
         sha256: sha256Hex(bundleBytes),
-        verified: isPinnedBundle(bundleBytes, this.pinned),
+        verified:
+          parsed.manifest.version === this.pinned.version &&
+          parsed.manifest.bundle.sha256 === this.pinned.sha256 &&
+          parsed.manifest.bundle.sizeBytes === this.pinned.sizeBytes &&
+          isPinnedBundle(bundleBytes, this.pinned),
         updatedAt: bundleStat.mtime.toISOString(),
       }
     } catch {
@@ -402,7 +417,7 @@ export class MigratorRunner {
       const cachedBytes = await readFile(this.bundlePath)
       if (isPinnedBundle(cachedBytes, trusted)) {
         await mkdir(this.cacheDir, { recursive: true })
-        await writeFile(this.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+        await this.writeManifest(manifest)
         emit({
           stage: 'verifying',
           percent: 65,
@@ -466,7 +481,7 @@ export class MigratorRunner {
       if (signal?.aborted) throw new MigratorCancelledError()
 
       await rename(partialPath, this.bundlePath)
-      await writeFile(this.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+      await this.writeManifest(manifest)
 
       emit({
         stage: 'verifying',

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { firstLine, outlineText, outlineMessage } from '@shared/outline'
+import { firstLine, outlineText, outlineMessage, resolveOutlineTotalTurns } from '@shared/outline'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -35,6 +35,8 @@ export interface OutlineRow {
  */
 export function useOutline(sessionId: string): {
   rows: OutlineRow[]
+  /** Full turn count across loaded and unloaded history, or null when unloaded history is not counted yet. */
+  totalTurns: number | null
   /** For the list opening: lists again, and asks for the missing titles if the setting allows. */
   opened: () => void
   /** Refreshes the outline rows from local storage without triggering an LLM title request. */
@@ -62,15 +64,21 @@ export function useOutline(sessionId: string): {
     return message?.title ? { label: message.title, text: message.text, titled: true } : null
   }, [first, origin, bot, title])
   // A user message stays one, so the kinds are read when the order changes, not on every patch.
-  const userIds = useMemo(() => {
+  const { userIds, steeredUserIds } = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-    return (order ?? []).filter((id) => {
+    const ids: string[] = []
+    const steered = new Set<string>()
+    for (const id of order ?? []) {
       const entry = byId?.[id]
-      return (
-        (id === firstId && !!opening) ||
-        (entry?.kind === 'user' && !entry.from && !entry.approval && !entry.kettu)
-      )
-    })
+      if (id === firstId && opening) {
+        ids.push(id)
+        continue
+      }
+      if (entry?.kind !== 'user' || entry.from || entry.approval || entry.kettu) continue
+      ids.push(id)
+      if (entry.steered === true) steered.add(id)
+    }
+    return { userIds: ids, steeredUserIds: steered }
   }, [sessionId, order, firstId, opening])
   const userIdSet = useMemo(() => new Set(userIds), [userIds])
 
@@ -142,6 +150,19 @@ export function useOutline(sessionId: string): {
     return out
   }, [sessionId, listed, known, userIds, firstId, opening])
 
+  const totalTurns = useMemo(
+    () =>
+      resolveOutlineTotalTurns({
+        listed,
+        loadedUserIds: userIds,
+        loadedSteeredIds: steeredUserIds,
+        hasState,
+        older,
+        gap,
+      }),
+    [listed, userIds, steeredUserIds, hasState, older, gap],
+  )
+
   const opened = useCallback(() => {
     refresh()
     if (!useSettingsStore.getState().settings.thread.outlineSummaries) return
@@ -156,5 +177,5 @@ export function useOutline(sessionId: string): {
       })
   }, [sessionId, rows, refresh])
 
-  return { rows, opened, refresh }
+  return { rows, totalTurns, opened, refresh }
 }

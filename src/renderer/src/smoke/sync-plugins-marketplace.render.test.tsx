@@ -500,7 +500,7 @@ describe('Sync plugins filter lifecycle and pagination', () => {
 
       // While page 2 is still in flight, filtered page 1 is empty and must show loading skeletons, not empty state.
       expect(page2.resolve).not.toBeNull()
-      expect(market.container.querySelectorAll('.mx-drow--skeleton').length).toBeGreaterThan(0)
+      expect(market.container.querySelectorAll('.mkt-card.mkt-bones').length).toBeGreaterThan(0)
       expect(market.container.textContent).not.toContain('No plugins to show')
 
       const resolvePage2 = page2.resolve

@@ -148,6 +148,7 @@ export function prepareCheckpoint(
     ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
     ...(aside ? { setAside: aside.entries } : {}),
     ...(final ? { checkpoint: true } : {}),
+    ...(live.unloadedStored ? { expectEmpty: true } : {}),
   }
   live.dirty = new Set()
   live.sessionDirty = false

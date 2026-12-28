@@ -133,7 +133,7 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
-import { applyRemoteSettingsChange } from './settings-call'
+import { applyRemoteSettingsChange, writesHostSettings } from './settings-call'
 import {
   assertSafeScratchSettingsOnDisk,
   mergeSettings,
@@ -861,9 +861,8 @@ export class HostAdmin {
 
   private async run(deviceId: string, method: HostAdminMethod, params: unknown): Promise<unknown> {
     const { settings, agentFolders, platform, remote } = this.deps
-    if (settings.unread && method.startsWith('settings.') && method !== 'settings.get') {
-      throw new AdminError('unavailable', t('hostAdmin.settingsUnread'))
-    }
+    const reason = settings.unread ? t('hostAdmin.settingsUnread') : settings.cannotSaveReason
+    if (reason && writesHostSettings(method)) throw new AdminError('unavailable', reason)
     switch (method) {
       case 'settings.get':
         return this.hostPart()

@@ -6,7 +6,7 @@
 import { PROMPT_BYTES } from '@shared/attachments'
 import type { SessionSummary } from '@shared/agent-host'
 import { splitPrompt, startsWithCommand } from '@shared/prompt-blocks'
-import type { PluginAttached, ThreadEntry, UserContent } from '@shared/thread'
+import type { FromDevice, PluginAttached, ThreadEntry, UserContent } from '@shared/thread'
 import type { PluginRewritten } from '@shared/thread-plugins'
 import { blockBytes } from '../attachments'
 import { promptBlocks, type PromptBlock } from '../connection'
@@ -24,7 +24,12 @@ export interface PluginMessagesHost {
   revive(sessionId: string): Promise<Live>
   /** `content` with one of Kettu's commands at its start expanded, as when it is sent. */
   expanded(live: Live, content: UserContent[]): Promise<UserContent[]>
-  queue(sessionId: string, content: UserContent[], portId?: string): Promise<unknown>
+  queue(
+    sessionId: string,
+    content: UserContent[],
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<unknown>
 }
 
 /** Who a message is from, as its thread entry or its place in the queue says. */
@@ -208,12 +213,22 @@ export class PluginMessages {
    * Sends a message plugins changed again, as the user wrote it and with all it carried; no plugin
    * is asked to change it this time. It waits its turn as any message sent now would.
    */
-  async sendOriginal(sessionId: string, entryId: string, portId?: string): Promise<void> {
+  async sendOriginal(
+    sessionId: string,
+    entryId: string,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<void> {
     const live = await this.host.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'user' || !entry.rewritten || !this.mine(live, entry)) {
       throw notFound('No message a plugin changed has this id')
     }
-    await this.host.queue(sessionId, asWritten(entry.content, entry.rewritten, true), portId)
+    await this.host.queue(
+      sessionId,
+      asWritten(entry.content, entry.rewritten, true),
+      portId,
+      device,
+    )
   }
 }

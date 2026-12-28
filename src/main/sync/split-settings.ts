@@ -1,3 +1,4 @@
+import { canonicalJson } from './merge'
 import { PLUGIN_PARTS } from './plugin-parts'
 import type { SettingFields, SettingRecord } from './settings-merge'
 
@@ -13,7 +14,10 @@ export interface SplitSetting {
   dependsOnRest?: true
   /** The part, or undefined when the value does not say. */
   read(value: unknown): unknown
-  /** The value without the part, as released versions take it. */
+  /**
+   * The value without the part, as released versions take it. Undefined when nothing is left that
+   * they take: the setting then stays out of the upload, and they keep what they have.
+   */
   without(value: unknown): unknown
   /** The value with the part set. */
   with(value: unknown, part: unknown): unknown
@@ -101,13 +105,15 @@ export function splitRecords(fields: SettingFields): SettingFields {
   let result = fields
   for (const [key, split] of SPLIT) {
     const record = Object.hasOwn(result, split.parent) ? result[split.parent] : undefined
-    if (!record || record.deleted || !saysPart(split, record.value)) continue
+    if (!record || record.deleted) continue
+    const rest = split.without(record.value)
+    if (rest === undefined || canonicalJson(rest) === canonicalJson(record.value)) continue
     const { lamport, updatedAt, deviceId } = record
     const part: SettingRecord = { value: split.read(record.value), lamport, updatedAt, deviceId }
     result = {
       [key]: part,
       ...result,
-      [split.parent]: { ...record, value: split.without(record.value) },
+      [split.parent]: { ...record, value: rest },
     }
   }
   return result

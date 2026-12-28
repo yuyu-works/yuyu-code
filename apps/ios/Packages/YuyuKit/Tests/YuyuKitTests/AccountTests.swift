@@ -31,7 +31,9 @@ final class FakeAccountService: Sendable {
     /// Problem reports sent, each part of the form by its name.
     var reports: [[String: Data]] = []
     var reportAttempts = 0
+    var submissionIDs: [Data?] = []
     var reportExpiryCode = "invalid_token"
+    var rejectNextReport = false
     var rejectAllReports = false
     /// Metadata patches received on `PATCH /api/v1/me/clients/current`.
     var patches: [JSONValue] = []
@@ -102,16 +104,27 @@ final class FakeAccountService: Sendable {
         }
         state.others.remove(at: index)
         return (204, "")
+      case "/api/v1/reports/capabilities":
+        guard request.httpMethod == "GET", request.httpBody == nil, bearer(request, state) != nil else {
+          return Self.invalidToken
+        }
+        return (200, #"{"assistantConsent":"v1"}"#)
       case "/api/v1/reports" where request.httpMethod == "POST":
         state.reportAttempts += 1
-        guard !state.rejectAllReports, bearer(request, state) != nil else {
-          return (401, #"{"error":"\#(state.reportExpiryCode)"}"#)
-        }
         let type = request.value(forHTTPHeaderField: "Content-Type") ?? ""
         guard type.hasPrefix("multipart/form-data; boundary="), let body = request.httpBody else {
           return (400, #"{"error":"invalid_request","message":"The body must be multipart/form-data."}"#)
         }
-        state.reports.append(Self.parts(body, boundary: String(type.dropFirst("multipart/form-data; boundary=".count))))
+        let parts = Self.parts(body, boundary: String(type.dropFirst("multipart/form-data; boundary=".count)))
+        state.submissionIDs.append(parts["submissionId"])
+        if state.rejectNextReport {
+          state.rejectNextReport = false
+          return (400, #"{"error":"invalid_request"}"#)
+        }
+        guard !state.rejectAllReports, bearer(request, state) != nil else {
+          return (401, #"{"error":"\#(state.reportExpiryCode)"}"#)
+        }
+        state.reports.append(parts)
         return (201, #"{"id":"KR-7ZQ4MX"}"#)
       case "/api/v1/me":
         guard bearer(request, state) != nil else { return Self.invalidToken }
@@ -645,6 +658,140 @@ struct AccountSetup {
     #expect(headers[0] == "zh-CN")
     #expect(headers[1] == "en")
     #expect(headers[2] == "zh-CN" || headers[2] == "en")
+  }
+
+  @Test func reportReceiptIsDroppedAfterSignOut() async throws {
+    let fake = FakeAccountService()
+    let active = Mutex<YuyuAccount?>(nil)
+    let service = AccountService(fetch: { request in
+      let result = try fake.answer(request)
+      if request.url?.path() == "/api/v1/reports" {
+        let account = active.withLock { $0 }
+        await account?.signOut()
+      }
+      return result
+    })
+    let account = YuyuAccount(
+      service: service, store: AccountStore(store: MemorySecrets()), client: client, language: { "en" })
+    active.withLock { $0 = account }
+    defer { active.withLock { $0 = nil } }
+    _ = await account.signIn { url in fake.approve(url) }
+    await #expect(throws: AccountNotSignedIn.self) {
+      try await account.submitReport(bundle: Data([1]), description: "sample", version: "1", platform: "ios")
+    }
+    #expect(fake.state.withLock { $0.reports.count } == 1)
+  }
+
+  @Test func reportSubmissionNumbers() async throws {
+    let fake = FakeAccountService()
+    let account = YuyuAccount(
+      service: AccountService(fetch: { try fake.answer($0) }), store: AccountStore(store: MemorySecrets()),
+      client: client, language: { "en" })
+    _ = await account.signIn { url in fake.approve(url) }
+    let owner = account.pairingAccount
+    let bundle = Data([0x50, 0x4B, 0x03, 0x04])
+    _ = try await account.submitReport(bundle: bundle, description: "sample", version: "1", platform: "ios")
+    #expect(await account.supportsReportAssistant(owner: owner))
+    fake.state.withLock { $0.accessTokens.removeAll() }
+    for consent in [true, false] {
+      _ = try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: consent)
+    }
+    let ids = fake.state.withLock { $0.submissionIDs }
+    try #require(ids.count == 4)
+    #expect(ids[0] == nil)
+    #expect(ids[1] == ids[2])
+    #expect(ids[2] != ids[3])
+    for value in ids.dropFirst() {
+      let id = String(decoding: try #require(value), as: UTF8.self)
+      #expect(UUID(uuidString: id)?.uuidString.lowercased() == id)
+    }
+  }
+
+  @Test func reportAssistantChoiceBelongsToOneReportAndOwner() async throws {
+    let fake = FakeAccountService()
+    let account = YuyuAccount(
+      service: AccountService(fetch: { try fake.answer($0) }), store: AccountStore(store: MemorySecrets()),
+      client: client, language: { "en" })
+    _ = await account.signIn { url in fake.approve(url) }
+    let owner = account.pairingAccount
+    #expect(await account.supportsReportAssistant(owner: owner))
+    let bundle = Data([0x50, 0x4B, 0x03, 0x04, 0xFF])
+    fake.state.withLock { $0.rejectNextReport = true }
+    await #expect(throws: AccountServiceError.self) {
+      try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: true)
+    }
+    #expect(fake.state.withLock { $0.reportAttempts } == 1)
+    for selected in [false, true, false] {
+      _ = try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: selected)
+      let fields = try #require(fake.state.withLock { $0.reports.last })
+      #expect(fields["assistantConsent"] == (selected ? Data("v1".utf8) : nil))
+      #expect(fields["bundle"] == bundle)
+    }
+    await account.signOut()
+    _ = await account.signIn { url in fake.approve(url) }
+    #expect(await !account.supportsReportAssistant(owner: owner))
+    await #expect(throws: AccountNotSignedIn.self) {
+      try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: true)
+    }
+    #expect(fake.state.withLock { $0.reportAttempts } == 4)
+  }
+
+  @Test func reportAssistantLostReceiptNeedsFeedbackCheck() async throws {
+    let fake = FakeAccountService()
+    let service = AccountService(fetch: { request in
+      let reply = try fake.answer(request)
+      if request.url?.path() == "/api/v1/reports", reply.1.statusCode == 201 {
+        throw URLError(.networkConnectionLost)
+      }
+      return reply
+    })
+    let account = YuyuAccount(
+      service: service, store: AccountStore(store: MemorySecrets()), client: client, language: { "en" })
+    _ = await account.signIn { url in fake.approve(url) }
+    let owner = account.pairingAccount
+    let bundle = Data([0x50, 0x4B, 0x03, 0x04])
+    #expect(await account.supportsReportAssistant(owner: owner))
+    await #expect(throws: ReportUnconfirmed.self) {
+      try await account.submitReport(
+        bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner, assistantConsent: true)
+    }
+    #expect(fake.state.withLock { $0.reports.count } == 1)
+    await #expect(throws: AccountNetworkError.self) {
+      try await account.submitReport(bundle: bundle, description: "sample", version: "1", platform: "ios", owner: owner)
+    }
+    #expect(fake.state.withLock { $0.reports.map { $0["assistantConsent"] } } == [Data("v1".utf8), nil])
+  }
+
+  @Test(arguments: [201, 408, 504])
+  func reportAssistantDoesNotTrustAnInvalidReceipt(_ status: Int) async {
+    let service = AccountService(fetch: { request in
+      let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+      return (Data(#"{"id":"invalid"}"#.utf8), response)
+    })
+    await #expect(throws: ReportUnconfirmed.self) {
+      try await service.submitReport(
+        "test", bundle: Data(), description: "sample", version: "1", platform: "ios", assistantConsent: true)
+    }
+  }
+
+  @Test func reportAssistantRequiresExplicitSupport() async {
+    for (status, body) in [(404, #"{"assistantConsent":"v1"}"#), (200, "{}"), (200, #"{"assistantConsent":true}"#)] {
+      let service = AccountService(fetch: { request in
+        (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+      })
+      #expect(await !service.supportsReportAssistant("sample"))
+    }
+    let other = AccountService(
+      base: URL(string: "https://example.org")!,
+      fetch: { _ in
+        Issue.record("Unexpected capability request")
+        throw URLError(.badURL)
+      })
+    #expect(await !other.supportsReportAssistant("sample"))
   }
 
   @Test func sendsAProblemReportOfThisDeviceWithTheAccount() async throws {

@@ -401,6 +401,68 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     index.close()
   })
 
+  it('matches Greek final sigma across fresh and pre-existing folded index rows', () => {
+    const file = tempFile()
+    const index = open(file)
+    fill(index, 's1', 10, [
+      message(0, 'ΤΟ ΤΕΛΟΣ ΕΔΩ', 'user'),
+      message(1, 'αυτό είναι το τέλος της διαδρομής', 'agent'),
+      message(2, 'ΟΔΟΣ και οδός', 'agent'),
+    ])
+    expect(find(index, 'τέλος')).toEqual([['s1', 1, 2]])
+    expect(find(index, 'ΤΕΛΟΣ')).toEqual([['s1', 1, 2]])
+    expect(index.findIn('s1', queryWords('ΤΕΛΟΣ'), 10).matches).toEqual([
+      { pos: 0, entryId: 'e0', role: 'user', occurrences: 1 },
+      { pos: 1, entryId: 'e1', role: 'agent', occurrences: 1 },
+    ])
+    expect(index.findIn('s1', queryWords('οδος'), 10).matches).toEqual([
+      { pos: 2, entryId: 'e2', role: 'agent', occurrences: 2 },
+    ])
+    index.close()
+
+    // Simulate a pre-existing search-5.db row indexed before final-sigma folding (literal U+03C2
+    // in `message.folded` and `message_fts`) so queries still hit without rebuilding the index.
+    const raw = new DatabaseSync(file)
+    const longLead = 'εισαγωγή '.repeat(20)
+    const legacyText = `${longLead}βρήκαμε το τέλος του δρόμου ${'συνέχεια '.repeat(20)}`
+    const legacyFolded = `${'εισαγωγη '.repeat(20)}βρηκαμε το τελος του δρομου ${'συνεχεια '.repeat(20)}`
+    raw.prepare('INSERT INTO source (session_id, updated_at) VALUES (?, ?)').run('legacy', 20)
+    raw
+      .prepare(
+        'INSERT INTO message (session_id, pos, entry_id, role, global, text, folded) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('legacy', 0, 'el0', 'agent', 1, legacyText, legacyFolded)
+    raw
+      .prepare(
+        'INSERT INTO message (session_id, pos, entry_id, role, global, text, folded) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('legacy', 1, 'el1', 'agent', 1, 'σας και σσσσσς', 'σας και σσσσσς')
+    raw.close()
+
+    const reopened = open(file)
+    expect(find(reopened, 'ΤΕΛΟΣ')).toEqual([
+      ['legacy', 0, 1],
+      ['s1', 1, 2],
+    ])
+    expect(find(reopened, 'τέλος')).toEqual([
+      ['legacy', 0, 1],
+      ['s1', 1, 2],
+    ])
+    expect(find(reopened, 'ΣΑΣ')).toEqual([['legacy', 1, 1]])
+    expect(find(reopened, 'ΣΣΣΣΣΣ')).toEqual([['legacy', 1, 1]])
+    expect(reopened.findIn('legacy', queryWords('ΤΕΛΟΣ'), 10).matches).toEqual([
+      { pos: 0, entryId: 'el0', role: 'agent', occurrences: 1 },
+    ])
+    expect(reopened.findIn('legacy', queryWords('ΣΣΣΣΣΣ'), 10).matches).toEqual([
+      { pos: 1, entryId: 'el1', role: 'agent', occurrences: 1 },
+    ])
+    const [legacySnippet] = reopened.snippets(queryWords('ΤΕΛΟΣ'), [
+      { sessionId: 'legacy', pos: 0 },
+    ])
+    expect(legacySnippet?.snippet).toContain('το τέλος του δρόμου')
+    reopened.close()
+  })
+
   it('keeps its tables and marks across a reopen, and tells a build under way', () => {
     const file = tempFile()
     const index = open(file)
@@ -463,11 +525,13 @@ describe('reading the search index from another connection', () => {
   })
 
   it('removes obsolete index format files without touching the current index file', () => {
-    expect(INDEX_FORMAT).toBe(5)
-    expect(INDEX_FILE).toBe('search-5.db')
+    expect(INDEX_FORMAT).toBe(6)
+    expect(INDEX_FILE).toBe('search-6.db')
 
     const file = tempFile()
     const dir = path.dirname(file)
+    const legacyV5 = path.join(dir, 'search-5.db')
+    writeFileSync(legacyV5, 'old-reply-card-source')
     const legacyV1 = path.join(dir, 'search-1.db')
     const legacyV1Wal = `${legacyV1}-wal`
     const legacyV2 = path.join(dir, 'search-2.db')
@@ -488,6 +552,7 @@ describe('reading the search index from another connection', () => {
     const current = SearchIndex.open(file, log)
     SearchIndex.removeObsolete(dir)
 
+    expect(existsSync(legacyV5)).toBe(false)
     expect(existsSync(legacyV1)).toBe(false)
     expect(existsSync(legacyV1Wal)).toBe(false)
     expect(existsSync(legacyV2)).toBe(false)
