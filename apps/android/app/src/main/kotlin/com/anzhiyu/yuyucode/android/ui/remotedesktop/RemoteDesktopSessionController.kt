@@ -59,6 +59,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopLatency
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopNoticeEffect
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopOpenEventBuffer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
@@ -122,6 +123,7 @@ internal data class RemoteDesktopSessionUiState(
     val takingOver: Boolean = false,
     /** What the computer said it takes for this connection, beyond what every version does. */
     val capabilities: List<String> = emptyList(),
+    val privacy: RemoteDesktopPrivacy = RemoteDesktopPrivacy(),
     val sharesClipboard: Boolean = false,
 ) {
     sealed interface Phase {
@@ -351,6 +353,7 @@ internal class RemoteDesktopSessionController(
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var briefNoticeJob: Job? = null
+    private var privacyJob: Job? = null
     private var latency = RemoteDesktopLatency()
     private var nextPingId: Int = 1
 
@@ -818,6 +821,23 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    fun togglePrivacy() {
+        val session = binarySession ?: return
+        if (stopped || pausedByLifecycle || session.isClosed) return
+        val next = _uiState.value.privacy.press() ?: return
+        _uiState.update { it.copy(privacy = next) }
+        privacyJob = scope.launch {
+            delay(5_000L)
+            _uiState.update { it.copy(privacy = it.privacy.timeout()) }
+        }
+        session.send(RemoteDesktopViewerToHostControl.SessionSetPrivacy(next.selected))
+    }
+
+    private fun pausePrivacy() {
+        privacyJob?.cancel()
+        _uiState.update { it.copy(privacy = it.privacy.reconnecting()) }
+    }
+
     private fun takeNotice(code: String, message: String) {
         val effect = remoteDesktopNoticeEffect(shown = _uiState.value.noticeCode, code = code, message = message)
         if (effect == RemoteDesktopNoticeEffect.KEEP) return
@@ -890,6 +910,7 @@ internal class RemoteDesktopSessionController(
                 sessionStats = null,
                 takingOver = false,
                 capabilities = emptyList(),
+                privacy = if (automatic) cur.privacy else cur.privacy.end(),
                 sharesClipboard = false,
                 cursorIncluded = true,
             )
@@ -1048,6 +1069,7 @@ internal class RemoteDesktopSessionController(
                     }
 
                     RemoteDesktopBinaryInbound.Asking -> {
+                        pausePrivacy()
                         nodePrompt?.job?.cancel()
                         pingJob?.cancel()
                         cancelFirstFrameWatchdog()
@@ -1097,6 +1119,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || generation != gen) return
         when (message) {
             is RemoteDesktopHostToViewerControl.SessionReady -> {
+                privacyJob?.cancel()
                 trace?.step(RdDesktopTrace.Stage.READY)
                 if (claim.granted(message.mode ?: claim.mode, message.activeController?.viewerId, binarySession?.replacing == true)) {
                     binarySession?.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
@@ -1118,6 +1141,7 @@ internal class RemoteDesktopSessionController(
                         activeController = message.activeController,
                         agentOperator = message.agentOperator,
                         capabilities = message.capabilities,
+                        privacy = cur.privacy.ready(message.capabilities),
                         sharesClipboard = message.clipboard,
                     )
                 }
@@ -1151,6 +1175,11 @@ internal class RemoteDesktopSessionController(
                         takingOver = false,
                     )
                 }
+            }
+
+            is RemoteDesktopHostToViewerControl.PrivacyChanged -> {
+                privacyJob?.cancel()
+                _uiState.update { it.copy(privacy = it.privacy.changed(message.state, message.removable)) }
             }
 
             is RemoteDesktopHostToViewerControl.Notice -> {
@@ -1265,11 +1294,13 @@ internal class RemoteDesktopSessionController(
             return
         }
 
+        privacyJob?.cancel()
         usingLegacyRpc = true
         trace?.step(RdDesktopTrace.Stage.RPC)
         trace?.route(routeKind)
         _uiState.update {
             it.copy(
+                privacy = it.privacy.end(),
                 phase = if (it.reconnecting) RemoteDesktopSessionUiState.Phase.Reconnecting else RemoteDesktopSessionUiState.Phase.Connecting,
                 routeKind = routeKind,
                 viewerId = null,
@@ -1688,7 +1719,9 @@ internal class RemoteDesktopSessionController(
         wasActiveOrConnectingBeforePause = false
         val previous = nodeChange?.previous
         nodeChange = null
-        _uiState.update { it.copy(reconnecting = false, previousNode = previous ?: it.previousNode) }
+        _uiState.update {
+            it.copy(reconnecting = false, previousNode = previous ?: it.previousNode, privacy = it.privacy.end())
+        }
     }
 
     private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
@@ -1782,6 +1815,7 @@ internal class RemoteDesktopSessionController(
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean): Boolean {
         nodePrompt?.job?.cancel()
         nodePrompt = null
+        pausePrivacy()
         val ended = releaseBinarySession()
         trace?.finish(RdDesktopTrace.Result.CANCELLED)
         trace = null

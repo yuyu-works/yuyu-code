@@ -1046,6 +1046,12 @@ function brandTable(source) {
     ['Pointer (remote desktop)', '鼠标指针'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
+    ['Privacy screen', '隐私屏'],
+    ['Only the device in control can uncover the screen', '正在控制的那台设备才能撤掉隐私屏'],
+    [
+      'Couldn’t cover %@’s screen. People nearby can still see it.',
+      '没能盖住 %@ 的屏幕，旁边的人还看得到。',
+    ],
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
     ['Switch node', '切换节点'],
