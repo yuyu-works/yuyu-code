@@ -113,6 +113,17 @@ describe('Truncated 64 KiB tool input handling', () => {
       permission: { requestId: 'details', options: OPTIONS, risk: 'safe' },
       permissionResult: null,
     }
+    const text = (length: number) => 'x'.repeat(length) + '\n\u2026'
+    const details = (length: number): ToolEntry => ({
+      ...entry,
+      content: [
+        content.type === 'diff'
+          ? { ...content, newText: text(length) }
+          : content.type === 'markdown'
+            ? { ...content, markdown: text(length) }
+            : { type: 'ref', ref: { kind: 'link', name: 'Demo', uri: text(length) } },
+      ],
+    })
     const card = (tool: ToolEntry) => (
       <TooltipProvider>
         <PermissionEntry
@@ -128,6 +139,11 @@ describe('Truncated 64 KiB tool input handling', () => {
     const view = render(card(entry))
     await settle()
     const control = (selector: string) => queryProtectedEntryControl(entry.id, selector)
+    const disabled = () => (control('.ui-prc__btn--primary') as HTMLButtonElement).disabled
+    expect(disabled()).toBe(false)
+    const atLimit = details(65536)
+    view.rerender(card(atLimit))
+    await settle()
     expect(control('[data-truncated-input]')).not.toBeNull()
     expect(control('.ks-permission__always')).toBeNull()
     expect(control('.ks-permission__other')).toBeNull()
@@ -141,25 +157,29 @@ describe('Truncated 64 KiB tool input handling', () => {
     fireEvent.click(control('[data-load-approval]')!)
     await settle()
     expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(true)
-    const complete =
-      content.type === 'diff'
-        ? { ...content, newText: 'first line complete' }
-        : content.type === 'markdown'
-          ? { ...content, markdown: '```sh\necho demo complete\n```' }
-          : {
-              ...content,
-              ref: { kind: 'link' as const, name: 'Demo', uri: 'https://example.org/demo' },
-            }
-    fullEntry = { ...entry, content: [complete] }
+    fullEntry = atLimit
+    fireEvent.click(control('[data-load-approval]')!)
+    await settle()
+    expect(disabled()).toBe(true)
+    fullEntry = details(65540)
     fireEvent.click(control('[data-load-approval]')!)
     await settle()
     expect(calls.every((call) => call.method === 'sessions.entry')).toBe(true)
     expect(control('[data-truncated-input]')).toBeNull()
     expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(false)
-    view.rerender(card({ ...entry, permission: { ...entry.permission!, requestId: 'next' } }))
+    view.rerender(card({ ...atLimit, permission: { ...entry.permission!, requestId: 'next' } }))
     await settle()
     expect((control('.ui-prc__btn--primary') as HTMLButtonElement).disabled).toBe(true)
-    view.rerender(card({ ...entry, content: [{ type: 'markdown', markdown: 'Complete' }] }))
+    view.rerender(
+      card({ ...entry, permission: { ...entry.permission!, clippedDetails: ['content'] } }),
+    )
+    await settle()
+    expect(disabled()).toBe(true)
+    fullEntry = entry
+    fireEvent.click(control('[data-load-approval]')!)
+    await settle()
+    expect(disabled()).toBe(false)
+    view.rerender(card({ ...atLimit, permission: { ...entry.permission!, clippedDetails: [] } }))
     await settle()
     expect(control('[data-truncated-input]')).toBeNull()
     expect(control('.ks-permission__always')).not.toBeNull()

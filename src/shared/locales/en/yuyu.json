@@ -14,6 +14,7 @@
   "botMoveKeep": "Keep here",
   "botMoveKeepTitle": "Keep this Bot here?",
   "botMoveKeepBody": "We can’t check whether {{host}} received this Bot. If it did, keeping it here will leave two copies. Delete one when you reconnect.",
+  "approvalStillClipped": "The computer still has only part of this request. Review it on that computer.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
   "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",

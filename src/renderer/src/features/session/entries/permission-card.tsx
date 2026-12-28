@@ -71,7 +71,7 @@ import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import {
-  clippedApprovalContent,
+  clippedApprovalDetails,
   hasMarkedHidden,
   hasMarkedHiddenLines,
   isHostClippedText,
@@ -325,12 +325,12 @@ export function PermissionEntry({
   respondSessionId?: string
   configSessionId?: string
 }) {
-  const { t } = useTranslation(['session', 'routines', 'common'])
+  const { t } = useTranslation(['session', 'routines', 'common', 'yuyu'])
   const [review, setReview] = useState<{
     source: ToolEntry
     sessionId: string
     full?: ToolEntry
-    error?: string | null
+    error?: string
   } | null>(null)
   const currentReview = review?.source === source && review.sessionId === sessionId ? review : null
   const entry = currentReview?.full ?? source
@@ -369,11 +369,7 @@ export function PermissionEntry({
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
   const risk = permission?.risk ?? (risky ? 'risky' : 'safe')
-  const detailsClipped = Boolean(
-    permission &&
-    (entry.content.some(clippedApprovalContent) ||
-      entry.locations.some((loc) => isHostClippedText(loc.path))),
-  )
+  const detailsClipped = Boolean(permission && clippedApprovalDetails(entry))
   const answers = useMemo(() => {
     const options = permission?.options ?? []
     return answersOf(detailsClipped ? options.filter((option) => !isAllow(option)) : options)
@@ -669,10 +665,9 @@ export function PermissionEntry({
             approvalInputOf(full) !== approvalInput ||
             full.content.length < source.content.length ||
             full.locations.length < source.locations.length ||
-            full.content.some(clippedApprovalContent) ||
-            full.locations.some((loc) => isHostClippedText(loc.path))
+            clippedApprovalDetails(full)
           ) {
-            setReview({ source, sessionId, error: null })
+            setReview({ source, sessionId, error: t('yuyu:approvalStillClipped') })
             return
           }
           setReview({ source, sessionId, full })
