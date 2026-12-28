@@ -916,7 +916,8 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission() || !manager.areNotificationsEnabled()) return false
         ensureChannels()
         val intent = Intent(context, MainActivity::class.java).apply {
-            action = tag
+            // PendingIntent ignores extras when matching. Never update an old tap to a new login.
+            action = alert.notice.tag
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             alert.notice.toUserInfo().forEach { (key, value) -> putExtra(key, value) }
         }

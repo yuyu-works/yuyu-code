@@ -1,21 +1,98 @@
 package com.anzhiyu.yuyucode.android.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.UUID
 import kotlinx.serialization.json.JsonElement
 import com.anzhiyu.yuyucode.kit.core.arr
+import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.PushContent
 import com.anzhiyu.yuyucode.kit.push.PushHosts
+import com.anzhiyu.yuyucode.kit.push.PushNotice
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
+internal data class SubscriptionLogin(val server: String, val account: String?, val generation: Long)
+
 /** Online snapshots have no session. Several computers can report the same subscription. */
-internal class SubscriptionAlerts(private val update: (String, PushPresentation?) -> Boolean) {
+internal class SubscriptionAlerts(
+    restored: Set<String> = emptySet(),
+    private val save: (Set<String>) -> Unit = {},
+    private val update: (String, PushPresentation?) -> Boolean,
+) {
+    private var login: SubscriptionLogin? = null
+    private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
     private val pending = mutableMapOf<String, Any>()
-    private val seen = linkedSetOf<String>()
+    private val seen = linkedMapOf<String, String>()
     private val fingerprint = Regex("[a-f0-9]{32}")
+
+    fun syncLogin(current: SubscriptionLogin) {
+        if (login != null && login != current) clear()
+        login = current
+    }
+
+    fun clear() {
+        pending.clear()
+        seen.clear()
+        val hosts = issued.keys
+        if (hosts.isNotEmpty()) remember(emptyMap())
+        for (id in hosts) update(id, null)
+    }
+
+    fun removeHost(hostId: String) {
+        pending.remove(hostId)
+        seen.entries.removeAll { it.value == hostId }
+        withdraw(hostId)
+    }
+
+    private fun withdraw(hostId: String) {
+        if (hostId in issued) remember(issued - hostId)
+        update(hostId, null)
+    }
+
+    private fun remember(tags: Map<String, String>) {
+        issued = tags
+        save(tags.map { (id, tag) -> "$id:$tag" }.toSet())
+    }
+
+    // The generation is process-local. Rotate the saved nonce on logout or re-pairing, even
+    // when the same account, connection key and signing key all come back.
+    private fun tag(host: PushHosts.Host, nonce: String): String? {
+        val owner = login ?: return null
+        val binding = jsonObj(
+            "server" to owner.server,
+            "account" to owner.account,
+            "pairing" to host.appId,
+            "signer" to host.id,
+            "nonce" to nonce,
+        )
+        return nonce + HexCodec.encode(CryptoPrimitives.sha256(binding.toString().encodeToByteArray()).copyOf(16))
+    }
+
+    fun isCurrent(current: SubscriptionLogin): Boolean = current == login
+
+    fun matches(hostId: String, token: String, paired: PushHosts): Boolean {
+        if (issued[hostId] != token) return false
+        val host = paired.hosts.singleOrNull { it.appId == hostId } ?: return false
+        return paired.hosts.count { it.id == host.id } == 1 && tag(host, token.take(32)) == token
+    }
+
+    fun reconcile(paired: PushHosts) {
+        for ((id, token) in issued) if (!matches(id, token, paired)) removeHost(id)
+    }
+
+    fun target(notice: PushNotice, paired: PushHosts): String? {
+        if (notice.kind != PushNotice.Kind.SUBSCRIPTION_EXPIRY) return null
+        val host = paired.hosts.singleOrNull { it.id == notice.host } ?: return null
+        return host.appId.takeIf { matches(it, notice.tag, paired) }
+    }
 
     fun disconnected(hostId: String) {
         pending.remove(hostId)
@@ -52,7 +129,7 @@ internal class SubscriptionAlerts(private val update: (String, PushPresentation?
         }
         if (items.isEmpty()) {
             pending.remove(hostId)
-            if (currentHost() != null) update(hostId, null)
+            if (currentHost() != null) withdraw(hostId)
             return
         }
         val ticket = Any()
@@ -68,7 +145,7 @@ internal class SubscriptionAlerts(private val update: (String, PushPresentation?
             host = host.id,
             hostName = host.name,
             atMs = System.currentTimeMillis(),
-            tag = "subscription-expiry",
+            tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return,
             title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
             body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
             kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
@@ -76,8 +153,9 @@ internal class SubscriptionAlerts(private val update: (String, PushPresentation?
         // The live event carries no desktop presence. Do not assume the user is away.
         val alert = PushPresentation.subscription(content, prefs, away = false) ?: return
         if (!update(hostId, alert)) return
-        seen.addAll(keys)
-        seen.add(key)
-        while (seen.size > 512) seen.remove(seen.first())
+        remember(issued + (hostId to content.tag))
+        for (item in keys) seen[item] = hostId
+        seen[key] = hostId
+        while (seen.size > 512) seen.remove(seen.keys.first())
     }
 }

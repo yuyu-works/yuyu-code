@@ -38,7 +38,105 @@ class SubscriptionAlertsTest {
     private val paired = PushHosts.fromKnownHosts(listOf(first, second))
     private val choices = NotificationChoices(subscriptionExpiry = true, onlyAway = false)
     private val actions = mutableListOf<Pair<String, PushPresentation?>>()
-    private val alerts = SubscriptionAlerts { id, notice -> actions.add(id to notice) }
+    private val login = SubscriptionLogin("server", "sample-owner", 1)
+    private val alerts = SubscriptionAlerts { id, notice -> actions.add(id to notice) }.apply { syncLogin(login) }
+
+    @Test
+    fun `a tap stays with the original pairing and login across a restart`() = runBlocking {
+        var saved = emptySet<String>()
+        fun receiver() = SubscriptionAlerts(saved, { saved = it }) { id, alert -> actions.add(id to alert) }
+        val original = receiver()
+        original.syncLogin(login)
+        original.receive(first.id, stopped, { choices }) { paired }
+        val tap = requireNotNull(PushNotice.fromUserInfo(actions.single().second!!.notice.toUserInfo()))
+        assertTrue(!tap.tag.contains("sample-owner"))
+        val replacement = PushHosts.fromKnownHosts(listOf(second.copy(signingKey = first.signingKey)))
+        val restarted = receiver()
+        restarted.syncLogin(login.copy(generation = 0))
+        assertEquals(first.id, restarted.target(tap, paired))
+        assertNull(restarted.target(tap, replacement))
+        assertNull(restarted.target(tap.copy(tag = "subscription-expiry"), paired))
+        assertNull(restarted.target(tap.copy(host = second.signingId!!), paired))
+    }
+
+    @Test
+    fun `a restored alert checks the login even when the local pairing did not change`() = runBlocking {
+        var saved = emptySet<String>()
+        val original = SubscriptionAlerts(save = { saved = it }) { id, alert -> actions.add(id to alert) }
+        original.syncLogin(login)
+        original.receive(first.id, stopped, { choices }) { paired }
+        val tap = actions.single().second!!.notice
+        for (other in listOf(login.copy(server = "other"), login.copy(account = "other"), login.copy(account = null))) {
+            val changed = SubscriptionAlerts(restored = saved) { _, _ -> true }
+            changed.syncLogin(other)
+            assertNull(changed.target(tap, paired))
+        }
+    }
+
+    @Test
+    fun `forgetting and pairing the same computer again cannot revive a delivered tap`() = runBlocking {
+        alerts.syncLogin(login)
+        alerts.receive(first.id, stopped, { choices }) { paired }
+        val tap = actions.single().second!!.notice
+        alerts.removeHost(second.id)
+        assertEquals(first.id, alerts.target(tap, paired))
+        alerts.removeHost(first.id)
+        assertEquals(first.id to null, actions.last())
+        assertNull(alerts.target(tap, paired))
+        alerts.receive(first.id, stopped, { choices }) { paired }
+        val fresh = actions.last().second!!.notice
+        assertTrue(fresh.tag != tap.tag)
+        assertEquals(first.id, alerts.target(fresh, paired))
+        assertNull(alerts.target(tap, paired))
+    }
+
+    @Test
+    fun `changing login or signing out cancels shown and pending alerts even on local computers`() = runBlocking {
+        for (next in listOf(login.copy(account = "other"), login.copy(account = null), login.copy(generation = 2))) {
+            actions.clear()
+            val receiver = SubscriptionAlerts { id, alert -> actions.add(id to alert) }
+            receiver.syncLogin(login)
+            receiver.receive(first.id, stopped, { choices }) { paired }
+            val tap = actions.single().second!!.notice
+            val pending = CompletableDeferred<NotificationChoices>()
+            val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                val other = YuyuJson.parseToJsonElement(stopped.toString().replace("7c6e5cc6", "12345678"))
+                receiver.receive(second.id, other, { pending.await() }) { paired }
+            }
+            receiver.syncLogin(next)
+            pending.complete(choices)
+            job.join()
+            assertEquals(listOf(first.id, first.id), actions.map { it.first })
+            assertNull(actions.last().second)
+            assertNull(receiver.target(tap, paired))
+            receiver.receive(second.id, stopped, { choices }) { paired }
+            assertEquals(second.id, actions.last().first)
+        }
+    }
+
+    @Test
+    fun `signing out while only a preferences read is pending prevents a late post`() = runBlocking {
+        val pending = CompletableDeferred<NotificationChoices>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            alerts.receive(first.id, stopped, { pending.await() }) { paired }
+        }
+        alerts.syncLogin(login.copy(account = null))
+        pending.complete(choices)
+        job.join()
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    fun `removing a computer drops its pending preferences read`() = runBlocking {
+        val pending = CompletableDeferred<NotificationChoices>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            alerts.receive(first.id, stopped, { pending.await() }) { paired }
+        }
+        alerts.removeHost(first.id)
+        pending.complete(choices)
+        job.join()
+        assertTrue(actions.none { it.second != null })
+    }
 
     @Test
     fun `online subscription snapshots publish once and withdraw only on their computer`() = runBlocking {
@@ -55,6 +153,7 @@ class SubscriptionAlertsTest {
         assertEquals(PushNotice.SubscriptionTarget(first.id, null), target)
         alerts.receive(first.id, empty, { error("Withdrawal does not need preferences") }) { paired }
         assertEquals(listOf(first.id to shown, first.id to null), actions)
+        assertNull(alerts.target(tap, paired))
     }
 
     @Test
@@ -100,6 +199,7 @@ class SubscriptionAlertsTest {
             actions.add(id to notice)
             actions.size > 1 // The first attempt to post fails.
         }
+        receiver.syncLogin(login)
         receiver.receive(first.id, stopped, { choices }) { null }
         val invalidPairings = listOf(
             listOf(second),
