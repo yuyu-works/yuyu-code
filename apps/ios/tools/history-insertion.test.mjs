@@ -202,15 +202,6 @@ final class ThreadListScroller {
   }
   var panGestureRecognizer = Pan()
   var update: () -> Void = {}
-  var pendingHeight: CGFloat?
-  var dirty = false
-  func setNeedsLayout() { dirty = true }
-  func layoutIfNeeded() {
-    guard dirty, let height = pendingHeight else { return }
-    dirty = false
-    pendingHeight = nil
-    contentSize.height += height
-  }
   var window: Int? = 1
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
@@ -333,8 +324,8 @@ ${between(screen, '        let new = CGFloat(scroll.toEnd)', '        track.setF
     reachUp()
   }
 
-  func output(_ edits: Int, added: Int = 0) {
-    let old = EntriesMark(edits: edits - 1, rows: model.rowCount - added)
+  func output(_ edits: Int) {
+    let old = EntriesMark(edits: edits - 1, rows: model.rowCount)
     let new = EntriesMark(edits: edits, rows: model.rowCount)
 ${between(screen, '          keepWindow(old, new)', '        },\n        onSessionStatusChange:')}
   }
@@ -952,10 +943,10 @@ await Replay().trim()
   ])
 })
 
-test('repeated manual returns follow a growing reply and its new parts before display', () => {
+test('repeated manual returns follow a growing reply before display', () => {
   const results = replay(`
 extension Replay {
-  func secondSwipe() async {
+  func secondSwipe() {
     let state = scrollState, list = listScroller
     state.landed = true
     list.visible = true
@@ -997,46 +988,43 @@ extension Replay {
     list.update()
     list.contentSize.height += 27
     print("next line", abs(list.gap) < 0.1)
-    list.contentOffset.y += list.gap
-    // The data source has split the reply, but its new last part has no cell yet.
-    list.added += 1
-    list.pendingHeight = 68
-    list.update()
-    print("split", list.pendingHeight == nil, abs(list.gap) < 0.1)
-    list.hasUncommittedUpdates = true
-    list.added += 1
-    list.pendingHeight = 54
-    list.update()
-    print("pending", list.pendingHeight != nil)
-    list.hasUncommittedUpdates = false
-    list.update()
-    print("committed", list.pendingHeight == nil, abs(list.gap) < 0.1)
-    // SwiftUI can insert a caption after the update link ran for this frame.
-    list.added += 1
-    list.pendingHeight = 33
-    output(4, added: 1)
-    print("inside update", list.pendingHeight != nil)
-    await Clock.tick()
-    print("caption", list.pendingHeight == nil, abs(list.gap) < 0.1)
-    list.added += 1
-    list.pendingHeight = 68
-    output(5, added: 2)
-    list.isTracking = true
-    await Clock.tick()
-    print("touch", list.pendingHeight != nil)
   }
 }
-await Replay().secondSwipe()
+Replay().secondSwipe()
 `)
-  assert.deepEqual(results, [
-    'coasting true',
-    'paced true',
-    'next line true',
-    'split true true',
-    'pending true',
-    'committed true true',
-    'inside update true',
-    'caption true true',
-    'touch true',
-  ])
+  assert.deepEqual(results, ['coasting true', 'paced true', 'next line true'])
+})
+
+test('only a manual return lays out new tail rows in the insertion transaction', () => {
+  const screen = read('Session/SessionScreen')
+  const modifier = between(screen, 'private struct SessionListScrollModifier:', '      .onChange(of: botHeader')
+  const transaction = modifier.match(/\.transaction\(value: model\.rowCount\) \{ transaction in([\s\S]*?)\n      }/)?.[1] ?? ''
+  const results = replay(`
+import struct SwiftUI.Animation
+import struct SwiftUI.Transaction
+extension Replay {
+  func insert() -> Animation? {
+    var transaction = Transaction()
+    func apply(_ transaction: inout Transaction) {
+${transaction}
+    }
+    apply(&transaction)
+    return transaction.animation
+  }
+  func insertedRows() {
+    let list = listScroller
+    print("opening", insert() == nil)
+    list.visible = true
+    scrollState.watchEndGrowth(list)
+    print("caption", insert() == .linear(duration: 0))
+    scrollState.dragging = true
+    print("dragging", insert() == nil)
+    scrollState.dragging = false
+    scrollState.follow(false)
+    print("reading", insert() == nil)
+  }
+}
+Replay().insertedRows()
+`)
+  assert.deepEqual(results, ['opening true', 'caption true', 'dragging true', 'reading true'])
 })

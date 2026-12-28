@@ -856,7 +856,6 @@ struct SessionScreen: View {
           keepWindow(old, new)
           if scrollState.following || Self.sentByUser(old, new) {
             scrollState.follow(true)
-            if new.rows != old.rows { listScroller.endRowsChanged() }
             follow()
           } else if new.count >= old.count && !scrollState.newBelow && !Self.olderOnly(old, new) {
             scrollState.newBelow = true
@@ -2938,6 +2937,14 @@ private struct SessionListScrollModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      // Like a history prepend, a split reply needs its cells in the insertion
+      // transaction. A later layout already misses the first frame of the new row.
+      .transaction(value: model.rowCount) { transaction in
+        guard listScroller.watchingEnd, scrollState.following, !scrollState.dragging, !scrollState.hurried else {
+          return
+        }
+        transaction.animation = .linear(duration: 0)
+      }
       .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) { [scrollState] in
         listScroller.drag.cancelled = { [weak scrollState] in scrollState?.cancelMotion() }
         listScroller.drag.moved = { [weak scrollState, botHeader] y, began in

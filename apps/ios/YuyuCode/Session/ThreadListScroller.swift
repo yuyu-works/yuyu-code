@@ -196,30 +196,8 @@ final class ThreadListScroller {
 
   private var endUpdates: UIUpdateLink?
   private var endSize: NSKeyValueObservation?
-  private var endRows = 0
 
-  /// A row can arrive after the passive update for this frame. Leave SwiftUI's
-  /// update cycle, then lay it out without waiting for a paced scroll.
-  func endRowsChanged() {
-    guard let endUpdates else { return }
-    Task { @MainActor [weak self, weak endUpdates] in
-      guard let self, let endUpdates, self.endUpdates === endUpdates,
-        let list = self.collectionView, list.window != nil
-      else { return }
-      self.layoutNewRows(in: list)
-    }
-  }
-
-  private func layoutNewRows(in list: UICollectionView) {
-    guard !list.hasUncommittedUpdates, !hasActiveTouch(list), !list.isScrollAnimating,
-      list.numberOfSections > 0
-    else { return }
-    let count = list.numberOfItems(inSection: 0)
-    guard count != endRows else { return }
-    endRows = count
-    list.setNeedsLayout()
-    list.layoutIfNeeded()
-  }
+  var watchingEnd: Bool { endUpdates != nil }
 
   private func stopWatchingEnd() {
     endSize?.invalidate()
@@ -265,12 +243,8 @@ final class ThreadListScroller {
     endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
       MainActor.assumeIsolated { correctGrowth() }
     }
-    endRows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
-    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
-      correctGrowth()
-      guard let self, let list, self.endUpdates === link else { return }
-      self.layoutNewRows(in: list)
-    }
+    // A batch still in progress at notification time must wait for a safe update.
+    let updates = UIUpdateLink(view: list) { _, _ in correctGrowth() }
     endUpdates = updates
     updates.isEnabled = true
   }
