@@ -2979,7 +2979,11 @@ export struct RequestDock {
           }
 
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.purpose === 'start') {
-            Text(returnCopy(this.lang).separate).fontSize(13).fontColor(this.approvalPalette().ink2);
+            Text(returnCopy(this.lang).beside)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .lineHeight(scaledFont(18, this.textSizeIndex))
+              .fontColor(this.approvalPalette().ink2)
+              .width('100%');
           }
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {

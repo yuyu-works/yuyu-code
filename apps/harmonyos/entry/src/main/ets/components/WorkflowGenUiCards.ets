@@ -1,9 +1,8 @@
-// Workflow Suggestion cards and Inline GenUI cards (Tier-1 declarative spec & Tier-2 HTML Web),
-// ported from Kettu for iOS SuggestionCard.swift, WorkflowCards.swift & GenUiCardView.swift.
+// Inline GenUI cards (Tier-1 declarative spec & Tier-2 HTML Web), ported from Kettu for iOS
+// GenUiCardView.swift.
 
-import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { isWorkflowSuggestionWaiting, parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
+import { parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
 import type {
   GenUiChartPoint,
   GenUiEntry,
@@ -15,18 +14,12 @@ import type {
   GenUiStateScalar,
   GenUiTabItem,
   GenUiTableColumn,
-  WorkflowSuggestionItem,
-  WorkflowSuggestionProgress,
-  WorkflowSuggestionReply,
-  WorkflowSuggestionStepPreview,
-  WorkflowSuggestionTool,
 } from '@yuyu/kit';
 import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -36,286 +29,9 @@ import {
   RequestAgentHeading,
   RequestChoiceMark,
   RequestDoneLine,
-  RequestWaitingFooter,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-
-// MARK: Workflow Suggestion Card
-
-@Component
-export struct WorkflowSuggestionCard {
-  @Prop card: WorkflowSuggestionItem;
-  @Prop agentName: string = '';
-  @Prop online: boolean = true;
-  @Prop answersInDock: boolean = false;
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  @Prop isDark: boolean = false;
-  @State private pendingTick: number = 0;
-  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
-    this.pendingTick++;
-  });
-  onAnswer: (cardId: string, reply: WorkflowSuggestionReply) => Promise<void> = async () => {};
-
-  aboutToDisappear(): void {
-    this.pendingActions.dispose();
-  }
-
-  private isBusy(): boolean {
-    const _t = this.pendingTick;
-    void _t;
-    return this.pendingActions.isGroupPending('workflow');
-  }
-
-  private isSpinning(reply: WorkflowSuggestionReply): boolean {
-    const _t = this.pendingTick;
-    void _t;
-    return this.pendingActions.isShowingSpinner(`wf:${reply}`);
-  }
-
-  private async submit(reply: WorkflowSuggestionReply): Promise<void> {
-    if (!this.online) return;
-    await this.pendingActions.run(
-      `wf:${reply}`,
-      async (): Promise<void> => {
-        await this.onAnswer(this.card.id, reply);
-      },
-      {
-        groupKey: 'workflow',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
-        },
-      },
-    );
-  }
-
-  private settledText(): string {
-    const s = requestStrings(this.lang);
-    const name = this.card.title ?? this.card.workflowName;
-    if (this.card.answer.kind === 'started') return s.workflowStartedLine.replace('{name}', name);
-    if (this.card.answer.kind === 'saved') return s.workflowSavedLine.replace('{name}', name);
-    if (this.card.answer.kind === 'not_saved') return s.workflowNotSavedLine;
-    return s.workflowDeclinedLine;
-  }
-
-  private progressItems(): WorkflowSuggestionProgress[] {
-    return this.card.answer.items ?? [];
-  }
-
-  build() {
-    if (!isWorkflowSuggestionWaiting(this.card)) {
-      RequestDoneLine({
-        icon: this.card.answer.kind === 'started' || this.card.answer.kind === 'saved' ? 'check-circle' : 'x-circle',
-        tone: this.card.answer.kind === 'started' || this.card.answer.kind === 'saved' ? 'ok' : 'muted',
-        text: this.settledText(),
-        deviceName: this.card.device?.name ?? '',
-        palette: this.palette,
-        textSizeIndex: this.textSizeIndex,
-      });
-    } else {
-      Column({ space: 0 }) {
-        Column({ space: 9 }) {
-          if (this.card.purpose === 'start') {
-            Text(returnCopy(this.lang).separate).fontSize(13).fontColor(this.palette.ink2);
-          }
-          RequestAgentHeading({
-            icon: 'flowchart',
-            title: (this.card.purpose === 'save'
-              ? requestStrings(this.lang).workflowSuggestSaveTitle
-              : requestStrings(this.lang).workflowSuggestStartTitle)
-              .replace('{name}', this.card.title ?? this.card.workflowName),
-            badgeText: this.card.steps.length > 0
-              ? requestStrings(this.lang).workflowStepsCount.replace('{n}', String(this.card.steps.length))
-              : '',
-            palette: this.palette,
-            textSizeIndex: this.textSizeIndex,
-            isDark: this.isDark,
-          });
-
-          if (this.card.purpose === 'save' && this.agentName.length > 0) {
-            Text(workflowCopy(this.lang).writtenByAgent.replace('{agent}', this.agentName))
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width('100%');
-          }
-
-          if (this.card.task.length > 0) {
-            Text(this.card.task)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
-              .maxLines(4)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%');
-          }
-
-          // Step preview pills (Flex wrap)
-          if (this.card.steps.length > 0) {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(this.card.steps, (st: WorkflowSuggestionStepPreview, idx: number) => {
-                Row({ space: 4 }) {
-                  Text(`${idx + 1}.`)
-                    .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                  Text(st.title)
-                    .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .maxLines(1);
-                }
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .margin({ right: 6, bottom: 6 })
-                .backgroundColor(this.palette.subtle)
-                .borderRadius(8);
-              }, (st: WorkflowSuggestionStepPreview, idx: number): string => `${st.id}-${idx}`);
-            }
-            .width('100%');
-          }
-
-          // Required tools
-          if (this.card.tools.length > 0) {
-            Column({ space: 4 }) {
-              Text(requestStrings(this.lang).workflowToolsLabel)
-                .fontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink3);
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(this.card.tools, (t: WorkflowSuggestionTool) => {
-                  Row({ space: 4 }) {
-                    YuyuIcon({ icon: t.kind === 'mcp' ? 'mcp' : 'sparkles', iconSize: 12, tint: this.palette.ink2 });
-                    Text(t.title)
-                      .fontSize(scaledFont(12, this.textSizeIndex))
-                      .fontColor(this.palette.ink2);
-                  }
-                  .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                  .margin({ right: 6, bottom: 5 })
-                  .backgroundColor(this.palette.subtle)
-                  .borderRadius(8);
-                }, (t: WorkflowSuggestionTool): string => `${t.kind}:${t.ref}`);
-              }
-              .width('100%');
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
-          }
-
-          // Start progress items when starting / failed
-          if (this.progressItems().length > 0) {
-            Column({ space: 5 }) {
-              ForEach(this.progressItems(), (p: WorkflowSuggestionProgress, idx: number) => {
-                Row({ space: 6 }) {
-                  if (p.state === 'running') {
-                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13 });
-                  } else {
-                    YuyuIcon({
-                      icon: p.state === 'done' ? 'check-circle' : (p.state === 'failed' ? 'x-circle' : 'circle'),
-                      iconSize: 13,
-                      tint: p.state === 'done' ? this.palette.ok
-                        : (p.state === 'failed' ? this.palette.dangerStrong : this.palette.ink3),
-                    });
-                  }
-                  Column({ space: 1 }) {
-                    Text(p.title)
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink);
-                    if (p.error !== undefined && p.error.length > 0) {
-                      Text(p.error)
-                        .fontSize(scaledFont(11.5, this.textSizeIndex))
-                        .fontColor(this.palette.danger);
-                    }
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start);
-                }
-                .width('100%');
-              }, (_p: WorkflowSuggestionProgress, idx: number): string => `wfp-${idx}`);
-            }
-            .width('100%')
-            .padding(10)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(11);
-          }
-        }
-        .width('100%')
-        .padding(12);
-
-        if (!this.answersInDock) {
-          Divider().color(this.palette.line).strokeWidth(0.5);
-          if (this.card.answer.kind === 'starting') {
-            Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
-              Text(requestStrings(this.lang).workflowStarting)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink2);
-            }
-            .width('100%')
-            .padding(12);
-          } else {
-            Row({ space: 8 }) {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 5 }) {
-                  if (this.isSpinning(this.card.purpose === 'save' ? 'not_save' : 'decline')) {
-                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
-                  }
-                  Text(this.card.purpose === 'save'
-                    ? requestStrings(this.lang).workflowDontSaveAction
-                    : requestStrings(this.lang).workflowDoHereAction)
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontColor(this.palette.ink2);
-                }
-              }
-                .layoutWeight(1)
-                .height(38)
-                .backgroundColor(this.palette.subtle)
-                .borderRadius(10)
-                .enabled(this.online && !this.isBusy())
-                .onClick((): void => {
-                  void this.submit(this.card.purpose === 'save' ? 'not_save' : 'decline');
-                });
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 5 }) {
-                  if (this.isSpinning(this.card.purpose === 'save' ? 'save' : 'start')) {
-                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
-                  }
-                  Text(this.card.purpose === 'save'
-                    ? requestStrings(this.lang).workflowSaveAction
-                    : (this.card.answer.kind === 'failed'
-                      ? requestStrings(this.lang).workflowRetryAction
-                      : requestStrings(this.lang).workflowStartAction))
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk);
-                }
-              }
-                .layoutWeight(1)
-                .height(38)
-                .backgroundColor(this.palette.primaryBg)
-                .borderRadius(10)
-                .enabled(this.online && !this.isBusy())
-                .onClick((): void => {
-                  void this.submit(this.card.purpose === 'save' ? 'save' : 'start');
-                });
-            }
-            .width('100%')
-            .padding(10);
-          }
-        } else {
-          Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
-          RequestWaitingFooter({
-            text: this.card.answer.kind === 'starting' ? requestStrings(this.lang).workflowStarting : '',
-            palette: this.palette,
-            lang: this.lang,
-            textSizeIndex: this.textSizeIndex,
-          });
-        }
-      }
-      .width('100%')
-      .backgroundColor(this.palette.card)
-      .borderRadius(16)
-      .border({ width: 0.5, color: this.palette.line });
-    }
-  }
-}
 
 // MARK: Inline GenUI Card (Tier-1 Spec + Tier-2 Sandboxed HTML Web)
 

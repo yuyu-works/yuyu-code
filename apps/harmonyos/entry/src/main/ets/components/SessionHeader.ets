@@ -2,20 +2,23 @@
 // liquid-glass back and panel buttons, centered title with chevron badge and inline rename input,
 // branch / pull request / viewer count subtitle, and liquid-glass find-in-session bar.
 
-import { WorkflowTabs } from './WorkflowTabs';
-import type { TaskSummary } from '@yuyu/kit';
-import type { HostSignal, HostSummary, ProjectIcon, PullRequestRef, SessionSummary } from '@yuyu/kit';
+import type {
+  HostSignal, HostSummary, ProjectIcon, PullRequestRef, SessionSummary, TaskSummary,
+} from '@yuyu/kit';
 import { pullRequestIcon, subagentDisplayTitle } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { BarSize } from '../theme/Metrics';
 import { scaledFont } from '../theme/Typography';
+import { workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
 import { YuyuIcon } from './YuyuIcon';
 import { ConnectionMark, signalColor } from './ConnectionMark';
 import { ProjectIconMark } from './ProjectIconMark';
 import { prStateColor } from './SessionBarMenus';
 import { SlowConnectionBanner } from './SlowConnectionBanner';
 import { SwarmHeaderChip } from './SwarmMarks';
+import { WorkflowTabs } from './WorkflowTabs';
 
 function headerGlassOptions(isDark: boolean, fallback: string): BackgroundBlurStyleOptions {
   return {
@@ -119,7 +122,12 @@ export struct SessionFindBar {
 
 @Component
 export struct SessionHeader {
+  /** The workflow that goes with this conversation, a switch away in the title's place. */
   @Prop workflow: TaskSummary | undefined = undefined;
+  /** Their computer is out of reach, so nothing is known to be at work. */
+  @Prop away: boolean = false;
+  /** The bar in the composer's place says that the computer is away. */
+  @Prop awayBelow: boolean = false;
   onWorkflow: () => void = () => {};
   @Prop session: SessionSummary | undefined = undefined;
   @Prop @Watch('syncRestored') host: HostSummary | undefined = undefined;
@@ -216,8 +224,20 @@ export struct SessionHeader {
     }
   }
 
+  /** Another try would not help, so it says what would. */
+  private needsMoreThanRetry(): boolean {
+    const reason = this.host?.connectionReason;
+    return reason === 'removed' || reason === 'rejected' || reason === 'update_client' || reason === 'update_host' ||
+      reason === 'other_account';
+  }
+
   private branchText(): string {
     return this.session?.branch ?? '';
+  }
+
+  /** As wide as on the workflow's page, so the switch stays where it is between the two. */
+  private buttonSide(): number {
+    return this.workflow === undefined ? 40 : BarSize.button;
   }
 
   private prRef(): PullRequestRef | undefined {
@@ -247,7 +267,7 @@ export struct SessionHeader {
 
   build() {
     Column({ space: 4 }) {
-      Row({ space: 6 }) {
+      Row({ space: this.workflow === undefined ? 6 : 10 }) {
         if (this.showBack) {
           Stack({ alignContent: Alignment.TopEnd }) {
             Stack({ alignContent: Alignment.Center }) {
@@ -260,9 +280,9 @@ export struct SessionHeader {
               }
               YuyuIcon({ icon: 'back', iconSize: 22, tint: this.palette.ink });
             }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
+            .width(this.buttonSide())
+            .height(this.buttonSide())
+            .borderRadius(this.buttonSide() / 2)
             .clip(true)
             .border({ width: 0.5, color: this.glassBorder() });
 
@@ -281,12 +301,12 @@ export struct SessionHeader {
                 .offset({ x: 5, y: -4 });
             }
           }
-          .width(40)
-          .height(40)
+          .width(this.buttonSide())
+          .height(this.buttonSide())
           .accessibilityText(this.strings.back)
           .onClick((): void => this.onBack());
         } else {
-          Blank().width(40);
+          Blank().width(this.buttonSide());
         }
         Column({ space: 2 }) {
           if (this.renaming) {
@@ -305,10 +325,22 @@ export struct SessionHeader {
               .onChange((val: string): void => this.onRenameChange(val))
               .onSubmit((): void => this.onFinishRename())
               .onBlur((): void => this.onFinishRename());
-          } else if (this.workflow) {
+          } else if (this.workflow !== undefined) {
             WorkflowTabs({
-              title: this.resolvedTitle(), task: this.workflow, palette: this.palette, language: this.strings.language,
-              inWorkflow: false, onChat: (): void => this.onToggleSessionMenu(), onTask: this.onWorkflow,
+              at: 'source',
+              name: this.resolvedTitle(),
+              agentId: this.session?.agentId ?? '',
+              icon: this.session?.archivedAt !== undefined ? 'archive' : this.away ? 'wifi-off' : '',
+              states: workflowRingStates(this.workflow!, this.away),
+              label: workflowTabText(this.workflow!, this.strings.language),
+              spoken: workflowTabSpoken(this.workflow!, this.away, this.strings.language),
+              palette: this.palette,
+              language: this.strings.language,
+              isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex,
+              reduceMotion: this.reduceMotion,
+              onGo: (): void => this.onWorkflow(),
+              onMenu: (): void => this.onToggleSessionMenu(),
             });
           } else {
             Row({ space: 5 }) {
@@ -534,21 +566,21 @@ export struct SessionHeader {
                 .offset({ x: 9, y: -9 });
             }
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
+          .width(this.buttonSide())
+          .height(this.buttonSide())
+          .borderRadius(this.buttonSide() / 2)
           .clip(true)
           .border({ width: 0.5, color: this.glassBorder() })
           .accessibilityText(sessionStrings(this.strings.language).sidePanel)
           .onClick((): void => this.onTogglePanelMenu())
           .gesture(LongPressGesture({ duration: 500 }).onAction((): void => this.onOpenLastPanel()));
         } else {
-          Blank().width(40);
+          Blank().width(this.buttonSide());
         }
       }
       .height(52)
       .width('100%')
-      .padding({ left: 12, right: 12 })
+      .padding({ left: this.workflow === undefined ? 12 : BarSize.edge, right: this.workflow === undefined ? 12 : BarSize.edge })
       .onAreaChange((_old: Area, next: Area): void => {
         const w = Number(next.width);
         if (w > 0 && Math.abs(w - this.headerWidthVp) > 1) this.headerWidthVp = w;
@@ -601,7 +633,8 @@ export struct SessionHeader {
         .padding({ left: 16, right: 16, bottom: 4 });
       }
 
-      if (this.signal() === 'unreachable' || this.signal() === 'offline') {
+      if ((this.signal() === 'unreachable' || this.signal() === 'offline') &&
+        (!this.awayBelow || this.needsMoreThanRetry())) {
         Row({ space: 8 }) {
           ConnectionMark({ signal: this.signal(), palette: this.palette });
           Text(this.unavailable())
