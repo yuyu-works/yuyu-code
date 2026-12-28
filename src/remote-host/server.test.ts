@@ -3569,6 +3569,7 @@ describe("an owner's calls beyond its sessions", () => {
     'unclaimed before install reply',
     'reinstalled before install reply',
     'cached before install reply',
+    'settings event before install reply',
     'install reply',
     'at takeover',
     'intervening change',
@@ -3588,12 +3589,14 @@ describe("an owner's calls beyond its sessions", () => {
     const saving = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const early = action.endsWith('before install reply')
+    const eventBeforeSave = action === 'settings event before install reply'
     let firstSave = true
     settings.onChange((file) =>
       t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
     )
     t.server.options.admin = async (_, method, params) => {
       if (method === 'settings.update') {
+        if (firstSave && eventBeforeSave) settings.update(list(changed))
         settings.update((params as { patch: unknown }).patch)
         if (early && firstSave) {
           firstSave = false
@@ -3637,7 +3640,8 @@ describe("an owner's calls beyond its sessions", () => {
         const login = phone.port.request('market.connect', { serverId: server.id })
         await expect(login).rejects.toMatchObject({ code: 'conflict' })
       } else if (!exclusive) settings.claimMcpInstall(server.id)
-      const cleanup = Promise.allSettled([admin('settings.update', { patch: list(other) })])
+      const cached = eventBeforeSave ? list(changed) : list(other)
+      const cleanup = Promise.allSettled([admin('settings.update', { patch: cached })])
       await admin('settings.get')
       release.resolve()
       await install
@@ -3648,6 +3652,11 @@ describe("an owner's calls beyond its sessions", () => {
       )
       if (exclusive) {
         expect(outcome.status).toBe('fulfilled')
+        // A second drop from the late save reply cannot restore the old sibling values.
+        settings.update(list(other, added))
+        await admin('settings.update', { patch: list(changed, added) })
+        expect(settings.get().marketplace.mcp).toEqual([other, added])
+        return
       } else {
         expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
         await admin('settings.update', { patch: uninstall })
