@@ -113,11 +113,11 @@ Profile field rules:
    The token is what the relay's admission asks for; a self-hosted relay asks for none. The only
    device feature is `drain`.
 2. When the host is signed in, the relay tells it `incoming`; once the host opened the accept
-   socket, the device gets `{"type":"joined"}`. A host has 200 device slots by default. A device reserves
-   a slot while waiting for acceptance and keeps that same slot when joined. A full host refuses
-   another device with 4429. The separate pending limit (32 by default) covers sockets that have
-   not joined yet. Only sockets that have not sent `connect` can be evicted for a newer one.
-   Older relays may have a lower device limit. Address and rate limits still apply.
+   socket, the device gets `{"type":"joined"}`. A host has 32 device slots by default (configurable
+   per relay). A device reserves a slot while waiting for acceptance and keeps that same slot when
+   joined. A full host refuses another device with 4429. The separate pending limit (32 by default)
+   covers sockets that have not joined yet. Only sockets that have not sent `connect` can be evicted
+   for a newer one. Address and rate limits still apply.
 3. From then on binary messages pass both ways. Until the first binary message from the host's
    side, the pair is held for 10 seconds (a relay setting), then both sockets are closed with 4408,
    so a device the host never answers does not keep a slot. A text message other than `ping` closes both
@@ -143,7 +143,7 @@ messages. A token that is not one waiting closes it with 4404.
 | 4404 | `offline` | The host is offline, only the host's login was revoked, the host did not accept in time, or the accept token is invalid. |
 | 4408 | `timeout` | No sign-in or connect within 10 seconds, or a joined pair the host's side did not answer in time. |
 | 4409 | `replaced` | Another sign-in for the same id took this one's place. |
-| 4429 | `too_many` | Too many connections from an address or to a host in a minute, a full device or pending queue, or a waiting device let go for a newer one. |
+| 4429 | `too_many` | Too many connections from an address or to a host in a minute, more than 32 devices at once (or the relay's configured per-host cap), or a full pending queue where only a device that has not sent `connect` may be evicted. |
 
 A refused upgrade is accepted and closed with its code, since a browser cannot read an HTTP status
 on a failed WebSocket. Only when the relay is under load does it refuse before the upgrade, with an

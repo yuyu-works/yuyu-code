@@ -34,7 +34,7 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   sharing of a node that updates itself, within bounds built into the node.
 - `Relay.SetLimits` changes limits while the relay runs, and `Relay.EndIdleRD` ends the lease for
   Remote Desktop when nobody watches.
-- Counts devices waiting for acceptance against the 200-device limit per computer and frees their slots
+- Counts devices waiting for acceptance against the device limit per computer and frees their slots
   on disconnect, timeout, revocation or host replacement.
 - Bounds webhook reconnect waits separately from delivery acknowledgments and stops waiting
   when the caller cancels.

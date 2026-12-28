@@ -96,7 +96,7 @@ const (
 	DefaultDevicesPerMinute         = 60
 	DefaultMaxConnections           = 4096
 	DefaultMaxConnectionsPerAddress = 64
-	DefaultMaxDevicesPerHost        = 200
+	DefaultMaxDevicesPerHost        = MaxDevices
 	DefaultMaxPendingDevices        = 32
 	DefaultJoinTimeout              = 10 * time.Second
 )

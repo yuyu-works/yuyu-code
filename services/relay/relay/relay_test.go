@@ -385,7 +385,7 @@ func TestJoinedSocketRules(t *testing.T) {
 }
 
 func TestDevicesRetryTogetherWhenHostComesOnline(t *testing.T) {
-	const slots = 200
+	const slots = DefaultMaxDevicesPerHost
 	const retries = 4
 	// Isolate the host cap from the address limits of the loopback clients.
 	h := newHarness(t, Options{
@@ -444,8 +444,8 @@ func TestDevicesRetryTogetherWhenHostComesOnline(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	if DefaultMaxDevicesPerHost != 200 || DefaultMaxPendingDevices != 32 {
-		t.Fatalf("unexpected defaults: devices=%d pending=%d", DefaultMaxDevicesPerHost, DefaultMaxPendingDevices)
+	if DefaultMaxDevicesPerHost != 32 || MaxDevices != 32 || DefaultMaxPendingDevices != 32 {
+		t.Fatalf("unexpected defaults: devices=%d protocol=%d pending=%d", DefaultMaxDevicesPerHost, MaxDevices, DefaultMaxPendingDevices)
 	}
 	h2 := newHarness(t, Options{ConnectionsPerMinute: 2, DevicesPerMinute: 1000})
 	h2.dial("/v1/hosts/" + h2.id + "/connect")
