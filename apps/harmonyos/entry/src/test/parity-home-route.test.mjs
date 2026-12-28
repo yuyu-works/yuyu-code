@@ -3,12 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
-import { homeListWords } from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
+import { homeListWords, sessionListWords } from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import { parseBotSessionRef } from '../main/ets/state/BotProtocol.ts';
 import { yuyuBotOrderStrings } from '../main/ets/yuyu/YuyuBotOrderText.ts';
 import { botListWords } from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import { blockActions, homeCan, homeTarget, homeView, lineActions } from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
+import * as homeModel from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
+import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
+import * as listModel from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import { fixture, host, helper, summary, project } from './home-route-fixture.mjs';
+import { workflowParts } from './workflow-parts.mjs';
 
 test('Home distinguishes a partial snapshot, failure, disconnect, empty list and content per computer', () => {
   const { scope, store, render, calls } = fixture();
@@ -60,6 +64,35 @@ test('the cache holds for unrelated events, not list changes, swarm activity or 
   scope.server = 'two';
   store.toast = '';
   assert.notEqual(render().input, current);
+});
+
+test('a chat that waits only for whether to start a workflow asks that, on Home and in its project', () => {
+  const { store, render } = fixture();
+  const ask = more => ({ kind: 'suggestion', id: 'one', entryId: 'one', suggestion: { purpose: 'start' }, ...more });
+  const asked = (...requests) => {
+    store.sessions = [summary('a', 'plan', { phase: 'needs_you', pendingRequestCount: requests.length })];
+    store.pendingAsksBySession = { 'a/plan': { requests } };
+    return render().input;
+  };
+  const parts = workflowParts({ ...homeModel, ...listModel, sessionListWords, homeWords });
+  const { homeCardLine, workflowCard } = load('yuyu/parity/YuyuHomeCards.ets', parts);
+  Object.assign(parts, { homeCardLine, workflowCard });
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', parts);
+  const { YuyuSessionList } = load('yuyu/parity/YuyuProjectListPage.ets', parts);
+  const onHome = input => {
+    const [block] = homeView(input).sections[0].blocks;
+    return homeCardLine(Object.assign(new YuyuHomePage.struct(), { input }).card(block, block.lines[0], 'a/plan', []));
+  };
+  const inProject = home => {
+    const view = listModel.projectListView({ hostId: 'a', hostName: 'Computer a', path: '/code', name: 'Code', phase: 'ready', home }, '', 100);
+    return homeCardLine(Object.assign(new YuyuSessionList.struct(), { view }).data(view.groups[0].rows[0]));
+  };
+  for (const read of [onHome, inProject]) {
+    assert.equal(read(asked(ask())), 'Needs your decision · Start a workflow?');
+    // It may wait for more than that, or for whether to keep the workflow it has drawn up.
+    assert.doesNotMatch(read(asked(ask(), { kind: 'approval', entryId: 'two' })), /Start a workflow/);
+    assert.doesNotMatch(read(asked(ask({ suggestion: { purpose: 'save' } }))), /Start a workflow/);
+  }
 });
 
 test('a host that needs updating cannot write, fork and mute reflect actual capabilities and qualified ids', () => {

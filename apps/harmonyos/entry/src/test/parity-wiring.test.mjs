@@ -235,6 +235,13 @@ test('the status bar follows the visible page in both palettes and widths', () =
         assert.equal(page.statusBarBackground(), palette.desk, kind);
         page.popRoute();
       }
+      for (const kind of ['project', 'noProject', 'host_sessions']) {
+        page.navStack = [{ id: 1, kind, hostId: 'a', projectPath: '/work/demo' }];
+        assert.equal(page.statusBarBackground(), palette.desk, kind);
+        // The lists of one computer still are the classic page.
+        page.navStack = [{ id: 1, kind, hostId: 'a', computerList: 'saved' }];
+        assert.equal(page.statusBarBackground(), palette.app, kind);
+      }
       store.activeSessionId = 'a/s';
       page.navStack = [{ id: 1, kind: 'session', sessionId: 'a/s' }];
       assert.equal(page.statusBarBackground(), palette.app);
@@ -256,6 +263,8 @@ test('the status bar follows the visible page in both palettes and widths', () =
     }
     const classic = phone(false).page;
     classic.palette = () => palette;
+    assert.equal(classic.statusBarBackground(), palette.app);
+    classic.navStack = [{ id: 1, kind: 'project', hostId: 'a', projectPath: '/work/demo' }];
     assert.equal(classic.statusBarBackground(), palette.app);
     classic.navStack = [{ id: 1, kind: 'task_detail' }];
     assert.equal(classic.statusBarBackground(), palette.desk);

@@ -2934,6 +2934,10 @@ export struct SessionDetailPage {
       Column() {
         if (!this.hideHeader && IOS_PARITY_UI === true) {
           YuyuSessionHeader({
+            workflow: this.workflowBeside(),
+            away: this.store.isHostCutOff(this.resolvedHostId()),
+            awayBelow: this.showsAwayBar(),
+            onWorkflow: (): void => this.openWorkflowBeside(),
             session: this.store.activeSummary,
             host: this.store.activeHost,
             projectIcon: this.store.activeSummary !== undefined

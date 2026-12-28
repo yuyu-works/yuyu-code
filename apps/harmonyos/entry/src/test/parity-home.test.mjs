@@ -513,6 +513,14 @@ test('English waiting actions get the full line before tappable sub-session and 
   }
 });
 
+test('a chat that asks whether to start a workflow says that once in large text too', () => {
+  const page = makePage({ language: 'en', textSizeIndex: 6, input: input({ workflowAsks: ['a/parent'], sessions: [
+    session('a', 'parent', { phase: 'needs_you', pendingRequestCount: 1 }), session('a', 'part', { parentId: 'parent' }),
+  ] }) });
+  assert.match(textOn(page), /parent Needs your decision\s+· Start a workflow\? 1 sub-session/);
+  assert.doesNotMatch(textOn(page), /Needs approval/);
+});
+
 test('nested sessions, swarm members and subagents stay inside their parent', () => {
   const chosen = [];
   const page = makePage({ input: input({

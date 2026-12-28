@@ -324,7 +324,7 @@ export struct YuyuHomeCard {
 
   private separateWaitingAction(): boolean {
     return (this.language === 'en' || this.textSizeIndex > 2) && this.data.state === 'wait' && !!this.data.tag &&
-      !!this.data.subtitle && !this.data.counts;
+      !!this.data.subtitle && !this.data.counts && !this.data.line;
   }
 
   private isBatch(): boolean {
