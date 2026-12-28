@@ -32,7 +32,6 @@ import {
   type ForkPoint,
   type HistoryMessage,
   type ListedSession,
-  type McpServer,
   type OpenedSession,
   type PermissionAnswer,
   type PromptBlock,
@@ -143,8 +142,11 @@ import {
 import {
   CODEX_BUNDLED_COMPUTER_USE_PLUGINS,
   CODEX_COMPUTER_USE_MCP_SERVERS,
+  codexServer,
   extractConfiguredMcp,
   isRecord,
+  localCommands,
+  toolFreeHelper,
   type ConfiguredMcpServers,
 } from './configured-mcp'
 import { extractConfiguredServiceTier, matchingRelayConfig, userTier } from './configured-provider'
@@ -595,6 +597,7 @@ function sessionConfig(
     ...(options.mcpServers ?? []).flatMap((server) => server.replaces ?? []),
     ...(options.projectServers ?? []),
     ...autoReplaced,
+    ...(configured && toolFreeHelper(options) ? localCommands(configured) : []),
     ...(options.disableNativeComputerUse && configured !== null
       ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
       : []),
@@ -626,31 +629,6 @@ function sessionConfig(
     config.plugins = { ...(config.plugins as object), ...Object.fromEntries(plugins) }
   }
   return { config, dynamicMcpServers: used }
-}
-
-/** A server as a thread's `mcp_servers` entry; none for SSE, which Codex cannot speak. */
-function codexServer(server: McpServer): JsonValue | null {
-  if (server.type === 'stdio') {
-    return {
-      command: server.command,
-      args: [...server.args],
-      ...(server.env.length > 0
-        ? { env: Object.fromEntries(server.env.map((v) => [v.name, v.value])) }
-        : {}),
-    }
-  }
-  if (server.type === 'sse') return null
-  return {
-    url: server.url,
-    http_headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
-    ...(server.autoAllow && server.autoAllow.length > 0
-      ? {
-          tools: Object.fromEntries(
-            server.autoAllow.map((tool) => [tool, { approval_mode: 'approve' }]),
-          ),
-        }
-      : {}),
-  }
 }
 
 /** What a side question's read-only fork looked at, as the side chat lists it. */
@@ -1059,6 +1037,7 @@ export class CodexConnection implements AgentConnection {
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
+  private readonly turnClosers = new Set<() => void>()
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
   private livenessProbe: Promise<boolean> | null = null
   private unresponsiveReported = false
@@ -1103,6 +1082,8 @@ export class CodexConnection implements AgentConnection {
           })
         }
       }
+      for (const close of this.turnClosers) close()
+      this.turnClosers.clear()
       this.suggestions.clear()
       this.pending.clear()
       this.startup.close()
@@ -1739,8 +1720,9 @@ export class CodexConnection implements AgentConnection {
       (options.projectServers?.length ?? 0) > 0 ||
       options.disableNativeComputerUse ||
       options.leaveOwnOut
-    if (!needsMcp && !managed) return { mcp: null, response: null }
-    // Reading speed is optional. A slow isolation read must still disable local servers and plugins.
+    const readMcp = needsMcp || toolFreeHelper(options)
+    if (!readMcp && !managed) return { mcp: null, response: null }
+    // Speed and skipping unused tools are optional. A slow isolation read must still disable local servers and plugins.
     const response = await this.readConfigForSession(cwd, !needsMcp)
     if (
       managed &&
@@ -1751,7 +1733,7 @@ export class CodexConnection implements AgentConnection {
     }
     return {
       mcp:
-        response && needsMcp
+        response && readMcp
           ? extractConfiguredMcp(response, options.projectTrusted === true)
           : null,
       response,
@@ -5119,6 +5101,13 @@ export class CodexConnection implements AgentConnection {
     })
   }
 
+  // The shared connection can outlive thousands of turns. Detach each waiter when its turn ends.
+  private onTurnClose(notify: () => void): () => void {
+    if (this.isClosed) queueMicrotask(notify)
+    else this.turnClosers.add(notify)
+    return () => this.turnClosers.delete(notify)
+  }
+
   /**
    * Runs `start`, which begins a turn and answers its id when it knows it, then resolves once that
    * turn ends; a turn Codex starts by itself is the one when `start` answers null.
@@ -5165,13 +5154,13 @@ export class CodexConnection implements AgentConnection {
       }
       throw error
     }
-    void this.closed.then(() => {
+    const detach = this.onTurnClose(() => {
       if (record.prompting !== prompting) return
       record.prompting = null
       record.activeTurnPolicy = null
       prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
     })
-    return done
+    return done.finally(detach)
   }
 
   async collect(
@@ -5626,6 +5615,7 @@ export class CodexConnection implements AgentConnection {
       let timer: ReturnType<typeof setTimeout> | null = null
       let active = false
       const finish = (started: boolean) => {
+        detach()
         if (timer) clearTimeout(timer)
         if (record.watch === watch) record.watch = null
         resolve(started)
@@ -5640,7 +5630,7 @@ export class CodexConnection implements AgentConnection {
       }
       record.watch = watch
       timer = setTimeout(() => finish(false), GOAL_TURN_GRACE_MS)
-      void this.closed.then(() => finish(false))
+      const detach = this.onTurnClose(() => finish(false))
     })
   }
 
