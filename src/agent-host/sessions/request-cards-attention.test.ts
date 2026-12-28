@@ -86,6 +86,13 @@ describe('RequestCards localized attention templates', () => {
     return { cards: new RequestCards(host), host, attentionCalls }
   }
 
+  it('passes the paired origin of a settings confirmation to the waiting writer', async () => {
+    const { cards } = setup()
+    const card = cards.settingsAsked('s1', { items: [] }, 1000)!
+    cards.answerSettings('s1', card.entryId, 'change', { id: 'phone', name: 'Phone' })
+    expect(await card.answer).toEqual({ decision: 'change', remote: true })
+  })
+
   it('routes all 12 card attention calls through permissionAttention with localized templates', async () => {
     const { cards, host, attentionCalls } = setup()
 

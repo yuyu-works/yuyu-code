@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -335,7 +336,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Task -> {
             val host = resolveHost(route.ref.hostId)
-            if (host != null) {
+            // A request under way, a question and a place in the page stay with the workflow they are about.
+            if (host != null) key(route.ref) {
                 TaskScreen(
                     app = app,
                     host = host,

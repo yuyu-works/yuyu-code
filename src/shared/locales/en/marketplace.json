@@ -3498,6 +3498,8 @@
     }
   },
   "pluginConsent": {
+    "copyOriginal": "Copy original",
+    "copyOriginalHidden": "Copy original (includes hidden characters)",
     "unknownVersion": "Version not specified",
     "host": "Host {{app}} · Plugin platform {{platform}}",
     "requiredCapabilities": "Required capabilities",

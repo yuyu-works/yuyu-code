@@ -4202,6 +4202,21 @@
         "crisp": "Crisp",
         "native": "Native"
       },
+      "privacy": {
+        "name": "Privacy screen",
+        "description": "Covers this computer's screen with a picture while it's being controlled remotely. People nearby can't see what's on it; your devices still can.",
+        "clock": "Clock",
+        "black": "Black",
+        "picture": "Your picture",
+        "choose": "Choose…",
+        "replace": "Replace…",
+        "note": "The picture fills every screen. It stays on this computer and doesn't sync.",
+        "preview": "Preview",
+        "hint": "Click to end the preview",
+        "pictureError": "This picture can't be opened. Try another one.",
+        "previewError": "Couldn't cover the screen. Try again.",
+        "keywords": "remote desktop privacy screen curtain blank"
+      },
       "lock": {
         "name": "Lock the screen when a session ends",
         "description": "Locks this computer once the last device that controlled it disconnects.",

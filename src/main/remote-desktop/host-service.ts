@@ -107,6 +107,8 @@ import {
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 import { ScreenLockNotices } from './screen-lock-notices'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 import { agentFailure, agentStoppedFailure, toPortError } from './host-errors'
 
@@ -172,6 +174,7 @@ export interface RemoteDesktopHostServiceDeps {
   inspectDisplayState?: DisplayStateInspector
   /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
   displaySleepBlocker?: DisplaySleepBlocker
+  cleanPrivacyPictures?(): Promise<void>
   /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
   wakeRetryDelaysMs?: readonly number[]
   /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
@@ -401,6 +404,18 @@ export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
   private readonly log: NativePluginLogger
   private readonly bridge: RemoteDesktopPluginBridge
+  private readonly privacy = new PrivacyScreen(
+    async () => {
+      const { program, supported } = this.deps
+      if (!PRIVACY_SCREEN || !supported || !program || !this.isTurnedOn() || this.disposed) return
+      await this.permissions.start(program)
+      if (!this.disposed) return this.bridge.cover
+      return undefined
+    },
+    () => this.deps.getSettings(),
+    async () => (await import('./privacy-picture-system')).localPictures(),
+    (message) => this.log.warn(message),
+  )
   private readonly ownsBridge: boolean
   private readonly lockScreen: ScreenLocker
   private readonly wakeDisplay: DisplayWaker
@@ -533,6 +548,7 @@ export class RemoteDesktopHostService {
 
   /** Reads the permissions and displays once at the start, when Remote Desktop is on. */
   async start(): Promise<void> {
+    if (this.deps.supported) void this.deps.cleanPrivacyPictures?.().catch(() => {})
     await this.ensureInitialStatusProbed()
     this.broadcastStatus()
   }
@@ -1569,6 +1585,13 @@ export class RemoteDesktopHostService {
           record.permission,
         )
       }
+
+      case 'remoteDesktop.privacyInfo':
+        return this.privacy.info()
+      case 'remoteDesktop.choosePrivacyPicture':
+        return this.privacy.choose()
+      case 'remoteDesktop.previewPrivacy':
+        return this.privacy.preview()
 
       case 'remoteDesktop.disconnectAll':
         await this.disconnectByOwner()

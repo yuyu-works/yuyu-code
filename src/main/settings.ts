@@ -842,12 +842,17 @@ export class SettingsStore {
   }
 
   /** Serialize scope edits only. Other settings still take effect immediately. */
-  saveMcpProjects(patch: unknown, publish: (apply: () => void) => void): Promise<SettingsFile> {
+  saveMcpProjects(
+    patch: unknown,
+    publish: (apply: () => void) => void,
+    beforeWrite?: () => void,
+  ): Promise<SettingsFile> {
     const checked = validateSettingsPatch(patch)
     if (!checked.marketplace?.mcpProjects) throw new SettingsError('Expected a project scope')
     const result = this.projectWrites.then(async () => {
       if (this.readOnly) throw new SettingsError(t('settings.mcpProjectsReadOnly'))
       for (;;) {
+        beforeWrite?.()
         const next = mergeSettings(this.current, checked)
         const changed = changedSections(this.current, next)
         this.save(next)
