@@ -2,11 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHomeGroups,
+  canStopWorkflowImmediately,
+  computeHomeProjectLine,
   computeStepDurationMs,
+  currentWorkflowStep,
+  groupProjectSessions,
+  homeTreeProjectMeta,
   latestStepNeed,
   latestStepRound,
+  newestWorkflow,
+  orderProjectTreeNodes,
   startedTaskSteps,
   workflowLocaleName,
+  workflowNoteSession,
+  workflowStepAt,
+  workflowStepLook,
   workflowStepName,
 } from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -39,7 +49,7 @@ const mkTask = (overrides = {}) => ({
   hostName: 'Mac mini',
   projectPath: '/code/harmonyos',
   projectName: 'harmonyos',
-  title: '鸿蒙会话功能与 iOS 逐项对齐',
+  title: 'Export report',
   workflowId: 'tdd',
   workflowName: 'Test-first development',
   status: 'done',
@@ -61,9 +71,9 @@ const mkTask = (overrides = {}) => ({
   ...overrides,
 });
 
-test('buildHomeGroups folds origin conversation and started steps under one workflow task node', () => {
+test('buildHomeGroups keeps the source separate from steps even without an end time', () => {
   const origin = mkSession({ id: 'h1/origin-1', title: 'Initial idea', updatedAt: 6000 });
-  const standalone = mkSession({ id: 'h1/other-1', title: 'SPlayer Layout Replication', updatedAt: 4000 });
+  const standalone = mkSession({ id: 'h1/other-1', title: 'Take over export', updatedAt: 4000 });
   const stepS1 = mkSession({ id: 'h1/step-s1', origin: 'task', task: { taskId: 'task-1', stepId: 'spec', roundId: 'r1' } });
   const stepChild = mkSession({ id: 'h1/sub-1', parentId: 'step-s1', title: 'Follow-up', createdAt: 700, updatedAt: 700 });
   const task = mkTask();
@@ -71,40 +81,178 @@ test('buildHomeGroups folds origin conversation and started steps under one work
   const groups = buildHomeGroups([origin, standalone, stepChild], [task], [stepS1], null);
   assert.equal(groups.needsYou.length, 0);
   assert.equal(groups.running.length, 0);
-  assert.equal(groups.recent.length, 2);
-
-  // Task comes first because max(task.updatedAt=5000, origin.updatedAt=6000) = 6000 > 4000.
-  const taskNode = groups.recent[0];
+  assert.equal(groups.recent.length, 3);
+  assert.equal(groups.recent[0].session.id, origin.id);
+  const taskNode = groups.recent[1];
   assert.equal(taskNode.kind, 'task');
   assert.equal(taskNode.id, 'h1/task/task-1');
   assert.equal(taskNode.opensByItself, false);
-  assert.equal(taskNode.updatedAt, 6000);
-
-  // Children: Started here -> spec -> nested sub-1 (level 2) -> tests -> dev -> review (unstarted omitted)
-  assert.equal(taskNode.children.length, 6);
-  assert.equal(taskNode.children[0].startedHere, true);
-  assert.equal(taskNode.children[0].sessionId, 'h1/origin-1');
+  assert.equal(taskNode.updatedAt, 5000);
+  assert.equal(taskNode.children.length, 5);
   assert.equal(taskNode.children[0].placeFirst, true);
   assert.equal(taskNode.children[0].placeLast, false);
 
-  assert.equal(taskNode.children[1].kind, 'step');
-  assert.equal(taskNode.children[1].step.id, 'spec');
-  assert.equal(taskNode.children[1].sessionId, 'h1/step-s1');
-  assert.equal(taskNode.children[1].level, 1);
+  assert.equal(taskNode.children[0].kind, 'step');
+  assert.equal(taskNode.children[0].step.id, 'spec');
+  assert.equal(taskNode.children[0].sessionId, 'h1/step-s1');
+  assert.equal(taskNode.children[0].level, 1);
 
-  assert.equal(taskNode.children[2].kind, 'session');
-  assert.equal(taskNode.children[2].sessionId, 'h1/sub-1');
-  assert.equal(taskNode.children[2].level, 2);
-  assert.equal(taskNode.children[2].placeFirst, true);
-  assert.equal(taskNode.children[2].placeLast, true);
-  assert.equal(taskNode.children[2].placeOuterLast, false);
+  assert.equal(taskNode.children[1].kind, 'session');
+  assert.equal(taskNode.children[1].sessionId, 'h1/sub-1');
+  assert.equal(taskNode.children[1].level, 2);
+  assert.equal(taskNode.children[1].placeFirst, true);
+  assert.equal(taskNode.children[1].placeLast, true);
+  assert.equal(taskNode.children[1].placeOuterLast, false);
 
-  assert.equal(taskNode.children[5].step.id, 'review');
-  assert.equal(taskNode.children[5].placeLast, true);
+  assert.equal(taskNode.children[4].step.id, 'review');
+  assert.equal(taskNode.children[4].placeLast, true);
 
-  // Origin conversation was claimed by the task, leaving only standalone as the second top-level node.
-  assert.equal(groups.recent[1].kind, 'session');
-  assert.equal(groups.recent[1].session.id, 'h1/other-1');
+  assert.equal(groups.recent[2].kind, 'session');
+  assert.equal(groups.recent[2].session.id, 'h1/other-1');
+});
+
+test('history requires a completed handoff or an explicit stop on the same computer', () => {
+  const origin = mkSession({ id: 'h1/origin-1', title: 'Original' });
+  const other = mkSession({ id: 'h1/other', title: 'Take over export' });
+  const stopped = mkTask({ status: 'cancelled', steps: [] });
+  const delivered = mkTask({ id: 'done', endedAt: 10000, title: other.title });
+  const tasks = [stopped, { ...stopped, id: 'two' }, { ...stopped, id: 'dropped', status: 'dropped' }, delivered];
+  const visible = sessions => buildHomeGroups(sessions, tasks, [], null).recent.map(n => n.id).sort();
+  assert.deepEqual(visible([origin, other]), ['h1/origin-1', 'h1/other']);
+  assert.deepEqual(visible([other]), ['h1/other', 'h1/task/done']);
+  assert.deepEqual(visible([{ ...origin, id: 'h2/origin-1', hostId: 'h2' }]), ['h1/task/done', 'h2/origin-1']);
+  assert.equal(buildHomeGroups([origin], [{ ...delivered, from: undefined }], [], null).recent.length, 2);
+});
+
+test('a result that is back stays in the record when its conversation is archived later', () => {
+  const origin = mkSession({ id: 'h1/origin-1', title: 'Original' });
+  const done = mkTask({ endedAt: 10000 });
+  const rows = (...archived) => buildHomeGroups([], [done], [], null, archived).recent.map(n => n.id);
+  assert.deepEqual(rows({ ...origin, archivedAt: 12000 }), []);
+  // It ended while the conversation, or the one it belongs to, was out of reach.
+  assert.deepEqual(rows({ ...origin, archivedAt: 9000 }), ['h1/task/task-1']);
+  const parent = mkSession({ id: 'h1/parent', archivedAt: 9000 });
+  assert.deepEqual(rows({ ...origin, parentId: 'h1/parent' }, parent), ['h1/task/task-1']);
+  assert.deepEqual(rows({ ...origin, parentId: 'h1/parent' }, { ...parent, archivedAt: 12000 }), []);
+});
+
+test('a conversation goes with its running workflow first, then with one that waits to return', () => {
+  const run = mkTask({ id: 'run', status: 'running', createdAt: 100 });
+  const waits = mkTask({ id: 'waits', endedAt: 10000, createdAt: 200 });
+  assert.equal(newestWorkflow([waits], 'h1/origin-1'), undefined);
+  assert.equal(newestWorkflow([waits], 'h1/origin-1', 12000), undefined);
+  assert.equal(newestWorkflow([waits], 'h1/origin-1', 9000)?.id, 'waits');
+  assert.equal(newestWorkflow([run, waits], 'h1/origin-1', 9000)?.id, 'run');
+  assert.equal(newestWorkflow([run, { ...run, id: 'later', createdAt: 300 }], 'h1/origin-1')?.id, 'later');
+  assert.equal(newestWorkflow([{ ...run, archivedAt: 1 }], 'h1/origin-1'), undefined);
+  assert.equal(newestWorkflow([{ ...run, hostId: 'h2' }], 'h1/origin-1'), undefined);
+});
+
+test('a running workflow goes right below its conversation, except in an order set by hand', () => {
+  const nodes = (origin, task) => {
+    const groups = buildHomeGroups([mkSession({ id: 'h1/origin-1', ...origin }), mkSession({ id: 'h1/other', updatedAt: 3000 })],
+      [mkTask({ status: 'running', updatedAt: 9000, ...task })], [], null);
+    return [...groups.running, ...groups.recent];
+  };
+  const ids = list => list.map(n => n.id.replace('h1/', ''));
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes(), 'activity')), ['other', 'origin-1', 'task/task-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes(), 'custom', ['task-1', 'other', 'origin-1'])),
+    ['task/task-1', 'other', 'origin-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({ pinnedAt: 1 }), 'activity')), ['origin-1', 'task/task-1', 'other']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({}, { pinnedAt: 1 }), 'activity')), ['task/task-1', 'other', 'origin-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({}, { from: { sessionId: 'gone' } }), 'activity')),
+    ['task/task-1', 'other', 'origin-1']);
+  const groups = groupProjectSessions(nodes({ pinnedAt: 1 }), 'activity', undefined, 'pin', undefined, 10000);
+  assert.deepEqual(groups.map(group => ids(group.nodes)), [['origin-1', 'task/task-1'], ['other']]);
+});
+
+test('a workflow out of reach is not said to be running, while a conversation there still is', () => {
+  const run = mkTask({ status: 'running', running: true, from: null });
+  const nodes = (sessions, task = run) => {
+    const groups = buildHomeGroups(sessions, [task], [], null);
+    const all = [...groups.needsYou, ...groups.running, ...groups.recent];
+    for (const node of all) node.stale = node.task !== undefined;
+    return all;
+  };
+  assert.notEqual(computeHomeProjectLine(nodes([])).kind, 'running');
+  const { kind, nodes: named } = computeHomeProjectLine(nodes([mkSession({ id: 'h1/chat', phase: 'running' })]));
+  assert.deepEqual([kind, named.map(n => n.id)], ['running', ['h1/chat']]);
+  // What it asked for before stays known, and its project does not fold because of it.
+  assert.equal(computeHomeProjectLine(nodes([], { ...run, needsYou: true })).kind, 'waiting');
+  assert.equal(homeTreeProjectMeta({ hostId: 'h1', nodes: nodes([]) }).hasActiveAttention, true);
+});
+
+test('only a workflow with nothing to lose stops without a question', () => {
+  const run = mkTask({ status: 'running', steps: [{ id: 'spec', name: 'Spec', state: 'running', rounds: 1 }] });
+  assert.equal(canStopWorkflowImmediately(run, 0, []), true);
+  assert.equal(canStopWorkflowImmediately(run, undefined, []), false);
+  assert.equal(canStopWorkflowImmediately(run, 0), false);
+  assert.equal(canStopWorkflowImmediately(run, 1, []), false);
+  assert.equal(canStopWorkflowImmediately(run, 0, [{ kind: 'review', stepId: 'spec' }]), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, at: 2 }, 0, []), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, steps: [{ ...run.steps[0], rounds: 2 }] }, 0, []), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, status: 'done' }, 0, []), false);
+});
+
+test('the step a workflow is at is one place, also after a way back and after a stop', () => {
+  const step = (id, state, more = {}) => ({ id, name: id, state, rounds: 1, ...more });
+  const at = task => [currentWorkflowStep(task)?.id, workflowStepAt(task)];
+  const run = (steps, more = {}) => mkTask({ status: 'running', steps, ...more });
+  // A review sent the work back: `at` stays with the furthest step.
+  assert.deepEqual(at(run([step('plan', 'done'), step('build', 'running'), step('review', 'waiting')], { at: 3 })), ['build', 2]);
+  assert.deepEqual(at(run([step('plan', 'done'), step('build', 'error'), step('review', 'waiting')], { at: 3 })), ['build', 2]);
+  // One has ended and the next has not begun.
+  assert.deepEqual(at(run([step('plan', 'done'), step('build', 'waiting'), step('review', 'waiting')], { at: 1 })), ['build', 2]);
+  assert.deepEqual(at(mkTask({ at: 5 })), ['unstarted', 5]);
+  assert.deepEqual(at(mkTask({ at: undefined })), ['spec', 1]);
+
+  const cut = (startedAt, endedAt) => ({ startedAt, endedAt });
+  const steps = [step('plan', 'done', cut(1, 2)), step('build', 'not_reached', cut(3, 9)), step('review', 'done', cut(4, 5)),
+    step('ship', 'not_reached')];
+  for (const status of ['cancelled', 'dropped']) {
+    assert.deepEqual(at(mkTask({ status, at: 3, steps })), ['build', 2]);
+    assert.deepEqual(steps.map(one => workflowStepLook(mkTask({ status, at: 3, steps }), one)), ['done', 'cut', 'done', 'ahead']);
+  }
+  // Two went on side by side. Both stopped there, and the later one names the place.
+  const both = mkTask({ status: 'cancelled', at: 3, steps: [step('plan', 'done', cut(1, 2)), step('web', 'not_reached', cut(3, 8)),
+    step('phone', 'not_reached', cut(3, 9))] });
+  assert.deepEqual(both.steps.map(one => workflowStepLook(both, one)), ['done', 'cut', 'cut']);
+  assert.deepEqual(at(both), ['phone', 3]);
+});
+
+test('a line reaches the step at work, also while it waits for an answer, and otherwise the workflow', () => {
+  const to = (state, more = {}) => workflowNoteSession(mkTask({ status: 'running',
+    steps: [{ id: 'build', name: 'Build', state, rounds: 1, sessionId: 'step' }], ...more }));
+  assert.equal(to('running'), 'step');
+  assert.equal(to('needs_you'), 'step');
+  assert.equal(to('waiting'), undefined);
+  assert.equal(to('error'), undefined);
+  assert.equal(to('running', { from: { sessionId: 'step' } }), undefined);
+  assert.equal(to('running', { from: null }), undefined);
+});
+
+test('what a step started stands below its workflow, and as any other conversation once that has no row', () => {
+  const step = { origin: 'task', task: { taskId: 'task-1', stepId: 'dev', roundId: 'r1' } };
+  const sessions = [
+    mkSession({ id: 'h1/origin-1' }),
+    mkSession({ id: 'h1/own', parentId: 'step-s3', phase: 'awaiting_approval', pendingRequestCount: 1 }),
+    mkSession({ id: 'h1/below', parentId: 'own' }),
+    mkSession({ id: 'h1/deeper', parentId: 'helper' }),
+    // A step that went round again has a new session. The old one is still its own.
+    mkSession({ id: 'h1/earlier', parentId: 'step-old' }),
+  ];
+  const steps = [mkSession({ id: 'h1/step-s3', ...step }), mkSession({ id: 'h1/step-old', ...step }),
+    mkSession({ id: 'h1/helper', parentId: 'step-s3', origin: 'subagent' })];
+  const rows = (task, loaded = steps) => {
+    const groups = buildHomeGroups(sessions, [mkTask({ status: 'running', ...task })], loaded, null);
+    return [[...groups.needsYou, ...groups.running, ...groups.recent].map(node => node.id.replace('h1/', '')).sort(),
+      groups.totalNeedsYou];
+  };
+  assert.deepEqual(rows({}), [['origin-1', 'task/task-1'], 1]);
+  for (const ended of [{ status: 'cancelled' }, { status: 'dropped' }, { status: 'done', endedAt: 9000 }, { archivedAt: 9000 }]) {
+    assert.deepEqual(rows(ended), [['deeper', 'earlier', 'origin-1', 'own'], 1], JSON.stringify(ended));
+  }
+  assert.ok(rows({ status: 'cancelled' }, [])[0].includes('own'));
 });
 
 test('buildHomeGroups groups running and waiting tasks and auto-opens sessions with active children', () => {
@@ -180,7 +328,7 @@ test('LiveSessions handles tasks.list, tasks.get, tasks.sessions, task.changed, 
   const wireTask = {
     id: 'task-1',
     projectPath: '/code/harmonyos',
-    title: '鸿蒙会话功能与 iOS 逐项对齐',
+    title: 'Export report',
     workflowId: 'tdd',
     workflowName: 'Test-first development',
     status: 'done',

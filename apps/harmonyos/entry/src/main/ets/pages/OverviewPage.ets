@@ -62,6 +62,7 @@ import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TeamWaitingCard } from '../components/TeamOverviewParts';
 import { TurnDots } from '../components/TurnDots';
+import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { OverviewDetailPage } from './OverviewDetailPage';
 
 /** The devices that wait to be let into a team are a group of their own, which is on no computer. */
@@ -102,6 +103,8 @@ export struct OverviewPage {
   @Prop @Watch('selectFirstWhenWide') isWide: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  /** Back to the conversation a workflow came from. */
+  onReturn: (sessionId: string) => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenBot?: (hostId: string, botId: string) => void;
   onOpenArtifact?: (art: ArtifactSummary) => void;
@@ -129,6 +132,9 @@ export struct OverviewPage {
   @State selecting: boolean = false;
   @State selectedBatchKeys: string[] = [];
   @State batchBusy: boolean = false;
+  /** The workflow the user is asked about before it stops. */
+  @State private stopHostId: string = '';
+  @State private stopTaskId: string = '';
   private batchVisit: number = 0;
   private refreshTimer: number = -1;
   /** The computer whose items are listed, or null for all. */
@@ -492,6 +498,26 @@ export struct OverviewPage {
   }
 
   build() {
+    Stack() {
+      this.Page();
+      if (this.stopTaskId.length > 0) {
+        WorkflowStopDialog({
+          store: this.store,
+          hostId: this.stopHostId,
+          taskId: this.stopTaskId,
+          palette: this.palette,
+          lang: this.lang(),
+          onClose: (): void => { this.stopTaskId = ''; },
+          onReturn: (sourceId: string): void => this.onReturn(sourceId),
+        });
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private Page() {
     Column({ space: 0 }) {
       // 1. HdsNavigation Title Bar (`PageTitleBar`)
       Stack({ alignContent: Alignment.End }) {
@@ -573,6 +599,10 @@ export struct OverviewPage {
           onOpenSession: (sid: string): void => this.onOpenSession(sid),
           onOpenTask: (hid: string, tid: string): void => {
             if (this.onOpenTask !== undefined) this.onOpenTask(hid, tid);
+          },
+          onAskStop: (hid: string, tid: string): void => {
+            this.stopHostId = hid;
+            this.stopTaskId = tid;
           },
           onOpenBot: (hid: string, bid: string): void => {
             if (this.onOpenBot !== undefined) this.onOpenBot(hid, bid);

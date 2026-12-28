@@ -182,6 +182,10 @@ export interface TaskStepSummary {
   sessionId?: string;
   startedAt?: number;
   endedAt?: number;
+  /** What its agent called the work it does. */
+  generatedTitle?: string;
+  /** What it asks while it waits for the user. */
+  question?: string;
 }
 
 export interface TaskSummary {
@@ -369,6 +373,8 @@ export interface TaskDeliveryWritten {
 export type TaskDeliveryStatus = 'done' | 'dropped' | 'cancelled';
 
 export interface TaskDeliveryEntry {
+  heldForUser?: boolean;
+  conclusion?: string;
   id: string;
   taskId: string;
   title: string;
@@ -392,6 +398,8 @@ export interface TaskRoundSummary {
 }
 
 export interface TaskViewSummary {
+  /** Whether the computer keeps where the workflow was started, even when that was no conversation. */
+  hasSourceRecord?: boolean;
   summary: TaskSummary;
   workflow?: WorkflowLite;
   fullWorkflow?: WorkflowDefinition;
@@ -400,6 +408,10 @@ export interface TaskViewSummary {
   paceReason?: string;
   workflowHash?: string;
   pins?: Record<string, StepPick>;
+  /** Whom the user chose for a step while the workflow ran. */
+  stepOverrides?: Record<string, StepPick>;
+  /** Whom the user chose for every step. */
+  lockedPick?: StepPick;
   notes?: TaskNote[];
   rounds: TaskRoundSummary[];
   fullRounds?: RoundView[];

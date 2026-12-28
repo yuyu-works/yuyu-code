@@ -1,45 +1,76 @@
-// Full Workflow Task screen with Interactive Flowchart, Timeline, TaskDock,
-// Documents panel sheet, StepPickSheet, Note composer, and full task management
-// actions (Pin / Unread / Rename / Archive / Save workflow / Stop / Delete).
-// Ported 1:1 from Kettu for iOS TaskScreen.swift & TaskPanel.swift.
+// A workflow's own page: the switch to the conversation it came from, how it stands, its steps as
+// cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  isNoteOnlyReview,
-  workflowLocaleName,
-  workflowStepDisplayName,
+  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
 } from '@yuyu/kit';
 import type {
   RoundView,
+  SessionSummary,
   StepPick,
-  TaskKeptWorktree,
   TaskDeliverable,
+  TaskKeptWorktree,
   TaskNeedSummary,
+  TaskStepSummary,
   TaskSummary,
   TaskViewSummary,
   WorkflowStep,
 } from '@yuyu/kit';
+import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import type { TaskUpdatePatch } from '../state/LiveSessions';
 import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
+import { botV2Strings } from '../theme/BotV2Strings';
+import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
+import type { PopAnchor } from '../theme/PopPlace';
+import { withAlpha } from '../theme/PullColors';
+import { projectStrings } from '../theme/ProjectStrings';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
-import {
-  taskStatusLabel,
-  workflowCopy,
-} from '../theme/WorkflowStrings';
-import { countedWords, worktreeStrings } from '../theme/WorktreeStrings';
+import { scaledFont } from '../theme/Typography';
+import { taskStatusLabel, workflowCopy } from '../theme/WorkflowStrings';
+import { BackStep } from '../components/BackStep';
+import { YuyuSegmented } from '../components/ComposerParts';
+import { GlassButton } from '../components/GlassParts';
+import { KeptWorktrees } from '../components/KeptWorktrees';
+import { PopEntry, PopMenu, popSections } from '../components/PopMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
 import { TaskDock, taskNeedKey } from '../components/TaskDock';
 import { TaskFlowchart } from '../components/TaskFlowchart';
-import { TaskTimeline } from '../components/TaskTimeline';
+import { toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
+import { WorkflowRing } from '../components/WorkflowCardParts';
+import { WorkflowNoteBar } from '../components/WorkflowNoteBar';
+import { WorkflowPageHead, WorkflowRequest, WorkflowStatus } from '../components/WorkflowPageParts';
+import { WorkflowLostSource, WorkflowSourceNotice } from '../components/WorkflowSourceNotice';
+import { WorkflowStepCard } from '../components/WorkflowStepCard';
+import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
+import { WorkflowTabs } from '../components/WorkflowTabs';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
-import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { partsWords } from '../yuyu/YuyuParityText';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import {
+  workflowLeftOutputs, workflowOrigin, workflowStand, workflowStepRow, workflowStepSession,
+} from '../yuyu/YuyuWorkflowPage';
+import type { WorkflowOutput, WorkflowStepRow } from '../yuyu/YuyuWorkflowPage';
+import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import {
+  carriedDraft, workflowLack, workflowSource, workflowSourceIcon, workflowSourceName,
+} from '../yuyu/YuyuWorkflowSource';
+import type { WorkflowLack, WorkflowSource, WorkflowSourceAnswer } from '../yuyu/YuyuWorkflowSource';
+import { workflowPlace, workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
 
 type TaskViewTab = 'flowchart' | 'timeline';
+
+/** The page as a whole, its title and its button at the end: menus open from the last two. */
+const PAGE: string = 'workflow-page';
+const TITLE: string = 'workflow-title';
+const MORE: string = 'workflow-more';
 
 interface TaskDocRow {
   artifactId: string;
@@ -51,7 +82,7 @@ interface TaskDocRow {
 
 @Component
 export struct TaskScreen {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('follow') store: AppStore;
   @Prop hostId: string = '';
   @Prop taskId: string = '';
   @Prop topInset: number = 0;
@@ -59,38 +90,123 @@ export struct TaskScreen {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private still: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  /** Back to the conversation it came from. */
+  onReturn: (sessionId: string) => void = () => {};
   onOpenDocument: (hostId: string, taskId: string, artifactId: string, version: number, title: string, reviewRoundId: string) => void = () => {};
   onOpenLink?: (url: string) => void;
-
-  @State activeTab: TaskViewTab = 'flowchart';
+  /** The files it works on, or the changes in them. */
+  onOpenFolder: (hostId: string, path: string, panel: 'files' | 'changes') => void = () => {};
+  /** A new conversation in its project, with what it made. */
+  onCarry: (hostId: string, path: string, text: string, documents: TaskDeliverable[]) => void = () => {};
+  onNewSession: (hostId: string, path: string) => void = () => {};
+  /** The page of a conversation that is gone came up, or went. It has the ground of a conversation. */
+  onLost: (shown: boolean) => void = () => {};
+  /** The conversation as its computer knows it, when the lists here do not hold it. */
+  @State remoteSource: SessionSummary | undefined = undefined;
+  @State answer: WorkflowSourceAnswer = '';
+  @State activeTab: TaskViewTab = 'timeline';
+  @State unfolded: string = '';
+  /** The page of a conversation that is gone is open in this one. */
+  @State lost: boolean = false;
   @State loading: boolean = false;
+  @State mending: boolean = false;
   @State actionBusy: boolean = false;
-  @State noteDraft: string = '';
+  @State draftRevision: number = 0;
   @State dockNeed: string = '';
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State showDocsSheet: boolean = false;
   @State showRenameModal: boolean = false;
   @State renameDraft: string = '';
-  @State confirmAction: '' | 'cancel' | 'delete' = '';
+  @State deleting: boolean = false;
+  @State stopping: boolean = false;
+  @State now: number = Date.now();
+  @State private barHeight: number = 0;
+  @State private menuOpen: boolean = false;
+  /** Its place from the start: a menu without one is drawn as part of the page. */
+  @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
+  private menuAt: string = MORE;
+  private clock: number = -1;
+  private online: boolean = false;
+  private markedRead: boolean = false;
+  private lostTold: boolean = false;
+  /** The lists here hold the conversation it came from. */
+  private listed: boolean = false;
+  private watched: string = '';
 
   aboutToAppear(): void {
+    this.online = this.hostOnline();
+    this.listed = this.isListed();
+    this.clock = setInterval((): void => { this.now = Date.now(); }, 30000);
+    this.watchFolder();
     void this.loadTask();
+  }
+
+  aboutToDisappear(): void {
+    clearInterval(this.clock);
+    if (this.lostTold) this.onLost(false);
+    if (this.watched.length > 0) this.store.unwatchPanelGit(this.hostId, this.watched);
+    this.watched = '';
+  }
+
+  /** What was read before its computer went away may be old, and what was not can be read now. */
+  follow(): void {
+    this.watchFolder();
+    this.tellLost();
+    const online = this.hostOnline();
+    const listed = this.isListed();
+    const left = this.listed && !listed;
+    this.listed = listed;
+    if (online === this.online) {
+      // Deleted while this is open, or only out of the lists: its computer knows which.
+      if (left) void this.askForSource();
+      return;
+    }
+    this.online = online;
+    if (online) void this.loadTask();
+  }
+
+  /** The changes in a worktree of its own are its work; those in the project's folder may be anybody's. */
+  private watchFolder(): void {
+    const folder = this.summary()?.worktreePath ?? '';
+    if (folder === this.watched) return;
+    if (this.watched.length > 0) this.store.unwatchPanelGit(this.hostId, this.watched);
+    this.watched = folder;
+    if (folder.length > 0) void this.store.watchPanelGit(this.hostId, folder);
   }
 
   private async loadTask(): Promise<void> {
     this.loading = true;
     try {
       await this.store.loadTaskView(this.hostId, this.taskId);
-      const sum = this.summary();
-      if (sum !== undefined && sum.unread) {
-        void this.store.updateTask(this.hostId, this.taskId, { unread: false });
-      }
+      await this.askForSource();
     } finally {
       this.loading = false;
     }
+    // Shown, it counts as read. Marked unread here, it stays so.
+    if (this.markedRead || !this.hostOnline() || this.summary()?.unread !== true) return;
+    this.markedRead = true;
+    void this.store.updateTask(this.hostId, this.taskId, { unread: false });
   }
+
+  private isListed(): boolean {
+    return this.store.findSession(this.sourceId()) !== undefined;
+  }
+
+  /** Only its computer can say that a conversation is gone; no answer says nothing about it. */
+  private async askForSource(): Promise<void> {
+    const id = this.sourceId();
+    if (id.length === 0 || !this.hostOnline() || this.store.findSession(id) !== undefined) return;
+    const found = await this.store.resolveWorkflowSource(this.hostId, this.summary()!.from!.sessionId);
+    if (id !== this.sourceId() || (found === undefined && !this.hostOnline())) return;
+    this.remoteSource = found ?? undefined;
+    this.answer = found === null ? 'gone' : found === undefined ? 'failed' : '';
+    this.tellLost();
+  }
+
+  // MARK: The workflow
 
   private taskView(): TaskViewSummary | undefined {
     return this.store.taskViewFor(this.hostId, this.taskId);
@@ -106,9 +222,22 @@ export struct TaskScreen {
     return this.store.isHostConnected(this.hostId);
   }
 
+  /** What is shown is how it was when its computer went away. */
+  private away(): boolean {
+    return this.store.isHostCutOff(this.hostId);
+  }
+
+  private quiet(): boolean {
+    return this.store.reduceMotion || this.still;
+  }
+
   private isTaskActive(): boolean {
-    const sum = this.summary();
-    return sum !== undefined && sum.status === 'running';
+    return this.summary()?.status === 'running';
+  }
+
+  private endedEarly(): boolean {
+    const status = this.summary()?.status;
+    return status === 'cancelled' || status === 'dropped';
   }
 
   private taskTitle(): string {
@@ -121,9 +250,54 @@ export struct TaskScreen {
   private taskSubtitle(): string {
     const sum = this.summary();
     if (sum === undefined) return '';
-    const wf = workflowLocaleName(this.taskView(), sum, this.lang);
-    const st = sum.needsYou ? workflowCopy(this.lang).statusWaiting : taskStatusLabel(sum.status, this.lang);
-    return wf.length > 0 ? `${wf} · ${st}` : st;
+    return [workflowLocaleName(this.taskView(), sum, this.lang),
+      this.isTaskActive() ? workflowPlace(sum) : taskStatusLabel(sum.status, this.lang)]
+      .filter((part: string): boolean => part.length > 0).join(' · ');
+  }
+
+  private ringStates(): string {
+    const task = this.summary();
+    return task === undefined ? '' : workflowRingStates(task, this.away());
+  }
+
+  private stepIds(): string[] {
+    return (this.summary()?.steps ?? []).map((step: TaskStepSummary): string => step.id);
+  }
+
+  private row(id: string): WorkflowStepRow {
+    const task = this.summary();
+    const step = task?.steps.find((one: TaskStepSummary): boolean => one.id === id);
+    if (task === undefined || step === undefined) {
+      return { id, name: '', who: '', look: 'ahead', under: '', line: '', tap: '' };
+    }
+    const view = this.taskView();
+    const session = workflowStepSession(task, view, id);
+    return workflowStepRow(step, task, view, this.away(), this.changedFiles() > 0,
+      (agentId: string): string => this.store.agentDisplayName(this.hostId, agentId),
+      session.length > 0 ? this.store.findSession(session) : undefined, this.lang);
+  }
+
+  private rows(): WorkflowStepRow[] {
+    return this.stepIds().map((id: string): WorkflowStepRow => this.row(id));
+  }
+
+  private changedFiles(): number {
+    const folder = this.summary()?.worktreePath ?? '';
+    return folder.length === 0 ? 0 : this.store.gitStatusByKey[this.hostId + '\n' + folder]?.changeCount ?? 0;
+  }
+
+  /** What waits for the user. Nothing can be answered while its computer is away. */
+  private needs(): TaskNeedSummary[] {
+    return this.away() ? [] : this.taskView()?.needs ?? [];
+  }
+
+  /** The step at work can be told something. */
+  private talks(): boolean {
+    return this.isTaskActive() && this.hostOnline() && this.taskView() !== undefined;
+  }
+
+  private stoppable(): boolean {
+    return this.isTaskActive() && this.hostOnline();
   }
 
   private documentsInTask(): TaskDocRow[] {
@@ -134,13 +308,13 @@ export struct TaskScreen {
     for (let i = 0; i < rounds.length; i++) {
       const r = rounds[i];
       if (r.document === undefined) continue;
-      const rev = view.needs.find((n: TaskNeedSummary): boolean => n.kind === 'review' && n.roundId === r.id);
       seen.set(r.document.artifactId, {
         artifactId: r.document.artifactId,
         version: r.document.version,
         title: r.document.title,
-        stepName: r.stepId,
-        reviewRoundId: rev !== undefined ? rev.roundId : undefined,
+        stepName: view.fullWorkflow === undefined
+          ? '' : workflowStepDisplayName(view.fullWorkflow, r.stepId, this.lang),
+        reviewRoundId: this.reviewOf(r.id),
       });
     }
     const delivs: TaskDeliverable[] = view.deliverables ?? [];
@@ -156,6 +330,12 @@ export struct TaskScreen {
       }
     }
     return Array.from(seen.values());
+  }
+
+  /** The round, when what it handed in still waits for the user's word. */
+  private reviewOf(roundId: string): string | undefined {
+    return this.taskView()?.needs.find((need: TaskNeedSummary): boolean =>
+      need.kind === 'review' && need.roundId === roundId)?.roundId;
   }
 
   private pickFor(stepId: string): StepPick | undefined {
@@ -179,7 +359,7 @@ export struct TaskScreen {
   }
 
   private async runAction(work: () => Promise<void>): Promise<boolean> {
-    if (this.actionBusy) return false;
+    if (this.actionBusy || !this.hostOnline()) return false;
     this.actionBusy = true;
     try {
       await work();
@@ -192,18 +372,239 @@ export struct TaskScreen {
     }
   }
 
+  // MARK: The conversation it came from
+
+  /** By its full id; empty when it came from none or that was not kept. */
+  private sourceId(): string {
+    const run = this.summary();
+    return run ? workflowSourceId(run) ?? '' : '';
+  }
+
+  private source(): WorkflowSource {
+    const task = this.summary();
+    if (task === undefined) return { kind: 'checking', tied: false };
+    const id = this.sourceId();
+    const session = id.length > 0 ? this.store.findSession(id) ?? this.remoteSource : undefined;
+    const archived = session !== undefined && (session.archivedAt !== undefined || this.archivedRootId().length > 0);
+    return workflowSource(task, this.taskView(), session, archived, this.answer, !this.away());
+  }
+
+  /** What to take out of the archive to have the conversation back. */
+  private archivedRootId(): string {
+    return archivedRoot(this.sourceId(), (id: string): SessionSummary | undefined =>
+      this.store.findSession(id) ?? (id === this.sourceId() ? this.remoteSource : undefined))?.id ?? '';
+  }
+
+  private isLost(): boolean {
+    const kind = this.source().kind;
+    return kind === 'deleted' || kind === 'missing';
+  }
+
+  private showsLost(): boolean {
+    return this.lost && this.isLost();
+  }
+
+  private tellLost(): void {
+    const shown = this.showsLost();
+    if (shown === this.lostTold) return;
+    this.lostTold = shown;
+    this.onLost(shown);
+  }
+
+  /** The switch stands in the bar, unless it came from no conversation or that is not known yet. */
+  private switches(): boolean {
+    const kind = this.source().kind;
+    return this.summary() !== undefined && kind !== 'none' && (kind !== 'checking' || this.sourceId().length > 0) &&
+      (kind !== 'away' || this.source().tied);
+  }
+
+  private lack(): WorkflowLack | undefined {
+    const task = this.summary();
+    if (task === undefined) return undefined;
+    return workflowLack(this.source(), task, this.taskView()?.deliverables?.length ?? 0,
+      this.store.hostById(this.hostId)?.name ?? task.hostName, this.lang);
+  }
+
+  /** The one thing to do about it is being done. */
+  private isMending(): boolean {
+    const signal = this.store.hostSignal(this.store.hostById(this.hostId));
+    return this.mending || (this.away() && (signal === 'connecting' || signal === 'reconnecting'));
+  }
+
+  private goAcross(): void {
+    const source = this.source();
+    if (this.showsLost()) this.showLost(false);
+    else if (source.session !== undefined) this.onReturn(this.sourceId());
+    else if (this.isLost()) this.showLost(true);
+    else if (source.kind === 'unknown') void this.checkAgain();
+  }
+
+  private showLost(lost: boolean): void {
+    this.getUIContext().animateTo({ duration: this.quiet() ? 0 : 180, curve: Curve.EaseOut },
+      (): void => { this.lost = lost; });
+    this.tellLost();
+  }
+
+  private async checkAgain(): Promise<void> {
+    if (this.mending) return;
+    this.mending = true;
+    try {
+      await this.askForSource();
+    } finally {
+      this.mending = false;
+    }
+  }
+
+  private async restore(): Promise<void> {
+    const root = this.archivedRootId();
+    if (this.mending || root.length === 0) return;
+    let restored = false;
+    this.mending = true;
+    try {
+      restored = await this.store.unarchiveSession(root);
+    } catch {
+      // Said below, as any other failure.
+    } finally {
+      this.mending = false;
+    }
+    if (restored) this.onReturn(this.sourceId());
+    else this.store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
+  }
+
+  private mend(): void {
+    const task = this.summary();
+    const lack = this.lack();
+    if (task === undefined || lack === undefined) return;
+    switch (lack.remedy) {
+      case 'restore': void this.restore(); break;
+      case 'reconnect': toastFailure(this.store.tryHostAgain(this.hostId), this.lang); break;
+      case 'carry': this.carry(task); break;
+      case 'start': this.onNewSession(this.hostId, task.projectPath); break;
+      case 'retry': void this.checkAgain(); break;
+      default: break;
+    }
+  }
+
+  private carry(task: TaskSummary): void {
+    const outputs = this.taskView()?.deliverables ?? [];
+    this.onCarry(this.hostId, task.projectPath, carriedDraft(this.taskTitle(), outputs, this.lang),
+      outputs.filter((output: TaskDeliverable): boolean => output.kind === 'document'));
+  }
+
+  private openSession(id: string): void {
+    const full = id.startsWith(this.hostId + '/') ? id : this.hostId + '/' + id;
+    if (full === this.sourceId()) this.goAcross();
+    else this.onOpenSession(full);
+  }
+
+  private openDocument(artifactId: string, version: number, title: string, reviewRoundId: string = ''): void {
+    this.onOpenDocument(this.hostId, this.taskId, artifactId, version, title, reviewRoundId);
+  }
+
+  private openOutput(output: WorkflowOutput): void {
+    if (output.kind === 'changes') this.openFolder('changes');
+    else this.openDocument(output.artifactId, output.version, output.title, this.reviewOf(output.roundId) ?? '');
+  }
+
+  private openFolder(panel: 'files' | 'changes'): void {
+    const task = this.summary();
+    if (task !== undefined) this.onOpenFolder(this.hostId, task.worktreePath ?? task.projectPath, panel);
+  }
+
+  // MARK: A line to the step at work
+
+  /** The session it goes to, by its id on its own computer. Empty while the workflow itself keeps it. */
+  private stepId(): string {
+    const run = this.summary();
+    return run === undefined ? '' : workflowNoteSession(run) ?? '';
+  }
+
+  /** One for the whole workflow, so that what is half typed stays when the step moves on. */
+  private draftKey(): string {
+    return this.hostId + '/' + this.taskId;
+  }
+
+  private draft(): string {
+    const revision = this.draftRevision;
+    return this.store.workflowDrafts.get(this.draftKey()) ?? '';
+  }
+
+  private editDraft(text: string): void {
+    if (text === (this.store.workflowDrafts.get(this.draftKey()) ?? '')) return;
+    this.store.workflowDrafts.set(this.draftKey(), text);
+    this.draftRevision++;
+  }
+
+  private stepName(): string {
+    const run = this.summary();
+    const step = run === undefined ? undefined : currentWorkflowStep(run);
+    return step === undefined ? this.taskTitle() : this.row(step.id).name;
+  }
+
   private async sendNote(): Promise<void> {
-    const text = this.noteDraft.trim();
-    if (text.length === 0 || !this.hostOnline()) return;
-    this.noteDraft = '';
+    const text = this.draft().trim();
+    const key = this.draftKey();
+    const session = this.stepId();
+    const run = this.summary();
+    const step = run === undefined ? undefined : currentWorkflowStep(run);
+    if (!text || !this.hostOnline()) return;
     await this.runAction(async (): Promise<void> => {
-      await this.store.addTaskNote(this.hostId, this.taskId, text);
+      if (session.length === 0) {
+        await this.store.addTaskNote(this.hostId, this.taskId, text);
+      } else if (!await this.store.queueStepMessage(this.hostId, this.taskId, session, text)) {
+        this.store.showToast(returnCopy(this.lang).stepMovedOn, '', undefined, 'alert');
+        return;
+      }
+      if (this.store.workflowDrafts.get(key)?.trim() === text) {
+        this.store.workflowDrafts.delete(key);
+        this.draftRevision++;
+      }
+      // Its card shows what was just said to it.
+      if (step !== undefined) {
+        this.activeTab = 'timeline';
+        this.unfolded = step.id;
+      }
     });
   }
 
-  /** How many worktrees the ended task left on disk. */
-  private keptCount(): number {
-    return this.isTaskActive() ? 0 : (this.taskView()?.keptWorktrees?.length ?? 0);
+  // MARK: Actions
+
+  private pickAgent(id: string): void {
+    this.pickingStep = this.taskView()?.fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === id);
+  }
+
+  private tapStep(id: string): void {
+    const row = this.row(id);
+    if (row.tap === 'pick') {
+      this.pickAgent(id);
+      return;
+    }
+    if (row.tap !== 'unfold') return;
+    this.getUIContext().animateTo({ duration: this.quiet() ? 0 : Motion.fold, curve: Curve.EaseOut },
+      (): void => { this.unfolded = this.unfolded === id ? '' : id; });
+  }
+
+  private update(patch: TaskUpdatePatch): void {
+    void this.runAction(async (): Promise<void> => {
+      if (await this.store.updateTask(this.hostId, this.taskId, patch)) return;
+      this.store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
+    });
+  }
+
+  private archive(): void {
+    const store = this.store;
+    const hostId = this.hostId;
+    const taskId = this.taskId;
+    void this.runAction(async (): Promise<void> => {
+      if (!await store.updateTask(hostId, taskId, { archived: true })) {
+        store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
+        return;
+      }
+      store.showToast(botV2Strings(this.lang).archivedToast.replace('{title}', this.taskTitle()),
+        projectStrings(this.lang).undo,
+        (): void => { void store.updateTask(hostId, taskId, { archived: false }); }, 'undo');
+      this.onBack();
+    });
   }
 
   private askRemoveWorktree(kept: TaskKeptWorktree): void {
@@ -215,223 +616,339 @@ export struct TaskScreen {
     askWorktreeRemoval(question);
   }
 
-  build() {
-    Stack({ alignContent: Alignment.Bottom }) {
+  private taskEntries(): PopEntry[][] {
+    const task = this.summary();
+    if (task === undefined) return [];
+    const words = workflowCopy(this.lang);
+    const usable = this.hostOnline() && !this.actionBusy;
+    const archived = task.archivedAt !== undefined;
+    return [[
+      PopEntry.row(task.pinnedAt === undefined ? words.pinTask : words.unpinTask,
+        task.pinnedAt === undefined ? 'pin' : 'unpin',
+        (): void => this.update({ pinned: task.pinnedAt === undefined })).enabled(usable),
+      PopEntry.row(task.unread ? words.markRead : words.markUnread, 'circle',
+        (): void => this.update({ unread: !task.unread })).enabled(usable),
+      PopEntry.row(words.renameTask, 'edit', (): void => {
+        this.renameDraft = this.taskTitle();
+        this.showRenameModal = true;
+      }).enabled(usable),
+    ], [
+      PopEntry.row(archived ? words.unarchiveTask : words.archiveTask, 'archive',
+        (): void => { if (archived) this.update({ archived: false }); else this.archive(); }).enabled(usable),
+      this.isTaskActive()
+        ? PopEntry.row(returnCopy(this.lang).stopWorkflow, 'stop-circle', (): void => { this.stopping = true; })
+          .dangerous().enabled(usable)
+        : PopEntry.row(words.deleteTask, 'trash', (): void => { this.deleting = true; }).dangerous().enabled(usable),
+    ]];
+  }
+
+  private panelEntries(): PopEntry[] {
+    const words = workflowCopy(this.lang);
+    const documents = this.documentsInTask().length;
+    const changed = this.changedFiles();
+    return [
+      PopEntry.row(words.panelFiles, 'folder', (): void => this.openFolder('files')).enabled(this.hostOnline()),
+      PopEntry.row(words.panelChanges, 'git-compare', (): void => this.openFolder('changes'))
+        .says(changed > 0 ? String(changed) : '').enabled(this.hostOnline()),
+      PopEntry.row(words.panelDocuments, 'doc', (): void => { this.showDocsSheet = true; })
+        .says(documents > 0 ? String(documents) : '')
+        .enabled(documents > 0 || (this.taskView()?.deliverables?.length ?? 0) > 0),
+    ];
+  }
+
+  private menuEntries(): PopEntry[] {
+    const task = this.taskEntries();
+    return popSections(this.menuAt === MORE ? [this.panelEntries()].concat(task) : task);
+  }
+
+  private openMenu(at: string): void {
+    const ui = this.getUIContext();
+    const utils = ui.getComponentUtils();
+    const page = utils.getRectangleById(PAGE);
+    const button = utils.getRectangleById(at);
+    if (!page.size.width || !page.size.height || !button.size.width || !button.size.height) return;
+    this.getUIContext().getFocusController().clearFocus();
+    this.menuAt = at;
+    this.anchor = {
+      id: at,
+      x: ui.px2vp(button.windowOffset.x - page.windowOffset.x),
+      y: ui.px2vp(button.windowOffset.y - page.windowOffset.y),
+      width: ui.px2vp(button.size.width), height: ui.px2vp(button.size.height),
+      hostWidth: ui.px2vp(page.size.width), hostHeight: ui.px2vp(page.size.height), prefer: 'down', end: true,
+    };
+    this.menuOpen = true;
+  }
+
+  // MARK: The bar
+
+  @Builder
+  private Bar() {
+    Row({ space: BarSize.gap }) {
+      GlassButton({
+        icon: 'back', label: stringsFor(this.lang).back, buttonSize: BarSize.button, iconSize: 22,
+        palette: this.palette, isDark: this.isDark, onTap: (): void => this.onBack(),
+      });
       Column() {
-        // Top header bar
-        Row({ space: 8 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onBack());
-
-          Column({ space: 1 }) {
-            Row({ space: 6 }) {
-              if (this.summary()?.needsYou === true) {
-                Column()
-                  .width(8)
-                  .height(8)
-                  .borderRadius(4)
-                  .backgroundColor(this.palette.fox);
-              } else if (this.summary()?.status === 'running') {
-                TurnDots({
-                  phase: 'chase',
-                  color: this.palette.fox,
-                  dotGridSize: 12,
-                  reduceMotion: this.store.reduceMotion,
-                });
-              } else if (this.summary()?.status === 'done') {
-                YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
-              }
-              Text(this.taskTitle())
-                .fontSize(15.5)
-                .fontWeight(600)
-                .fontColor(this.palette.ink)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1);
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center);
-
-            Text(this.taskSubtitle())
-              .fontSize(11.5)
-              .fontColor(this.palette.ink3)
-              .maxLines(1);
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
-
-          if (this.documentsInTask().length > 0 || (this.taskView()?.deliverables?.length ?? 0) > 0) {
-            Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'doc', iconSize: 17, tint: this.palette.ink2 });
-            }
-            .width(36)
-            .height(36)
-            .borderRadius(18)
-            .backgroundColor(this.palette.subtle)
-            .onClick((): void => { this.showDocsSheet = true; });
-          }
-
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink2 });
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor(this.palette.subtle)
-          .bindMenu(this.TaskOverflowMenu());
+        if (this.switches()) {
+          WorkflowTabs({
+            at: this.showsLost() ? 'source' : 'workflow',
+            name: workflowSourceName(this.source(), this.lang),
+            agentId: this.source().session?.agentId ?? '',
+            icon: workflowSourceIcon(this.source().kind),
+            states: this.ringStates(),
+            ended: this.endedEarly(),
+            label: workflowTabText(this.summary()!, this.lang),
+            spoken: workflowTabSpoken(this.summary()!, this.away(), this.lang),
+            palette: this.palette,
+            language: this.lang,
+            isDark: this.isDark,
+            textSizeIndex: this.store.textSizeIndex,
+            reduceMotion: this.store.reduceMotion,
+            onGo: (): void => this.goAcross(),
+            onMenu: (): void => { if (!this.showsLost()) this.openMenu(TITLE); },
+          });
+        } else if (this.summary() !== undefined) {
+          this.OwnTitle();
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 })
-        .backgroundColor(this.palette.app)
-        .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
-        .alignItems(VerticalAlign.Center);
-
-        // Segmented Flowchart / Timeline bar
-        Row() {
-          Row({ space: 3 }) {
-            Row({ space: 5 }) {
-              YuyuIcon({
-                icon: 'flowchart',
-                iconSize: 14,
-                tint: this.activeTab === 'flowchart' ? this.palette.ink : this.palette.ink3,
-              });
-              Text(workflowCopy(this.lang).viewFlowchart)
-                .fontSize(13)
-                .fontWeight(this.activeTab === 'flowchart' ? 600 : 500)
-                .fontColor(this.activeTab === 'flowchart' ? this.palette.ink : this.palette.ink3);
-            }
-            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-            .borderRadius(13)
-            .backgroundColor(this.activeTab === 'flowchart' ? this.palette.card : Color.Transparent)
-            .onClick((): void => { this.activeTab = 'flowchart'; });
-
-            Row({ space: 5 }) {
-              YuyuIcon({
-                icon: 'history',
-                iconSize: 14,
-                tint: this.activeTab === 'timeline' ? this.palette.ink : this.palette.ink3,
-              });
-              Text(workflowCopy(this.lang).viewTimeline)
-                .fontSize(13)
-                .fontWeight(this.activeTab === 'timeline' ? 600 : 500)
-                .fontColor(this.activeTab === 'timeline' ? this.palette.ink : this.palette.ink3);
-            }
-            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-            .borderRadius(13)
-            .backgroundColor(this.activeTab === 'timeline' ? this.palette.card : Color.Transparent)
-            .onClick((): void => { this.activeTab = 'timeline'; });
-          }
-          .padding(3)
-          .height(36)
-          .borderRadius(16)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
-            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-            inactiveColor: this.palette.subtle,
-          })
-          .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.lineSubtle })
-          .clip(true);
+      }
+      .id(TITLE)
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center);
+      if (this.summary() !== undefined) {
+        Column() {
+          GlassButton({
+            icon: 'more', label: returnCopy(this.lang).more, buttonSize: BarSize.button, iconSize: 20,
+            palette: this.palette, isDark: this.isDark, onTap: (): void => this.openMenu(MORE),
+          });
         }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ top: 8, bottom: 8 })
-        .backgroundColor(this.palette.desk);
+        .id(MORE);
+      } else {
+        Blank().width(BarSize.button);
+      }
+    }
+    .width('100%')
+    .height(BarSize.top)
+    .padding({ left: BarSize.edge, right: BarSize.edge })
+    .alignItems(VerticalAlign.Center);
+  }
 
-        // Main content area
-        if (this.loading && this.taskView() === undefined) {
-          Column() {
-            TurnDots({ phase: 'think', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(HorizontalAlign.Center);
-        } else if (this.taskView() === undefined) {
-          Column({ space: 12 }) {
-            Text(this.hostOnline() ? taskReadFailed(this.lang) : workflowCopy(this.lang).offline)
-              .fontSize(15)
-              .fontColor(this.palette.ink2);
-            if (this.hostOnline()) {
-              Button(workflowCopy(this.lang).retry)
-                .fontColor(this.palette.control)
-                .backgroundColor(this.palette.controlTint)
-                .onClick((): void => { if (!this.loading && this.hostOnline()) void this.loadTask(); });
-            }
-          }
-          .width('100%')
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(HorizontalAlign.Center);
-        } else {
-          if (this.activeTab === 'flowchart') {
-            TaskFlowchart({
-              store: this.store,
-              taskView: this.taskView()!,
-              hostId: this.hostId,
-              hostOnline: this.hostOnline(),
-              palette: this.palette,
-              lang: this.lang,
-              isDark: this.isDark,
-              bottomInset: this.bottomAreaClearance(),
-              onOpenSession: (sid: string): void => this.onOpenSession(sid),
-              onOpenNeed: (need: TaskNeedSummary): void => { this.dockNeed = taskNeedKey(need); },
-              onPickStep: (step: WorkflowStep): void => {
-                this.pickingStep = step;
-              },
-            })
-            .layoutWeight(1);
-          } else {
-            TaskTimeline({
-              store: this.store,
-              taskView: this.taskView()!,
-              hostId: this.hostId,
-              palette: this.palette,
-              lang: this.lang,
-              bottomSpace: this.bottomAreaClearance() + 36,
-              onOpenSession: (sid: string): void => this.onOpenSession(sid),
-              onOpenDocument: (artifactId: string, version: number, title: string, reviewRoundId?: string): void => {
-                this.onOpenDocument(this.hostId, this.taskId, artifactId, version, title, reviewRoundId ?? '');
-              },
-              onOpenLink: this.onOpenLink,
-              onRemoveWorktree: (kept: TaskKeptWorktree): void => this.askRemoveWorktree(kept),
-            })
-            .layoutWeight(1);
-          }
-        }
+  /** A workflow that came from no conversation has its own name where the switch would be. */
+  @Builder
+  private OwnTitle() {
+    Column({ space: 1 }) {
+      Row({ space: 7 }) {
+        WorkflowRing({
+          states: this.ringStates(), ended: this.endedEarly(), box: 16, palette: this.palette,
+          reduceMotion: this.store.reduceMotion,
+        });
+        Text(this.taskTitle())
+          .fontSize(scaledFont(16, this.store.textSizeIndex))
+          .maxFontScale(1.2)
+          .fontWeight(600)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
+        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+      }
+      .justifyContent(FlexAlign.Center);
+      Text(this.taskSubtitle())
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .maxFontScale(1.2)
+        .fontColor(this.palette.ink3)
+        .fontFeature("'tnum' 1")
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+    }
+    .constraintSize({ maxWidth: '100%', minHeight: BarSize.button })
+    .justifyContent(FlexAlign.Center)
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityDescription(returnCopy(this.lang).taskMenu)
+    .onClick((): void => this.openMenu(TITLE));
+  }
+
+  // MARK: The page
+
+  @Builder
+  private Waiting(tall: number) {
+    Column() {
+      TurnDots({ phase: 'think', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.quiet() });
+    }
+    .width('100%')
+    .height(tall > 0 ? tall : '100%')
+    .justifyContent(FlexAlign.Center);
+  }
+
+  @Builder
+  private Unreadable() {
+    Column({ space: 12 }) {
+      Text(this.hostOnline() ? taskReadFailed(this.lang) : workflowCopy(this.lang).offline)
+        .fontSize(scaledFont(15, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .textAlign(TextAlign.Center);
+      if (this.hostOnline()) {
+        Button(workflowCopy(this.lang).retry)
+          .fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint)
+          .onClick((): void => { if (!this.loading && this.hostOnline()) void this.loadTask(); });
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center);
+  }
+
+  @Builder
+  private Steps() {
+    Column({ space: 8 }) {
+      ForEach(this.stepIds(), (id: string) => {
+        WorkflowStepCard({
+          store: this.store, hostId: this.hostId, taskId: this.taskId, row: this.row(id),
+          unfolded: this.unfolded === id, now: this.now, palette: this.palette, lang: this.lang, isDark: this.isDark,
+          onTap: (): void => this.tapStep(id),
+          onOpenOutput: (output: WorkflowOutput): void => this.openOutput(output),
+          onOpenSession: (sessionId: string): void => this.openSession(sessionId),
+        });
+      }, (id: string): string => id);
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12 })
+    .margin({ top: 16 });
+  }
+
+  @Builder
+  private Chart() {
+    if (this.taskView() === undefined) {
+      this.Waiting(220);
+    } else {
+      TaskFlowchart({
+        taskView: this.taskView()!,
+        rows: this.rows(),
+        source: this.source(),
+        now: this.now,
+        palette: this.palette,
+        lang: this.lang,
+        isDark: this.isDark,
+        reduceMotion: this.store.reduceMotion,
+        onOpenSession: (sessionId: string): void => this.openSession(sessionId),
+        onOpenSource: (): void => this.goAcross(),
+        onPickStep: (step: WorkflowStep): void => { this.pickingStep = step; },
+        onOpenNeed: (need: TaskNeedSummary): void => { this.dockNeed = taskNeedKey(need); },
+      })
+        .margin({ left: 12, right: 12, top: 16 });
+    }
+  }
+
+  /** What belongs to no step: what else it made, and the worktrees it left on the computer. */
+  @Builder
+  private Left() {
+    if (workflowLeftOutputs(this.taskView()).length > 0) {
+      Column({ space: 8 }) {
+        Text(returnCopy(this.lang).made)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .padding({ left: 16 });
+        TaskDeliverablesList({
+          store: this.store,
+          hostId: this.hostId,
+          taskId: this.taskId,
+          deliverables: workflowLeftOutputs(this.taskView()),
+          branch: this.isTaskActive() ? '' : this.summary()?.branch ?? '',
+          palette: this.palette,
+          lang: this.lang,
+          onOpenDocument: (artifactId: string, version: number, title: string): void =>
+            this.openDocument(artifactId, version, title),
+          onOpenLink: this.onOpenLink,
+        });
       }
       .width('100%')
-      .height('100%')
-      .backgroundColor(this.palette.desk);
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 12, right: 12 })
+      .margin({ top: 22 });
+    }
+    if (!this.isTaskActive() && (this.taskView()?.keptWorktrees?.length ?? 0) > 0) {
+      KeptWorktrees({
+        kept: this.taskView()?.keptWorktrees ?? [], online: this.hostOnline(), palette: this.palette, lang: this.lang,
+        textSizeIndex: this.store.textSizeIndex,
+        onRemove: (kept: TaskKeptWorktree): void => this.askRemoveWorktree(kept),
+      })
+        .padding({ left: 12, right: 12 })
+        .margin({ top: 22 });
+    }
+  }
 
-      // The worktrees an ended task left, which opens them
-      if (this.activeTab === 'flowchart' && this.keptCount() > 0) {
-        Row({ space: 7 }) {
-          YuyuIcon({ icon: 'folder', iconSize: 15, tint: this.palette.ink2 });
-          Text(countedWords(this.keptCount(), worktreeStrings(this.lang).taskKeptOne,
-            worktreeStrings(this.lang).taskKeptMany))
-            .fontSize(14.5)
-            .fontColor(this.palette.ink)
-            .maxLines(1);
-          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.ink3 });
+  @Builder
+  private Page(task: TaskSummary) {
+    Scroll() {
+      Column() {
+        WorkflowPageHead({
+          title: this.taskTitle(),
+          origin: workflowOrigin(this.source(), this.summary() ?? task, this.taskView(), this.now, this.lang),
+          states: this.ringStates(), ended: this.endedEarly(), palette: this.palette, isDark: this.isDark,
+          textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+        });
+        if (this.source().kind === 'none' && (this.taskView()?.text ?? '').trim().length > 0) {
+          WorkflowRequest({
+            store: this.store, hostId: this.hostId, text: this.taskView()?.text ?? '', pace: this.taskView()?.pace,
+            palette: this.palette, lang: this.lang, isDark: this.isDark,
+          })
+            .margin({ left: 12, right: 12, bottom: 10 });
         }
-        .height(38)
-        .padding({ left: 13, right: 10 })
-        .borderRadius(19)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
-        // Above the flowchart's zoom buttons.
-        .margin({ bottom: this.bottomAreaClearance() + 64 })
-        .onClick((): void => { this.activeTab = 'timeline'; });
+        if (this.lack() !== undefined) {
+          WorkflowSourceNotice({
+            lack: this.lack()!, busy: this.isMending(), palette: this.palette, lang: this.lang,
+            textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+            onTap: (): void => this.mend(),
+          })
+            .margin({ left: 12, right: 12, bottom: 10 });
+        }
+        WorkflowStatus({
+          stand: workflowStand(
+            this.summary() ?? task, this.taskView(), this.source().kind, this.away(), this.now, this.lang),
+          stoppable: this.stoppable(), palette: this.palette, lang: this.lang, textSizeIndex: this.store.textSizeIndex,
+          onStop: (): void => { this.stopping = true; },
+        })
+          .margin({ left: 12, right: 12 });
+        if (this.taskView() !== undefined || this.hostOnline()) {
+          Column() {
+            YuyuSegmented({
+              options: ['timeline', 'flowchart'],
+              names: [workflowCopy(this.lang).viewTimeline, workflowCopy(this.lang).viewFlowchart],
+              selection: this.activeTab, round: true, textSizeIndex: this.store.textSizeIndex, palette: this.palette,
+              onPick: (value: string): void => { this.activeTab = value === 'flowchart' ? 'flowchart' : 'timeline'; },
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12 })
+          .margin({ top: 18 });
+        }
+        if (this.activeTab === 'flowchart') {
+          this.Chart();
+        } else {
+          this.Steps();
+        }
+        this.Left();
       }
+      .width('100%')
+      .constraintSize({ maxWidth: 720 })
+      .padding({ top: 12, bottom: this.barHeight > 0 ? this.barHeight : this.bottomInset + 24 });
+    }
+    .width('100%')
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .onScrollStart((): void => { this.getUIContext().getFocusController().clearFocus(); });
+  }
 
-      // Bottom TaskDock or Note composer
-      if (this.taskView() !== undefined && this.taskView()!.needs.length > 0) {
+  /** Over the page: what waits for the user, or a line to the step at work. */
+  @Builder
+  private Bottom() {
+    Column() {
+      if (this.needs().length > 0) {
         Column() {
           TaskDock({
             taskView: this.taskView()!,
@@ -457,17 +974,76 @@ export struct TaskScreen {
                 await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
               });
             },
-            onCancelTask: (): void => { this.confirmAction = 'cancel'; },
-            onOpenSession: (sid: string): void => this.onOpenSession(sid),
-            onOpenDocument: (artifactId: string, version: number, title: string, reviewRoundId?: string): void => {
-              this.onOpenDocument(this.hostId, this.taskId, artifactId, version, title, reviewRoundId ?? '');
-            },
+            onPickAgent: (stepId: string): void => this.pickAgent(stepId),
+            onCancelTask: (): void => { this.stopping = true; },
+            onOpenSession: (sessionId: string): void => this.openSession(sessionId),
+            onOpenDocument: (artifactId: string, version: number, title: string, reviewRoundId?: string): void =>
+              this.openDocument(artifactId, version, title, reviewRoundId ?? ''),
           });
         }
         .width('100%')
-        .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 });
-      } else if (this.isTaskActive() && this.hostOnline()) {
-        this.NoteComposerBar();
+        .padding({ left: 12, right: 12, top: 12, bottom: this.bottomInset + 10 });
+      } else if (this.talks()) {
+        WorkflowNoteBar({
+          text: this.draft(),
+          placeholder: this.stepId().length === 0 ? returnCopy(this.lang).addNoteOn
+            : fill(returnCopy(this.lang).addNote, 'step', this.stepName()),
+          hint: this.stepId().length === 0 ? returnCopy(this.lang).noteKept
+            : fill(returnCopy(this.lang).noteOnly, 'step', this.stepName()),
+          busy: this.actionBusy,
+          returnToSend: this.store.returnToSend,
+          bottomInset: this.bottomInset,
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          textSizeIndex: this.store.textSizeIndex,
+          onEdit: (text: string): void => this.editDraft(text),
+          onSend: (): void => { void this.sendNote(); },
+        });
+      }
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: 744 })
+    // The page ends behind it, so nothing shows again below.
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: [[withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 0.62], [this.palette.desk, 1]],
+    })
+    .hitTestBehavior(HitTestMode.Transparent)
+    .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+      if (typeof next.height === 'number') this.barHeight = next.height;
+    });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        BackStep({ over: false, covers: false, onBack: (): void => this.onBack() });
+        this.Bar();
+        Column() {
+          if (this.showsLost()) {
+            WorkflowLostSource({
+              lack: this.lack()!, busy: this.isMending(), palette: this.palette, lang: this.lang,
+              textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+              onTap: (): void => this.mend(),
+            });
+          } else if (this.loading && this.summary() === undefined) {
+            this.Waiting(0);
+          } else if (this.summary() === undefined || (this.taskView() === undefined && this.hostOnline() && !this.loading)) {
+            this.Unreadable();
+          } else {
+            this.Page(this.summary()!);
+          }
+        }
+        .width('100%')
+        .layoutWeight(1);
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.topInset });
+
+      if (this.summary() !== undefined && !this.showsLost()) {
+        this.Bottom();
       }
 
       // Step pick sheet modal
@@ -510,120 +1086,30 @@ export struct TaskScreen {
         this.RenameModal();
       }
 
-      // Cancel / Delete confirmation modal
-      if (this.confirmAction.length > 0) {
-        this.ConfirmModal();
+      if (this.deleting) {
+        this.DeleteModal();
       }
+
+      if (this.stopping) {
+        WorkflowStopDialog({
+          store: this.store, hostId: this.hostId, taskId: this.taskId, palette: this.palette, lang: this.lang,
+          onClose: (): void => { this.stopping = false; },
+          onReturn: (sourceId: string): void => this.onReturn(sourceId),
+        });
+      }
+
+      PopMenu({
+        anchor: this.anchor, entries: (): PopEntry[] => this.menuEntries(), palette: this.palette, isDark: this.isDark,
+        textSizeIndex: this.store.textSizeIndex, closeLabel: partsWords(this.lang).closeMenu,
+        reduceMotion: this.store.reduceMotion, open: this.menuOpen,
+        onClose: (): void => { this.menuOpen = false; },
+      });
     }
+    .id(PAGE)
     .width('100%')
-    .height('100%');
-  }
-
-  private bottomAreaClearance(): number {
-    if (this.taskView() !== undefined && this.taskView()!.needs.length > 0) {
-      const noteOnly = (this.taskView()!.fullRounds ?? []).some((round: RoundView): boolean => isNoteOnlyReview(round));
-      return this.bottomInset + (noteOnly ? 315 : 185);
-    }
-    if (this.isTaskActive() && this.hostOnline()) {
-      return this.bottomInset + 72;
-    }
-    return this.bottomInset + 12;
-  }
-
-  @Builder
-  private NoteComposerBar() {
-    Column() {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .borderRadius(22)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
-            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-            inactiveColor: this.palette.card,
-          });
-
-        Row({ space: 8 }) {
-          TextInput({ text: this.noteDraft, placeholder: workflowCopy(this.lang).notePlaceholder })
-            .fontSize(14)
-            .fontColor(this.palette.ink)
-            .placeholderColor(this.palette.faint)
-            .backgroundColor(Color.Transparent)
-            .layoutWeight(1)
-            .onChange((val: string): void => { this.noteDraft = val; })
-            .onSubmit((): void => { void this.sendNote(); });
-
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({
-              icon: 'send-up',
-              iconSize: 16,
-              tint: this.noteDraft.trim().length > 0 ? '#FFFFFF' : this.palette.faint,
-            });
-          }
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.noteDraft.trim().length > 0 ? this.palette.control : this.palette.subtle)
-          .onClick((): void => { void this.sendNote(); });
-        }
-        .width('100%')
-        .padding({ left: 14, right: 8, top: 6, bottom: 6 })
-        .alignItems(VerticalAlign.Center);
-      }
-      .width('100%')
-      .height(44)
-      .borderRadius(22)
-      .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
-      .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
-      .clip(true);
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 });
-  }
-
-  @Builder
-  private TaskOverflowMenu() {
-    Menu() {
-      if (this.summary() !== undefined) {
-        MenuItem({ content: this.summary()!.pinnedAt !== undefined ? workflowCopy(this.lang).unpinTask : workflowCopy(this.lang).pinTask })
-          .onClick((): void => {
-            const pinned = this.summary()?.pinnedAt === undefined;
-            void this.runAction(async (): Promise<void> => {
-              await this.store.updateTask(this.hostId, this.taskId, { pinned });
-            });
-          });
-        MenuItem({ content: this.summary()!.unread ? workflowCopy(this.lang).markRead : workflowCopy(this.lang).markUnread })
-          .onClick((): void => {
-            const nextUnread = !this.summary()!.unread;
-            void this.runAction(async (): Promise<void> => {
-              await this.store.updateTask(this.hostId, this.taskId, { unread: nextUnread });
-            });
-          });
-        MenuItem({ content: workflowCopy(this.lang).renameTask })
-          .onClick((): void => {
-            this.renameDraft = this.taskTitle();
-            this.showRenameModal = true;
-          });
-        MenuItem({ content: this.summary()!.archivedAt !== undefined ? workflowCopy(this.lang).unarchiveTask : workflowCopy(this.lang).archiveTask })
-          .onClick((): void => {
-            const archived = this.summary()?.archivedAt === undefined;
-            void this.runAction(async (): Promise<void> => {
-              await this.store.updateTask(this.hostId, this.taskId, { archived });
-            });
-          });
-        if (this.isTaskActive() && this.hostOnline()) {
-          MenuItem({ content: workflowCopy(this.lang).cancelTask })
-            .contentFontColor(this.palette.warning)
-            .onClick((): void => { this.confirmAction = 'cancel'; });
-        }
-        if (!this.isTaskActive() && this.hostOnline()) {
-          MenuItem({ content: workflowCopy(this.lang).deleteTask })
-            .contentFontColor(this.palette.danger)
-            .onClick((): void => { this.confirmAction = 'delete'; });
-        }
-      }
-    }
+    .height('100%')
+    .backgroundColor(this.showsLost() ? this.palette.app : this.palette.desk)
+    .onSizeChange((): void => { if (this.menuOpen) this.openMenu(this.menuAt); });
   }
 
   @Builder
@@ -676,7 +1162,7 @@ export struct TaskScreen {
                       .padding(12)
                       .onClick((): void => {
                         this.showDocsSheet = false;
-                        this.onOpenDocument(this.hostId, this.taskId, doc.artifactId, doc.version, doc.title, doc.reviewRoundId ?? '');
+                        this.openDocument(doc.artifactId, doc.version, doc.title, doc.reviewRoundId ?? '');
                       });
                     }
                     .width('100%');
@@ -700,7 +1186,7 @@ export struct TaskScreen {
                 lang: this.lang,
                 onOpenDocument: (artifactId: string, version: number, title: string): void => {
                   this.showDocsSheet = false;
-                  this.onOpenDocument(this.hostId, this.taskId, artifactId, version, title, '');
+                  this.openDocument(artifactId, version, title);
                 },
                 onOpenLink: this.onOpenLink,
               });
@@ -758,9 +1244,7 @@ export struct TaskScreen {
             const next = this.renameDraft.trim();
             this.showRenameModal = false;
             if (next.length > 0) {
-              void this.runAction(async (): Promise<void> => {
-                await this.store.updateTask(this.hostId, this.taskId, { title: next });
-              });
+              this.update({ title: next });
             }
           });
         }
@@ -777,18 +1261,16 @@ export struct TaskScreen {
   }
 
   @Builder
-  private ConfirmModal() {
+  private DeleteModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmAction = ''; } });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.deleting = false; } });
 
       Column({ space: 12 }) {
-        Text(this.confirmAction === 'cancel' ? workflowCopy(this.lang).cancelTask : workflowCopy(this.lang).deleteTask)
+        Text(workflowCopy(this.lang).deleteTask)
           .fontSize(16)
           .fontWeight(600)
           .fontColor(this.palette.ink);
-        Text(this.confirmAction === 'cancel'
-          ? workflowCopy(this.lang).cancelTaskConfirm
-          : workflowCopy(this.lang).deleteTaskConfirm)
+        Text(workflowCopy(this.lang).deleteTaskConfirm)
           .fontSize(13.5)
           .lineHeight(19)
           .fontColor(this.palette.ink2);
@@ -800,10 +1282,10 @@ export struct TaskScreen {
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => { this.confirmAction = ''; });
+          .onClick((): void => { this.deleting = false; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(this.confirmAction === 'cancel' ? workflowCopy(this.lang).cancelTask : workflowCopy(this.lang).deleteTask)
+            Text(workflowCopy(this.lang).deleteTask)
               .fontSize(14)
               .fontWeight(600)
               .fontColor('#FFFFFF');
@@ -813,15 +1295,10 @@ export struct TaskScreen {
           .borderRadius(10)
           .backgroundColor(this.palette.danger)
           .onClick((): void => {
-            const act = this.confirmAction;
-            this.confirmAction = '';
+            this.deleting = false;
             void this.runAction(async (): Promise<void> => {
-              if (act === 'cancel') {
-                await this.store.cancelTask(this.hostId, this.taskId);
-              } else {
-                await this.store.deleteTask(this.hostId, this.taskId);
-                this.onBack();
-              }
+              if (await this.store.deleteTask(this.hostId, this.taskId)) this.onBack();
+              else this.store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
             });
           });
         }

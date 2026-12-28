@@ -7,6 +7,7 @@ import { worktreeSetupText } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { homeData } from '../main/ets/form/HomeData.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
 const parts = { ...kit, scaledFont: n => n, $r: name => name, LengthMetrics: { vp: n => n } };
 for (const file of ['Strings', 'SessionStrings', 'RequestStrings', 'ProjectStrings', 'OverviewStrings', 'HomeNewSessionStrings']) {
@@ -15,13 +16,13 @@ for (const file of ['Strings', 'SessionStrings', 'RequestStrings', 'ProjectStrin
 
 test('session cards and project rows translate known reasons and hide unknown ones', () => {
   const deps = {
-    ...parts, projectWaitingCount, ...load('components/RequestCopy.ets', parts),
+    ...workflowParts(), ...parts, projectWaitingCount, ...load('components/RequestCopy.ets', parts),
     PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     YuyuType: { facts: { size: 12 } }, formatClockTime: () => '',
   };
-  const { HomeSessionNodeCard } = load('components/HomeTreeRows.ets', deps);
-  const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', deps);
-  const store = { homeFolds: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
+  const { HomeSessionNodeCard, homeWorkflowLine } = load('components/HomeTreeRows.ets', deps);
+  const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', { ...deps, homeWorkflowLine });
+  const store = { homeFolds: {}, tasks: [], pendingAsksBySession: {}, isSessionMuted: () => false, subSessionStats: () => undefined,
     swarmSidebarMembersFor: () => [], isHostConnected: () => true };
   for (const [needsYouReason, en, zh] of [
     ['awaiting_permission', 'Needs approval', '等待批准'],

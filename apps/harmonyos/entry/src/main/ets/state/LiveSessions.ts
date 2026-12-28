@@ -144,6 +144,7 @@ import { parseAutoCompactSettings } from './SessionInfoModel';
 import type { AutoCompactSettings } from './SessionInfoModel';
 import { parseForwardsChangedEvent, parseHostFsRoots, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
+import type { CarriedDocument } from './SessionRoles';
 import type { OptimisticReceipt } from './OptimisticSend';
 import type { FileCommand } from './ComposerInput';
 import { withSessionChanges } from './SessionUpdates';
@@ -3370,10 +3371,14 @@ export class LiveSessions {
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = [], parentId?: string,
-    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, requestId?: string): LiveSessionRequest {
+    worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, requestId?: string,
+    documents: CarriedDocument[] = []): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
     if (requestId !== undefined) params.requestId = requestId;
     const content = messageContent(promptText ?? '', attachments);
+    for (const document of documents) {
+      content.push({ type: 'ref', ref: { kind: 'link', uri: document.link, name: document.name } });
+    }
     if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
     if (role !== undefined && role.length > 0) params.role = role;
@@ -3847,6 +3852,13 @@ export class LiveSessions {
       if (parent && !this.summaries.has(parent) && !this.removalParents.has(parent)) missing.add(parent);
     });
     return Array.from(missing);
+  }
+
+  workflowSource(id: string, update: LiveSessionUpdate): SessionSummary | null | undefined {
+    const result = object(update.result);
+    if (result.summary === null) return null;
+    const summary = optionalObject(result.summary);
+    return summary?.id === id ? this.mapSummary(summary, false) : undefined;
   }
 
   readRemovalParent(id: string, update: LiveSessionUpdate): void {
