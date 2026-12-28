@@ -180,6 +180,11 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
+      '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
+    ],
+    ['The logs changed. Review them before re-importing.', '日志记录已变化，请核对后再重新导入。'],
     ['Set as main chat', '设为主对话'],
     ['Dispatched by %@', '%@ 派出去的'],
     ['Start a new chat with %@', '跟 %@ 开新对话'],
