@@ -238,13 +238,28 @@ final class ThreadListScroller {
       guard gap > 0.5, gap <= growth + Self.settleTolerance else { return }
       adjusting = true
       defer { adjusting = false }
-      list.contentOffset.y += min(growth, gap)
+      UIView.performWithoutAnimation { list.contentOffset.y += min(growth, gap) }
     }
     endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
       MainActor.assumeIsolated { correctGrowth() }
     }
     // A batch still in progress at notification time must wait for a safe update.
-    let updates = UIUpdateLink(view: list) { _, _ in correctGrowth() }
+    var rows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
+    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
+      correctGrowth()
+      guard let self, let list, self.endUpdates === link, !list.hasUncommittedUpdates,
+        !self.hasActiveTouch(list), !list.isScrollAnimating, list.numberOfSections > 0
+      else { return }
+      let count = list.numberOfItems(inSection: 0)
+      defer { rows = count }
+      guard count > rows else { return }
+      // UIKit still crossfades cells in a zero-duration SwiftUI insertion. The outgoing
+      // status is already absent from visibleCells. Finish only the cell transitions,
+      // leaving the scroll indicators and animations inside each message alone.
+      for case let cell as UICollectionViewCell in list.subviews {
+        cell.layer.removeAllAnimations()
+      }
+    }
     endUpdates = updates
     updates.isEnabled = true
   }

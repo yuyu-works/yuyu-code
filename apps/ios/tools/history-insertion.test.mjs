@@ -187,6 +187,16 @@ final class NSKeyValueObservation {
   var active = true
   func invalidate() { active = false }
 }
+@MainActor class UIView {
+  @MainActor init() {}
+  final class Layer {
+    var fading = false
+    func removeAllAnimations() { fading = false }
+  }
+  let layer = Layer()
+  static func performWithoutAnimation(_ action: () -> Void) { action() }
+}
+final class UICollectionViewCell: UIView {}
 final class UIUpdateLink {
   var isEnabled = false
   init(view: UICollectionView, actionHandler: @escaping (UIUpdateLink, Void) -> Void) {
@@ -202,6 +212,7 @@ final class ThreadListScroller {
   }
   var panGestureRecognizer = Pan()
   var update: () -> Void = {}
+  var subviews: [UIView] = []
   var window: Int? = 1
   var isTracking = false, isDragging = false, isDecelerating = false
   var hasUncommittedUpdates = false, visible = false
@@ -1017,6 +1028,25 @@ ${transaction}
     list.visible = true
     scrollState.watchEndGrowth(list)
     print("caption", insert() == .linear(duration: 0))
+    // The outgoing status still belongs to the list, but is no longer a visible
+    // data-source row. Its fade must end before the summary is painted over it.
+    let status = UICollectionViewCell(), summary = UICollectionViewCell(), indicator = UIView()
+    list.subviews = [status, summary, indicator]
+    for view in list.subviews { view.layer.fading = true }
+    list.update()
+    print("same rows", status.layer.fading)
+    list.hasUncommittedUpdates = true
+    list.added += 1
+    list.update()
+    print("batch", status.layer.fading)
+    list.hasUncommittedUpdates = false
+    list.update()
+    print("swap", status.layer.fading, summary.layer.fading, indicator.layer.fading)
+    list.isTracking = true
+    list.added += 1
+    status.layer.fading = true
+    list.update()
+    print("touch", status.layer.fading)
     scrollState.dragging = true
     print("dragging", insert() == nil)
     scrollState.dragging = false
@@ -1026,5 +1056,14 @@ ${transaction}
 }
 Replay().insertedRows()
 `)
-  assert.deepEqual(results, ['opening true', 'caption true', 'dragging true', 'reading true'])
+  assert.deepEqual(results, [
+    'opening true',
+    'caption true',
+    'same rows true',
+    'batch true',
+    'swap false false true',
+    'touch true',
+    'dragging true',
+    'reading true',
+  ])
 })
