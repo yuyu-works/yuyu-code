@@ -733,3 +733,75 @@ describe('session card drafts (#11326)', () => {
     expect(stored.has('draft:s1')).toBe(false)
   })
 })
+
+describe('prompt stash migration across hosts', () => {
+  const key = 'kettu.prompt-stash.v1',
+    scope = 'kettu-host:fixtureHost:s'
+  const entry = (id: string, scopeKey: string) => ({
+    id,
+    text: 'saved-' + id,
+    scopeKey,
+    createdAt: 1,
+  })
+  function setup(items: ReturnType<typeof entry>[]) {
+    stored.set('hosts.sessions.hosts', '["fixtureHost"]')
+    stored.set('hosts.sessions:fixtureHost', '{"sessions":[{"id":"s"}]}')
+    stored.set(key, JSON.stringify({ version: 1, items }))
+    return () => JSON.parse(stored.get(key)!).items.map((x: { text: string }) => x.text)
+  }
+  beforeEach(() => {
+    vi.resetModules()
+    vi.doMock('@renderer/stores/account', () => ({
+      useAccountStore: { getState: () => ({ status: null }), subscribe: () => {} },
+    }))
+  })
+  afterEach(() => {
+    vi.doUnmock('@renderer/stores/account')
+    vi.resetModules()
+  })
+  it('keeps a second bare stash when an earlier scoped stash already exists', async () => {
+    const saved = setup([entry('old', 's'), entry('other', scope)])
+    const m = await import('@renderer/lib/session-storage-migration')
+    m.migrateSessionStorage(localStorage)
+    const result = await m.finalizeSessionStorageMigration(
+      localStorage,
+      new Set(),
+      async () => false,
+    )
+    expect(result.finalized).toBe(true)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+  })
+  it('keeps all 26 stashes across an unrelated removal while local lookup is pending', async () => {
+    const originals = Array.from({ length: 26 }, (_, i) => entry(String(i), 's'))
+    const saved = setup([entry('remove', 'other'), ...originals])
+    const store = await import('@renderer/stores/prompt-stash')
+    store.setBotStashSessionLookup(() => false)
+    const m = await import('@renderer/lib/session-storage-migration')
+    const final = m.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect(store.removeStashedPrompt('remove').persisted).toBe(true)
+    expect((await final).finalized).toBe(true)
+    store.reloadPromptStashFromStorage()
+    expect(saved().sort()).toEqual(originals.map((x) => x.text).sort())
+  })
+  it('keeps an unconfirmed original pending until its own copy can be written', async () => {
+    const saved = setup([entry('old', 's'), entry('other', scope)])
+    const m = await import('@renderer/lib/session-storage-migration')
+    const put = localStorage.setItem.bind(localStorage)
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+      if (k === key) throw new Error('quota')
+      put(k, v)
+    })
+    m.migrateSessionStorage(localStorage)
+    const finish = () =>
+      m.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect((await finish()).finalized).toBe(false)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+    blocked.mockRestore()
+    expect((await finish()).finalized).toBe(true)
+    expect(saved().sort()).toEqual(['saved-old', 'saved-other'])
+    expect(JSON.parse(localStorage.getItem(key)!).items).toContainEqual(entryAtDestination('old'))
+  })
+  function entryAtDestination(id: string) {
+    return { ...entry(id, scope), id: 'mig_fixtureH_' + id }
+  }
+})
