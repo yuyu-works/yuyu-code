@@ -62,6 +62,43 @@ function route(t, hostId = 'a') {
   return { writes, dialogs, messages, opened, reviews, page, props, profile, store, replies, requests, events, connections, failed, accountSession, generations };
 }
 
+test('Bot details accept desktop space, memory proposals and uncached schedules together', async t => {
+  const f = route(t, 'c');
+  f.store.bots = [protocol.parseBotView({ id: 'bot', name: 'Helper' }, 'a')];
+  f.store.routinesLoadedByHost.a = false;
+  const now = 1700000000000;
+  const file = { name: 'Plan.md', path: 'notes/Plan.md', kind: 'file', size: 19, updatedAt: now };
+  const proposal = { sessionId: 'chat', entryId: 'entry', title: 'Plan', description: 'Review', createdAt: now };
+  const replies = {
+    'bots.spaceList': { botId: 'bot', displayPath: '/sample/space', totalBytes: 19, notes: [file], inbox: [], temp: [] },
+    'bots.memoryProposals': [proposal],
+    'routines.list': { problem: null, timeZone: 'Asia/Singapore', routines: [{
+      id: 'r-123456789abc', botId: 'bot', name: 'Review', prompt: 'Read the plan', agentId: 'codex',
+      projectPath: null, options: [], trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: now } },
+      scope: { level: 'read', web: false }, timeLimitMinutes: 60, keptRunSessions: 10, enabled: false,
+      createdAt: now, updatedAt: now, checkedThrough: now, state: 'off', nextRunAt: null, pause: null,
+      activeRun: null, lastRun: null, unseen: { failed: 0, ended: 0 }, runs: 0, sessions: 0,
+    }] },
+  };
+  f.store.requestHost = async (id, method, params) => {
+    f.requests.push([id, method, params]);
+    return replies[method];
+  };
+  f.page.hostId = 'a';
+  f.props();
+  await settle();
+  assert.equal(f.profile().state, 'ready');
+  assert.deepEqual(f.requests.map(([, method]) => method).sort(), Object.keys(replies).sort());
+  for (const [host, method, params] of f.requests) {
+    assert.equal(host, 'a');
+    assert.deepEqual(params, method === 'routines.list' ? null : { botId: 'bot' });
+  }
+  const read = f.props().readings[0];
+  assert.equal(read.space.notes[0].path, file.path);
+  assert.equal(read.reviews, 1);
+  assert.equal(read.routines[0].botId, 'bot');
+});
+
 test('Bot details distinguish online, failed and disconnected computers and hide unavailable files', async t => {
   const f = route(t);
   for (const [hostId, state] of [['a', 'ready'], ['b', 'failed'], ['c', 'offline'], ['old', 'ready']]) {
