@@ -33,7 +33,6 @@ import type {
   BotView,
   ConfigChoice,
   QueuedBotShare,
-  HostSummary,
   SessionConfig,
   SessionSummary,
 } from '@yuyu/kit';
@@ -140,20 +139,24 @@ export struct BotChatPage {
   private appliedDraftQuote: string = '';
   private findActionSeq: number = 0;
   private firstBox: AttachmentDraft | null = null;
-  /** The first message came from elsewhere in part, so it is stored until it is sent. */
-  private firstDraftStored: boolean = false;
   private firstFilesChecked: boolean = false;
+  private waitingForFirstUpload: boolean = false;
+  private firstConnected: boolean = false;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
   // Where an empty chat's draft is saved until its first message goes.
   private firstDraftId: string = '';
+  private firstDraftCurrent: () => boolean = (): boolean => false;
   private readonly firstTilesChanged: (recoveredText?: string) => void = (recoveredText?: string): void => {
-    if (this.firstBox === null) return;
+    if (this.firstBox === null || !this.firstDraftCurrent()) return;
     if (recoveredText !== undefined) this.firstDraft = recoveredText;
     this.firstTiles = this.firstBox.items.slice();
-    this.storeFirstDraft();
     this.syncFirstSend();
+    if (recoveredText !== undefined && this.firstUnsure && this.hostConnected()) {
+      this.store.checkPendingSend(this.firstDraftId);
+    }
+    if (this.waitingForFirstUpload || recoveredText !== undefined) this.onChatShown();
   };
 
   onBack: () => void = () => {};
@@ -251,12 +254,9 @@ export struct BotChatPage {
     this.syncSessionAndVisibility();
   }
 
-  private firstDraftChatId(): string {
-    return this.effectiveChatId();
-  }
-
   private restoreFirstDraft(): void {
-    const id = firstMessageDraftId(this.hostId, this.botId, this.firstDraftChatId());
+    this.firstDraftCurrent = this.store.firstSendGuard(this.hostId);
+    const id = this.store.firstDraftKey(firstMessageDraftId(this.hostId, this.botId, this.effectiveChatId()));
     this.firstDraftId = id;
     this.firstCaret = -1;
     const options = this.store.draftOptions(id);
@@ -270,19 +270,24 @@ export struct BotChatPage {
     this.firstBox = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged);
     this.firstTiles = this.firstBox.items.slice();
     this.firstUnsure = this.store.draftIsUnsure(id);
-    this.store.checkPendingSend(id);
+    this.firstConnected = this.hostConnected();
+    if (this.firstConnected) this.store.checkPendingSend(id);
   }
 
   /** The store empties the draft once the computer says its message had arrived. */
   private syncFirstSend(): void {
     if (this.firstDraftId.length === 0) return;
     const unsure = this.store.draftIsUnsure(this.firstDraftId);
-    if (this.firstUnsure && !unsure) this.firstDraft = this.store.draftText(this.firstDraftId);
+    const settled = this.firstUnsure && !unsure;
     this.firstUnsure = unsure;
+    if (settled) {
+      this.firstDraft = this.store.draftText(this.firstDraftId);
+      if (this.rawSessionId().length > 0) this.onChatShown();
+    }
   }
 
   private closeFirstDraft(): void {
-    this.firstDraftStored = false;
+    this.waitingForFirstUpload = false;
     if (this.firstDraftId.length > 0) this.store.closeDraftBox(this.firstDraftId, this.firstTilesChanged);
     this.firstDraftId = '';
     this.firstBox = null;
@@ -290,8 +295,8 @@ export struct BotChatPage {
   }
 
   private setFirstDraft(text: string): void {
+    if (!this.firstDraftCurrent()) return;
     this.firstDraft = text;
-    this.storeFirstDraft();
     if (this.firstDraftId.length === 0) return;
     this.store.setDraft(this.firstDraftId, text);
     this.keepFirstOptions();
@@ -303,7 +308,9 @@ export struct BotChatPage {
   }
 
   private keepFirstOptions(): void {
-    if (this.firstDraftId.length > 0) this.store.setDraftOptions(this.firstDraftId, this.firstOptions());
+    if (this.firstDraftId.length > 0 && this.firstDraftCurrent()) {
+      this.store.setDraftOptions(this.firstDraftId, this.firstOptions());
+    }
   }
 
   private switchToChat(nextChatId: string): void {
@@ -347,7 +354,10 @@ export struct BotChatPage {
     const bot = this.liveBot();
     if (bot === undefined) return undefined;
     if (this.currentChatId.length > 0) {
-      const found = botChatById(bot, this.currentChatId);
+      // A partial list can omit the default. Do not fill another chat from its mainSessionId.
+      const found = bot.defaultChatId && bot.defaultChatId !== this.currentChatId
+        ? bot.chats?.find((chat: BotChat): boolean => chat.id === this.currentChatId)
+        : botChatById(bot, this.currentChatId);
       if (found !== undefined) return found;
     }
     return defaultBotChat(bot);
@@ -379,15 +389,8 @@ export struct BotChatPage {
   }
 
   private rawSessionId(): string {
-    const chat = this.liveChat();
-    if (chat?.sessionId !== undefined && chat.sessionId.length > 0) return chat.sessionId;
-    if (this.activeSessionId.length > 0) return this.activeSessionId;
-    const bot = this.liveBot();
-    if (bot !== undefined && this.currentChatId === 'main' &&
-      bot.mainSessionId !== undefined && bot.mainSessionId.length > 0) {
-      return bot.mainSessionId;
-    }
-    return '';
+    // botChatById already covers legacy hosts. mainSessionId follows the current default chat.
+    return this.liveChat()?.sessionId || this.activeSessionId;
   }
 
   private resolvedFullSessionId(): string {
@@ -443,55 +446,88 @@ export struct BotChatPage {
   private showsDefaultChat(): boolean {
     const bot = this.liveBot();
     const chat = this.liveChat();
+    if (bot?.defaultChatId) return chat?.id === bot.defaultChatId;
     return bot !== undefined && (chat === undefined || isBotDefaultChat(bot, chat));
+  }
+
+  /** Only look for later shares after the owning chat has saved the one it displayed. */
+  private waitForBotShare(owner?: string): boolean {
+    const saving = this.store.pendingBotShareSave(this.hostId, this.botId, owner);
+    if (!saving) return false;
+    const chat = this.shownChat;
+    void saving.then((saved: boolean): void => {
+      if (!saved || this.closed || this.shownChat !== chat || this.chatInView() !== chat || this.isSendingFirst()) return;
+      if (this.resolvedFullSessionId()) this.onChatShown();
+      else this.showStoredFirstDraft();
+    });
+    return true;
   }
 
   /** Shows what was put into this Bot's draft from elsewhere while its default chat is blank. */
   private showStoredFirstDraft(): void {
-    const stored = this.showsDefaultChat() ? this.store.botFirstDraft(this.hostId, this.botId) : null;
-    if (stored === null) return;
+    const id = this.firstDraftId;
+    if (this.firstUnsure || !id || !this.firstBox || !this.showsDefaultChat() || this.waitForBotShare()) return;
+    const stored = this.store.botFirstDraft(this.hostId, this.botId);
+    if (!stored) return;
+    const existing = new Set<string>(this.firstBox.records().map((r: AttachmentRecord): string => r.id));
+    const missing = stored.attachments.filter((r: AttachmentRecord): boolean => !existing.has(r.id));
+    if (missing.length > this.firstBox.room) return;
     if (stored.text.length > 0 && !this.firstDraft.includes(stored.text)) {
       this.setFirstDraft(this.firstDraft.length > 0 ? `${this.firstDraft}\n${stored.text}` : stored.text);
     }
-    if (stored.attachments.length > 0 && this.firstDraftId.length > 0 && this.firstBox !== null) {
-      const existing = new Set<string>(this.firstBox.records().map((r: AttachmentRecord): string => r.id));
-      const missing = stored.attachments.filter((r: AttachmentRecord): boolean => !existing.has(r.id));
-      if (missing.length > 0) {
-        void this.store.addToSessionDraft(this.firstDraftId, '', missing);
-      }
-    }
-    this.firstDraftStored = true;
+    this.store.claimBotShare(this.hostId, this.botId, id, stored, missing);
     this.firstFilesChecked = false;
     this.onStoreChanged();
   }
 
   onStoreChanged(): void {
-    // The chat in view is gone. As after a tap on another one, what was typed for it goes to no other.
-    if (this.shownChat.length > 0 && this.liveBot() !== undefined && this.chatInView() !== this.shownChat) {
+    // The same chat ID can refer to a different account after sign-in.
+    if (this.shownChat.length > 0 && (!this.firstDraftCurrent() ||
+      (this.liveBot() !== undefined && this.chatInView() !== this.shownChat))) {
       this.resetForChatSwitch();
     }
     this.syncFirstSend();
+    const connected = this.hostConnected();
+    if (connected && !this.firstConnected && this.firstUnsure) this.store.checkPendingSend(this.firstDraftId);
+    this.firstConnected = connected;
     // The computer may have let go of files that waited long; asks it each time it is back.
-    if (!this.firstDraftStored) return;
+    if (!this.firstBox) return;
     const online = this.store.canUpload(this.hostId);
     if (online && !this.firstFilesChecked) void this.firstBox?.confirm().catch((): void => {});
     this.firstFilesChecked = online;
   }
 
-  /** The default chat has a session, begun here or elsewhere: what was stored for it goes there. */
+  /** A chat owns its first draft. Only the default chat also owns the Bot's incoming shares. */
   private onChatShown(): void {
-    if (this.isSendingFirst() || !this.showsDefaultChat()) return;
-    if (this.firstDraftStored) {
-      this.firstDraftStored = false;
+    if (!this.firstDraftCurrent() || this.isSendingFirst() || this.firstUnsure || this.shownChat !== this.chatInView()) return;
+    const session = this.resolvedFullSessionId();
+    if (!session) return;
+    // Retry an unread draft while its watcher can still pick up an unanswered first send.
+    if (this.firstDraftId && !this.store.prepareDraftSend(this.firstDraftId)) return;
+    // Taking a tile before its upload completes would discard the arriving file.
+    this.waitingForFirstUpload = this.firstTiles.some((tile: DraftTile): boolean =>
+      tile.record === undefined && tile.error === undefined);
+    if (this.waitingForFirstUpload) return;
+    if (!this.showsDefaultChat()) {
+      const id = this.firstDraftId;
+      if (!id || this.waitForBotShare(id)) return;
+      this.closeFirstDraft();
+      this.firstDraft = '';
+      void this.store.moveFirstDraft(id, session);
+      return;
+    }
+    if (this.waitForBotShare()) return;
+    // An edit after dispatch belongs in the new session alongside any later incoming share.
+    const files = this.firstBox?.records() ?? [];
+    if (this.firstDraft.length > 0 || files.length > 0) {
+      const later = this.store.botFirstDraft(this.hostId, this.botId);
+      this.store.setBotFirstDraft(this.hostId, this.botId, joinDraftText(this.firstDraft, later?.text ?? ''),
+        files.concat(later?.attachments ?? []));
       this.setFirstDraft('');
+      this.firstBox?.take();
       this.closeFirstDraft();
     }
-    void this.store.moveBotFirstDraft(this.hostId, this.botId, this.resolvedFullSessionId());
-  }
-
-  private storeFirstDraft(): void {
-    if (!this.firstDraftStored) return;
-    this.store.setBotFirstDraft(this.hostId, this.botId, this.firstDraft, this.firstBox?.records() ?? []);
+    void this.store.moveBotFirstDraft(this.hostId, this.botId, session);
   }
 
   private isPersonalAssistant(bot: BotView): boolean {
@@ -654,13 +690,9 @@ export struct BotChatPage {
     this.onOpenPanel(this.hostId, this.botId, 'tasks');
   }
 
-  private firstAttachmentsReady(): boolean {
-    return this.firstBox === null || this.firstBox.ready;
-  }
-
   private canSendFirst(hasText: boolean = this.firstDraft.trim().length > 0): boolean {
     if (this.isSendingFirst() || !this.hostConnected() || this.liveBot()?.paused === true) return false;
-    if (!this.firstAttachmentsReady()) return false;
+    if (this.firstBox !== null && !this.firstBox.ready) return false;
     return hasText || this.firstTiles.length > 0;
   }
 
@@ -698,23 +730,39 @@ export struct BotChatPage {
     this.setFirstDraft(this.firstDraft.length > 0 ? `${this.firstDraft}\n${text}` : text);
   }
 
-  private unsureWords(): string {
-    const name = this.store.hosts.find((host: HostSummary): boolean => host.id === this.hostId)?.name ?? '';
-    return sessionStrings(this.lang()).sendUnsure.replace('{host}', name);
-  }
-
-  private async sendFirstMessage(text: string, sourceKey: string = 'send_first'): Promise<void> {
-    if (!this.firstDraftId || !this.store.prepareDraftSend(this.firstDraftId)) return;
+  private async sendFirstMessage(text: string, sourceKey: string = 'send_first', reviewed: boolean = false): Promise<void> {
+    const draftId = this.firstDraftId;
+    const current = this.firstDraftCurrent;
+    if (!draftId || !current() || !this.store.prepareDraftSend(draftId) ||
+      this.shownChat !== this.chatInView() || this.rawSessionId().length > 0) return;
     const bot = this.liveBot();
     const trimmed = text.trim();
-    const hasAttachments = this.firstTiles.length > 0;
-    if (bot === undefined || (trimmed.length === 0 && !hasAttachments) ||
-      this.isSendingFirst() || !this.hostConnected() || bot.paused || !this.firstAttachmentsReady()) return;
+    if (bot === undefined || !this.canSendFirst(trimmed.length > 0)) return;
+
+    // Even a recent receipt can be evicted. Only a separate, explicit choice may replay this draft.
+    const options = this.firstOptions();
+    const sentFrom = this.shownChat;
+    if (!reviewed && this.store.draftIsUnsure(draftId)) {
+      this.store.checkPendingSend(draftId);
+      if (text !== this.firstDraft) return;
+      const allowed = this.store.hostWriteGuard(this.hostId);
+      const tiles = this.firstTiles;
+      const copy = this.personalCopy();
+      showAppAlert(this.getUIContext(), {
+        title: copy.shareQueueUncertain.replace('{name}', bot.name),
+        message: copy.shareQueueUncertainHint,
+        primaryButton: { value: botV2Strings(this.lang()).cancel, action: (): void => {} },
+        secondaryButton: { value: copy.shareQueueRetry, action: (): void => { void this.sendFirstMessage(text, sourceKey, true); } },
+      }, (): boolean => allowed() && this.shownChat === sentFrom && this.firstDraftId === draftId &&
+        this.store.draftIsUnsure(draftId) && this.firstDraft === text && this.store.draftText(draftId) === text &&
+        this.firstTiles === tiles && JSON.stringify(this.firstOptions()) === JSON.stringify(options),
+        (): void => { void this.sendFirstMessage(text, sourceKey); });
+      return;
+    }
 
     // Settled at the tap: the page may be on another chat once the message leaves or its answer comes.
     const hostId = this.hostId;
     const chatId = this.effectiveChatId();
-    const sentFrom = this.shownChat;
     const start: BotChatStart = {
       agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
       model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
@@ -724,26 +772,25 @@ export struct BotChatPage {
     const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && chatId === 'main';
 
     this.sendError = '';
-    // The stored copy stays as it is until the computer has the message.
-    const stored = this.firstDraftStored;
-    this.firstDraftStored = false;
     const prevDraft = this.firstDraft;
-    const draftId = this.firstDraftId;
     const box = this.firstBox;
-    const options = this.firstOptions();
     const records = box?.records() ?? [];
     const item = this.store.startSend(draftId, bot.id, trimmed, records, [], JSON.stringify(options));
+    // The saved outgoing message now owns the share. Leaving it in the Bot-wide inbox
+    // would offer it again in another default chat before the receipt comes back.
+    this.store.consumeBotShare(hostId, bot.id, draftId);
     this.setFirstDraft('');
     const taken: DraftTile[] = box !== null ? box.take() : [];
 
     const res = await this.pendingActions.run(
       sourceKey,
       async (): Promise<void> => {
+        if (!current()) return;
         const reply = useMainRpc
           ? await this.store.sendBotMain(hostId, bot.id, trimmed, records, start)
           : await this.store.sendBotChat(hostId, bot.id, chatId, trimmed, records, start, [], item.send?.requestId);
-        this.store.endSend(draftId, item);
-        if (stored) this.store.setBotFirstDraft(hostId, bot.id, '', []);
+        if (!current()) return;
+        this.store.firstSendAnswered(draftId, item);
         if (this.shownChat !== sentFrom) return;
         this.activeSessionId = reply.sessionId;
         if (this.screenId.length > 0 && reply.sessionId !== this.lastTrackedSessionId) {
@@ -751,16 +798,19 @@ export struct BotChatPage {
           this.lastTrackedSessionId = reply.sessionId;
         }
         void this.store.openSession(`${hostId}/${reply.sessionId}`);
+        if (!this.isSendingFirst()) this.onChatShown();
       },
       {
         groupKey: 'send_first',
       },
     );
+    if (!current()) return;
     if (res.status === 'completed') {
       box?.releaseTiles(taken);
+      if (this.shownChat === sentFrom) this.onChatShown();
     } else if (res.status === 'failed' || res.status === 'timeout') {
       // Saved under its own chat first: this one may have been left while the message was on its way.
-      const error: Error = res.error ?? new Error('action_failed');
+      const error: Error = res.status === 'timeout' ? new Error('timeout') : res.error ?? new Error('action_failed');
       const kept = prevDraft.length > 0 ? prevDraft : text;
       const unsure = this.store.keepUnanswered(draftId, item, error as Error, kept, box, taken);
       if (!unsure) {
@@ -770,20 +820,13 @@ export struct BotChatPage {
       }
       this.store.setDraftOptions(draftId, options);
       this.store.flushDraft(draftId);
+      const failure = unsure ? '' : this.store.sendFailureWords(hostId, error, this.lang());
       if (this.firstDraftId === draftId) {
         this.firstDraft = this.store.draftText(draftId);
         this.firstUnsure = this.store.draftIsUnsure(draftId);
-        this.firstDraftStored = stored && this.firstBox === box;
-        this.sendError = unsure ? '' : (res.status === 'timeout'
-          ? pendingErrorMessage(error, true, this.lang())
-          : this.store.sendFailureWords(hostId, error, this.lang()));
+        this.sendError = failure;
       }
-      if (!unsure) {
-        const toastMsg = res.status === 'timeout'
-          ? pendingErrorMessage(error, true, this.lang())
-          : this.store.sendFailureWords(hostId, error, this.lang());
-        this.store.showToast(toastMsg, '', undefined, 'alert');
-      }
+      if (!unsure) this.store.showToast(failure, '', undefined, 'alert');
     }
   }
 
@@ -1160,6 +1203,11 @@ export struct BotChatPage {
   @Builder
   private StatusBanners(bot: BotView) {
     Column({ space: 0 }) {
+      if (this.firstUnsure && this.rawSessionId().length > 0) {
+        Text(this.personalCopy().shareSendUnconfirmed).fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.warning)
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 });
+      }
       if (!this.hostConnected()) {
         Row({ space: 7 }) {
           YuyuIcon({ icon: 'wifi-off', iconSize: 14, tint: this.palette.warning });
@@ -1420,7 +1468,7 @@ export struct BotChatPage {
   private FirstComposer(bot: BotView) {
     Column({ space: 6 }) {
       if (this.sendError.length > 0 || this.firstUnsure) {
-        Text(this.sendError.length > 0 ? this.sendError : this.unsureWords())
+        Text(this.sendError.length > 0 ? this.sendError : sessionStrings(this.lang()).deliveryUnknown)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.sendError.length > 0 ? this.palette.danger : this.palette.warning)
           .padding({ left: 16, right: 16 })
