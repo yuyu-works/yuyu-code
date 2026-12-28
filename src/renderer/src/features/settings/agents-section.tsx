@@ -13,13 +13,17 @@ import {
   type ReactNode,
 } from 'react'
 import { Add01Icon, DragDropVerticalIcon } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus } from '@shared/agent-host'
 import { reorderAgentOrder, sortAgentIds } from '@shared/agents'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
+import { endsSoon, isCalendarDay } from '@shared/agent-subscription'
 import { paysPerRequest } from '@shared/plan-accounts'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { localDay } from '@shared/remote/relay-report'
+import { eligibleForExpiry, SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import type { AgentId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -30,7 +34,7 @@ import {
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
 import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
-import { exhaustedSecondaryText } from '@renderer/lib/format'
+import { daysBefore, exhaustedSecondaryText, monthDay } from '@renderer/lib/format'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -43,6 +47,11 @@ import {
 } from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
+import {
+  AgentSubscriptionPill,
+  StoppedSubscriptionInfo,
+  type ListNotice,
+} from './agent-list-subscription'
 import { ListMeter } from './agent-parts'
 import { formatNameList } from './providers/helpers'
 import { currentLimits, useAgentReads, useHasOtherAgents } from './agent-helpers'
@@ -114,6 +123,39 @@ function accountIdentity(
   return null
 }
 
+function agentListSubscription(
+  status: AgentStatus,
+  now: number,
+  t: TFunction<'agents'>,
+): ListNotice | null {
+  const { subscription } = status
+  if (!SUBSCRIPTION_NOTICES || !subscription || !eligibleForExpiry(status)) return null
+  const { stopped, date } = subscription
+  if (stopped) {
+    const { at } = stopped
+    return {
+      subscription: 'stopped',
+      text: t('subscriptionState.stopped'),
+      since:
+        Number.isFinite(at) && Number.isFinite(new Date(at).getTime())
+          ? t('subscriptionState.since', { date: monthDay(at) })
+          : undefined,
+    }
+  }
+  if (status.signIn === 'required' || status.credentialExpired || !date) return null
+  if (!isCalendarDay(date.day) || !endsSoon(subscription, localDay(now))) return null
+
+  // A date without a time parses as UTC, which can put it on the previous local day.
+  const count = daysBefore(now, Date.parse(`${date.day}T12:00`))
+  return {
+    subscription: 'soon',
+    text:
+      date.source === 'estimated'
+        ? t('subscriptionState.estimated', { count })
+        : t('subscriptionState.ends', { count }),
+  }
+}
+
 /** Subscribes to a single agent's status only while the Agents list row is mounted. */
 export function AgentListItemById({
   agentId,
@@ -151,6 +193,7 @@ export function AgentListItem({
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void
 }) {
   const { t } = useTranslation('settings')
+  const { t: tAgents } = useTranslation('agents')
   const { hostId } = useHostScope()
   const sources = useAgentProviderConfig(hostId, status.id)
   const { providers: hostProviders, config: providerConfig } = sources
@@ -191,8 +234,17 @@ export function AgentListItem({
       : [status.plugin && t('agents.fromPlugin', { plugin: pluginName }), identity?.text, plan]
           .filter(Boolean)
           .join(' · ')
+  const notice = onlyProviders ? null : agentListSubscription(status, now, tAgents)
+  const signInHint =
+    ready.kind === 'sign-in'
+      ? t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')
+      : null
   const secondaryNote =
-    !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
+    !off &&
+    !officialDisabled &&
+    notice?.subscription !== 'stopped' &&
+    ready.kind !== 'sign-in' &&
+    !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
   const showsUsagePlaceholder =
@@ -203,10 +255,10 @@ export function AgentListItem({
     sources.loaded && usableProviders.length === 0 && !blocked ? (
       <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
-  ) : ready.kind === 'sign-in' ? (
-    <Pill tone="attention">
-      {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
-    </Pill>
+  ) : notice?.subscription === 'stopped' ? (
+    <StoppedSubscriptionInfo since={notice.since} signInHint={signInHint} />
+  ) : signInHint ? (
+    <Pill tone="attention">{signInHint}</Pill>
   ) : limitSummary.primary ? (
     <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
   ) : showsUsagePlaceholder ? (
@@ -240,9 +292,23 @@ export function AgentListItem({
   return (
     <ItemRow
       item={status.id}
-      label={status.name}
+      label={
+        notice
+          ? [
+              status.name,
+              notice.text,
+              notice.subscription === 'stopped' && notice.since,
+              signInHint,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : status.name
+      }
       lead={lead}
-      className={dragHandleRef !== undefined ? 'k-item--sortable' : undefined}
+      className={cn(
+        dragHandleRef !== undefined && 'k-item--sortable',
+        notice && '[&_.k-row-title]:flex-wrap',
+      )}
       onOpen={() => openAgentSettings(status.id)}
       onKeyDown={onKeyDown}
       tile={
@@ -255,6 +321,7 @@ export function AgentListItem({
           <span className="k-name">{status.name}</span>
           {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
           {off && <Pill>{t('agents.turnedOff')}</Pill>}
+          {notice && <AgentSubscriptionPill notice={notice} />}
         </>
       }
       right={off ? null : end}

@@ -45,6 +45,8 @@ import { formatQueueMovedAnnouncement, yuyuQueueStrings } from '../yuyu/YuyuQueu
 import { goesToWhenBackText, sendingStatusText, sendsWhenBackText } from '../yuyu/YuyuSessionText';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import type { SessionBoardWork } from '@yuyu/kit';
+import { BoardWorkButton } from './BoardWorkButton';
 import { YuyuIcon } from './YuyuIcon';
 
 const QUEUE_REORDER_HINT_SEEN_KEY: string = 'queue_reorder_hint_seen';
@@ -57,6 +59,9 @@ export struct ComposerQueue {
   @Prop @Watch('onQueuedStateChanged') queuedMessages: QueuedMessage[] = [];
   @Prop heldMessages: HeldMessage[] = [];
   @Prop queuePaused: boolean = false;
+  @Prop board: SessionBoardWork | undefined = undefined;
+  @Prop compact: boolean = false;
+  openBoard: () => void = (): void => {};
   @Prop @Watch('onQueuedStateChanged') queuedSend: string = '';
   @Prop @Watch('onQueuedStateChanged') online: boolean = false;
   @Prop supportsSteering: boolean = false;
@@ -884,7 +889,7 @@ export struct ComposerQueue {
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            if (this.queuePaused) {
+            if (this.queuePaused && !this.hasWork()) {
               Text(sessionStrings(this.language).queuePausedBadge)
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontColor(this.palette.att)
@@ -904,7 +909,7 @@ export struct ComposerQueue {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
 
-        if (this.queuePaused) {
+        if (this.queuePaused && !this.hasWork()) {
           Row({ space: 5 }) {
             if (this.isActionSpinning('resume')) {
               TurnDots({
@@ -945,66 +950,99 @@ export struct ComposerQueue {
     .alignItems(HorizontalAlign.Center);
   }
 
+  private hasWork(): boolean {
+    return this.board?.hasWork === true;
+  }
+
+  private shared(): boolean {
+    return this.queuePaused || (this.totalCount() >= 2 && this.expanded);
+  }
+
+  @Builder
+  private Work() {
+    if (this.board !== undefined && this.hasWork()) {
+      BoardWorkButton({
+        work: this.board, reduceMotion: this.reduceMotion, language: this.language, palette: this.palette,
+        textSizeIndex: this.textSizeIndex, compact: this.compact || this.shared(), onOpen: this.openBoard,
+      });
+    }
+  }
+
   build() {
-    if (this.totalCount() > 0 || this.queuePaused) {
+    if (this.totalCount() > 0 || this.queuePaused || this.hasWork()) {
       Column({ space: 5 }) {
-        if (this.totalCount() >= 2 && !this.expanded) {
-          this.CollapsedPeriscopeStack();
-        } else {
-          if (this.totalCount() >= 2 || this.queuePaused) {
-            Row({ space: 8 }) {
-              if (this.totalCount() > 0) {
-                Text(sessionStrings(this.language).queueCountHeader.replace('{count}', String(this.totalCount())))
+        if (!this.shared()) {
+          this.Work();
+        }
+        if (this.shared() && (this.hasWork() || this.totalCount() < 2 || this.expanded)) {
+          Row({ space: 8 }) {
+            if (this.totalCount() > 0) {
+              Text(this.hasWork() && this.queuePaused ? String(this.totalCount()) :
+                sessionStrings(this.language).queueCountHeader.replace('{count}', String(this.totalCount())))
+                .fontSize(scaledFont(12, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink3);
+            }
+            if (this.queuePaused) {
+              Text(sessionStrings(this.language).queuePausedBadge)
+                .fontSize(scaledFont(11, this.textSizeIndex))
+                .fontColor(this.palette.att)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(5)
+                .backgroundColor(this.palette.attTint);
+            }
+            if (!this.hasWork()) {
+              Blank();
+            }
+            if (this.queuePaused) {
+              Row({ space: 5 }) {
+                if (this.isActionSpinning('resume')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.control,
+                    dotGridSize: 11,
+                    reduceMotion: this.reduceMotion,
+                  });
+                }
+                Text(sessionStrings(this.language).queueResume)
                   .fontSize(scaledFont(12, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink3);
+                  .fontColor(this.palette.control);
               }
-              if (this.queuePaused) {
-                Text(sessionStrings(this.language).queuePausedBadge)
-                  .fontSize(scaledFont(11, this.textSizeIndex))
-                  .fontColor(this.palette.att)
-                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                  .borderRadius(5)
-                  .backgroundColor(this.palette.attTint);
-              }
-              Blank();
-              if (this.queuePaused) {
-                Row({ space: 5 }) {
-                  if (this.isActionSpinning('resume')) {
-                    TurnDots({
-                      phase: 'chase',
-                      color: this.palette.control,
-                      dotGridSize: 11,
-                      reduceMotion: this.reduceMotion,
-                    });
-                  }
-                  Text(sessionStrings(this.language).queueResume)
-                    .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.control);
-                }
-                .alignItems(VerticalAlign.Center)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
-                .onClick((): void => this.runResume());
-              }
-              if (this.totalCount() >= 2) {
-                Row({ space: 3 }) {
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .constraintSize({ minWidth: 44, minHeight: 44 })
+              .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
+              .onClick((): void => this.runResume());
+            }
+            if (this.hasWork()) {
+              Column() {
+                this.Work();
+              }.layoutWeight(1);
+            }
+            if (this.totalCount() >= 2 && this.expanded) {
+              Row({ space: 3 }) {
+                if (!this.hasWork() || !this.queuePaused) {
                   Text(sessionStrings(this.language).queueCollapse)
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontColor(this.palette.ink3);
-                  YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.ink3 });
                 }
-                .padding({ left: 6, right: 4, top: 2, bottom: 2 })
-                .onClick((): void => {
-                  this.setExpandedState(false);
-                });
+                YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.ink3 });
               }
+              .padding({ left: 6, right: 4, top: 2, bottom: 2 })
+              .constraintSize({ minWidth: 44, minHeight: 44 })
+              .accessibilityText(sessionStrings(this.language).queueCollapse)
+              .onClick((): void => {
+                this.setExpandedState(false);
+              });
             }
-            .width('100%')
-            .padding({ left: 4, right: 4 });
           }
-
+          .width('100%')
+          .padding({ left: 4, right: 4 });
+        }
+        if (this.totalCount() >= 2 && !this.expanded) {
+          this.CollapsedPeriscopeStack();
+        } else {
           if (this.totalCount() > 0) {
             if (this.reduceMotion) {
               // Under Reduce Motion, avoid ForEach.onMove's built-in spring shuffle/placement animation

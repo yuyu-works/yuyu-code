@@ -7,6 +7,7 @@ import WebKit
 public final class ArtifactPageRequests {
   private var loads: [ObjectIdentifier: Load] = [:]
   public private(set) var invalidated = false
+  public var hasPendingLoads: Bool { !loads.isEmpty }
 
   public init() {}
 

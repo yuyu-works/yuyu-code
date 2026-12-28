@@ -347,6 +347,9 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
+  sessionBoardWork,
+  BackgroundTask,
+  SessionBoardWork,
   RemoteAccessSettingsData,
   RemoteAccessStatusData,
   ArtifactCommentAnchor,
@@ -12930,6 +12933,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch { /* Push notifications are optional on older hosts. */ }
   }
 
+  boardWork(id: string): SessionBoardWork {
+    const hostId = id.split('/')[0];
+    const summary = this.findRoutineSession(id);
+    const rows = this.allHostSessions(hostId);
+    if (summary !== undefined && this.routineSessions.has(id)) rows.push(summary);
+    // Routine runs can be watched without making the rest of their session editable.
+    const thread = this.threads[id];
+    const live = summary?.hostId === hostId && this.hostOnline(hostId) && this.clients.has(hostId) &&
+      this.readySession === id && thread?.sessionId === id;
+    return sessionBoardWork(rows, id, thread, live);
+  }
+
   allHostSessions(hostId: string): SessionSummary[] {
     const out: SessionSummary[] = [];
     const seen = new Set<string>();
@@ -13463,6 +13478,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async stopBackgroundTask(fullSessionId: string, taskId: string): Promise<boolean> {
+    const work = this.boardWork(fullSessionId);
+    if (!work.live || !work.tasks.some((task: BackgroundTask): boolean => task.id === taskId && task.status === 'running')) {
+      return false;
+    }
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
     return this.call(fullSessionId, target, target.client.wire.stopTask(target.id, taskId));
@@ -13562,10 +13581,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Sets one option of the prepared session, so its menus follow what was picked.
-  async setPreparedConfig(hostId: string, sessionId: string, optionId: string, value: string | boolean): Promise<void> {
+  async setPreparedConfig(hostId: string, sessionId: string, optionId: string, value: string | boolean): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (!client) { return; }
-    try { await client.call(client.wire.setConfig(sessionId, optionId, value)); } catch { /* A hint, not a command. */ }
+    if (!client) return false;
+    try {
+      await client.call(client.wire.setConfig(sessionId, optionId, value));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // Removes the prepared session New session's page leaves unused; one already started is left.

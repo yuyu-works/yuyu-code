@@ -63,6 +63,7 @@ import {
   type SessionProviderTarget,
 } from '@shared/agent-providers'
 import { recentFillIds, resolveModelPickerFillList } from '@shared/model-picker-fill'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -148,11 +149,14 @@ import {
   useSwitchPicks,
   type Select,
 } from '@renderer/features/session/composer/use-pick'
+import { agentPickerRow, agentTag } from '@renderer/features/session/new-session/agent-tag'
 import {
-  agentPickerRow,
-  agentTag,
-  type AgentTag,
-} from '@renderer/features/session/new-session/agent-tag'
+  pickerAlternatives,
+  pickerSubscriptionTag,
+  useStoppedListFocus,
+  type PickerTag,
+} from '@renderer/features/session/new-session/picker-subscription'
+import { StoppedSubscription } from '@renderer/features/session/new-session/stopped-subscription'
 import { suggestedAgent } from '@renderer/features/session/new-session/role-choice'
 import {
   agentNeed,
@@ -444,7 +448,7 @@ function overlayConfig(
 
 const NO_PROVIDERS: readonly ModelProvider[] = []
 const EMPTY_AGENT_IDS: readonly AgentId[] = []
-const EMPTY_TAGS: ReadonlyMap<AgentId, AgentTag | null> = new Map()
+const EMPTY_TAGS: ReadonlyMap<AgentId, PickerTag | null> = new Map()
 // Matches ModelPicker's 240 ms close transition so rail dots and badges stay steady while fading out.
 const POPUP_CLOSE_SETTLE_MS = 260
 
@@ -552,6 +556,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const openedAt = useClock((time) => Math.floor(time / HOUR_MS)) * HOUR_MS
   const railRef = useRef<HTMLDivElement>(null)
+  const stopPanel = useRef<HTMLElement>(null)
   const changeOpen = useCallback(
     (next: boolean) => {
       if (next && disabled) return
@@ -711,13 +716,18 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     [popupActive, agents],
   )
   const startModels = useStartModels(hostId, agentIds)
-  const tags = useMemo<ReadonlyMap<AgentId, AgentTag | null>>(() => {
+  const showSubscriptions = SUBSCRIPTION_NOTICES && surface === 'newSession'
+  const tags = useMemo<ReadonlyMap<AgentId, PickerTag | null>>(() => {
     if (!popupActive) return EMPTY_TAGS
     return new Map(
       agents.map((status) => {
         const cfg = hostProviderConfigs[status.id]
         const officialDisabled =
           supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
+        if (showSubscriptions && !officialDisabled) {
+          const subscription = pickerSubscriptionTag(status, now, tAgents)
+          if (subscription) return [status.id, subscription]
+        }
         const hasBoundProvider = hasUsableBoundProvider(status.harnessId, cfg, hostProviders)
         return [
           status.id,
@@ -735,6 +745,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   }, [
     popupActive,
     agents,
+    showSubscriptions,
+    tAgents,
     now,
     limitView,
     readings,
@@ -743,6 +755,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     hostProviders,
   ])
   const shownTag = shownId ? (tags.get(shownId) ?? null) : null
+  const stopped = shownTag?.subscription === 'stopped'
+  const listFocus = useStoppedListFocus(isOpen && stopped, focusRail)
 
   const nameOf = useCallback(
     (id: AgentId) => agents.find((a) => a.id === id)?.name ?? lookupAgentName(id, hostId),
@@ -2082,8 +2096,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       )
     }
     if (!shownStatus || !shownId) return undefined
-    const row = agentPickerRow(shownStatus)
-    if (signInBlocks) {
+    let signIn: ReactNode
+    if (signInBlocks || (stopped && shownStatus.signIn === 'required')) {
+      const row = agentPickerRow(shownStatus)
       const modelProviders = usesModelProviders(shownStatus)
       const title = modelProviders
         ? t('agentPicker.noProviderTitle', { agent: shownStatus.name })
@@ -2096,30 +2111,71 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             : row.tier
               ? t('agentPicker.signedOutTierDesc', { tier: row.tier })
               : t('agentPicker.signedOutDesc')
-      return (
-        <div className="kettu-agent-picker__state">
-          <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
-          <div className="kettu-agent-picker__state-title">{title}</div>
-          <div className="kettu-agent-picker__state-desc">{desc}</div>
-          {chooseModels}
-          {hostId === null && (
-            <button
-              type="button"
-              className="kettu-agent-picker__state-btn"
-              onClick={() => {
-                changeOpen(false)
-                openAgentSettings(shownStatus.id)
-              }}
-            >
-              <Glyph icon={Login03Icon} size={14} />
-              <span>
-                {modelProviders
-                  ? tSession('newSession.picker.tag.addProvider')
-                  : tSession('newSession.picker.tag.signIn')}
-              </span>
-            </button>
-          )}
+      const action = hostId === null && (
+        <button
+          type="button"
+          className="kettu-agent-picker__state-btn"
+          onClick={() => {
+            changeOpen(false)
+            openAgentSettings(shownStatus.id)
+          }}
+        >
+          <Glyph icon={Login03Icon} size={14} />
+          <span>
+            {modelProviders
+              ? tSession('newSession.picker.tag.addProvider')
+              : tSession('newSession.picker.tag.signIn')}
+          </span>
+        </button>
+      )
+      if (!stopped) {
+        return (
+          <div className="kettu-agent-picker__state">
+            <AgentMark agent={shownStatus.id} size={28} hostId={hostId} />
+            <div className="kettu-agent-picker__state-title">{title}</div>
+            <div className="kettu-agent-picker__state-desc">{desc}</div>
+            {chooseModels}
+            {action}
+          </div>
+        )
+      }
+      signIn = (
+        <div className="mt-3">
+          <p>{hostId === null ? title : desc}</p>
+          {action}
         </div>
+      )
+    }
+    if (stopped) {
+      return (
+        <StoppedSubscription
+          key={agentKey(hostId, shownId)}
+          panelRef={stopPanel}
+          focusRail={focusRail}
+          status={shownStatus}
+          hostId={hostId}
+          now={now}
+          view={limitView}
+          signIn={signIn}
+          alternatives={pickerAlternatives(
+            shownStatus,
+            agents,
+            now,
+            startModels,
+            readings,
+            hostProviderConfigs,
+            hostProviders,
+          )}
+          onChoose={(id) => {
+            onPickModel?.({
+              agentId: id,
+              modelValue: null,
+              modelOptionId: null,
+              pendingOptions: {},
+            })
+            changeOpen(false)
+          }}
+        />
       )
     }
     if (shownNeed === 'update') {
@@ -2314,11 +2370,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       const ref = pickedId.slice(ROLE_MODEL_PREFIX.length)
       const picked = roles?.find((r) => r.ref === ref)
       if (picked && onChooseRole) {
-        onChooseRole(picked, suggestedAgent(startableAgents, picked.suggests.agent))
+        const id = suggestedAgent(startableAgents, picked.suggests.agent)
+        onChooseRole(picked, id && tags.get(id)?.subscription === 'stopped' ? null : id)
       }
       return
     }
-    if (!shownId) return
+    if (!shownId || stopped) return
     const fromProvider = decodeProviderModelChoice(pickedId)
     const itsProvider = fromProvider && providerById.get(fromProvider.providerId)
     if (itsProvider) putInMenu(hostId, itsProvider, fromProvider.modelId)
@@ -2521,9 +2578,16 @@ export const AgentModelPicker = memo(function AgentModelPicker({
 
   return (
     <AgentMarkHost.Provider value={hostId}>
-      <div data-composer-own className={cn('contents', className)}>
+      <div
+        data-composer-own
+        className={cn('contents', className)}
+        {...(showSubscriptions ? listFocus : undefined)}
+      >
         <ModelPicker
-          className="kettu-model-picker kettu-agent-picker"
+          className={cn(
+            'kettu-model-picker kettu-agent-picker',
+            shownTag?.subscription && 'kettu-picker-subscription',
+          )}
           side={side}
           align={align}
           open={isOpen}
@@ -2668,7 +2732,11 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               hostProviderConfigs={hostProviderConfigs}
               onBackToMenu={onBackToMenu}
               onView={handleViewSlot}
-              onFocusList={focusList}
+              onFocusList={() => {
+                if (!stopPanel.current) return focusList()
+                stopPanel.current.focus()
+                return true
+              }}
               onEnter={onRailEnter}
               onManage={() => {
                 changeOpen(false)
@@ -2889,7 +2957,7 @@ function UnifiedRail({
   lockedAgentId: AgentId | null
   hasRoles: boolean
   activeRoleTitle: string | null
-  tags: ReadonlyMap<AgentId, AgentTag | null>
+  tags: ReadonlyMap<AgentId, PickerTag | null>
   hostId: string | null
   hostProviders: readonly ModelProvider[]
   hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
@@ -3277,7 +3345,8 @@ function UnifiedRail({
               aria-selected={status.id === viewed}
               aria-disabled={disabled ? 'true' : undefined}
               tabIndex={status.id === viewed ? 0 : -1}
-              aria-label={status.name}
+              aria-label={tag?.subscription ? `${status.name}, ${tag.text}` : status.name}
+              data-subscription={tag?.subscription}
               data-current={status.id === current ? '' : undefined}
               className="kettu-agent-picker__agent"
               onPointerEnter={(e) => {
@@ -3293,7 +3362,7 @@ function UnifiedRail({
               }}
             >
               <AgentMark agent={status.id} size={18} hostId={hostId} />
-              {tag && tag.tone !== 'muted' && (
+              {tag && !tag.subscription && tag.tone !== 'muted' && (
                 <span aria-hidden className="kettu-agent-picker__alert" data-tone={tag.tone} />
               )}
             </button>

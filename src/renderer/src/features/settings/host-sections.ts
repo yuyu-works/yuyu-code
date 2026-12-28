@@ -119,7 +119,8 @@ export function openHostSettingsItem(
         },
       })
     } else {
-      openSettingsItem(section, item)
+      const target = options?.fromSubscription ? { subscriptionHostId: hostId } : undefined
+      openSettingsItem(section, item, target)
     }
   }
   if (leavesSettings) guardSettingsNavigation(apply)
