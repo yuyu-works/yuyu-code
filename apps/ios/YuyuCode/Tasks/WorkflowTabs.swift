@@ -116,7 +116,8 @@ struct WorkflowSourceMark: View {
 
   var body: some View {
     if let icon = source.icon {
-      Image(icon: icon).font(Typography.icon(size + 1))
+      // A navigation bar draws its symbols a size larger than asked for.
+      Image(icon: icon).font(Typography.icon(size + 1)).imageScale(.medium)
     } else if let agent = source.session?.agentId, !agent.isEmpty {
       AgentMark(agent, size: size).grayscale(faded ? 1 : 0).opacity(faded ? 0.6 : 1)
     }
