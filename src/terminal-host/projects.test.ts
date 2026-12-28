@@ -70,10 +70,11 @@ describe('ProjectRegistry (#12388)', () => {
     'accepts late paths only while the same list is active (%s)',
     async (keep) => {
       vi.useFakeTimers()
+      const mounted = Promise.withResolvers<void>()
+      const listed = Promise.withResolvers<void>()
       const registry = new ProjectRegistry('linux', async (path) => {
-        if (path.startsWith('/drive')) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 4_000))
-        }
+        if (path === '/drive') await mounted.promise
+        if (path === '/drive/work') await listed.promise
         return path
       })
       registry.set(['/drive'])
@@ -82,6 +83,7 @@ describe('ProjectRegistry (#12388)', () => {
       expect(await registry.match('/unknown')).toBeNull()
       if (!keep) registry.set(['/other'])
       await vi.advanceTimersByTimeAsync(999)
+      mounted.resolve()
       const project = await opening
       if (!keep) {
         expect(project).toBeNull()
@@ -90,6 +92,7 @@ describe('ProjectRegistry (#12388)', () => {
       expect(project).toEqual({ projectPath: '/drive', cwd: '/drive' })
       const folder = registry.folderIn(project!, '/drive/work')
       await vi.advanceTimersByTimeAsync(4_000)
+      listed.resolve()
       expect(await folder).toBe('/drive/work')
     },
   )
