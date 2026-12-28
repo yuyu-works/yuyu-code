@@ -37,6 +37,7 @@ import {
 } from '@yuyu/kit';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
 import type { DraftTile } from '../state/AttachmentDraft';
+import type { CarriedDocument } from '../state/SessionRoles';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -57,6 +58,7 @@ import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
 import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
+import { CarriedDocuments } from './CarriedDocuments';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
@@ -103,6 +105,11 @@ export struct NewSessionComposer {
   @Prop parent: SessionSummary | undefined = undefined;
   @Prop returnToSend: boolean = false;
   @Prop items: DraftTile[] = [];
+  /** What a workflow made, to go along with the first message. */
+  @Prop documents: CarriedDocument[] = [];
+  /** A word on the draft at the end of the tray, in place of the worktree. */
+  @Prop note: string = '';
+  onRemoveDocument: (link: string) => void = () => {};
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   @Prop readUnsupported: boolean = false;
@@ -271,6 +278,12 @@ export struct NewSessionComposer {
 
       Column() {
         Column({ space: 0 }) {
+          if (this.documents.length > 0) {
+            CarriedDocuments({
+              documents: this.documents, palette: this.palette, language: this.strings.language,
+              textSizeIndex: this.textSizeIndex, onRemove: (link: string): void => this.onRemoveDocument(link),
+            });
+          }
           if (this.items.length > 0) {
             if (this.workflowMode) {
               Text(workflowAttachmentHint(this.strings.language))
@@ -480,31 +493,40 @@ export struct NewSessionComposer {
       .onClick((): void => {
         if (this.host !== undefined) this.onCardToggle('project');
       });
-      Row({ space: 5 }) {
-        YuyuIcon({
-          icon: 'branch',
-          iconSize: 13,
-          tint: this.worktreeActive ? this.palette.control : this.palette.ink3,
-        });
-        Text(this.worktreeLabel.length > 0 ? this.worktreeLabel : this.strings.nsLocal)
+      if (this.note.length > 0) {
+        Text(this.note)
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.worktreeActive ? this.palette.control : this.palette.ink2)
+          .fontColor(this.palette.ink)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 108 });
-        if (this.canPickWorktree) {
+          .flexShrink(0);
+      } else {
+        Row({ space: 5 }) {
           YuyuIcon({
-            icon: 'chevron-down',
-            iconSize: 11,
-            tint: this.worktreeActive ? this.palette.control : this.palette.faint,
+            icon: 'branch',
+            iconSize: 13,
+            tint: this.worktreeActive ? this.palette.control : this.palette.ink3,
           });
+          Text(this.worktreeLabel.length > 0 ? this.worktreeLabel : this.strings.nsLocal)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.worktreeActive ? this.palette.control : this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 108 });
+          if (this.canPickWorktree) {
+            YuyuIcon({
+              icon: 'chevron-down',
+              iconSize: 11,
+              tint: this.worktreeActive ? this.palette.control : this.palette.faint,
+            });
+          }
         }
+        .opacity(this.canPickWorktree ? 1 : 0.65)
+        .onClick((): void => {
+          if (this.canPickWorktree) this.onTapWorktree();
+        });
       }
-      .opacity(this.canPickWorktree ? 1 : 0.65)
-      .onClick((): void => {
-        if (this.canPickWorktree) this.onTapWorktree();
-      });
     }
     .width('100%')
     .constraintSize({ minHeight: 34 })

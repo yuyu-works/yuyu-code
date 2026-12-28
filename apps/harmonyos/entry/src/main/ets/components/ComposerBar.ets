@@ -221,6 +221,10 @@ export struct ComposerBar {
   @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
+  /** In the empty field in place of the usual words. */
+  @Prop hint: string = '';
+  /** At the end of the tray, about the words that stand here. */
+  @Prop note: string = '';
   @Prop limitPercent: number = -1;
   @Prop limitLabel: string = '';
   @Prop limitLevel: 'ok' | 'warn' | 'bad' = 'ok';
@@ -730,7 +734,7 @@ export struct ComposerBar {
     if (this.rawSuggestion() !== undefined) return '';
     if (this.status() === 'starting') return copy.starting.replace('{agent}', this.session.agentName);
     if (waitingPermission(this.thread.entries)) return copy.answerInstead.replace('{agent}', this.session.agentName);
-    return copy.reply;
+    return this.hint.length > 0 ? this.hint : copy.reply;
   }
 
   private handleSeparateStop(): void {
@@ -1678,6 +1682,13 @@ export struct ComposerBar {
               Text(sessionStrings(this.strings.language).whenConnected)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .flexShrink(0);
+            } else if (this.note.length > 0) {
+              Text(this.note)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
                 .maxLines(1)
                 .flexShrink(0);
             } else if (this.online && this.slowHost) {

@@ -13,6 +13,7 @@ import { systemShare } from '@kit.ShareKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
+  ARTIFACT_LINK_PREFIX,
   closedShareSheet,
   COMPACT_SPLIT_MIN_VP,
   initialAccountState,
@@ -58,6 +59,7 @@ import type {
   SessionSummary,
   PendingSystemShare,
   ShareArrival,
+  TaskDeliverable,
   ShareEnding,
   ShareSheetView,
   SwarmPendingApproval,
@@ -232,7 +234,8 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { NewSubSessionPage } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
-import type { SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
+import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
+import type { ReadingPlace } from '../state/ThreadPlace';
 import { OverviewDetailPage } from './OverviewDetailPage';
 import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
@@ -348,6 +351,8 @@ interface SharedSessionDestination {
 
 interface NavRoute extends ReportRoute {
   roleDraft?: SessionRoleDraft;
+  /** Where the conversation was read that this workflow's page was opened from. */
+  left?: ReadingPlace;
   id: number;
   kind: NavRouteKind;
   hostId?: string;
@@ -460,6 +465,8 @@ struct Index {
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
   @State @Watch('newSessionRoutesChanged') navStack: NavRoute[] = [];
+  /** The workflow in front shows that the conversation it came from is gone. */
+  @State private showsLostSource: boolean = false;
   private trialRoutes: Map<number, SessionTrial> = new Map();
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
@@ -827,9 +834,12 @@ struct Index {
     this.overviewDetailHostId = '';
   }
 
+  private leftPlace?: ReadingPlace;
+
   private popRoute(): boolean {
     if (this.navStack.length === 0) return false;
     const popped = this.navStack[this.navStack.length - 1];
+    this.leftPlace = popped.left;
     const nextStack = this.navStack.slice(0, this.navStack.length - 1);
     this.navStack = nextStack;
     const revealed = nextStack.length > 0 ? nextStack[nextStack.length - 1] : undefined;
@@ -850,6 +860,10 @@ struct Index {
       this.activeBotId = '';
     } else if (popped.kind === 'bot_chat') {
       this.store.closeSession();
+    } else if (popped.kind === 'task_detail' && revealed?.kind === 'session' && revealed.sessionId !== undefined &&
+      revealed.sessionId !== this.store.activeSessionId) {
+      // A step's conversation was read from the workflow's page, which closed the one under it.
+      void this.store.openSession(revealed.sessionId);
     } else if (popped.kind === 'settings') {
       this.settingsSubPage = 'none';
       this.settingsTrail = [];
@@ -1086,6 +1100,7 @@ struct Index {
     workflowId?: string,
     initialPrompt?: string,
     shareId?: string,
+    carried?: CarriedWork,
   ): void {
     if (this.store.hosts.length === 0) {
       this.store.openPairingSheet();
@@ -1097,7 +1112,7 @@ struct Index {
     const fromFolder = !!projectPath && this.topRoute()?.kind === 'host_files' && !shareId;
     if (fromFolder) roleDraft.options = { hostId, projectPath: projectPath ?? undefined };
     if ((initialPrompt || fromFolder) && !shareId) {
-      roleDraft.trial = { id, text: initialPrompt ?? '' };
+      roleDraft.trial = { id, text: initialPrompt ?? '', carried };
       this.trialRoutes.set(id, roleDraft.trial);
     }
     this.pushRoute({
@@ -1110,6 +1125,17 @@ struct Index {
       workflowId,
       shareId,
     });
+  }
+
+  /** Goes on in a new conversation with what a workflow made: written after the user's own draft, not sent. */
+  private carryOn(hostId: string, projectPath: string, text: string, outputs: TaskDeliverable[]): void {
+    const before = this.store.newSessionText().trim();
+    const offered = before.length === 0 ? text : before.includes(text) ? before : before + '\n\n' + text;
+    const documents: CarriedDocument[] = [];
+    for (const output of outputs) {
+      if (output.artifactId) documents.push({ link: ARTIFACT_LINK_PREFIX + output.artifactId, name: output.title ?? '' });
+    }
+    this.openNewSession(hostId, projectPath, undefined, offered, undefined, { hostId, documents, offered, before });
   }
 
   private openBotsList(): void {
@@ -1133,8 +1159,37 @@ struct Index {
     });
   }
 
-  private openTask(hostId: string, taskId: string): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'task_detail', hostId, taskId });
+  private openTask(hostId: string, taskId: string, left?: ReadingPlace): void {
+    const below = this.routeBelow();
+    if (this.topRoute()?.kind === 'session' && below?.kind === 'task_detail' && below.hostId === hostId &&
+      below.taskId === taskId) {
+      below.left = left;
+      this.popRoute();
+      return;
+    }
+    this.pushRoute({ id: this.nextRouteId(), kind: 'task_detail', hostId, taskId, left });
+  }
+
+  private routeBelow(): NavRoute | undefined {
+    return this.navStack.length > 1 ? this.navStack[this.navStack.length - 2] : undefined;
+  }
+
+  /** From a workflow back to the conversation it came from, which is often the page under it. */
+  private returnToSource(sessionId: string): void {
+    const below = this.routeBelow();
+    if (below?.kind === 'session' && below.sessionId === sessionId) {
+      this.popRoute();
+      return;
+    }
+    this.leftPlace = this.topRoute()?.left;
+    this.openSessionInStack(sessionId);
+  }
+
+  /** Taken by the next conversation page, whichever it is, so that an old place never comes up later. */
+  private takePlace(sessionId: string): ReadingPlace | undefined {
+    const left = this.leftPlace;
+    this.leftPlace = undefined;
+    return left?.sessionId === sessionId ? left : undefined;
   }
 
   private openTaskDocument(
@@ -3582,7 +3637,6 @@ struct Index {
         store: this.store,
         hostId: route.hostId ?? '',
         taskId: route.taskId ?? '',
-        onCarry: (path: string, text: string): void => this.openNewSession(route.hostId, path, undefined, text),
         topInset: 0,
         bottomInset: this.bottomInset,
         palette: this.palette(),
@@ -3590,6 +3644,13 @@ struct Index {
         isDark: this.isDark(),
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+        onReturn: (sid: string): void => this.returnToSource(sid),
+        onOpenFolder: (hId: string, path: string, panel: 'files' | 'changes'): void =>
+          this.openProjectPanel(hId, path, panel),
+        onNewSession: (hId: string, path: string): void => this.openNewSession(hId, path),
+        onLost: (shown: boolean): void => { this.showsLostSource = shown; },
+        onCarry: (hId: string, path: string, text: string, documents: TaskDeliverable[]): void =>
+          this.carryOn(hId, path, text, documents),
         onOpenDocument: (hId: string, tId: string, artId: string, ver: number, title: string, revId: string): void =>
           this.openTaskDocument(hId, tId, artId, ver, title, revId),
         onOpenLink: (url: string): void => { this.handleLinkOrArtifact(url, route.hostId); },
@@ -3863,7 +3924,8 @@ struct Index {
           this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
-        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenTask: (hId: string, tId: string, left?: ReadingPlace): void => this.openTask(hId, tId, left),
+        takePlace: (id: string): ReadingPlace | undefined => this.takePlace(id),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
           this.openTaskDocument(hId, '', artId, ver, title, ''),
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
@@ -4170,7 +4232,9 @@ struct Index {
       .width('100%')
       .height('100%')
       .padding(this.store.showsOnboarding || this.isGated() || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
-      .backgroundColor(this.palette().app)
+      // The strip under the status bar goes on with the page below it.
+      .backgroundColor(this.topRoute()?.kind === 'task_detail' && !this.showsLostSource && !this.isSplitLayout()
+        ? this.palette().desk : this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
         this.phoneScreen = hasPhoneScreen();
         if (typeof newArea.width === 'number' && newArea.width > 0) {
@@ -4894,7 +4958,8 @@ struct Index {
           this.openBotPanel(hId, bId, 'tasks', reqId),
         onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.openNewBotPage(hId, prefill),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
-        onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
+        onOpenTask: (hId: string, tId: string, left?: ReadingPlace): void => this.openTask(hId, tId, left),
+        takePlace: (id: string): ReadingPlace | undefined => this.takePlace(id),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
           this.openTaskDocument(hId, '', artId, ver, title, ''),
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
