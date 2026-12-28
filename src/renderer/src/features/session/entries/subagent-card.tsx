@@ -24,7 +24,13 @@ import { duration, tokens } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
-import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  childSummaries,
+  hostOfSession,
+  sessionTitle,
+  subagentsForRow,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
@@ -97,7 +103,15 @@ function SubagentBlock({
     setRoot(element)
   }, [])
   const header = useRef<HTMLButtonElement>(null)
-  const waiting = !!child && (child.permissionCount > 0 || child.attention === 'permission')
+  const waiting = useSessionsStore(
+    (s) =>
+      !!child &&
+      (child.permissionCount > 0 ||
+        child.attention === 'permission' ||
+        subagentsForRow(childId, (id) => childSummaries(s.byId, id)).some(
+          (agent) => agent.permissionCount > 0,
+        )),
+  )
   const visible = useInView(root)
   useLoadSubagent(child, visible)
   const digest = useSubagentDigest(childId)

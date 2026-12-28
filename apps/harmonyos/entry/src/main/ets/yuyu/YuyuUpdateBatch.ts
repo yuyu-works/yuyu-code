@@ -2,7 +2,7 @@ import {
   confirmationCanAnswer, effectiveUpdatePhase, fleetAutoConfirmAction, initiatorIsThisDevice, updateTargetVersion,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  FleetUpdateStrategy, HostUpdateStatus, UpdateConfirmationAction,
+  CompletedUpdateRecord, FleetUpdateStrategy, HostUpdateStatus, UpdateConfirmationAction,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 // One host in a batch. Only the response to our own call can supply the request ID.
@@ -14,6 +14,17 @@ export interface UpdateBatchItem {
   device: string;
   current: () => boolean;
   requestId?: string;
+}
+
+// A normal download may restart an idle computer without asking the phone first.
+export function supportedFleetStrategy(strategy: FleetUpdateStrategy): boolean {
+  return strategy === 'whenIdle' || strategy === 'now';
+}
+
+// The computer dismisses a ready or available version before an installation notice.
+export function matchesCompletedUpdate(status?: HostUpdateStatus, notice?: CompletedUpdateRecord): boolean {
+  return status !== undefined && notice !== undefined && status.stateKind !== 'ready' && status.stateKind !== 'available' &&
+    status.current === notice.toVersion && status.updatedFrom === notice.fromVersion;
 }
 
 export function sameUpdateBatch(shown: UpdateBatchItem[], latest: UpdateBatchItem[]): boolean {
