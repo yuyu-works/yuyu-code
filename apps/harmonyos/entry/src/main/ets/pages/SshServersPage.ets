@@ -1209,7 +1209,7 @@ export struct SshServersPage {
             if (this.vault === null) {
               if (this.loadFailure === null) {
                 Row({ space: 10 }) {
-                  TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+                  TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
                   Text(providersThemesStrings(this.lang).loading)
                     .fontSize(scaledFont(14, this.textScaleIndex))
                     .fontColor(this.palette.ink2)
@@ -1366,10 +1366,10 @@ export struct SshServersPage {
                           Text(providersThemesStrings(this.lang).sshLeasedBadge)
                             .fontSize(scaledFont(11, this.textScaleIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg)
+                            .backgroundColor(this.palette.successTint)
                         }
                       }
 
@@ -1961,7 +1961,7 @@ export struct SshServersPage {
         Column({ space: 8 }) {
           if (this.auditLoading) {
             Row({ space: 10 }) {
-              TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
               Text(providersThemesStrings(this.lang).loading)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
@@ -1983,7 +1983,7 @@ export struct SshServersPage {
                   Text(this.auditLabel(rec.action))
                     .fontSize(scaledFont(12, this.textScaleIndex))
                     .fontWeight(600)
-                    .fontColor(rec.action === 'blocked' || rec.ok === false ? this.palette.danger : this.palette.control)
+                    .fontColor(rec.action === 'blocked' || rec.ok === false ? this.palette.danger : this.palette.ink2)
                   if (rec.servers.length > 0) {
                     Text(` · ${visibleInlineText(rec.servers.join(', '))}`)
                       .fontSize(scaledFont(13, this.textScaleIndex))
@@ -2085,7 +2085,7 @@ export struct SshServersPage {
           if (this.viewMode === 'main' && this.isOnline()) {
             Button({ type: ButtonType.Circle }) {
               if (this.loading) {
-                TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+                TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
               }

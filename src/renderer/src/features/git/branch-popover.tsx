@@ -988,8 +988,9 @@ function PrSection({
   const icon = (() => {
     switch (summary.kind) {
       case 'failing':
-      case 'conflicts':
         return <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-danger" />
+      case 'conflicts':
+        return <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-warning" />
       case 'ready':
         return <Glyph icon={CheckmarkCircle02Icon} size={16} className="shrink-0 text-success" />
       case 'merged':
@@ -997,11 +998,11 @@ function PrSection({
       case 'closed':
         return <Glyph icon={GitPullRequestClosedIcon} size={16} className="shrink-0 text-danger" />
       case 'pending':
-        return <Spinner aria-hidden className="size-4 shrink-0 text-warning" />
+        return <Spinner aria-hidden className="size-4 shrink-0 text-tertiary" />
       case 'draft':
         return <Glyph icon={GitPullRequestDraftIcon} size={16} className="shrink-0 text-tertiary" />
       case 'changes':
-        return <Glyph icon={GitPullRequestIcon} size={16} className="shrink-0 text-danger" />
+        return <Glyph icon={GitPullRequestIcon} size={16} className="shrink-0 text-warning" />
       default:
         return (
           <Glyph

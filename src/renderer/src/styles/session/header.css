@@ -434,14 +434,10 @@
   height: calc(16px * var(--ui-scale));
   padding: 0 5px;
   border-radius: calc(var(--radius) * 2 / 3);
-  background: color-mix(in srgb, var(--merged) 12%, transparent);
+  background: var(--bg-selected);
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
-  color: var(--merged);
-}
-.ks-workspace-pop__tag--primary {
-  background: var(--control-on-tint);
-  color: var(--control-on);
+  color: var(--text-secondary);
 }
 .ks-workspace-pop__tag--warn {
   background: var(--warning-tint);

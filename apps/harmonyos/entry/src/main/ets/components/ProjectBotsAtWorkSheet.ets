@@ -133,7 +133,7 @@ export struct ProjectBotsAtWorkSheet {
                         .fontColor(this.palette.ink)
                         .maxLines(1);
                       if (item.session.phase === 'running') {
-                        TurnDots({ phase: 'chase', color: this.palette.online, dotGridSize: 10, reduceMotion: this.store.reduceMotion });
+                        TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 10, reduceMotion: this.store.reduceMotion });
                       } else if (item.session.phase === 'needs_you') {
                         Text(botV2Strings(this.lang).waitingForYou)
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))

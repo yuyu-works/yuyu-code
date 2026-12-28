@@ -495,7 +495,7 @@ private fun SessionTitleLabel(
                         color = when (subtitle.visual) {
                             HostLinkVisual.Online -> colors.ok
                             HostLinkVisual.Reconnecting -> colors.warning
-                            HostLinkVisual.Connecting -> colors.control
+                            HostLinkVisual.Connecting -> colors.ink3
                             else -> colors.ink3
                         },
                         maxLines = 1,
@@ -504,11 +504,9 @@ private fun SessionTitleLabel(
                 }
 
                 is SessionTitleSubtitle.SubSession -> {
-                    YuyuIconView(
-                        icon = if (subtitle.isSubagent) YuyuIcon.Subagent else YuyuIcon.Subsession,
-                        size = 11.dp,
-                        tint = colors.ink3,
-                    )
+                    if (!subtitle.isSubagent) {
+                        YuyuIconView(icon = YuyuIcon.Subsession, size = 11.dp, tint = colors.ink3)
+                    }
                     Text(
                         text = subtitle.label,
                         style = YuyuType.tag.copy(fontSize = 11.5.sp),

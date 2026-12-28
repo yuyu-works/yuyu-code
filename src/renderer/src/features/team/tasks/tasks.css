@@ -85,8 +85,8 @@
 }
 
 .yy-task-urgent[data-priority='2'] {
-  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
 }
 
 .yy-task-fold {
@@ -411,7 +411,7 @@
 }
 
 .yy-task-people em[data-tone='busy'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 /* Their rows' hover is cut to the card's corners. */
@@ -806,7 +806,7 @@
 }
 
 .yy-task-pick em[data-tone='busy'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .yy-task-files {

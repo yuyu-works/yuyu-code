@@ -666,7 +666,7 @@ export struct BrowserLivePage {
       }.width('100%').padding({ left: 12, right: 12, bottom: 8 });
     } else if (this.tabRefresh === 'loading') {
       Stack() {
-        TurnDots({ phase: 'read', color: this.palette.control, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
+        TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 24, reduceMotion: this.store.reduceMotion });
       }
       .margin({ bottom: 8 })
       .accessibilityGroup(true)
@@ -1066,7 +1066,7 @@ export struct BrowserLivePage {
 
       Divider().color(this.palette.lineSubtle);
 
-      // Purple `asks` banner (e.g., Sign in)
+      // `asks` banner (e.g., Sign in)
       if (this.currentTab()?.control === 'asks') {
         Row({ space: 8 }) {
           TurnDots({ phase: 'think', color: this.palette.violet, dotGridSize: 13 });
@@ -1075,8 +1075,8 @@ export struct BrowserLivePage {
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-        .backgroundColor(this.palette.violetTint)
-        .border({ width: { bottom: 0.5 }, color: this.palette.violet });
+        .backgroundColor(this.palette.attTint)
+        .border({ width: { bottom: 0.5 }, color: this.palette.attRing });
       }
 
       // Main live browser stage
@@ -1151,7 +1151,7 @@ export struct BrowserLivePage {
                   .width('100%').height('100%').objectFit(ImageFit.Contain);
               } else {
                 Column({ space: 10 }) {
-                  YuyuIcon({ icon: 'globe', iconSize: 28, tint: this.palette.control });
+                  YuyuIcon({ icon: 'globe', iconSize: 28, tint: this.palette.ink3 });
                   Text(this.tabTitleOf(this.currentTab()!))
                     .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center)
                     .maxLines(2);

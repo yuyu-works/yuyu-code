@@ -57,7 +57,7 @@ enum TerminalPalette {
     if !protected, let rgba = PaletteThemeOverrides.shared.override(for: ["terminal-cursor"], dark: isDark) {
       cursor = rgba.uiColor
     } else {
-      cursor = UIColor(Palette.fox)
+      cursor = UIColor(Palette.control)
     }
     let sel: UIColor
     if !protected, let rgba = PaletteThemeOverrides.shared.override(for: ["terminal-selection"], dark: isDark) {

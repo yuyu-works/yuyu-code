@@ -324,7 +324,7 @@ private fun QueueControls(
                 if (narrow || !shared) {
                     YuyuIconView(
                         icon = if (paused) YuyuIcon.Pause else YuyuIcon.Queue,
-                        size = 14.dp, tint = if (paused) colors.warning else colors.control,
+                        size = 14.dp, tint = if (paused) colors.warning else colors.ink2,
                     )
                 }
                 Text(
@@ -414,7 +414,7 @@ private fun CollapsedQueuePreviewRow(
                 )
             }
         } else {
-            YuyuIconView(icon = YuyuIcon.Queue, size = 14.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Queue, size = 14.dp, tint = colors.iconInk)
         }
 
         Text(

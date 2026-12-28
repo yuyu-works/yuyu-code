@@ -273,8 +273,10 @@ enum BotDisplay {
   /// Human-readable model name for a Bot (falls back to agent name when default).
   @MainActor
   static func modelDisplayName(for bot: BotView, on host: HostModel) -> String {
-    host.formatModelChoiceLabel(agentId: bot.agentId, model: bot.model)
-      ?? host.agentName(bot.agentId)
+    guard let model = bot.model, !model.isEmpty else {
+      return host.agentName(bot.agentId)
+    }
+    return host.modelTitle(model, agentId: bot.agentId).words
   }
 
   /// Human-readable reasoning effort label for a Bot (`nil` when model default).

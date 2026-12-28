@@ -77,7 +77,7 @@ export struct McpChangeDock {
         if (this.entry.server.oauth === true) {
           Text(requestStrings(this.lang).mcpAuthOAuth)
             .fontSize(scaledFont(11.5, this.textSizeIndex))
-            .fontColor(this.palette.control)
+            .fontColor(this.palette.ink2)
             .width('100%');
         }
 

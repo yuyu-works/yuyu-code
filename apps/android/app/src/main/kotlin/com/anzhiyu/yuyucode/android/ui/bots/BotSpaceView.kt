@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.bots
 
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -64,6 +63,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.BoundedFileRead
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
@@ -71,6 +71,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
+import com.anzhiyu.yuyucode.android.ui.common.readPickedUriBounded
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.files.InlineMediaPlayer
 import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
@@ -84,6 +85,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.MediaRead
+import com.anzhiyu.yuyucode.kit.remote.MAX_UPLOAD_BYTES
 import java.io.File
 
 /**
@@ -140,29 +142,30 @@ fun BotSpaceView(
         error = null
         scope.launch {
             val readResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    val name = resolveDisplayName(context, uri) ?: "upload.bin"
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("Unable to read file")
-                    name to bytes
-                }
+                readPickedUriBounded(
+                    context = context,
+                    uri = uri,
+                    maxBytes = MAX_UPLOAD_BYTES,
+                    fallbackName = "upload.bin",
+                )
             }
-            readResult.onSuccess { (name, bytes) ->
-                if (bytes.size > 20 * 1024 * 1024) {
-                    uploading = false
-                    app.showToast(YuyuStrings.tf("%@ exceeds the 20 MB limit.", name))
-                    return@onSuccess
+            when (readResult) {
+                is BoundedFileRead.Ok -> {
+                    host.botSpaceAdd(bot.id, readResult.name, readResult.bytes)
+                        .onSuccess {
+                            app.showToast(YuyuStrings.tf("Added %@", readResult.name))
+                            reload()
+                        }
+                        .onFailure { err ->
+                            error = err.message ?: YuyuStrings.t("Upload failed")
+                        }
                 }
-                host.botSpaceAdd(bot.id, name, bytes)
-                    .onSuccess {
-                        app.showToast(YuyuStrings.tf("Added %@", name))
-                        reload()
-                    }
-                    .onFailure { err ->
-                        error = err.message ?: YuyuStrings.t("Upload failed")
-                    }
-            }.onFailure { err ->
-                error = err.message ?: YuyuStrings.t("Failed to read selected file")
+                is BoundedFileRead.TooLarge -> {
+                    app.showToast(YuyuStrings.tf("%@ exceeds the 20 MB limit.", readResult.name))
+                }
+                is BoundedFileRead.Unreadable -> {
+                    error = readResult.cause?.message ?: YuyuStrings.t("Failed to read selected file")
+                }
             }
             uploading = false
         }
@@ -206,7 +209,7 @@ fun BotSpaceView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        YuyuIconView(icon = YuyuIcon.FolderOpen, size = 20.dp, tint = colors.control)
+                        YuyuIconView(icon = YuyuIcon.FolderOpen, size = 20.dp, tint = colors.iconInk)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = current?.displayPath?.takeIf { it.isNotBlank() } ?: YuyuStrings.tf("%@’s files", bot.name),
@@ -285,7 +288,7 @@ fun BotSpaceView(
                         .padding(vertical = 32.dp),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                 }
             }
         } else if (!hasAnyFiles) {
@@ -419,7 +422,7 @@ private fun BotSpacePartitionCard(
                 YuyuIconView(
                     icon = if (isFolder) YuyuIcon.Folder else YuyuIcon.File,
                     size = 17.dp,
-                    tint = if (isFolder) colors.control else colors.ink2,
+                    tint = if (isFolder) colors.folder else colors.ink2,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -653,7 +656,7 @@ private fun BotSpaceFilePreviewSheet(
                             .height(160.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
 
@@ -670,7 +673,7 @@ private fun BotSpaceFilePreviewSheet(
                                     .height(200.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                             }
                         }
                         mediaKind == MediaKind.IMAGE && imageBytes != null -> {
@@ -756,7 +759,7 @@ private fun BotSpaceFilePreviewSheet(
                                         else -> YuyuIcon.File
                                     },
                                     size = 30.dp,
-                                    tint = if (isApk) colors.primaryInk else colors.ink2,
+                                    tint = colors.ink2,
                                 )
                                 Text(
                                     text = entry.name,
@@ -810,8 +813,8 @@ private fun BotSpaceFilePreviewSheet(
                     if (fileContent?.truncated == true) {
                         BotMiniTag(
                             text = YuyuStrings.t("Preview truncated"),
-                            fg = colors.att,
-                            bg = colors.attTint,
+                            fg = colors.warning,
+                            bg = colors.warningTint,
                         )
                     }
                     Box(
@@ -876,8 +879,3 @@ private fun inferBotWorkspaceMime(path: String): String = when (path.substringAf
     "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     else -> "application/octet-stream"
 }
-
-private fun resolveDisplayName(context: android.content.Context, uri: Uri): String? =
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
-    } ?: uri.lastPathSegment?.substringAfterLast('/')

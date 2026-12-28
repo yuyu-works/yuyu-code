@@ -188,7 +188,7 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
             <Spinner
               data-running-mark
               aria-label={t('status.running')}
-              className="size-3.5 text-info"
+              className="size-3.5 text-attention-dot"
             />
           ) : done ? (
             <span>{t('status.done')}</span>

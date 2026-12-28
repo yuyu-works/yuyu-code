@@ -443,7 +443,7 @@ export struct WorkLine {
       if (this.entryTime(entry) !== undefined) {
         Text(`${compact ? '· ' : ''}${stepTime(this.entryTime(entry) ?? 0, this.language === 'zh-CN')}`)
           .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(entry.tool?.status === 'running' ?
-            this.palette.control : this.palette.threadFaint).maxLines(1);
+            this.palette.att : this.palette.threadFaint).maxLines(1);
       }
     }.width('100%').constraintSize({ minHeight: 28 });
   }
@@ -584,7 +584,7 @@ export struct WorkLine {
               Column({ space: 4 }) {
                 Row({ space: 8 }) {
                   Column().width(8.5).height(8.5).borderRadius(5)
-                    .backgroundColor(item.item.tool?.status === 'running' ? this.palette.control : this.palette.threadRail);
+                    .backgroundColor(item.item.tool?.status === 'running' ? this.palette.fox : this.palette.threadRail);
                   Column() { this.StepLabel(item.item, false); }.layoutWeight(1);
                 }.width('100%').onClick((): void => {
                   if (item.item.kind === 'memory' && item.item.memoryWrite?.layer === 'bot') {

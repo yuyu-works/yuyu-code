@@ -222,6 +222,7 @@ export function BuiltInPage() {
       </div>
       {!running && (
         <p className="mkt-note" role="status">
+          {/* color-role: the app's own server is down, no agent works here */}
           <MarketStatus tone="warn">{t('kettu.notRunning')}</MarketStatus>
         </p>
       )}

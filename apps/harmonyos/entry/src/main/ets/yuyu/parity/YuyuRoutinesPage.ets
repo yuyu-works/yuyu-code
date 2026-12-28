@@ -305,7 +305,7 @@ export struct YuyuRoutinesPage {
           });
         } else {
           AgentBubble({ agentId: row.routine.agentId, agentName: row.routine.agentId, isDark: this.isDark,
-            bubbleColor: this.palette.controlTint, ink: this.palette.ink, bubbleSize: 24 })
+            bubbleColor: this.palette.subtle, ink: this.palette.ink, bubbleSize: 24 })
             .accessibilityLevel('no-hide-descendants');
         }
         Text(row.routine.name || row.routine.id).accessibilityLevel('no').layoutWeight(1).fontColor(this.palette.ink)

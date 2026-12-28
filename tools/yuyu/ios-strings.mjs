@@ -252,6 +252,11 @@ export const MOBILE_ACCOUNT_TEXT = [
 ]
 const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
 
+function englishPlural(one, other) {
+  const form = (value) => ({ stringUnit: { state: 'translated', value } })
+  return { variations: { plural: { one: form(one), other: form(other) } } }
+}
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
   ['Subscription plan', 'Account limits'],
@@ -280,7 +285,10 @@ const OWN_IOS_EN = new Map([
   ['Paused near plan limit', 'On hold near the plan limit'],
   [
     'Skipped %lld times · Paused near plan limit',
-    'Skipped %lld times · On hold near the plan limit',
+    englishPlural(
+      'Skipped %lld time · On hold near the plan limit',
+      'Skipped %lld times · On hold near the plan limit',
+    ),
   ],
   ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
   ['Routines paused', 'Routines on hold'],
@@ -586,7 +594,10 @@ function brandEntry(key, entry, chinese) {
   }
   const iosEnglish = OWN_IOS_EN.get(key)
   if (iosEnglish) {
-    localizations.en = { stringUnit: { state: 'translated', value: iosEnglish } }
+    localizations.en =
+      typeof iosEnglish === 'string'
+        ? { stringUnit: { state: 'translated', value: iosEnglish } }
+        : iosEnglish
   } else {
     const english = brand(key)
     if (!localizations.en && english !== key) {

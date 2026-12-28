@@ -437,7 +437,7 @@ export struct YuyuNeedPage {
           }
           ForEach(this.view.notes, (note: NeedNotice) => {
             Text(this.note(note)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
-              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12)
+              .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.subtle).borderRadius(12)
               .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
               .accessibilityRole(note.state === 'failed' ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
               .enabled(note.state === 'failed').onClick((): void => this.onRetry(note.host.id));

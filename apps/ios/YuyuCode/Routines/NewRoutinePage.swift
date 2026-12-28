@@ -7,6 +7,7 @@ import YuyuKit
 struct NewRoutinePage: View {
   @Environment(AppModel.self) private var app
   @State private var hostId: String?
+  @State private var placedHostId: String?
   @State private var draft: RoutineDraft
   @State private var name: String
   @State private var prompt: String
@@ -32,11 +33,14 @@ struct NewRoutinePage: View {
   }
 
   private var host: HostModel? {
-    hostId.flatMap(app.host).flatMap { $0.state.isConnected ? $0 : nil } ?? app.hosts.first { $0.state.isConnected }
+    Routine.selectedHostId(
+      chosenId: hostId,
+      hosts: app.hosts.map { ($0.id, $0.state.isConnected) }
+    ).flatMap(app.host)
   }
 
   private var canCreate: Bool {
-    host?.state.isConnected == true && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    host?.state.isConnected == true && placedHostId == host?.id && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && schedule.problem(now: Date.now.timeIntervalSince1970 * 1000) == nil
   }
 
@@ -68,15 +72,32 @@ struct NewRoutinePage: View {
           Text("Sent as written each time the routine runs. Without a name, the routine is named from its prompt.")
         }
       }
-      Section("Runs as") {
+      Section {
         RoutineWhereRows(
           hosts: app.hosts, host: host, pickHost: { pickHost($0) }, projectPath: draft.projectPath,
           agentId: draft.agentId, options: draft.options,
-          setProject: { draft.projectPath = $0 },
-          setAgent: { setAgent($0) },
-          setOptions: { draft.options = $0 }
+          setProject: {
+            if let host { placedHostId = host.id }
+            draft.projectPath = $0
+          },
+          setAgent: {
+            if let host { placedHostId = host.id }
+            setAgent($0)
+          },
+          setOptions: {
+            if let host { placedHostId = host.id }
+            draft.options = $0
+          }
         )
         .disabled(host == nil)
+      } header: {
+        Text("Runs as")
+      } footer: {
+        if let host, !host.state.isConnected {
+          FormFootnoteMark {
+            Text("\(host.displayName) isn't connected. Try again once it's back.")
+          }
+        }
       }
       Section {
         ScheduleEditor(schedule: $schedule)
@@ -117,7 +138,9 @@ struct NewRoutinePage: View {
         }
       }
     }
-    .onAppear { if draft.options.isEmpty { resetPlace() } }
+    .onAppear(perform: syncHost)
+    .onChange(of: host?.id) { syncHost() }
+    .onChange(of: host?.state.isConnected) { syncHost() }
     .alert("Something went wrong", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -126,24 +149,45 @@ struct NewRoutinePage: View {
   }
 
   private func pickHost(_ id: String) {
+    guard id != hostId else { return }
     hostId = id
-    resetPlace()
+    guard let next = app.host(id) else { return }
+    resetPlace(on: next)
   }
 
-  private func setAgent(_ id: String) {
+  private func setAgent(_ id: String, on host: HostModel? = nil) {
     draft.agentId = id
-    draft.options = RoutineDefaults.options(host, agentId: id)
+    draft.options = RoutineDefaults.options(host ?? self.host, agentId: id)
+  }
+
+  private func syncHost() {
+    guard let host else {
+      if let hostId, app.host(hostId) == nil {
+        self.hostId = nil
+      }
+      if placedHostId != nil {
+        placedHostId = nil
+        draft.projectPath = nil
+        draft.agentId = ""
+        draft.options = []
+      }
+      return
+    }
+    if hostId != host.id { hostId = host.id }
+    if Routine.shouldResetPlace(hostId: host.id, isConnected: host.state.isConnected, placedHostId: placedHostId) {
+      resetPlace(on: host)
+    }
   }
 
   /// A new routine starts in the host's latest project, with its first agent's own options.
-  private func resetPlace() {
-    guard let host else { return }
+  private func resetPlace(on host: HostModel) {
+    placedHostId = host.id
     draft.projectPath = host.projects.max { $0.lastOpenedAt < $1.lastOpenedAt }?.path
-    setAgent(RoutineDefaults.agent(host))
+    setAgent(RoutineDefaults.agent(host), on: host)
   }
 
   private func create() {
-    guard let host else { return }
+    guard let host, canCreate, !creating else { return }
     creating = true
     focused = nil
     var draft = draft

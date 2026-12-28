@@ -1,6 +1,6 @@
 // Kettu light and dark color tokens, theme package overrides (colors, radii, syntax, diff,
 // component slots, terminal ANSI), and protected built-in palette resolver.
-// Kettu brand orange (`fox`) and agent brand marks stay protected and unchanged by themes.
+// What each color says, and where not to use it, is in docs/colors.md. `fox` and agent brand marks never follow a theme.
 
 import type {
   InstalledTheme,
@@ -80,7 +80,7 @@ export interface ThemePalette {
   toast: string;
   toastInk: string;
 
-  // Controls (blue)
+  // What the user operates (blue)
   control: string;
   controlTint: string;
   primaryBg: string;
@@ -88,7 +88,7 @@ export interface ThemePalette {
   switchOn: string;
   track: string;
 
-  // Attention & protected Kettu brand mark (`fox` is always protected)
+  // An agent at work, or waiting for the user (orange); `fox` never follows a theme
   fox: string;
   att: string;
   attDot: string;
@@ -272,7 +272,7 @@ export const LIGHT_PALETTE: ThemePalette = {
   threadText: '#A3000000',
   threadMuted: '#85000000',
   threadFaint: '#6B000000',
-  threadRail: '#7FAFEF',
+  threadRail: '#C2C2C2',
   line: '#1A000000',
   lineSubtle: '#0F000000',
   lineStrong: '#29000000',
@@ -396,8 +396,8 @@ export const LIGHT_PALETTE: ThemePalette = {
   subagentFailed: '#AC3B2D',
   subagentFailedBg: '#FAF3F2',
   subagentFailedBorder: '#F0DCD9',
-  statusDotRunning: '#0060E2',
-  statusDotActive: '#0060E2',
+  statusDotRunning: '#F2581B',
+  statusDotActive: '#F2581B',
   statusDotWaiting: '#FA5615',
   statusDotDone: '#2E7550',
   statusDotError: '#AC3B2D',
@@ -476,7 +476,7 @@ export const DARK_PALETTE: ThemePalette = {
   threadText: '#A8FFFFFF',
   threadMuted: '#8AFFFFFF',
   threadFaint: '#6BFFFFFF',
-  threadRail: '#3F6FB8',
+  threadRail: '#4B4B4D',
   line: '#1FFFFFFF',
   lineSubtle: '#14FFFFFF',
   lineStrong: '#2EFFFFFF',
@@ -600,8 +600,8 @@ export const DARK_PALETTE: ThemePalette = {
   subagentFailed: '#EA8A7D',
   subagentFailedBg: '#2D2022',
   subagentFailedBorder: '#4A3034',
-  statusDotRunning: '#5B9AFF',
-  statusDotActive: '#5B9AFF',
+  statusDotRunning: '#F2581B',
+  statusDotActive: '#F2581B',
   statusDotWaiting: '#FA6E28',
   statusDotDone: '#6FBF8F',
   statusDotError: '#EA8A7D',
@@ -848,7 +848,7 @@ function buildOverriddenPalette(
     threadText: tokAlphaHex(tokens, 'text-primary', 0.76, base.threadText),
     threadMuted: tokAlphaHex(tokens, 'text-secondary', 0.85, base.threadMuted),
     threadFaint: tokAlphaHex(tokens, 'text-tertiary', 0.8, base.threadFaint),
-    threadRail: tokAlphaHex(tokens, 'control-on', 0.65, base.threadRail),
+    threadRail: tokAlphaHex(tokens, 'text-tertiary', 0.42, base.threadRail),
     line,
     lineSubtle,
     lineStrong,
@@ -973,8 +973,8 @@ function buildOverriddenPalette(
     subagentFailed: tokHex(tokens, 'subagent-failed', danger),
     subagentFailedBg: tokHex(tokens, 'subagent-failed-bg', dangerTint),
     subagentFailedBorder: tokHex(tokens, 'subagent-failed-border', dangerBorder),
-    statusDotRunning: tokHex(tokens, 'status-dot-running', control),
-    statusDotActive: tokHex(tokens, 'status-dot-active', control),
+    statusDotRunning: tokHex(tokens, 'status-dot-running', send),
+    statusDotActive: tokHex(tokens, 'status-dot-active', send),
     statusDotWaiting: tokHex(tokens, 'status-dot-waiting', attDot),
     statusDotDone: tokHex(tokens, 'status-dot-done', success),
     statusDotError: tokHex(tokens, 'status-dot-error', danger),

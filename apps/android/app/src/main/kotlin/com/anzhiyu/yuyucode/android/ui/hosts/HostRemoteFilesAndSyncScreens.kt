@@ -70,9 +70,11 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
 import com.anzhiyu.yuyucode.android.ui.settings.formatPlanStorage
+import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
 import com.anzhiyu.yuyucode.kit.client.RemoteDownloadCache
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
@@ -144,10 +146,16 @@ internal suspend fun shareArchiveBytes(
     filename: String,
     bytes: ByteArray,
 ) {
-    val safeName = filename.replace('/', '_').replace('\\', '_').ifBlank { "archive.zip" }
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.serverCacheDir, "kettu-zip-${UUID.randomUUID()}").apply { mkdirs() }
-        File(dir, safeName).apply { writeBytes(bytes) }
+        val dir = File(context.serverCacheDir, "kettu-zip-${UUID.randomUUID()}")
+        writeExportFileSafely(
+            dir = dir,
+            rawName = filename,
+            extension = "zip",
+            defaultStem = "archive",
+            bytes = bytes,
+            lastSegmentOnly = true,
+        )
     }
     shareOrOpenExportedFile(context, outFile, mimeType = "application/zip", preferOpen = false)
 }
@@ -296,7 +304,7 @@ internal fun HostFileBrowserScreen(
             if (loading) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 18.dp, color = colors.control)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
             } else {
@@ -364,7 +372,7 @@ internal fun HostFileBrowserScreen(
                                         else -> YuyuIcon.File
                                     },
                                     size = 18.dp,
-                                    tint = if (entry.isDirectory) colors.primaryInk else colors.ink3,
+                                    tint = if (entry.isDirectory) colors.folder else colors.ink3,
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -657,7 +665,7 @@ fun HostCloudSyncScreen(
             trailing = {
                 if (actionBusy || sync?.status == "syncing") {
                     Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 14.dp, color = colors.control)
+                        DotMatrix(size = 14.dp, color = colors.ink3)
                     }
                 } else {
                     YuyuButton(
@@ -683,7 +691,7 @@ fun HostCloudSyncScreen(
             if (loading && sync == null) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 18.dp, color = colors.control)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
             } else if (sync != null) {
@@ -694,8 +702,16 @@ fun HostCloudSyncScreen(
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
                         val standing = st.standing
                         if (standing != HostSyncStanding.NO_KEY) {
+                            val onToggleSync: (Boolean) -> Unit = { on ->
+                                mutateToggle(
+                                    key = "syncEnabled",
+                                    optimistic = { cur -> cur.copy(enabled = on) },
+                                ) { host.client.setSyncEnabled(on) }
+                            }
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(checked = st.enabled, onCheckedChange = onToggleSync),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -710,19 +726,15 @@ fun HostCloudSyncScreen(
                                         style = YuyuType.facts,
                                         color = when (standing) {
                                             HostSyncStanding.FAILED -> colors.dangerStrong
-                                            HostSyncStanding.WAITING -> colors.warning
+                                            HostSyncStanding.WAITING -> colors.att
                                             else -> colors.ink3
                                         },
                                     )
                                 }
                                 YuyuSwitch(
                                     checked = st.enabled,
-                                    onCheckedChange = { on ->
-                                        mutateToggle(
-                                            key = "syncEnabled",
-                                            optimistic = { cur -> cur.copy(enabled = on) },
-                                        ) { host.client.setSyncEnabled(on) }
-                                    },
+                                    onCheckedChange = onToggleSync,
+                                    decorative = true,
                                 )
                             }
                             st.standingDetail?.takeIf { it.isNotBlank() }?.let { detail ->
@@ -732,7 +744,7 @@ fun HostCloudSyncScreen(
                                     icon = null,
                                     tone = when (standing) {
                                         HostSyncStanding.FAILED -> "danger"
-                                        HostSyncStanding.WAITING -> "warn"
+                                        HostSyncStanding.WAITING -> "fox"
                                         else -> "neutral"
                                     },
                                 )
@@ -1087,9 +1099,12 @@ private fun SyncDomains(
     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
         domains.forEachIndexed { idx, domain ->
             if (idx > 0) HostCardDivider()
+            val on = state.syncs(domain)
+            val toggle: (Boolean) -> Unit = { onChange(domain, it) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (on == null) Modifier else Modifier.kettuSwitchRow(on, enabled, toggle))
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .heightIn(min = 26.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1101,11 +1116,10 @@ private fun SyncDomains(
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
                 )
-                val on = state.syncs(domain)
                 if (on == null) {
                     Text(text = YuyuStrings.t("Unknown"), style = YuyuType.facts, color = colors.ink3)
                 } else {
-                    YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { onChange(domain, it) })
+                    YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = toggle, decorative = true)
                 }
             }
         }

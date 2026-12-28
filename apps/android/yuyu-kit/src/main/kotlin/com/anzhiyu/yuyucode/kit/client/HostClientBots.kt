@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotGroupsState
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
 import com.anzhiyu.yuyucode.kit.model.BotList
@@ -51,6 +52,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkspaceEntry
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceFileContent
 import com.anzhiyu.yuyucode.kit.model.BotWorkspaceList
 import com.anzhiyu.yuyucode.kit.model.ModelJson
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 
@@ -60,7 +62,7 @@ import com.anzhiyu.yuyucode.kit.model.WorktreeInspection
 // ============================================================================
 
 /** True when the connected host predates the requested RPC method. */
-internal val HostRpcException.isMethodUnavailable: Boolean
+val HostRpcException.isMethodUnavailable: Boolean
     get() = code == "unknown_method" || code == "method_not_found"
 
 // ----------------------------------------------------------------------------
@@ -82,6 +84,48 @@ suspend fun HostClient.bot(botId: String): BotView = call(
     "bots.get",
     buildJsonObject { put("botId", botId) },
 )
+
+/**
+ * Fetches host-side Bot groups and pins (`bots.groups`).
+ * Returns [BotGroupsState.EMPTY] on older hosts that do not implement `bots.groups`.
+ */
+suspend fun HostClient.botGroups(): BotGroupsState = try {
+    val raw = channel.request("bots.groups") as? JsonObject
+    if (raw == null || ("pins" in raw && raw["pins"] !is JsonObject)) {
+        throw HostRpcException(
+            "internal",
+            "Invalid bots.groups response",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
+    }
+    BotGroupsState.fromJson(raw)
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) BotGroupsState.EMPTY else throw e
+}
+
+/**
+ * Pins or unpins a Bot on its computer or globally (`bots.pin`).
+ * Never sent to a host without `sidebarPins`.
+ */
+suspend fun HostClient.pinBot(
+    botId: String,
+    pinned: Boolean,
+    scope: PinScope? = null,
+    sidebarPins: Boolean = false,
+) {
+    if (!sidebarPins) {
+        throw HostRpcException("unsupported", "Host does not support bots.pin")
+    }
+    if (pinned && scope == PinScope.PROJECT) {
+        throw HostRpcException("invalid_params", "Bots cannot be pinned in project scope")
+    }
+    val wireScope = if (pinned) scope else null
+    send("bots.pin", buildJsonObject {
+        put("botId", botId)
+        put("pinned", pinned)
+        if (wireScope != null) put("scope", wireScope.rawValue)
+    })
+}
 
 /**
  * Reports the currently visible Bot (and optional chat session) to clear unread completion state

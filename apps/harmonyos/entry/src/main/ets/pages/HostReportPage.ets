@@ -1198,7 +1198,7 @@ export struct HostReportPage {
 
             if (this.busy()) {
               Row() {
-                TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+                TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
               }
               .justifyContent(FlexAlign.Center)
               .width('100%');

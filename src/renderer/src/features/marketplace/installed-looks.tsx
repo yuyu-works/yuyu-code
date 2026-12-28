@@ -138,7 +138,9 @@ function InUse({ thing, work }: { thing: ThemeThing; work: InstalledWork }) {
     <div className="mkt-use" data-kettu-slot="marketplace-card" {...opens(thing.open)}>
       <LookPicture thing={thing} />
       <div>
-        <span className="mkt-tag">{t('market.is.inUse')}</span>
+        <span className="mkt-tag" data-tone="green">
+          {t('market.is.inUse')}
+        </span>
         <h3>{thing.name}</h3>
         <p>{thing.line}</p>
         <div className="mkt-use__a">

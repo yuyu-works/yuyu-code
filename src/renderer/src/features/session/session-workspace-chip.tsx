@@ -933,7 +933,6 @@ export function SessionWorkspacePopoverContent({
                       <span
                         className={cn(
                           'ks-workspace-pop__tag',
-                          row.kind === 'primary' && 'ks-workspace-pop__tag--primary',
                           row.kind === 'extra' &&
                             model.limitedToCwd &&
                             'ks-workspace-pop__tag--warn',

@@ -379,7 +379,7 @@ export struct NewSessionLatestArtifactsBlock {
             ForEach(this.artifacts, (art: ArtifactSummary) => {
               Column({ space: 5 }) {
                 Row({ space: 6 }) {
-                  YuyuIcon({ icon: 'artifacts', iconSize: 14, tint: this.palette.control });
+                  YuyuIcon({ icon: 'artifacts', iconSize: 14, tint: this.palette.iconInk });
                   Text(art.title)
                     .fontSize(scaledFont(13.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -1304,7 +1304,7 @@ export struct NewSessionWorktreeBlockSheet {
 
         if (this.mode === 'local') {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'folder', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'folder', iconSize: 18, tint: this.palette.iconInk });
             Text(workflowCopy(this.lang).worktreeLocalDetail)
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .lineHeight(19)
@@ -1860,10 +1860,10 @@ export struct NewSessionAgentSheet {
                     if (row.isDefault) {
                       Text(yuyuAgentText(this.lang).defaultLabel)
                         .fontSize(scaledFont(10.5, this.textSizeIndex))
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                         .borderRadius(6)
-                        .backgroundColor(this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
                     }
                   }
                   if (row.subtitle.length > 0 || row.updateAvailable) {
@@ -1880,7 +1880,7 @@ export struct NewSessionAgentSheet {
                 .alignItems(HorizontalAlign.Start);
 
                 if (row.busy) {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                 } else if (row.needsSignIn) {
                   Button(homeNewSessionStrings(this.lang).signInAction, { type: ButtonType.Normal })
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -1983,7 +1983,7 @@ export struct NewSessionAgentSheet {
                   .alignItems(HorizontalAlign.Start);
 
                   if (row.busy) {
-                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
                   } else if (row.canInstall) {
                     Button(homeNewSessionStrings(this.lang).installAction, { type: ButtonType.Normal })
                       .fontSize(scaledFont(12.5, this.textSizeIndex))

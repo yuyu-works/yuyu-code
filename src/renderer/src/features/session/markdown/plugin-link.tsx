@@ -29,7 +29,7 @@ const TONE_PILL: Record<PluginViewTone, 'open' | 'closed' | 'warning' | 'info' |
 const TONE_DOT: Record<PluginViewTone, string> = {
   success: 'bg-success',
   danger: 'bg-danger',
-  warning: 'bg-warning',
+  warning: 'bg-(--status-dot-warning)',
   info: 'bg-control-on',
   neutral: 'bg-(--text-tertiary)',
 }

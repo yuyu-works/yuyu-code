@@ -346,9 +346,9 @@ internal fun ServerAlertBanner(
     onAction: () -> Unit,
 ) {
     val colors = Palette.colors
-    val bg = if (danger) colors.dangerTint else colors.attTint
+    val bg = if (danger) colors.dangerTint else colors.warningTint
     val border = if (danger) colors.dangerBorder else colors.warning.copy(alpha = 0.35f)
-    val tint = if (danger) colors.danger else colors.att
+    val tint = if (danger) colors.danger else colors.warning
     Column(
         modifier = Modifier
             .fillMaxWidth()

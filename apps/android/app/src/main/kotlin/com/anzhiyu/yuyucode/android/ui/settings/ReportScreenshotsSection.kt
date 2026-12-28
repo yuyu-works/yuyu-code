@@ -148,7 +148,7 @@ internal fun ReportScreenshotsSection(
                 if (loadingCount > 0) {
                     DotMatrix(
                         size = 13.dp,
-                        color = colors.control,
+                        color = colors.ink3,
                     )
                 }
                 Text(
@@ -349,7 +349,7 @@ private fun LoadingScreenshotTile() {
         ) {
             DotMatrix(
                 size = 18.dp,
-                color = colors.control,
+                color = colors.ink3,
             )
         }
     }

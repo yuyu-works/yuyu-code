@@ -148,10 +148,6 @@
   background: color-mix(in srgb, var(--success) 12%, transparent);
   color: var(--success);
 }
-.mkt-tag[data-tone='gray'] {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
 .mkt-menu-note {
   max-width: calc(260px * var(--ui-scale));
   margin: 5px 0 0;

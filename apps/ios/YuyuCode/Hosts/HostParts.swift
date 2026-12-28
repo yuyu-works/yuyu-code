@@ -164,6 +164,27 @@ extension View {
   }
 }
 
+extension View {
+  /// Says a folder is still on its way from the computer, which on a Mac may be asking on its own
+  /// screen whether Kettu may read it, and offers to give up.
+  func stillWaitingAlert(
+    _ shown: Bool, host: HostModel, keepWaiting: @escaping () -> Void, cancel: @escaping () -> Void
+  ) -> some View {
+    alert("Still waiting for the computer", isPresented: Binding(get: { shown }, set: { _ in })) {
+      Button("Keep waiting", action: keepWaiting)
+      Button("Cancel", role: .cancel, action: cancel)
+    } message: {
+      if HostSystem(host.adminIfCreated?.details?.system ?? host.info.system) == .macOS {
+        Text(
+          "\(host.displayName) has not answered yet. It may be asking for permission on its screen; if so, click Allow on that computer."
+        )
+      } else {
+        Text("\(host.displayName) has not answered yet.")
+      }
+    }
+  }
+}
+
 /// A row that stands in while the host has not answered, or says why it could not.
 struct LoadingRow: View {
   let host: HostModel

@@ -46,7 +46,7 @@ import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspace-chip'
 import { subagentRan, useSubagentNames } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
-import { TurnDots } from './turn-dots'
+import { WaitDots } from './turn-dots'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
@@ -705,7 +705,7 @@ function TitleButton({
       className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
       onClick={regenerating ? undefined : onRename}
     >
-      {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
+      {regenerating && <WaitDots className="size-3 shrink-0 text-current" />}
       <span className="truncate">{label}</span>
     </Button>
   )

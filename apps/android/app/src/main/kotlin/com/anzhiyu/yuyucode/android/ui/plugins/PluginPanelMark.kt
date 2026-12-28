@@ -1,8 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.plugins
 
 import android.content.Context
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,12 +8,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -27,6 +27,8 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.DataUrlImageProfile
+import com.anzhiyu.yuyucode.android.ui.marketplace.MarketDataUrlImageCache
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.PluginPanelId
 import java.util.Locale
@@ -68,26 +70,27 @@ fun PluginPanelMark(
     val shape = RoundedCornerShape(cornerRadius)
     val title = plugin.contents.shownTitle(locale).ifBlank { plugin.id }
 
-    val decodedDataBitmap = remember(iconSpec) {
-        if (iconSpec != null && iconSpec.startsWith("data:image/", ignoreCase = true)) {
-            val comma = iconSpec.indexOf(',')
-            if (comma > 0 && iconSpec.substring(0, comma).contains(";base64", ignoreCase = true)) {
-                runCatching {
-                    val bytes = Base64.decode(iconSpec.substring(comma + 1), Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull()
-            } else {
-                null
-            }
+    val isDataUrl = iconSpec != null && iconSpec.startsWith("data:image/", ignoreCase = true)
+    val decodedDataBitmap by produceState<ImageBitmap?>(
+        initialValue = if (isDataUrl) {
+            MarketDataUrlImageCache.peek(iconSpec!!, DataUrlImageProfile.ICON)
+        } else {
+            null
+        },
+        key1 = iconSpec,
+    ) {
+        value = if (isDataUrl) {
+            MarketDataUrlImageCache.decode(iconSpec!!, DataUrlImageProfile.ICON)
         } else {
             null
         }
     }
 
+    val bitmap = decodedDataBitmap
     when {
-        decodedDataBitmap != null -> {
+        bitmap != null -> {
             Image(
-                bitmap = decodedDataBitmap,
+                bitmap = bitmap,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = modifier.size(size).clip(shape),

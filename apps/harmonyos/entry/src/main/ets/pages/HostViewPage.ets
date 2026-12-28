@@ -715,7 +715,7 @@ export struct HostViewPage {
             // Figure strip: Running / Needs you / All
             Row({ space: 10 }) {
               this.StatBox(hostAdminStrings(this.strings.language).hostStatRunning, this.counts()[0], this.palette.fox);
-              this.StatBox(hostAdminStrings(this.strings.language).hostStatNeedsYou, this.counts()[1], this.palette.warning);
+              this.StatBox(hostAdminStrings(this.strings.language).hostStatNeedsYou, this.counts()[1], this.palette.att);
               this.StatBox(hostAdminStrings(this.strings.language).hostStatAll, this.counts()[2], this.palette.control);
             }
             .width('100%');
@@ -723,8 +723,8 @@ export struct HostViewPage {
             if (this.online()) {
               Row({ space: 12 }) {
                 Row() {
-                  YuyuIcon({ icon: 'computer', iconSize: 20, tint: this.palette.control });
-                }.width(36).height(36).justifyContent(FlexAlign.Center).backgroundColor(this.palette.controlTint).borderRadius(11);
+                  YuyuIcon({ icon: 'computer', iconSize: 20, tint: this.palette.iconInk });
+                }.width(36).height(36).justifyContent(FlexAlign.Center).backgroundColor(this.palette.subtle).borderRadius(11);
                 Column({ space: 3 }) {
                   Text(desktopStrings(this.strings.language).title)
                     .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);

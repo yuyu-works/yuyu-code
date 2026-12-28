@@ -23,7 +23,7 @@ enum OverviewState: CaseIterable, Hashable {
   var color: Color {
     switch self {
     case .ready: Palette.ok
-    case .you: TaskInk.amber
+    case .you: TaskInk.waits
     case .running: Palette.attDot
     case .stopped: Palette.dangerStrong
     }
@@ -175,6 +175,16 @@ struct RunningNowItem: Identifiable {
       let built = app.botHomeHostSnapshots()
       cachedSnapshots = built
       return built
+    }
+
+    // A pending escalation belongs to the Bot chat. Reserve its work session before
+    // any computer can contribute an older running dispatch for the same target.
+    for host in app.hosts {
+      for request in host.botRequests where request.isAwaitingApproval {
+        if let key = OverviewRunningNowLogic.botDispatchSessionKey(request: request, homeHostId: host.id) {
+          seenSessions.insert(key)
+        }
+      }
     }
 
     // 1. Active Bot dispatches (running / received, unarchived; queued excluded) deduplicated by
@@ -353,7 +363,7 @@ struct RunningNowItem: Identifiable {
       for routine in app.requests.routines.lists[host.id]?.routines ?? [] {
         guard let run = routine.activeRun, run.status == .starting || run.status == .running else { continue }
         if let sid = run.sessionId, !sid.isEmpty,
-          seenSessions.contains(RunningNowSessionKey(hostId: host.id, sessionId: sid))
+          !seenSessions.insert(RunningNowSessionKey(hostId: host.id, sessionId: sid)).inserted
         {
           continue
         }

@@ -479,7 +479,7 @@ function ServerHere({
     secrets: 'warn',
     'signed-out': 'off',
     expired: 'warn',
-    error: 'warn',
+    error: 'bad',
     changes: 'warn',
     checking: 'seen',
     ok: 'ok',
@@ -541,7 +541,7 @@ function ServerHere({
   const notice =
     thing.notice ??
     (standing === 'error' ? (
-      <ItemAlert title={t('market.is.cannotConnect')} line={problem}>
+      <ItemAlert tone="red" title={t('market.is.cannotConnect')} line={problem}>
         {!far && <MarketButton onClick={() => setView('logs')}>{t('mcp.tabs.logs')}</MarketButton>}
       </ItemAlert>
     ) : standing === 'expired' ? (
@@ -655,7 +655,7 @@ function ServerHere({
         description: thing.line,
         on: server.on,
         status: word,
-        tone: tone[standing] === 'seen' ? 'info' : tone[standing],
+        tone: standing === 'checking' ? 'info' : standing === 'error' ? 'warn' : tone[standing],
         parts: { icon: thing.tile('big') },
       }}
     >

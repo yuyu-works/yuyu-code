@@ -16,7 +16,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime, scheduledTime } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { Printed } from '@renderer/features/session/entries/shell-block'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { translateTaskGuidance, useTaskStopAction } from './scheduled-task-control'
 import type { TaskOutput } from './use-task-output'
@@ -250,7 +250,7 @@ export function TaskDetail({
               onClick={onStop}
             >
               {stopping ? (
-                <TurnDots phase="working" className="kb-stop-dots" />
+                <WaitDots className="kb-stop-dots" />
               ) : (
                 <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
               )}
@@ -270,7 +270,7 @@ export function TaskDetail({
           {canRestartAction && (
             <Button variant="outline" size="xs" disabled={restarting} onClick={onRestart}>
               {restarting ? (
-                <TurnDots phase="working" className="kb-stop-dots" />
+                <WaitDots className="kb-stop-dots" />
               ) : (
                 <PaneIcon icon={RefreshIcon} size={12} />
               )}

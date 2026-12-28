@@ -63,7 +63,7 @@
 }
 .k-wfc__title > small > strong {
   font-weight: var(--weight-medium);
-  color: var(--warning);
+  color: var(--attention);
 }
 .k-wfc__title > small > strong[data-tone='bad'] {
   color: var(--danger);

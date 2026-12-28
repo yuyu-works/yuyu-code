@@ -454,7 +454,7 @@ export struct YuyuLibraryPage {
       }.alignItems(HorizontalAlign.Start);
       if (art.writing) {
         Text(artifactCopy(this.strings.language).writing).fontSize(this.font(TypeSize.facts))
-          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(10).padding(4);
+          .fontColor(this.palette.att).backgroundColor(this.palette.attTint).borderRadius(10).padding(4);
       }
     }.alignItems(HorizontalAlign.Start).width(this.store.textSizeIndex > 2 ? 210 : 164)
     .constraintSize({ minHeight: HomeSize.row }).padding(10).backgroundColor(this.palette.card)

@@ -418,7 +418,7 @@ struct WorktreeRemovalSheet {
     } else if (this.inspected !== undefined) {
       if (this.changed) {
         RemovalFact({
-          icon: 'alert', tint: this.palette.att, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+          icon: 'alert', tint: this.palette.warning, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
           words: this.s().changed,
         });
       }
@@ -428,7 +428,7 @@ struct WorktreeRemovalSheet {
       if (this.unreachable()) {
         // Nothing is removed while the drive is away, so nothing is lost either.
         RemovalFact({
-          icon: 'alert', tint: this.palette.att, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+          icon: 'alert', tint: this.palette.warning, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
           words: this.s().unreachable,
         });
       } else if (worktreeRemoveChoice(this.inspected) === 'atStake') {
@@ -560,13 +560,13 @@ struct WorktreeRemovalSheet {
     }
     if (this.fate().onBranch > 0) {
       RemovalFact({
-        icon: 'upload', tint: this.palette.control, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+        icon: 'upload', tint: this.palette.ink2, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
         words: countedWords(this.fate().onBranch, this.s().onBranchOne, this.s().onBranchMany),
       });
     }
     ForEach(this.fate().elsewhere, (kept: WorktreeCommitsElsewhere) => {
       RemovalFact({
-        icon: 'upload', tint: this.palette.control, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+        icon: 'upload', tint: this.palette.ink2, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
         words: fillWords(countedWords(kept.count, this.s().elsewhereOne, this.s().elsewhereMany), 'branch', kept.branch),
       });
     }, (kept: WorktreeCommitsElsewhere, index: number): string => `${index}:${kept.branch}:${kept.count}`);

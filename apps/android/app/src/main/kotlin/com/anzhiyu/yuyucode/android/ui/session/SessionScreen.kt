@@ -138,7 +138,14 @@ import com.anzhiyu.yuyucode.android.theme.ThemeBackgroundLayer
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
+import com.anzhiyu.yuyucode.android.ui.subagents.SubagentInfoSheet
+import com.anzhiyu.yuyucode.android.ui.subagents.SubagentPageBar
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.android.ui.bots.BotChangeTimelineCard
 import com.anzhiyu.yuyucode.android.ui.bots.BotDispatchCard
 import com.anzhiyu.yuyucode.android.ui.bots.BotHandoffRow
@@ -174,7 +181,11 @@ import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinSheetRequest
 import com.anzhiyu.yuyucode.android.ui.common.PlanProgressRing
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeWithImePadding
@@ -205,21 +216,27 @@ import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.LocalGivenAnswers
+import com.anzhiyu.yuyucode.android.ui.requests.PendingDeliveryDock
 import com.anzhiyu.yuyucode.android.ui.requests.RequestDock
+import com.anzhiyu.yuyucode.android.ui.requests.partitionBottomDockRequests
+import com.anzhiyu.yuyucode.android.ui.requests.reconcileDeliveryDockState
 import com.anzhiyu.yuyucode.android.ui.requests.rememberProblemReportCardController
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.routines.RoutineChangeTimelineCard
 import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
+import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
 import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.outline
+import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
 import com.anzhiyu.yuyucode.kit.client.retryWorktreeSetup
 import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.kit.client.HostClient.RetrySwitchAgent
 import com.anzhiyu.yuyucode.kit.client.sessionContinuesAt
 import com.anzhiyu.yuyucode.kit.client.sideAgents
 import com.anzhiyu.yuyucode.kit.client.skipWorktreeSetup
+import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.undoMemory
 import com.anzhiyu.yuyucode.kit.client.undoSettingsChange
 import com.anzhiyu.yuyucode.kit.client.worktreeSetupLog
@@ -248,16 +265,25 @@ import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.StopReason
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
+import com.anzhiyu.yuyucode.kit.model.OwningWorkflowTaskViewTracker
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SideChatAgent
 import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.SideChatView
 import com.anzhiyu.yuyucode.kit.model.SshAccessOutcome
 import com.anzhiyu.yuyucode.kit.model.SshExecPhase
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.botPrompt
+import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
+import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
+import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
+import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
+import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
+import com.anzhiyu.yuyucode.kit.model.shouldFetchOwningWorkflowTaskView
 import com.anzhiyu.yuyucode.kit.model.computeEditFromFacts
 import com.anzhiyu.yuyucode.kit.model.editableUserEntryIds
 import com.anzhiyu.yuyucode.kit.model.knownPromptCacheExpiry
@@ -433,6 +459,112 @@ fun SessionScreen(
             )?.takeIf { it.reached }
         }
     }
+    val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+
+    // Only a step session gets a workflow interruption above its composer.
+    val owningWorkflowTask = remember(hostState.tasks, sessionRef.sessionId, summary?.task) {
+        workflowForStepSession(
+            tasks = hostState.tasks,
+            sessionId = sessionRef.sessionId,
+            ref = summary?.task,
+        )
+    }
+    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
+    val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
+        OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
+    }
+    var owningTaskView by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<TaskView?>(null) }
+    var workflowContinueBusy by remember(host.id, owningWorkflowTask?.id) { mutableStateOf(false) }
+    var workflowContinueError by remember(host.id, owningWorkflowTask?.id) { mutableStateOf<String?>(null) }
+    val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
+        task = owningWorkflowTask,
+        isOnline = isOnline,
+        isArchived = isArchived,
+    )
+    LaunchedEffect(
+        host.id,
+        owningWorkflowTask?.id,
+        owningWorkflowTask?.status,
+        owningWorkflowTask?.error,
+        owningWorkflowTask?.needsYou,
+        owningWorkflowTask?.updatedAt,
+        shouldLoadOwningTaskView,
+    ) {
+        if (!shouldLoadOwningTaskView) {
+            owningTaskTracker.clear()
+            owningTaskView = null
+            workflowContinueError = null
+            return@LaunchedEffect
+        }
+        val synced = owningTaskTracker.sync(
+            task = owningWorkflowTask,
+            isOnline = isOnline,
+            isArchived = isArchived,
+        )
+        owningTaskView = synced
+        if (synced != null) workflowContinueError = null
+    }
+    val workflowInterruption = remember(
+        owningWorkflowTask,
+        owningTaskView,
+        shouldLoadOwningTaskView,
+        hostState.effectiveVersion,
+        localeKey,
+        hostState.unsupportedTaskMethods,
+        isArchived,
+    ) {
+        val taskSummary = owningWorkflowTask
+        if (taskSummary == null || isArchived) {
+            null
+        } else {
+            val freshView = owningTaskView?.takeIf { shouldLoadOwningTaskView && it.id == taskSummary.id }
+            resolveWorkflowTaskInterruption(
+                summary = taskSummary,
+                view = freshView,
+                hostVersion = hostState.effectiveVersion,
+                localeKey = localeKey,
+                unsupportedMethods = hostState.unsupportedTaskMethods,
+            )
+        }
+    }
+
+    // Standalone interrupted-by-restart session banner (desktop `InterruptedRow` parity).
+    var sessionInterruptedDismissed by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
+    var sessionInterruptedBusy by remember(host.id, sessionRef.sessionId) { mutableStateOf(false) }
+    var sessionInterruptedError by remember(host.id, sessionRef.sessionId) { mutableStateOf<String?>(null) }
+    val sessionInterrupted = view?.interrupted ?: summary?.interrupted
+    LaunchedEffect(sessionInterrupted) {
+        if (sessionInterrupted == null) {
+            sessionInterruptedDismissed = false
+            sessionInterruptedError = null
+        }
+    }
+    val sessionInterruptedBanner = remember(
+        sessionOrigin,
+        sessionInterrupted,
+        sessionStatus,
+        summary?.worktree?.state,
+        isArchived,
+        isOnline,
+        sessionState.isRunning,
+        hostState.unsupportedTaskMethods,
+        sessionInterruptedDismissed,
+    ) {
+        if (sessionInterruptedDismissed) {
+            null
+        } else {
+            resolveSessionInterruptedBanner(
+                origin = sessionOrigin,
+                interrupted = sessionInterrupted,
+                status = sessionStatus,
+                worktreeState = summary?.worktree?.state,
+                isArchived = isArchived,
+                isOnline = isOnline,
+                isRunning = sessionState.isRunning,
+                unsupportedMethods = hostState.unsupportedTaskMethods,
+            )
+        }
+    }
     val noticeActionsById = remember(
         displayEntries,
         lastTurn,
@@ -541,6 +673,7 @@ fun SessionScreen(
     cardsPause.watch(answerableCards(pendingRequests, host.answers, sessionRef.sessionId))
     val cardsPauseView = cardsPause.view()
     val dockPause = remember(sessionRef) { AnswerPause() }
+    val deliveryPause = remember(sessionRef) { AnswerPause() }
 
     // Track brief "Back online" transition in the top bar subtitle after reconnecting.
     var prevLinkVisual by remember(sessionRef) { mutableStateOf(hostState.linkVisual) }
@@ -970,7 +1103,9 @@ fun SessionScreen(
     }
 
     // 各类菜单、弹窗与状态
+    val showComputerPlace by app.state.collectSliceAsState { it.showsComputerPinPlace() }
     var showTitleMenu by remember { mutableStateOf(false) }
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
     var titleRetry by remember(sessionRef) { mutableStateOf(retryFailure) }
     var showPanelsSheet by remember { mutableStateOf(false) }
     var showOutlineSheet by remember { mutableStateOf(false) }
@@ -1455,6 +1590,7 @@ fun SessionScreen(
                     SessionGlassHeaderPill(
                         icon = YuyuIcon.Refresh,
                         text = staleThread,
+                        // color-role: the notice's own mark, not its Retry
                         iconTint = colors.warning,
                         actionLabel = YuyuStrings.t("Retry"),
                         onAction = { sessionModel.reloadSnapshot() },
@@ -1543,7 +1679,7 @@ fun SessionScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                             Text(YuyuStrings.t("Opening session…"), style = YuyuType.facts, color = colors.ink3)
                         }
                     }
@@ -1589,7 +1725,7 @@ fun SessionScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (sessionState.loadingOlder) {
-                                        DotMatrix(size = 10.dp, color = colors.fox, animated = true)
+                                        DotMatrix(size = 10.dp, color = colors.ink3, animated = true)
                                         Text(YuyuStrings.t("Loading earlier…"), style = YuyuType.tag, color = colors.ink3)
                                     } else {
                                         YuyuIconView(icon = YuyuIcon.ArrowUp, size = 12.dp, tint = colors.ink2)
@@ -2324,21 +2460,43 @@ fun SessionScreen(
             } else {
                 emptyList()
             }
-            // Questions and workflow suggestions are answered inline inside their thread card (g5-requests); keep
-            // them out of the bottom dock.
-            val directPendingRequests = (if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
+            // Questions stay inline in the thread; pending deliveries sit in the collapsible bar above the composer.
+            val directSource = if (isBotWorkSession && botSessionRef != null && botWorkDirectRestricted) {
                 pendingRequests.filterNot { it.isBotWorkHostRestricted }
             } else {
                 pendingRequests
-            }).filterNot { it is ThreadRequest.Questions || it is ThreadRequest.WorkflowProposal }
+            }
+            val dockPartition = remember(directSource) {
+                partitionBottomDockRequests(directSource)
+            }
+            val directPendingRequests = dockPartition.blockingRequests
+            val pendingDeliveries = dockPartition.deliveries
             val showsRequestDock = directPendingRequests.isNotEmpty() &&
                 (isBotWorkSession || !sessionState.replyInsteadMode)
             if (!showsRequestDock && sessionState.sessionView != null) {
                 dockPause.composer(
-                    waiting = directPendingRequests.map { it.answerKey },
                     draft = sessionState.draft,
                     opening = summary?.status == SessionStatus.AWAITING_PERMISSION,
                 )
+            }
+            var deliveryExpanded by rememberSaveable(scrollStateKey) { mutableStateOf(false) }
+            var selectedDeliveryId by rememberSaveable(scrollStateKey) { mutableStateOf<String?>(null) }
+            val composerAvailableForDelivery = openFailure == null && !isArchived && !isSubagent && !isBotWorkSession
+            val deliveryDock = reconcileDeliveryDockState(
+                deliveries = if (composerAvailableForDelivery) pendingDeliveries else emptyList(),
+                hasBlockingApproval = directPendingRequests.isNotEmpty() || botWorkFallbackRequests.isNotEmpty(),
+                expanded = deliveryExpanded,
+                selectedId = selectedDeliveryId,
+            )
+            LaunchedEffect(deliveryDock.expanded, deliveryDock.selectedId) {
+                if (deliveryExpanded != deliveryDock.expanded) deliveryExpanded = deliveryDock.expanded
+                if (selectedDeliveryId != deliveryDock.selectedId) selectedDeliveryId = deliveryDock.selectedId
+            }
+            if (!deliveryDock.visible) {
+                deliveryPause.composer(draft = sessionState.draft)
+            }
+            BackHandler(enabled = deliveryDock.visible && deliveryDock.expanded) {
+                deliveryExpanded = false
             }
             val firstWaitingTarget = remember(timelineItems, pendingRequests, topHeaderCount) {
                 findFirstWaitingCardTarget(
@@ -2362,6 +2520,7 @@ fun SessionScreen(
             }
             val isFirstWaitingDockedAtBottom = firstWaitingTarget?.request?.let { req ->
                 req in directPendingRequests ||
+                    (deliveryDock.visible && req in pendingDeliveries) ||
                     (isBotWorkSession && botSessionRef != null && req in botWorkFallbackRequests)
             } ?: false
             val jumpControl = resolveThreadJumpControl(
@@ -2436,6 +2595,132 @@ fun SessionScreen(
                         .onSizeChanged { bottomTrayHeightPx = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Workflow interruption / stopped recovery card (states stopped step + Continue + Open step session)
+                    val wfInterruption = workflowInterruption
+                    val isStoppedBannerDismissed = wfInterruption != null &&
+                        wfInterruption.kind == WorkflowInterruptionKind.CANCELLED &&
+                        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, wfInterruption.taskId) in dismissedStoppedWorkflows
+                    if (wfInterruption != null &&
+                        !isStoppedBannerDismissed &&
+                        openFailure == null &&
+                        !isArchived &&
+                        !isSubagent &&
+                        !isBotWorkSession &&
+                        !showsRequestDock
+                    ) {
+                        val stepRemoteHostId = wfInterruption.stepHostId?.takeIf { it.isNotBlank() }
+                        val stepTargetHostId = stepRemoteHostId ?: host.id
+                        val canOpenStepSession = !wfInterruption.stepSessionId.isNullOrBlank() &&
+                            (stepRemoteHostId == null || app.hostById(stepRemoteHostId) != null)
+                        WorkflowInterruptedCard(
+                            interruption = wfInterruption,
+                            currentSessionId = sessionRef.sessionId,
+                            isOnline = isOnline,
+                            busy = workflowContinueBusy,
+                            error = workflowContinueError,
+                            canOpenStepSession = canOpenStepSession,
+                            showTaskLink = true,
+                            onContinue = {
+                                if (workflowContinueBusy) return@WorkflowInterruptedCard
+                                workflowContinueBusy = true
+                                workflowContinueError = null
+                                scope.launch {
+                                    when (
+                                        val res = executeWorkflowContinue(
+                                            host = host,
+                                            interruption = wfInterruption,
+                                            hostVersion = hostState.effectiveVersion,
+                                            localeKey = localeKey,
+                                            unsupportedMethods = hostState.unsupportedTaskMethods,
+                                        )
+                                    ) {
+                                        WorkflowContinueResult.Cancelled -> Unit
+                                        is WorkflowContinueResult.Updated -> {
+                                            owningTaskTracker.applyFreshView(res.view)
+                                            owningTaskView = res.view
+                                            app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
+                                            app.showToast(YuyuStrings.t("Continuing workflow"))
+                                        }
+                                        is WorkflowContinueResult.AlreadyContinued -> {
+                                            owningTaskTracker.applyFreshView(res.view)
+                                            owningTaskView = res.view
+                                            workflowContinueError = null
+                                            if (res.view != null) {
+                                                app.stoppedWorkflowBanners.onTaskChanged(host.id, res.view.summary)
+                                            }
+                                            app.showToast(YuyuStrings.t("Already continued"))
+                                        }
+                                        is WorkflowContinueResult.Failed -> {
+                                            workflowContinueError = res.message
+                                        }
+                                    }
+                                    workflowContinueBusy = false
+                                }
+                            },
+                            onOpenStepSession = {
+                                val targetSid = wfInterruption.stepSessionId ?: return@WorkflowInterruptedCard
+                                if (app.hostById(stepTargetHostId) != null) {
+                                    onNavigate(AppRoute.Session(SessionRef(stepTargetHostId, targetSid)))
+                                }
+                            },
+                            onOpenTask = {
+                                onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
+                            },
+                            onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
+                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+
+                    // Interrupted-by-restart banner for standalone user / Bot main sessions
+                    val sessBanner = sessionInterruptedBanner
+                    if (sessBanner != null && openFailure == null && !isSubagent && !isBotWorkSession && !showsRequestDock) {
+                        SessionInterruptedCard(
+                            banner = sessBanner,
+                            busy = sessionInterruptedBusy,
+                            error = sessionInterruptedError,
+                            onContinue = {
+                                if (sessionInterruptedBusy) return@SessionInterruptedCard
+                                sessionInterruptedBusy = true
+                                sessionInterruptedError = null
+                                scope.launch {
+                                    runCatchingActive { host.client.resumeInterrupted(sessionRef.sessionId) }
+                                        .onSuccess { resumed ->
+                                            if (resumed) {
+                                                sessionInterruptedDismissed = true
+                                                host.scheduleRefresh()
+                                            } else {
+                                                host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_RESUME_INTERRUPTED)
+                                                sessionInterruptedError = YuyuStrings.t("Kettu on that computer is too old for this.")
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            sessionInterruptedError = err.message ?: YuyuStrings.t("Something went wrong")
+                                        }
+                                    sessionInterruptedBusy = false
+                                }
+                            },
+                            onDismiss = {
+                                if (sessionInterruptedBusy) return@SessionInterruptedCard
+                                sessionInterruptedBusy = true
+                                sessionInterruptedError = null
+                                scope.launch {
+                                    runCatchingActive { host.client.dismissInterrupted(sessionRef.sessionId) }
+                                        .onSuccess {
+                                            sessionInterruptedDismissed = true
+                                            host.scheduleRefresh()
+                                        }
+                                        .onFailure { err ->
+                                            sessionInterruptedError = err.message ?: YuyuStrings.t("Something went wrong")
+                                        }
+                                    sessionInterruptedBusy = false
+                                }
+                            },
+                        )
+                    }
+
                     // Rate limit reached notice card above bottom tray when tightest window is exhausted
                     val limitReached = reachedLimitWindow
                     if (limitReached != null && isOnline && !isSubagent && !isBotWorkSession && pendingRequests.isEmpty()) {
@@ -2488,6 +2773,17 @@ fun SessionScreen(
                             BoardWorkButton(board, ime, openBoard, Modifier.fillMaxWidth())
                         }
                         val botHomeOnline = botHomeState?.effectiveLinkVisual() == HostLinkVisual.Online
+                        val subagentBar: @Composable () -> Unit = {
+                            SubagentPageBar(
+                                sessionModel = sessionModel,
+                                host = host,
+                                isOnline = isOnline,
+                                onOpenInfo = { showSessionInfo = true },
+                                onOpenParent = parentId?.let { pid ->
+                                    { onNavigate(AppRoute.Session(SessionRef(host.id, pid))) }
+                                },
+                            )
+                        }
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2592,6 +2888,8 @@ fun SessionScreen(
                                     onSelectDecisionOption = { entryId, optId -> decisionSelections[entryId] = optId },
                                     onOpenDecisionCompare = { entry -> comparingDecision = entry },
                                 )
+                                // Its bar stays under what it asks, with Stop.
+                                if (isSubagent && !isArchived) subagentBar()
                             }
                         } else if (isBotWorkSession && botSessionRef != null && botWorkFallbackRequests.isNotEmpty()) {
                             val firstRestricted = botWorkFallbackRequests.first()
@@ -2635,16 +2933,7 @@ fun SessionScreen(
                                 surfaceColor = colors.app,
                                 applyBottomInsets = true,
                             ) {
-                                SubagentBottomBar(
-                                    agentName = currentAgent?.name ?: agentId,
-                                    isRunning = sessionState.isRunning,
-                                    isOnline = isOnline,
-                                    toolCount = sessionState.entries.count { it is ThreadEntry.Tool },
-                                    onStop = { sessionModel.stopTurn() },
-                                    onOpenParent = parentId?.let { pid ->
-                                        { onNavigate(AppRoute.Session(SessionRef(host.id, pid))) }
-                                    },
-                                )
+                                subagentBar()
                             }
                         } else if (isBotWorkSession && botSessionRef != null) {
                             ComposerBottomBackdrop(
@@ -2700,6 +2989,30 @@ fun SessionScreen(
                                 },
                                 onOpenLink = { url -> handleMarkdownLink(url) },
                                 applyBottomInsets = true,
+                                topStrip = if (deliveryDock.visible) {
+                                    {
+                                        PendingDeliveryDock(
+                                            deliveries = pendingDeliveries,
+                                            pause = deliveryPause,
+                                            expanded = deliveryDock.expanded,
+                                            activeIndex = deliveryDock.activeIndex,
+                                            draft = sessionState.draft,
+                                            onToggleExpanded = { deliveryExpanded = it },
+                                            onSelectIndex = { idx ->
+                                                selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id
+                                            },
+                                            onAnswer = { req, decision, payload ->
+                                                sessionModel.answerRequest(req, decision, payload)
+                                            },
+                                            failure = { req -> sessionState.answers.failure(req) },
+                                            hostState = hostState,
+                                            sessionId = sessionRef.sessionId,
+                                            host = host,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -2716,6 +3029,18 @@ fun SessionScreen(
 
     if (showTitleMenu) {
         val isUnread = summary?.isUnread == true
+        val isSubSession = (summary?.parentId ?: view?.parentId) != null
+        val canPinSession = !isSubSession &&
+            !isSubagent &&
+            summary?.isBotWork != true &&
+            summary?.isBotMain != true
+        val sessionPinSpec = buildPinMenuSpec(
+            kind = if (summary?.scratch == true) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+            isPinned = summary?.isPinned == true,
+            rawScope = summary?.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = hostState.supportsSidebarPins,
+        )
         SessionTitleMenuSheet(
             title = title,
             summary = summary,
@@ -2725,9 +3050,11 @@ fun SessionScreen(
             isRunning = sessionState.isRunning,
             lastTurnFailed = lastTurnFailed && worktreeGone != WorktreeGoneNext.NOTHING,
             archived = isArchived,
-            subSession = (summary?.parentId ?: view?.parentId) != null,
+            subSession = isSubSession,
             isSubagent = isSubagent,
             isUnread = isUnread,
+            canPin = canPinSession,
+            pinSpec = sessionPinSpec,
             hasOutline = outlineEntries.isNotEmpty(),
             hasBranches = branchesResult?.hasBranches == true,
             branchCount = branchesResult?.branchCount ?: 0,
@@ -2829,9 +3156,58 @@ fun SessionScreen(
                 showTitleMenu = false
                 showSessionInfo = true
             },
-            onTogglePin = {
+            onOpenPinPlaces = {
                 showTitleMenu = false
-                host.togglePinSession(sessionRef.sessionId, summary?.isPinned != true)
+                val placesSpec = when (sessionPinSpec) {
+                    is PinMenuSpec.Places -> sessionPinSpec
+                    is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                        options = listOf(
+                            PinPlaceOption(
+                                place = sessionPinSpec.targetPlace,
+                                selected = sessionPinSpec.isPinned,
+                                enabled = true,
+                            ),
+                        ),
+                        showUnpin = sessionPinSpec.isPinned,
+                        currentPlace = if (sessionPinSpec.isPinned) sessionPinSpec.targetPlace else null,
+                    )
+                }
+                pinSheetRequest = PinSheetRequest(
+                    title = title,
+                    hostName = hostState.name,
+                    spec = placesSpec,
+                    onPickPlace = { place ->
+                        PinActionRunner.pinSession(
+                            app = app,
+                            host = host,
+                            sessionId = sessionRef.sessionId,
+                            place = place,
+                            showComputerPlace = showComputerPlace,
+                            alwaysShowToast = true,
+                        )
+                    },
+                    onUnpin = {
+                        PinActionRunner.pinSession(
+                            app = app,
+                            host = host,
+                            sessionId = sessionRef.sessionId,
+                            place = null,
+                            showComputerPlace = showComputerPlace,
+                            alwaysShowToast = true,
+                        )
+                    },
+                )
+            },
+            onPinDirect = { place ->
+                showTitleMenu = false
+                PinActionRunner.pinSession(
+                    app = app,
+                    host = host,
+                    sessionId = sessionRef.sessionId,
+                    place = place,
+                    showComputerPlace = showComputerPlace,
+                    alwaysShowToast = true,
+                )
             },
             onToggleArchive = {
                 showTitleMenu = false
@@ -2857,6 +3233,13 @@ fun SessionScreen(
                 showDeleteConfirm = true
             },
             onDismiss = { showTitleMenu = false },
+        )
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
         )
     }
 
@@ -2996,7 +3379,8 @@ fun SessionScreen(
     if (editFacts != null) {
         EditFromHereDialog(
             facts = editFacts,
-            cacheExpiry = knownPromptCacheExpiry(view, currentAgent?.account),
+            cacheExpiry = knownPromptCacheExpiry(view, currentAgent?.account)
+                ?.onPhoneClock(hostState.clockOffsetMs),
             onDismiss = { pendingEditFacts = null },
             onConfirm = {
                 pendingEditFacts = null
@@ -3036,7 +3420,9 @@ fun SessionScreen(
         )
     }
 
-    if (showSessionInfo) {
+    if (showSessionInfo && isSubagent) {
+        SubagentInfoSheet(sessionModel = sessionModel, host = host, onDismiss = { showSessionInfo = false })
+    } else if (showSessionInfo) {
         SessionInfoSheet(
             sessionModel = sessionModel,
             host = host,
@@ -3352,7 +3738,7 @@ private fun MessageOutlineScrubber(
                         Text(
                             text = "${shownIndex + 1} / ${entries.size}",
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.fox,
+                            color = colors.control,
                         )
                         Text(
                             text = preview.title?.takeIf { it.isNotBlank() } ?: preview.text,
@@ -3468,6 +3854,8 @@ private fun SessionTitleMenuSheet(
     subSession: Boolean,
     isSubagent: Boolean,
     isUnread: Boolean,
+    canPin: Boolean,
+    pinSpec: PinMenuSpec,
     hasOutline: Boolean,
     hasBranches: Boolean,
     branchCount: Int,
@@ -3488,7 +3876,8 @@ private fun SessionTitleMenuSheet(
     onFind: () -> Unit,
     onOpenSideChat: () -> Unit,
     onSessionInfo: () -> Unit,
-    onTogglePin: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onToggleArchive: () -> Unit,
     onDetachFromBot: (() -> Unit)? = null,
     onDelete: () -> Unit,
@@ -3554,13 +3943,26 @@ private fun SessionTitleMenuSheet(
                 MenuSheetRow(YuyuIcon.Refresh, YuyuStrings.t("Retry"), enabled = isOnline, onClick = onRetry)
             }
             MenuSheetRow(YuyuIcon.Rename, YuyuStrings.t("Rename session"), enabled = isOnline, onClick = onRename)
-            if (!subSession) {
-                MenuSheetRow(
-                    icon = if (summary?.isPinned == true) YuyuIcon.Unpin else YuyuIcon.Pin,
-                    label = if (summary?.isPinned == true) YuyuStrings.t("Unpin session") else YuyuStrings.t("Pin session"),
-                    enabled = isOnline,
-                    onClick = onTogglePin,
-                )
+            if (canPin) {
+                when (pinSpec) {
+                    is PinMenuSpec.PlainToggle -> {
+                        MenuSheetRow(
+                            icon = if (pinSpec.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
+                            label = if (pinSpec.isPinned) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin"),
+                            enabled = isOnline,
+                            onClick = { onPinDirect(if (pinSpec.isPinned) null else pinSpec.targetPlace) },
+                        )
+                    }
+                    is PinMenuSpec.Places -> {
+                        MenuSheetRow(
+                            icon = YuyuIcon.Pin,
+                            label = YuyuStrings.t("Pin"),
+                            enabled = isOnline,
+                            trailingIcon = YuyuIcon.ChevronRight,
+                            onClick = onOpenPinPlaces,
+                        )
+                    }
+                }
             }
             MenuSheetRow(
                 icon = if (isUnread) YuyuIcon.MailOpen else YuyuIcon.Mail,
@@ -3629,78 +4031,13 @@ private fun SessionTitleMenuSheet(
     }
 }
 
-/** Read-only bottom bar shown on subagent sessions (`g4-thread`, `android#178` unified AiChat02 icon). */
-@Composable
-private fun SubagentBottomBar(
-    agentName: String,
-    isRunning: Boolean,
-    isOnline: Boolean,
-    toolCount: Int,
-    onStop: () -> Unit,
-    onOpenParent: (() -> Unit)?,
-) {
-    val colors = Palette.colors
-    val shape = RoundedCornerShape(22.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .yuyuGlass(shape = shape, style = YuyuGlassStyle.Tray)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (isRunning) {
-            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
-        } else {
-            YuyuIconView(icon = YuyuIcon.Subagent, size = 16.dp, tint = colors.ink2)
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = if (isRunning) {
-                    YuyuStrings.tf("%@ is running…", agentName)
-                } else {
-                    YuyuStrings.t("Subagent · Read-only")
-                },
-                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (toolCount > 0) {
-                Text(
-                    text = YuyuStrings.tf("%lld tool calls", toolCount),
-                    style = YuyuType.tag.tabular,
-                    color = colors.ink3,
-                )
-            }
-        }
-        if (isRunning) {
-            YuyuButton(
-                text = YuyuStrings.t("Stop"),
-                style = YuyuButtonStyle.Danger,
-                icon = YuyuIcon.Stop,
-                compact = true,
-                enabled = isOnline,
-                onClick = onStop,
-            )
-        } else if (onOpenParent != null) {
-            YuyuButton(
-                text = YuyuStrings.t("Parent"),
-                style = YuyuButtonStyle.Subtle,
-                compact = true,
-                onClick = onOpenParent,
-            )
-        }
-    }
-}
-
 @Composable
 private fun MenuSheetRow(
     icon: YuyuIcon,
     label: String,
     tint: Color = Palette.colors.ink,
     enabled: Boolean = true,
+    trailingIcon: YuyuIcon? = null,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -3724,6 +4061,13 @@ private fun MenuSheetRow(
             color = if (enabled) tint else colors.disabled,
             modifier = Modifier.weight(1f),
         )
+        if (trailingIcon != null) {
+            YuyuIconView(
+                icon = trailingIcon,
+                size = 14.dp,
+                tint = if (enabled) colors.faint else colors.disabled,
+            )
+        }
     }
 }
 
@@ -3841,6 +4185,14 @@ private fun RenameSessionDialog(
 // 侧聊（Side Chat / `/btw`）半屏弹窗
 // ============================================================================
 
+private data class SideChatScrollSnapshot(
+    val hasEntries: Boolean,
+    val value: Int,
+    val maxValue: Int,
+    val scrolling: Boolean,
+    val followBottom: Boolean,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SideChatSheet(
@@ -3871,7 +4223,38 @@ private fun SideChatSheet(
     }
 
     val entries = sideChat?.entries.orEmpty()
+    val currentEntries by rememberUpdatedState(entries)
     val answering = entries.any { it.status == SideChatEntry.Status.ANSWERING }
+    val scrollState = rememberScrollState()
+    val readerScroll = remember(sessionId) { ReaderScroll() }
+    var followBottom by remember(sessionId) { mutableStateOf(true) }
+    val followSlopPx = with(LocalDensity.current) { 56.dp.toPx() }
+
+    LaunchedEffect(sessionId, scrollState) {
+        snapshotFlow {
+            SideChatScrollSnapshot(
+                hasEntries = currentEntries.isNotEmpty(),
+                value = scrollState.value,
+                maxValue = scrollState.maxValue,
+                scrolling = scrollState.isScrollInProgress,
+                followBottom = followBottom,
+            )
+        }.collect { snap ->
+            val action = resolveSideChatScrollAction(
+                followBottom = snap.followBottom,
+                hasEntries = snap.hasEntries,
+                userScroll = readerScroll.take(),
+                isScrollInProgress = snap.scrolling,
+                scrollValuePx = snap.value,
+                maxValuePx = snap.maxValue,
+                followSlopPx = followSlopPx,
+            )
+            followBottom = action.nextFollowBottom
+            if (action.scrollToBottom) {
+                scrollState.scrollTo(snap.maxValue)
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3894,7 +4277,7 @@ private fun SideChatSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.SideChat, size = 18.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.SideChat, size = 18.dp, tint = colors.iconInk)
                 Text(
                     text = YuyuStrings.t("Side chat"),
                     style = YuyuType.navTitle,
@@ -3964,7 +4347,8 @@ private fun SideChatSheet(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .nestedScroll(readerScroll)
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (entries.isEmpty()) {
@@ -4057,6 +4441,8 @@ private fun SideChatSheet(
                             press.run {
                                 inputText = ""
                                 quoteText = null
+                                readerScroll.clear()
+                                followBottom = true
                                 sessionModel.askSideChat(question = q, quote = quote, agentId = selectedAgentId) {
                                     // Not taken: back into the box, unless the next one is being written there.
                                     if (inputText.isEmpty()) {
@@ -4336,7 +4722,7 @@ internal fun SessionJumpButton(
                     JumpButtonState.NewBelow -> YuyuIconView(
                         icon = YuyuIcon.ChevronDown,
                         size = 16.dp,
-                        tint = colors.fox,
+                        tint = colors.control,
                         modifier = Modifier.offset(y = nudgeY.value.dp),
                     )
                     JumpButtonState.Failed -> Text(

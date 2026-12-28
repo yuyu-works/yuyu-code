@@ -67,6 +67,8 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.failureWords
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
+import com.anzhiyu.yuyucode.android.app.selectableModels
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -85,6 +87,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
@@ -859,7 +862,14 @@ internal fun BotEditorSheet(
                         }
 
                         // Web access toggle
-                        EditorKvRow(first = false, onClick = null) {
+                        EditorKvRow(
+                            first = false,
+                            onClick = null,
+                            rowModifier = Modifier.kettuSwitchRow(
+                                checked = webAllowed,
+                                onCheckedChange = { webAllowed = it },
+                            ),
+                        ) {
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -878,6 +888,7 @@ internal fun BotEditorSheet(
                             YuyuSwitch(
                                 checked = webAllowed,
                                 onCheckedChange = { webAllowed = it },
+                                decorative = true,
                             )
                         }
                     }
@@ -1141,7 +1152,7 @@ private fun BotHarnessModelPickerSheet(
 
     val activeOfficialDisabled = hostState.isOfficialDisabled(activeAgentId)
     val modelChoices = remember(hostState.agentOptions, hostState.providers, hostState.agentProviders, activeAgentId) {
-        hostState.selectableModelChoices(activeAgentId)
+        hostState.selectableModels(activeAgentId)
     }
 
     ModalBottomSheet(
@@ -1227,7 +1238,7 @@ private fun BotHarnessModelPickerSheet(
                                     )
                                 }
                                 val isChosenAgent = activeAgentId == agent.id
-                                val hasModels = hostState.selectableModelChoices(agent.id).isNotEmpty() ||
+                                val hasModels = hostState.selectableModels(agent.id).isNotEmpty() ||
                                     hostState.isOfficialDisabled(agent.id)
                                 Row(
                                     modifier = Modifier
@@ -1312,7 +1323,7 @@ private fun BotHarnessModelPickerSheet(
                                     )
                                     ModelChoiceRow(
                                         label = choice.name,
-                                        subtitle = choice.description,
+                                        subtitle = choice.line,
                                         selected = activeAgentId == selectedAgentId && selectedModel == choice.value,
                                         onClick = { onSelect(activeAgentId, choice.value) },
                                     )
@@ -1556,6 +1567,7 @@ private fun EditorTextInput(
 private fun EditorKvRow(
     first: Boolean,
     onClick: (() -> Unit)?,
+    rowModifier: Modifier = Modifier,
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
     val colors = Palette.colors
@@ -1572,6 +1584,7 @@ private fun EditorKvRow(
                 .fillMaxWidth()
                 .heightIn(min = 46.dp)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .then(rowModifier)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

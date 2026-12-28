@@ -59,7 +59,7 @@ struct OwnRelayPage: View {
               Text(verbatim: "\(activePin.prefix(10))…")
                 .font(Typography.mono(12, relativeTo: .caption))
                 .foregroundStyle(Palette.ink3)
-              Pill("Cert pinned", tone: .blue)
+              Pill("Cert pinned", tone: .ok)
             }
           } label: {
             Text("Certificate")

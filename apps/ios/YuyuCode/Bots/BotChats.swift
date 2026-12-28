@@ -7,27 +7,49 @@ extension BotChatList {
   }
 }
 
+/// The dot of a chat with something new.
+private struct BotChatDot: View {
+  var body: some View {
+    Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)
+      .accessibilityLabel("Something new")
+  }
+}
+
 /// The menu at a Bot chat's chats button.
 @MainActor enum BotChatsMenu {
   static func items(
     _ bot: BotView, list: BotChatList, on host: HostModel, current: String, pick: @escaping (String) -> Void,
-    new: @escaping @MainActor () -> Void, show: @escaping (BotChatsPage) -> Void, this: [PopItem]
+    new: @escaping @MainActor () -> Void, show: @escaping (BotChatsPage) -> Void,
+    this: [PopItem], creating: Bool = false
   ) -> [PopItem] {
     var items: [PopItem] = [
-      .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new),
+      .row(String(localized: "New chat"), icon: .newSession, disabled: creating || !host.botsLoadedLive, action: new),
       .line,
     ]
-    for chat in list.menu(current: current) {
+    let listed = list.menu(current: current)
+    for chat in listed {
       items.append(row(chat, isMain: chat.id == list.mainId, bot: bot, on: host, current: current, pick: pick))
     }
-    let count = list.chats.count
-    let away = bot.chats?.count { $0.archived } ?? 0
+    let count = bot.openChatCount
+    let away = bot.archivedChatCount
     let archived = count < HomeTreeSessionLimiter.defaultMaxShown && away > 0
     let name = archived ? String(localized: "Archived \(away)", table: "Yuyu") : String(localized: "All \(count)")
-    let drawer = PopItem.row(name, icon: archived ? .archiveBox : .more) {
+    let shown = Set(listed.map(\.id))
+    let hidden = list.chats.compactMap { chat in
+      shown.contains(chat.id) ? nil : chat.sessionId.flatMap { host.summary($0) }
+    }
+    let waits = hidden.contains(where: OverviewRunningNowLogic.sessionWaits)
+    let drawer = PopItem.row(
+      name, icon: archived ? .archiveBox : .more,
+      value: waits ? String(localized: "Needs you") : nil, warm: waits
+    ) {
       show(archived ? .archived : .chats)
     }
-    items.append(drawer.tail(Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)))
+    if !waits && hidden.contains(where: { $0.attention == .unread }) {
+      items.append(drawer.tail(BotChatDot()))
+    } else {
+      items.append(drawer.tail(Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)))
+    }
     if !this.isEmpty {
       items.append(.line)
       items.append(.more(String(localized: "This chat"), icon: .edit, this))
@@ -42,30 +64,24 @@ extension BotChatList {
     let id = chat.id
     let summary = chat.sessionId.flatMap { host.summary($0) }
     let on = id == current
-    let name = isMain ? String(localized: "Main chat") : chat.shownTitle(in: bot, on: host)
+    let name = chat.shownTitle(in: bot, on: host)
     let warm = summary.map(OverviewRunningNowLogic.sessionWaits) == true
     let unread = summary?.attention == .unread && !on
     let working = summary.map(OverviewRunningNowLogic.sessionWorks) == true
     // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
     let at = summary?.updatedAt ?? chat.updatedAt
-    let time = isMain || warm || working || unread || on || at <= 0 ? nil : RelativeTime.brief(at)
-    let agent = (summary?.agentId).flatMap { $0.isEmpty ? nil : $0 } ?? bot.agentId
-    let mark = Group {
-      if !agent.isEmpty {
-        AgentMark(agent, size: 18)
-      } else {
-        Image(icon: .chat).font(Typography.icon(18))
-      }
-    }
+    let time =
+      isMain || warm || working || unread || on || !at.isFinite || at <= 0
+      ? nil : RelativeTime.brief(host.clock.local(at))
     let item = PopItem.row(
-      name, art: mark, value: warm ? String(localized: "Needs you") : time,
-      warm: warm, on: on
+      name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
+      tone: warm ? Palette.att : Palette.ink3, on: on
     ) {
       if !on { pick(id) }
     }
     if warm { return item }
     if working { return item.tail(DotMatrix(phase: .chase, size: 15, tint: Palette.fox)) }
-    if unread { return item.tail(Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)) }
+    if unread { return item.tail(BotChatDot()) }
     return item
   }
 }
@@ -146,5 +162,64 @@ struct BotChannelBrand {
     } else {
       return nil
     }
+  }
+}
+
+/// Tells the column beside a Bot's chat which chat is in front, again when another takes its place.
+struct ShowsBotChat: ViewModifier {
+  let chat: ShownBotChat
+
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
+  @State private var inFront = false
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        inFront = true
+        tabletWorkbench?.show(chat)
+      }
+      .onChange(of: chat) { _, chat in
+        if inFront { tabletWorkbench?.show(chat) }
+      }
+      .onDisappear { inFront = false }
+  }
+}
+
+/// Closes in-session find whenever a Bot chat switches chats, Bots, computers, or leaves the screen.
+private struct BotChatFindLifecycleModifier: ViewModifier {
+  let host: HostModel
+  let sessionId: String?
+
+  @Environment(AppModel.self) private var app
+  @State private var lifecycle = BotChatFindLifecycle()
+
+  private var activeTarget: RunningNowSessionKey? {
+    guard let sessionId, !sessionId.isEmpty else { return nil }
+    return RunningNowSessionKey(hostId: host.id, sessionId: sessionId)
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        closeFind(on: lifecycle.update(hostId: host.id, sessionId: sessionId))
+      }
+      .onChange(of: activeTarget, initial: true) { _, next in
+        closeFind(on: lifecycle.update(hostId: next?.hostId ?? host.id, sessionId: next?.sessionId))
+      }
+      .onDisappear {
+        closeFind(on: lifecycle.leave())
+      }
+  }
+
+  private func closeFind(on target: RunningNowSessionKey?) {
+    guard let target else { return }
+    let targetHost = target.hostId == host.id ? host : app.host(target.hostId)
+    targetHost?.session(target.sessionId).finding = false
+  }
+}
+
+extension View {
+  func trackBotChatFindLifecycle(host: HostModel, sessionId: String?) -> some View {
+    modifier(BotChatFindLifecycleModifier(host: host, sessionId: sessionId))
   }
 }

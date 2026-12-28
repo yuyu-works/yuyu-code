@@ -542,7 +542,7 @@ export struct YuyuRoutineResults {
         Text(this.error).fontColor(this.palette.danger).fontSize(this.font(14)).margin({ top: 14 });
       }
       if (this.loading) {
-        TurnDots({ color: this.palette.control, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
+        TurnDots({ color: this.palette.ink3, dotGridSize: 16, reduceMotion: this.store.reduceMotion });
       } else if (this.older !== undefined) {
         Row({ space: 6 }) {
           Text(resultWords(this.lang).older).fontSize(this.font(15)).fontColor(this.palette.ink2);

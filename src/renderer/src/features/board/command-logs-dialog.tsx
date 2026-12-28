@@ -27,7 +27,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { fullTime, scheduledTime, shortDuration } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -90,9 +90,9 @@ function runIcon(run: SessionCommandRun) {
   return Tick02Icon
 }
 
-function runTone(run: SessionCommandRun): 'info' | 'success' | 'danger' | 'draft' {
-  if (run.isSchedule) return 'info'
-  if (run.status === 'running') return run.kind === 'monitor' ? 'info' : 'success'
+function runTone(run: SessionCommandRun): 'live' | 'success' | 'danger' | 'draft' {
+  if (run.isSchedule) return 'draft'
+  if (run.status === 'running') return 'live'
   if (run.status === 'failed') return 'danger'
   if (run.status === 'stopped') return 'draft'
   return 'success'
@@ -677,7 +677,7 @@ export function CommandLogsDialog({
                           onClick={stop}
                         >
                           {stopping ? (
-                            <TurnDots phase="working" className="kl-inline-dots" />
+                            <WaitDots className="kl-inline-dots" />
                           ) : (
                             <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
                           )}
@@ -702,7 +702,7 @@ export function CommandLogsDialog({
                           onClick={stopAction.onRestart}
                         >
                           {stopAction.restarting ? (
-                            <TurnDots phase="working" className="kl-inline-dots" />
+                            <WaitDots className="kl-inline-dots" />
                           ) : (
                             <PaneIcon icon={RefreshIcon} size={12} />
                           )}
@@ -1009,7 +1009,7 @@ export function CommandLogsDialog({
                               onClick={stop}
                             >
                               {stopping ? (
-                                <TurnDots phase="working" className="kl-inline-dots" />
+                                <WaitDots className="kl-inline-dots" />
                               ) : (
                                 <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={13} />
                               )}
@@ -1032,7 +1032,7 @@ export function CommandLogsDialog({
                               onClick={stopAction.onRestart}
                             >
                               {stopAction.restarting ? (
-                                <TurnDots phase="working" className="kl-inline-dots" />
+                                <WaitDots className="kl-inline-dots" />
                               ) : (
                                 <PaneIcon icon={RefreshIcon} size={13} />
                               )}
@@ -1055,7 +1055,7 @@ export function CommandLogsDialog({
                       </div>
                     ) : log.loading || readingFull ? (
                       <div className="kl-empty">
-                        <TurnDots phase="working" />
+                        <WaitDots />
                         <p className="kl-empty-desc">
                           {t(readingFull ? 'logs.loadingOutput' : 'detail.refreshed')}
                         </p>
@@ -1121,7 +1121,7 @@ export function CommandLogsDialog({
                                 onClick={log.loadEarlier}
                               >
                                 {earlierBar.loading ? (
-                                  <TurnDots phase="working" className="kl-inline-dots" />
+                                  <WaitDots className="kl-inline-dots" />
                                 ) : (
                                   <PaneIcon icon={RefreshIcon} size={11} />
                                 )}

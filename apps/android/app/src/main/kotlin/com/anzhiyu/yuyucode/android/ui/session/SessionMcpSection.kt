@@ -65,6 +65,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.failureWords
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -584,7 +585,7 @@ private fun SessionMcpRow(
                     modifier = Modifier.size(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(size = 12.dp, color = colors.control, animated = true)
+                    DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                 }
             } else if (server.off) {
                 YuyuButton(
@@ -767,6 +768,7 @@ private fun sessionMcpStateVisual(state: SessionMcpRunState): SessionMcpStateVis
     return when (state) {
         is SessionMcpRunState.Running -> SessionMcpStateVisual(
             label = YuyuStrings.t("Connected"),
+            // color-role: a server that is up, not an agent at work
             ink = colors.success,
         )
         SessionMcpRunState.Idle -> SessionMcpStateVisual(
@@ -775,7 +777,7 @@ private fun sessionMcpStateVisual(state: SessionMcpRunState): SessionMcpStateVis
         )
         SessionMcpRunState.Starting -> SessionMcpStateVisual(
             label = YuyuStrings.t("Starting…"),
-            ink = colors.primaryInk,
+            ink = colors.ink3,
         )
         SessionMcpRunState.NeedsSignIn -> SessionMcpStateVisual(
             label = YuyuStrings.t("Needs sign-in"),
@@ -1155,7 +1157,7 @@ fun SessionMcpServerSheet(
                                 .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         }
                     } else {
                         if (server.routed) {
@@ -1260,7 +1262,7 @@ fun SessionMcpServerSheet(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = YuyuStrings.t("Loading tools…"),
@@ -1511,7 +1513,7 @@ fun SessionMcpToolReviewSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = YuyuStrings.t("Reading the changes…"),
@@ -2001,7 +2003,7 @@ private fun SessionMcpSignInSheet(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                         Spacer(Modifier.width(8.dp))
                         Text(YuyuStrings.t("Starting…"), style = YuyuType.facts, color = colors.ink3)
                     }
@@ -2089,8 +2091,7 @@ private fun SessionMcpSignInSheet(
                                 style = YuyuButtonStyle.Subtle,
                                 compact = true,
                                 onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("code", device.userCode))
+                                    copySensitiveText(context, "code", device.userCode)
                                     host.app?.showToast(YuyuStrings.t("Device code copied"))
                                 },
                             )

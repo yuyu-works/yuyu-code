@@ -21,6 +21,7 @@ struct RequestsControlWidget: ControlWidget {
           Image(icon: needs == 0 ? .checkCircle : .hand)
         }
       }
+      // color-role: the count of what waits for the user, on a button
       .tint(Palette.fox)
     }
     .displayName("What needs you")
@@ -41,7 +42,7 @@ struct NewSessionControlWidget: ControlWidget {
           Image(icon: .newSession)
         }
       }
-      .tint(Palette.fox)
+      .tint(Palette.control)
     }
     .displayName("New session")
     .description("Start a new session in Kettu.")
@@ -63,7 +64,7 @@ struct BotControlWidget: ControlWidget {
           Image(icon: .bot)
         }
       }
-      .tint(Palette.fox)
+      .tint(Palette.control)
     }
     .displayName("Bot")
     .description("Talk to a Bot.")
@@ -86,7 +87,7 @@ struct ProjectControlWidget: ControlWidget {
           Image(icon: .folder)
         }
       }
-      .tint(Palette.fox)
+      .tint(Palette.control)
     }
     .displayName("New session in a project")
     .description("Start a session in the project you pick.")

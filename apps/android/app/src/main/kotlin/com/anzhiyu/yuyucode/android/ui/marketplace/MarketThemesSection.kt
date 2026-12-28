@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -67,11 +65,14 @@ import com.anzhiyu.yuyucode.android.theme.ThemePreviewColors
 import com.anzhiyu.yuyucode.android.theme.ThemeStore
 import com.anzhiyu.yuyucode.android.theme.ThemeStoreState
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.BoundedFileRead
+import com.anzhiyu.yuyucode.android.ui.common.DataUrlImageProfile
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
+import com.anzhiyu.yuyucode.android.ui.common.readPickedUriBounded
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
@@ -88,6 +89,7 @@ import com.anzhiyu.yuyucode.kit.model.YuyuThemeOptionValue
 import com.anzhiyu.yuyucode.kit.model.MarketThemePart
 import com.anzhiyu.yuyucode.kit.model.MarketThemeSummary
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.model.ThemeFileError
 
 // ============================================================================
 // Marketplace Themes UI:
@@ -188,10 +190,18 @@ internal fun ThemeCardSwatch(
     val isDataUrl = trimmedImage != null && trimmedImage.startsWith("data:image/", ignoreCase = true)
 
     val decodedBitmap by produceState<ImageBitmap?>(
-        initialValue = if (isDataUrl) MarketDataUrlImageCache.peek(trimmedImage!!) else null,
+        initialValue = if (isDataUrl) {
+            MarketDataUrlImageCache.peek(trimmedImage!!, DataUrlImageProfile.THEME_SWATCH)
+        } else {
+            null
+        },
         key1 = trimmedImage,
     ) {
-        value = if (isDataUrl) MarketDataUrlImageCache.decode(trimmedImage!!) else null
+        value = if (isDataUrl) {
+            MarketDataUrlImageCache.decode(trimmedImage!!, DataUrlImageProfile.THEME_SWATCH)
+        } else {
+            null
+        }
     }
 
     Box(
@@ -456,7 +466,7 @@ internal fun ThemeDiscoverRow(
             when {
                 isBusy -> {
                     Box(modifier = Modifier.width(64.dp).height(34.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
                 }
                 isActive -> {
@@ -508,10 +518,18 @@ internal fun ThemeDetailPreviewCard(
     val trimmedImage = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
     val isDataUrl = trimmedImage != null && trimmedImage.startsWith("data:image/", ignoreCase = true)
     val decodedBitmap by produceState<ImageBitmap?>(
-        initialValue = if (isDataUrl) MarketDataUrlImageCache.peek(trimmedImage!!) else null,
+        initialValue = if (isDataUrl) {
+            MarketDataUrlImageCache.peek(trimmedImage!!, DataUrlImageProfile.THEME_PREVIEW)
+        } else {
+            null
+        },
         key1 = trimmedImage,
     ) {
-        value = if (isDataUrl) MarketDataUrlImageCache.decode(trimmedImage!!) else null
+        value = if (isDataUrl) {
+            MarketDataUrlImageCache.decode(trimmedImage!!, DataUrlImageProfile.THEME_PREVIEW)
+        } else {
+            null
+        }
     }
     val hasPreviewImage = decodedBitmap != null ||
         (trimmedImage != null && !isDataUrl && trimmedImage.startsWith("https://", ignoreCase = true))
@@ -859,7 +877,7 @@ internal fun LazyListScope.installedThemesSectionItems(
                     "%@ is offline. You can still switch between built-in Kettu and cached themes on this device.",
                     hostName,
                 ),
-                tone = "info",
+                tone = "warn",
             )
         }
     }
@@ -1301,6 +1319,13 @@ internal fun ThemeRemoveDialog(
     }
 }
 
+internal fun themeImportMaxBytes(fileName: String): Int =
+    if (fileName.endsWith(".json", ignoreCase = true)) {
+        YuyuThemeConstants.MAX_BYTES
+    } else {
+        YuyuThemeConstants.MAX_PACKAGE_BYTES
+    }
+
 /** Reusable file picker launcher supporting `.json` manifests and format 2 `.zip` theme packages. */
 @Composable
 internal fun rememberThemePackageImportLauncher(
@@ -1313,17 +1338,6 @@ internal fun rememberThemePackageImportLauncher(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    fun resolveDisplayName(uri: Uri): String {
-        val fromCursor = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull()
-        return fromCursor?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')
-            ?: "theme.zip"
-    }
-
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -1331,10 +1345,28 @@ internal fun rememberThemePackageImportLauncher(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val fileName = resolveDisplayName(uri)
-                val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: error(YuyuStrings.t("Couldn't read this theme file."))
+                val readResult = withContext(Dispatchers.IO) {
+                    readPickedUriBounded(
+                        context = context,
+                        uri = uri,
+                        maxBytes = YuyuThemeConstants.MAX_PACKAGE_BYTES,
+                        fallbackName = "theme.zip",
+                        maxBytesForName = ::themeImportMaxBytes,
+                    )
+                }
+                when (readResult) {
+                    is BoundedFileRead.TooLarge -> {
+                        onError(ThemeStore.describeThemeError(ThemeFileError("too-large", file = readResult.name, line = 1)))
+                        return@launch
+                    }
+                    is BoundedFileRead.Unreadable -> {
+                        onError(YuyuStrings.t("Couldn't read this theme file."))
+                        return@launch
+                    }
+                    is BoundedFileRead.Ok -> Unit
+                }
+                val fileName = readResult.name
+                val bytes = readResult.bytes
                 val response = themeStore.installPackageBytes(
                     fileName = fileName,
                     bytes = bytes,

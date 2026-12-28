@@ -46,7 +46,7 @@ import { listingOrigin } from './workflow-model'
 import { nameList, wearTheme, usePackUsers } from './installed-parts'
 
 interface RowState {
-  tone: 'ok' | 'off' | 'warn' | 'new'
+  tone: 'ok' | 'off' | 'warn' | 'bad' | 'new'
   text: string
   /** More about it, shown on hover. */
   title?: string | null
@@ -79,15 +79,15 @@ export function RowList({ children }: { children: ReactNode }) {
 }
 
 interface RowStatusProps {
-  tone: 'ok' | 'off' | 'update' | 'warn' | 'info'
+  tone: 'ok' | 'off' | 'update' | 'ask' | 'warn' | 'info'
   children: string
 }
 
-/** A row's state: a tinted text tag, an update arrow, or a warning. */
+/** A row's state: a tinted text tag, an update arrow, what waits for the user, or a warning. */
 export function RowStatus({ tone, children }: RowStatusProps) {
   return (
     <span className="mk5-status" data-tone={tone}>
-      {tone === 'warn' ? (
+      {tone === 'warn' || tone === 'ask' ? (
         <Icon icon={Alert02Icon} size={14} />
       ) : tone === 'update' ? (
         <Icon icon={ArrowUp02Icon} size={14} />
@@ -137,7 +137,7 @@ function Row({
       tag={tag}
       on={!off}
       status={state.text}
-      tone={state.tone === 'new' ? 'update' : state.tone}
+      tone={state.tone === 'new' ? 'update' : state.tone === 'bad' ? 'warn' : state.tone}
       parts={{ icon: thing.tile, about: middle, status, step: fix, switch: end }}
       onOpen={thing.open}
     >
@@ -230,7 +230,7 @@ function useRowState(
   if (waits) {
     return {
       off,
-      state: { tone: 'warn', text: waits.line, title: waits.note },
+      state: { tone: waits.broken ? 'bad' : 'warn', text: waits.line, title: waits.note },
       fix: waits.action,
     }
   }

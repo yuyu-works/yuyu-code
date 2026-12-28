@@ -147,6 +147,10 @@
   background: var(--control-on-tint);
   color: var(--control-on);
 }
+.k-vt-tag[data-tone='attention'] {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
+}
 .k-vt-tag[data-tone='danger'] {
   background: var(--danger-tint);
   color: var(--danger);
@@ -1408,7 +1412,7 @@
   width: 18px;
   height: 18px;
   margin-left: auto;
-  color: var(--control-on);
+  color: var(--muted);
 }
 /* What changed, under the version that did it, with the way through its places. */
 .k-vt-steps {

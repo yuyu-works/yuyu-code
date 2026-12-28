@@ -621,7 +621,12 @@ private struct SessionToolsGrid: View {
         } else if let count = summary.changedFiles, count > 0 {
           Text("\(count) changed")
         } else if pr == nil {
-          Text("No changes")
+          if summary.changedFiles == 0 {
+            Text("No changes")
+          } else {
+            // Not read yet, or no repository: say nothing, and keep the line's height.
+            Text(verbatim: " ").accessibilityHidden(true)
+          }
         }
         if let pr {
           Text(
@@ -698,7 +703,12 @@ private struct SessionToolsGrid: View {
     return SessionToolTile(.artifacts, Text("Artifacts")) {
       onSelectPanel(.artifacts)
     } note: {
-      if shown > 0 { Text(shown, format: .number) } else { Text("None") }
+      if shown > 0 {
+        Text(shown, format: .number)
+      } else {
+        // "None" is also the choice of none, which other languages word differently.
+        Text(LocalizedStringResource("artifacts.tile.none", defaultValue: "None").shown)
+      }
     }
   }
 

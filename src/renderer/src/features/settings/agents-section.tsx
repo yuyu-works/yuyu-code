@@ -253,12 +253,12 @@ export function AgentListItem({
     !paysPerRequest(status)
   const end: ReactNode = onlyProviders ? (
     sources.loaded && usableProviders.length === 0 && !blocked ? (
-      <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
+      <Pill tone="warning">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
   ) : notice?.subscription === 'stopped' ? (
     <StoppedSubscriptionInfo since={notice.since} signInHint={signInHint} />
   ) : signInHint ? (
-    <Pill tone="attention">{signInHint}</Pill>
+    <Pill tone="warning">{signInHint}</Pill>
   ) : limitSummary.primary ? (
     <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
   ) : showsUsagePlaceholder ? (

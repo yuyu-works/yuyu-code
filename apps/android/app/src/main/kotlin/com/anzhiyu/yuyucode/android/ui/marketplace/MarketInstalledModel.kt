@@ -54,6 +54,8 @@ internal data class InstalledAttentionRow(
     val iconUrl: String? = null,
     val siteUrl: String? = null,
     val action: InstalledAttentionAction,
+    /** A review that waits for the user, rather than a problem. */
+    val waits: Boolean = false,
 )
 
 /** Unified update candidate across plugins, community items, and GitHub skills. */
@@ -209,6 +211,7 @@ internal fun buildInstalledAttentionRows(
                     filterKind = InstalledKindFilter.Mcp,
                     siteUrl = srv.spec.url,
                     action = InstalledAttentionAction.ReviewMcpTools(srv),
+                    waits = true,
                 )
             }
         }
@@ -253,6 +256,7 @@ internal fun buildInstalledAttentionRows(
                     filterKind = InstalledKindFilter.Plugins,
                     iconUrl = plugin.contents.icon,
                     action = InstalledAttentionAction.OpenPlugin(plugin),
+                    waits = true,
                 )
             }
         }
@@ -273,6 +277,7 @@ internal fun buildInstalledAttentionRows(
                 actionLabel = YuyuStrings.t("Review"),
                 filterKind = InstalledKindFilter.Workflows,
                 action = InstalledAttentionAction.OpenWorkflow(wf),
+                waits = true,
             )
         }
     }

@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.find
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.visibleUserText
@@ -177,7 +178,7 @@ internal fun SessionFindBar(
 internal fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
     return when (entry) {
         is ThreadEntry.User -> visibleUserText(entry.entry.content.plainText().trim()).contains(query, ignoreCase = true)
-        is ThreadEntry.Agent -> entry.entry.markdown.contains(query, ignoreCase = true)
+        is ThreadEntry.Agent -> ReplyCard.plain(entry.entry.markdown).contains(query, ignoreCase = true)
         is ThreadEntry.Thought -> entry.entry.markdown.contains(query, ignoreCase = true)
         is ThreadEntry.Tool -> entry.entry.displayTitle.contains(query, ignoreCase = true) ||
             (entry.entry.rawInput?.contains(query, ignoreCase = true) == true)
@@ -185,10 +186,10 @@ internal fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
             (entry.entry.shownDescription?.contains(query, ignoreCase = true) == true)
         is ThreadEntry.BotDispatch -> entry.entry.title.contains(query, ignoreCase = true) ||
             entry.entry.projectName.contains(query, ignoreCase = true) ||
-            (entry.entry.summary?.contains(query, ignoreCase = true) == true)
+            (entry.entry.summary?.let { ReplyCard.plain(it).contains(query, ignoreCase = true) } == true)
         is ThreadEntry.BotHandoff -> entry.entry.botName.contains(query, ignoreCase = true) ||
             entry.entry.prompt.contains(query, ignoreCase = true) ||
-            (entry.entry.summary?.contains(query, ignoreCase = true) == true)
+            (entry.entry.summary?.let { ReplyCard.plain(it).contains(query, ignoreCase = true) } == true)
         is ThreadEntry.BotChange -> entry.entry.bot.name.contains(query, ignoreCase = true) ||
             entry.entry.bot.handle.contains(query, ignoreCase = true) ||
             entry.entry.bot.description.contains(query, ignoreCase = true)
@@ -214,7 +215,7 @@ internal fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.BotEvent -> entry.entry.botName.contains(query, ignoreCase = true)
         is ThreadEntry.BotDelivery -> entry.entry.title.contains(query, ignoreCase = true) ||
             entry.entry.projectName.contains(query, ignoreCase = true) ||
-            entry.entry.delivery.summary.contains(query, ignoreCase = true)
+            ReplyCard.plain(entry.entry.delivery.summary).contains(query, ignoreCase = true)
         is ThreadEntry.RoutineChange -> entry.entry.routine.name.contains(query, ignoreCase = true) ||
             entry.entry.routine.prompt.contains(query, ignoreCase = true) ||
             (entry.entry.before?.name?.contains(query, ignoreCase = true) == true) ||

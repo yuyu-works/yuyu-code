@@ -120,7 +120,6 @@ type EdgeData = {
   edge: FlowEdge
   label: string | null
   dashed: boolean
-  back: boolean
 }
 
 function placement(layout: FlowLayout, size: { width: number; height: number }): Viewport {
@@ -348,7 +347,7 @@ function CanvasInner({
         source: edge.from,
         target: edge.to,
         type: 'editorFlow',
-        data: { edge, label, dashed, back: edge.back } satisfies EdgeData,
+        data: { edge, label, dashed } satisfies EdgeData,
       }
     })
   }, [layout, workflow])
@@ -722,16 +721,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
         <span className="min-w-0 flex-1 truncate text-ui font-medium text-primary">
           {step.name || step.id}
         </span>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-            step.mode === 'input' || step.mode === 'review'
-              ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
-              : step.mode === 'collab'
-                ? 'bg-(--control-on-tint) text-(--control-on)'
-                : 'bg-subtle text-secondary',
-          )}
-        >
+        <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
           {t(stepModeLabelKey(step.mode))}
         </span>
         {selected && (
@@ -775,12 +765,12 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {step.mode === 'input' ? (
-          <span className="inline-flex items-center gap-0.5 text-(--attention)">
+          <span className="inline-flex items-center gap-0.5 text-secondary">
             <Glyph icon={UserIcon} size={10} />
             <span>{t('editor.badgeByYou')}</span>
           </span>
         ) : step.host ? (
-          <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
+          <span className="inline-flex max-w-28 items-center gap-0.5 truncate rounded bg-subtle px-1.5 py-0.5 font-medium text-secondary">
             <Glyph icon={ComputerIcon} size={10} className="shrink-0" />
             <span className="truncate">{step.host}</span>
           </span>
@@ -791,7 +781,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {parallelCount > 1 && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-(--control-on-tint) px-1.5 py-0.5 font-medium text-(--control-on)">
+          <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-1.5 py-0.5 font-medium text-secondary">
             <Glyph icon={GitForkIcon} size={10} />
             <span>{t('editor.badgeParallel', { count: parallelCount })}</span>
           </span>
@@ -803,7 +793,7 @@ const EditorStepNode = memo(function EditorStepNode({ data }: NodeProps) {
           </span>
         )}
         {step.reviewOf.length > 0 && (
-          <span className="rounded bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
+          <span className="rounded bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
             {t('editor.badgeCrossReview')}
           </span>
         )}
@@ -837,10 +827,10 @@ const EditorEndNode = memo(function EditorEndNode({ data }: NodeProps) {
 })
 
 const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
-  const { edge, label, dashed, back } = data as EdgeData
+  const { edge, label, dashed } = data as EdgeData
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
   const [lx, ly] = edge.label
-  const strokeColor = back ? 'var(--warning)' : 'var(--text-tertiary)'
+  const strokeColor = 'var(--text-tertiary)'
 
   return (
     <>
@@ -848,9 +838,9 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
         path={pathOf(points, 10)}
         style={{
           stroke: strokeColor,
-          strokeWidth: back ? 1.5 : 1.35,
+          strokeWidth: 1.35,
           strokeDasharray: dashed ? '4 3' : undefined,
-          opacity: back ? 0.92 : 0.65,
+          opacity: 0.65,
         }}
       />
       {!edge.join && (
@@ -861,7 +851,7 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           strokeWidth={1.5}
           strokeLinecap="round"
           strokeLinejoin="round"
-          style={{ opacity: back ? 0.95 : 0.72 }}
+          style={{ opacity: 0.72 }}
         />
       )}
       {dot && <circle cx={dot[0]} cy={dot[1]} r={3.5} fill={strokeColor} opacity={0.75} />}
@@ -870,9 +860,8 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           <span
             style={{ transform: `translate(${lx}px, ${ly}px) translate(-50%, -50%)` }}
             className={cn(
-              'pointer-events-none absolute shadow-(--thread-card-shadow)',
+              'pointer-events-none absolute bg-surface text-secondary shadow-(--thread-card-shadow)',
               EDITOR_EDGE_LABEL_CLASS,
-              back ? 'bg-(--warning-tint) text-warning' : 'bg-surface text-secondary',
             )}
           >
             {label}

@@ -64,8 +64,8 @@ fun ApkInstallDialogHost(apkInstaller: ApkInstallController) {
                     is ApkInstallState.ReadyAction -> {
                         ApkInstallDialogHeader(
                             icon = YuyuIcon.Package,
-                            iconTint = colors.primaryInk,
-                            iconBg = colors.primaryBg,
+                            iconTint = colors.ink2,
+                            iconBg = colors.subtle,
                             title = YuyuStrings.t("Install app"),
                             subtitle = buildApkSubtitle(s.displayName, s.sizeBytes),
                         )
@@ -107,8 +107,8 @@ fun ApkInstallDialogHost(apkInstaller: ApkInstallController) {
                     is ApkInstallState.NeedsInstallPermission -> {
                         ApkInstallDialogHeader(
                             icon = YuyuIcon.Shield,
-                            iconTint = colors.primaryInk,
-                            iconBg = colors.primaryBg,
+                            iconTint = colors.ink2,
+                            iconBg = colors.subtle,
                             title = YuyuStrings.t("Allow app installs"),
                             subtitle = buildApkSubtitle(s.displayName, s.sizeBytes),
                         )
@@ -118,10 +118,10 @@ fun ApkInstallDialogHost(apkInstaller: ApkInstallController) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(colors.primaryBg)
+                                .background(colors.subtle)
                                 .padding(12.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Shield, size = 18.dp, tint = colors.primaryInk)
+                            YuyuIconView(icon = YuyuIcon.Shield, size = 18.dp, tint = colors.ink2)
                             Text(
                                 text = YuyuStrings.t(
                                     "Allow installs from Kettu in Android Settings, then return here to continue installing without downloading again.",

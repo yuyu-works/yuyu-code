@@ -259,7 +259,7 @@ export struct HomeProjectRow {
                   strokeWidth: 2,
                   okColor: this.palette.ok,
                   foxColor: this.palette.attDot,
-                  amberColor: this.palette.warning,
+                  waitsColor: this.palette.attDot,
                   dangerColor: this.palette.danger,
                   trackColor: this.palette.line,
                   offColor: this.palette.subtle,
@@ -273,7 +273,7 @@ export struct HomeProjectRow {
               } else {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.online,
+                  color: this.palette.fox,
                   dotGridSize: 10,
                   reduceMotion: this.store.reduceMotion,
                 });

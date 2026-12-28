@@ -353,7 +353,7 @@ export struct BotSourceBadge {
   }
 
   private tone(): BotToneStyle {
-    if (this.kind === 'routine') return { ink: this.palette.warning, tint: this.palette.warningTint };
+    if (this.kind === 'routine') return { ink: this.palette.ink2, tint: this.palette.subtle };
     if (this.kind === 'handoff' || this.kind === 'mention' || this.kind === 'main') {
       return { ink: this.palette.info, tint: this.palette.infoTint };
     }
@@ -484,10 +484,10 @@ export struct BotRequestStatusPill {
 
   private fg(): string {
     switch (this.status) {
-      case 'waiting_user': return this.palette.att;
-      case 'running':
+      case 'waiting_user': return this.interrupted ? this.palette.warning : this.palette.att;
+      case 'running': return this.palette.att;
       case 'received':
-      case 'queued': return this.palette.primaryInk;
+      case 'queued': return this.palette.ink2;
       case 'waiting_host': return this.palette.warning;
       case 'delivered': return this.palette.success;
       case 'failed': return this.palette.danger;
@@ -497,10 +497,10 @@ export struct BotRequestStatusPill {
 
   private bg(): string {
     switch (this.status) {
-      case 'waiting_user': return this.palette.attTint;
-      case 'running':
+      case 'waiting_user': return this.interrupted ? this.palette.warningTint : this.palette.attTint;
+      case 'running': return this.palette.attTint;
       case 'received':
-      case 'queued': return this.palette.primaryBg;
+      case 'queued': return this.palette.subtle;
       case 'waiting_host': return this.palette.warningTint;
       case 'delivered': return this.palette.successTint;
       case 'failed': return this.palette.dangerTint;

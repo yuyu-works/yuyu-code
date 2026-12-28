@@ -45,11 +45,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -61,17 +67,18 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
-import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
-import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
-import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
+import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindPalette
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName
 import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
@@ -79,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
@@ -87,9 +95,10 @@ import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
-import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
-import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberStatusIndicator
-import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
+import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
+import com.anzhiyu.yuyucode.android.ui.subagents.SubagentRow
+import com.anzhiyu.yuyucode.android.ui.subagents.rememberSwarmMembers
 import com.anzhiyu.yuyucode.kit.client.BackgroundTaskOutput
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.modelRequestRaw
@@ -109,10 +118,10 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.RequestTurn
 import com.anzhiyu.yuyucode.kit.model.RequestsSystem
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
-import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.SwarmMemberColorKey
-import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.startValues
@@ -195,6 +204,9 @@ fun BoardPanelScreen(
     val runningTasks = if (work.live) work.boardTasks else emptyList()
     val finishedTasks = work.finishedTasks
     val runningTotal = work.runningCount
+    val swarmMembers = rememberSwarmMembers(host, hostUi.session(sessionRef.sessionId), waitingAgents + runningAgents + endedAgents)
+    val requestSnapshot by app.requests.state.collectAsState()
+    val answers by host.answers.state.collectAsState()
     val subtitle = buildList {
         if (work.live && work.unnamed) add(YuyuStrings.t("running"))
         if (runningTotal > 0) add(YuyuStrings.tf("%lld running", runningTotal))
@@ -300,64 +312,41 @@ fun BoardPanelScreen(
                             var rowIndex = 0
                             waitingAgents.forEach { ag ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.attTint)
-                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    YuyuIconView(icon = YuyuIcon.Subagent, size = 18.dp, tint = colors.att)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ag.title?.ifBlank { null } ?: YuyuStrings.t("Sub-agent"),
-                                            style = YuyuType.rowTitle,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = YuyuStrings.t("Waiting for you (board)"),
-                                            style = YuyuType.facts,
-                                            color = colors.att,
-                                        )
-                                    }
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Review"),
-                                        compact = true,
-                                        onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) },
-                                    )
+                                val open = { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
+                                val ask = remember(requestSnapshot, answers, hostUi.botRequests, ag.id) {
+                                    requestSnapshot.waitingRequestsFor(
+                                        host.id,
+                                        ag.id,
+                                        answers[ag.id] ?: SessionAnswers(),
+                                        hostUi.botRequests,
+                                    ).firstOrNull()
                                 }
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = ag,
+                                    surface = colors.attTint.compositeOver(colors.card),
+                                    swarmMember = swarmMembers[ag.id],
+                                    asks = ask?.let { requestAskText(it, hostUi.name) }
+                                        ?: AnnotatedString(YuyuStrings.t("Waiting for you (board)")),
+                                    trailing = { YuyuButton(text = YuyuStrings.t("Review"), compact = true, onClick = open) },
+                                    modifier = Modifier
+                                        .background(colors.attTint)
+                                        .clickable(onClick = open)
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                )
                             }
                             runningAgents.forEach { ag ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                Row(
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = ag,
+                                    swarmMember = swarmMembers[ag.id],
                                     modifier = Modifier
-                                        .fillMaxWidth()
                                         .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
                                         .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    YuyuIconView(icon = YuyuIcon.Subagent, size = 18.dp, tint = colors.iconInk)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ag.title?.ifBlank { null } ?: YuyuStrings.t("Sub-agent"),
-                                            style = YuyuType.rowTitle,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = formatElapsedSince(hostUi.phoneTime(ag.turnStartedAt ?: ag.createdAt)),
-                                            style = YuyuType.facts,
-                                            color = colors.ink3,
-                                        )
-                                    }
-                                    DotMatrix(size = 14.dp, color = colors.fox)
-                                }
+                                )
                             }
                             runningTasks.forEach { task ->
                                 if (rowIndex++ > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -410,7 +399,28 @@ fun BoardPanelScreen(
                             modifier = Modifier.padding(horizontal = 0.dp),
                         )
                     }
+                    if (endedAgents.isNotEmpty()) {
+                        item(key = "earlier_agents_head") {
+                            BoardGroupHeader(YuyuIcon.Cells, YuyuStrings.t("Sub-agents"), endedAgents.size)
+                        }
+                        items(endedAgents, key = { "ended_${it.id}" }) { ag ->
+                            SubagentRow(
+                                host = host,
+                                hostState = hostUi,
+                                session = ag,
+                                surface = colors.desk,
+                                swarmMember = swarmMembers[ag.id],
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     if (finishedTasks.isNotEmpty()) {
+                        item(key = "earlier_tasks_head") {
+                            BoardGroupHeader(YuyuIcon.Terminal, YuyuStrings.t("Commands"), finishedTasks.size)
+                        }
                         item(key = "earlier_tasks_card") {
                             YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                                 finishedTasks.forEachIndexed { idx, task ->
@@ -440,44 +450,6 @@ fun BoardPanelScreen(
                             }
                         }
                     }
-                    if (endedAgents.isNotEmpty()) {
-                        item(key = "earlier_agents_card") {
-                            YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                                endedAgents.forEachIndexed { idx, ag ->
-                                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, ag.id))) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        YuyuIconView(
-                                            icon = if (ag.status == SessionStatus.FAILED) YuyuIcon.AlertCircle else YuyuIcon.CheckCircle,
-                                            size = 17.dp,
-                                            tint = if (ag.status == SessionStatus.FAILED) colors.dangerStrong else colors.ok,
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = ag.title?.ifBlank { null } ?: YuyuStrings.t("Sub-agent"),
-                                                style = YuyuType.rowTitle,
-                                                color = colors.ink,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = formatShortClock(ag.updatedAt),
-                                                style = YuyuType.facts,
-                                                color = colors.ink3,
-                                            )
-                                        }
-                                        YuyuIconView(icon = YuyuIcon.ChevronRight, size = 15.dp, tint = colors.faint)
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // 本会话生成的 Artifacts
@@ -492,6 +464,7 @@ fun BoardPanelScreen(
                     item(key = "artifacts_card") {
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             artifacts.forEachIndexed { idx, art ->
+                                val kindPal = artifactKindPalette(art.kind)
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                                 Row(
                                     modifier = Modifier
@@ -501,7 +474,7 @@ fun BoardPanelScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Artifacts, size = 17.dp, tint = colors.control)
+                                    YuyuIconView(icon = kindPal.symbolIcon, size = 17.dp, tint = kindPal.color)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = art.title,
@@ -511,7 +484,7 @@ fun BoardPanelScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "v${art.version}",
+                                            text = "${artifactKindShortName(art.kind)} · v${art.version}",
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                         )
@@ -526,6 +499,46 @@ fun BoardPanelScreen(
                 item { Spacer(Modifier.height(14.dp)) }
             }
         }
+    }
+}
+
+/** What a request asks for, with the command, file or tool in the letters of code. */
+@Composable
+private fun requestAskText(request: ThreadRequest, computerName: String): AnnotatedString {
+    val asked = (request as? ThreadRequest.Permission)?.let { buildPermissionRequestPresentation(it) }
+    val target = asked?.targetText?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+    val (words, code) = when {
+        asked == null -> return AnnotatedString(requestHeadline(request, computerName))
+        asked.toolKind == ToolEntry.Kind.EXECUTE && target != null -> "Wants to run %@" to target
+        asked.toolKind == ToolEntry.Kind.EDIT && target != null -> "Wants to edit %@" to target
+        asked.toolKind == ToolEntry.Kind.DELETE && target != null -> "Wants to delete %@" to target
+        asked.toolKind == ToolEntry.Kind.MOVE && target != null -> "Wants to move %@" to target
+        asked.toolName != null -> "Wants to use %@" to asked.toolName
+        else -> return AnnotatedString(asked.headline)
+    }
+    val text = YuyuStrings.tf(words, code)
+    val at = text.indexOf(code)
+    return buildAnnotatedString {
+        append(text)
+        if (at >= 0) addStyle(SpanStyle(fontFamily = YuyuMonoFont, fontSize = 12.5.sp), at, at + code.length)
+    }
+}
+
+/** Names one kind of what ended on the Board. */
+@Composable
+private fun BoardGroupHeader(icon: YuyuIcon, title: String, count: Int) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        YuyuIconView(icon = icon, size = 17.dp, tint = colors.iconInk)
+        Text(text = title, style = YuyuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
+        Text(text = count.toString(), style = YuyuType.facts.tabular, color = colors.ink3)
     }
 }
 
@@ -650,7 +663,7 @@ private fun BackgroundTaskBoardItem(
                 }
                 when {
                     loadingOutput -> {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
                     output == null || output.output.isBlank() -> {
                         Text(
@@ -713,21 +726,22 @@ fun SubSessionsPanelScreen(
                     it.prepared == null &&
                     !hostUi.isSessionArchived(it.id)
             }
-            .sortedByDescending { it.updatedAt }
+            .sortedWith(compareByDescending<SessionSummary> { it.permissionCount > 0 }.thenByDescending { it.updatedAt })
     }
     val userSubs = remember(children) { children.filter { it.origin != SessionOrigin.SUBAGENT } }
     val subAgents = remember(children) { children.filter { it.origin == SessionOrigin.SUBAGENT } }
     val parentSummary = remember(hostUi.sessions, sessionRef.sessionId) {
         hostUi.sessions.firstOrNull { it.id == sessionRef.sessionId }
     }
-    val cachedSwarmSnapshot = SwarmUiCoordinator.cachedSnapshot(host.id, sessionRef.sessionId)
-    val swarmMemberBySessionId = remember(parentSummary, cachedSwarmSnapshot, subAgents) {
-        val hasSwarm = parentSummary?.swarm != null || cachedSwarmSnapshot != null
-        deriveSwarmSidebarMembers(
-            hasSwarm = hasSwarm,
-            snapshot = cachedSwarmSnapshot,
-            subagents = subAgents,
-        ).mapNotNull { member -> member.sessionId?.let { it to member } }.toMap()
+    val swarmMembers = rememberSwarmMembers(host, parentSummary, subAgents)
+    val parentModel = remember(host.id, sessionRef.sessionId) { host.sessionModel(sessionRef.sessionId) }
+    val parentState by parentModel.state.collectAsState()
+    LaunchedEffect(parentModel) {
+        if (parentState.sessionView == null) parentModel.reloadSnapshot()
+    }
+    // Sub-sessions the agent started are in its thread; the host's list does not tell them apart.
+    val startedByAgent = remember(parentState.entries) {
+        parentState.entries.mapNotNullTo(HashSet()) { (it as? ThreadEntry.Subagent)?.entry?.takeIf { e -> e.startedSession }?.sessionId }
     }
     val waitingCount = remember(children) { children.count { it.permissionCount > 0 } }
     val runningCount = remember(children) {
@@ -817,11 +831,16 @@ fun SubSessionsPanelScreen(
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             userSubs.forEachIndexed { idx, s ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                SubSessionListRow(
-                                    summary = s,
-                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
-                                    isSubAgent = false,
-                                    onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = s,
+                                    surface = if (s.permissionCount > 0) colors.attTint.compositeOver(colors.card) else colors.card,
+                                    startedByYou = s.origin == SessionOrigin.USER && parentState.sessionView != null && s.id !in startedByAgent,
+                                    modifier = Modifier
+                                        .background(if (s.permissionCount > 0) colors.attTint else Color.Transparent)
+                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                         }
@@ -840,109 +859,21 @@ fun SubSessionsPanelScreen(
                         YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                             subAgents.forEachIndexed { idx, s ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                                val swarmMember = swarmMemberBySessionId[s.id]
-                                SubSessionListRow(
-                                    summary = s,
-                                    startedAtMs = hostUi.phoneTime(s.turnStartedAt ?: s.createdAt),
-                                    isSubAgent = true,
-                                    swarmMemberName = swarmMember?.name,
-                                    swarmMemberColor = swarmMember?.colorKey,
-                                    onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) },
+                                SubagentRow(
+                                    host = host,
+                                    hostState = hostUi,
+                                    session = s,
+                                    surface = if (s.permissionCount > 0) colors.attTint.compositeOver(colors.card) else colors.card,
+                                    swarmMember = swarmMembers[s.id],
+                                    modifier = Modifier
+                                        .background(if (s.permissionCount > 0) colors.attTint else Color.Transparent)
+                                        .clickable { onNavigate(AppRoute.Session(SessionRef(host.id, s.id))) }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubSessionListRow(
-    summary: SessionSummary,
-    startedAtMs: Double,
-    isSubAgent: Boolean,
-    swarmMemberName: String? = null,
-    swarmMemberColor: SwarmMemberColorKey? = null,
-    onClick: () -> Unit,
-) {
-    val colors = Palette.colors
-    val waiting = summary.permissionCount > 0
-    val running = summary.isWorking
-    val background = BackgroundWords.of(summary)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(if (waiting) colors.attTint else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
-    ) {
-        if (swarmMemberName != null && swarmMemberColor != null) {
-            SwarmMemberMark(
-                name = swarmMemberName,
-                colorKey = swarmMemberColor,
-                size = 24.dp,
-            )
-        } else if (isSubAgent) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.subtle),
-                contentAlignment = Alignment.Center,
-            ) {
-                YuyuIconView(icon = YuyuIcon.Subagent, size = 17.dp, tint = colors.iconInk)
-            }
-        } else {
-            AgentMark(agentId = summary.agentId, size = 24.dp)
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = swarmMemberName ?: summary.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Untitled session"),
-                style = YuyuType.rowTitle,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val detail = buildList {
-                if (waiting) {
-                    add(YuyuStrings.t("Waiting for you (board)"))
-                } else if (running) {
-                    add(formatElapsedSince(startedAtMs))
-                } else if (background != null) {
-                    add(background)
-                } else {
-                    add(formatShortClock(summary.updatedAt))
-                }
-                summary.branch?.takeIf { it.isNotBlank() }?.let { add(it) }
-                summary.description?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }.joinToString(" · ")
-            Text(
-                text = detail,
-                style = YuyuType.facts,
-                color = if (waiting) colors.att else colors.ink3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (swarmMemberName != null) {
-            SwarmMemberStatusIndicator(
-                working = running && !waiting,
-                needsYou = waiting,
-            )
-        } else {
-            when {
-                waiting -> AttentionDot()
-                running -> DotMatrix(size = 14.dp, color = colors.fox)
-                background != null -> BackgroundTasksMark(session = summary, size = 14.dp)
-                summary.status == SessionStatus.FAILED -> YuyuIconView(icon = YuyuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
-                else -> YuyuIconView(icon = YuyuIcon.CheckCircle, size = 16.dp, tint = colors.ok)
             }
         }
     }
@@ -1083,7 +1014,12 @@ fun NewSubSessionScreen(
             // 2. 项目目录与权限模式配置
             YuyuCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = inheritProject,
+                            onCheckedChange = { inheritProject = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1101,6 +1037,7 @@ fun NewSubSessionScreen(
                     YuyuSwitch(
                         checked = inheritProject,
                         onCheckedChange = { inheritProject = it },
+                        decorative = true,
                     )
                 }
 
@@ -1426,7 +1363,7 @@ fun ModelRequestsPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             unavailable -> {
@@ -1614,7 +1551,7 @@ fun ModelRequestsPanelScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (rawPayload?.folded == true) {
                                 YuyuButton(
-                                    text = YuyuStrings.t("Full"),
+                                    text = YuyuStrings.t("Full (content)"),
                                     style = YuyuButtonStyle.Subtle,
                                     compact = true,
                                     onClick = { openRawDialog(req, full = true) },
@@ -1636,7 +1573,7 @@ fun ModelRequestsPanelScreen(
                 when {
                     loadingRaw -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                         }
                     }
                     rawError != null -> {
@@ -1740,7 +1677,7 @@ private fun RequestsSystemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Doc, size = 18.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Doc, size = 18.dp, tint = colors.iconInk)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (system.kind == "instructions") {

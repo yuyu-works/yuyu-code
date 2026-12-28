@@ -463,11 +463,7 @@ internal fun WhatsNewSettingsSubScreen(
                 SettingsGroupSection(
                     header = "v${BuildConfig.VERSION_NAME}",
                     headerTrailing = {
-                        YuyuTag(
-                            text = if (YuyuStrings.isChinese()) "当前版本" else "This version",
-                            color = colors.primaryInk,
-                            background = colors.primaryBg,
-                        )
+                        YuyuTag(text = if (YuyuStrings.isChinese()) "当前版本" else "This version")
                     },
                     contentPadding = PaddingValues(14.dp),
                 ) {
@@ -488,7 +484,7 @@ internal fun WhatsNewSettingsSubScreen(
                                         .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    YuyuIconView(icon = item.icon, size = 18.dp, tint = colors.control)
+                                    YuyuIconView(icon = item.icon, size = 18.dp, tint = colors.iconInk)
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -670,7 +666,7 @@ internal fun AboutSettingsSubScreen(
                                 (if (zh) "点击立即更新" else "Tap to update")
                         } else {
                             (if (zh) "检查更新" else "Check for updates") to
-                                (if (zh) "从官方下载服务检查 Android 新版本" else "Check ${YuyuBrand.DOWNLOADS_HOST} for newer releases")
+                                (if (zh) "从官方下载服务检查 Android 新版本" else "Check ${YuyuBrand.DOWNLOADS_HOST} for newer releases") // not a count: the download host
                         }
                 }
                 SettingsGroupSection(
@@ -686,7 +682,7 @@ internal fun AboutSettingsSubScreen(
                                 {
                                     DotMatrix(
                                         size = 14.dp,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                 }
                             }
@@ -1536,7 +1532,7 @@ private fun PhoneReportForm(
                             if (YuyuStrings.isChinese()) "本机当前未检测到崩溃记录" else "No crash report recorded on this device"
                         },
                         icon = YuyuIcon.Alert,
-                        iconTint = if (hasCrashFile) colors.fox else colors.iconInk,
+                        iconTint = if (hasCrashFile) colors.limitWarn else colors.iconInk,
                         checked = withCrash,
                         onCheckedChange = { withCrash = it },
                     )

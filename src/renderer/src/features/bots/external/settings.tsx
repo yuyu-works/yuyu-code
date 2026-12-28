@@ -185,9 +185,7 @@ function ConnectionPage({ bot, account, home, homeName }: PageProps) {
               {provider === 'muse'
                 ? `mused ${options?.muse?.version ?? ''}`.trim()
                 : t(`external.settings.through.${provider}`)}
-              <Pill tone={provider === 'cue' ? 'success' : 'neutral'}>
-                {t(`external.kind.${provider}`)}
-              </Pill>
+              <Pill>{t(`external.kind.${provider}`)}</Pill>
             </>
           }
           line={t(`external.settings.throughNote.${provider}`, { host: homeName })}

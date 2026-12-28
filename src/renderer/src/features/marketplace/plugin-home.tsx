@@ -280,7 +280,7 @@ function PluginParts({
         <PluginListenersSection plugin={plugin} />
       </div>
       {pluginScriptUnsupported(plugin) && (
-        <ItemAlert title={t('redesign.installed.stopped')} line={plugin.status} />
+        <ItemAlert tone="red" title={t('redesign.installed.stopped')} line={plugin.status} />
       )}
       <PluginBackgroundSection plugin={plugin} />
       <LinesShelf title={t('market.item.canDo')}>
@@ -694,12 +694,12 @@ function PluginPage({
 function PluginStatus({ plugin, state }: { plugin: InstalledYuyuPlugin; state: PluginState }) {
   const { t } = useTranslation('marketplace')
   if (state === 'recalled') {
-    return <MarketStatus tone="warn">{t('plugin.state.recalled')}</MarketStatus>
+    return <MarketStatus tone="bad">{t('plugin.state.recalled')}</MarketStatus>
   }
   if (state === 'off') return <MarketStatus tone="off">{t('market.is.off')}</MarketStatus>
-  if (state === 'error') return <MarketStatus tone="warn">{t('market.is.stopped')}</MarketStatus>
+  if (state === 'error') return <MarketStatus tone="bad">{t('market.is.stopped')}</MarketStatus>
   if (programDown(plugin)) {
-    return <MarketStatus tone="warn">{t('plugin.state.program')}</MarketStatus>
+    return <MarketStatus tone="bad">{t('plugin.state.program')}</MarketStatus>
   }
   if (state === 'needsSetup') {
     return (

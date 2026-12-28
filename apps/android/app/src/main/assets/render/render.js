@@ -4,10 +4,36 @@
 // snapshot of. Nothing here reaches the network: the page's CSP allows only its own files.
 
 const MAX_STAGE_SIDE = 4096
+const SENTINEL_MIN_WIDTH = 24
+const SENTINEL_MIN_HEIGHT = 12
+let activeRenderToken = 0
 
-// Mermaid leaves what it measures, and what it fails on, in the page; only the stage may be drawn.
+function ensureSentinel() {
+  let node = document.getElementById('kettu-sentinel')
+  if (!node) {
+    node = document.createElement('div')
+    node.id = 'kettu-sentinel'
+    node.setAttribute('aria-hidden', 'true')
+    document.body.insertBefore(node, document.body.firstChild)
+  }
+  return node
+}
+
+function stampSentinel(sentinelHex) {
+  const node = ensureSentinel()
+  node.style.backgroundColor =
+    typeof sentinelHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(sentinelHex)
+      ? sentinelHex
+      : 'transparent'
+}
+
+// Mermaid leaves what it measures, and what it fails on, in the page; only the stage and sentinel stay.
 function stage(kind) {
-  for (const child of [...document.body.children]) if (child.id !== 'stage') child.remove()
+  window.scrollTo(0, 0)
+  for (const child of [...document.body.children]) {
+    if (child.id !== 'stage' && child.id !== 'kettu-sentinel') child.remove()
+  }
+  stampSentinel(null)
   const element = document.getElementById('stage')
   element.className = kind
   element.removeAttribute('style')
@@ -17,7 +43,12 @@ function stage(kind) {
 
 function size(element) {
   const box = element.getBoundingClientRect()
-  return { width: Math.ceil(box.width), height: Math.ceil(box.height) }
+  return {
+    left: box.left,
+    top: box.top,
+    width: Math.ceil(box.width),
+    height: Math.ceil(box.height),
+  }
 }
 
 // KaTeX's fonts load only once a formula uses them, after it was measured with a fallback's
@@ -53,8 +84,10 @@ window.addEventListener(
 // Commands that reach outside the formula stay off, and nothing can grow without bound.
 const TEX = { throwOnError: true, trust: false, strict: 'ignore', output: 'html', maxSize: 20, maxExpand: 1000 }
 
-window.kettuMath = async function (tex, display, color, fontSize) {
+window.kettuMath = async function (tex, display, color, fontSize, sentinelHex) {
+  const token = ++activeRenderToken
   await loadFonts()
+  if (token !== activeRenderToken) return { ok: false, stale: true, message: '', start: 0 }
   const element = stage(display ? 'display' : 'math')
   element.style.color = color
   element.style.fontSize = fontSize + 'px'
@@ -68,24 +101,34 @@ window.kettuMath = async function (tex, display, color, fontSize) {
     }
     return { ok: false, message: String(error), start: 0 }
   }
-  if (display) return { ok: true, ...size(element) }
+  window.scrollTo(0, 0)
+  if (display) {
+    const dims = size(element)
+    stampSentinel(sentinelHex)
+    return { ok: true, ...dims }
+  }
   // A blank box on the baseline says where the text around an inline formula sits.
   const mark = document.createElement('span')
   mark.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline'
   element.appendChild(mark)
-  const baseline = mark.getBoundingClientRect().top - element.getBoundingClientRect().top
-  return { ok: true, ...size(element), baseline }
+  const dims = size(element)
+  const baseline = mark.getBoundingClientRect().top - dims.top
+  stampSentinel(sentinelHex)
+  return { ok: true, ...dims, baseline }
 }
 
 // Renders multiple inline/display formulas onto one shelf-packed off-screen sheet so Android can
 // rasterize an entire batch in a single WebView paint/draw cycle and crop each formula natively.
-window.kettuMathBatch = async function (items, maxWidth, maxHeight) {
+window.kettuMathBatch = async function (items, maxWidth, maxHeight, sentinelHex) {
+  const token = ++activeRenderToken
   await loadFonts()
+  if (token !== activeRenderToken) return { ok: false, stale: true, items: [] }
   const list = Array.isArray(items) ? items : []
   const element = stage('math-batch')
   const limitW = Math.max(120, Math.floor(Number(maxWidth) || 760))
   const limitH = Math.max(120, Math.floor(Number(maxHeight) || 640))
   element.style.width = limitW + 'px'
+  const stageTop = element.getBoundingClientRect().top
 
   const results = new Array(list.length)
   const mounted = []
@@ -124,6 +167,7 @@ window.kettuMathBatch = async function (items, maxWidth, maxHeight) {
   }
 
   element.appendChild(frag)
+  window.scrollTo(0, 0)
 
   // First layout pass: defer any oversized formula that alone cannot fit in the batch sheet so it
   // runs through the dedicated single-formula path (up to 4096 CSS px).
@@ -159,7 +203,7 @@ window.kettuMathBatch = async function (items, maxWidth, maxHeight) {
       removedAny = true
       continue
     }
-    if (box.bottom > limitH) {
+    if (box.bottom - stageTop > limitH) {
       overflowed = true
       entry.cell.remove()
       results[entry.index] = { deferred: true, oversized: false }
@@ -169,6 +213,7 @@ window.kettuMathBatch = async function (items, maxWidth, maxHeight) {
   }
 
   // Final authoritative bounding boxes after any DOM removals.
+  window.scrollTo(0, 0)
   let usedWidth = 0
   let usedHeight = 0
   for (let i = 0; i < kept.length; i++) {
@@ -189,10 +234,13 @@ window.kettuMathBatch = async function (items, maxWidth, maxHeight) {
     if (box.bottom > usedHeight) usedHeight = box.bottom
   }
 
+  if (kept.length > 0) {
+    stampSentinel(sentinelHex)
+  }
   return {
     ok: true,
-    width: Math.ceil(usedWidth),
-    height: Math.ceil(usedHeight),
+    width: kept.length > 0 ? Math.max(SENTINEL_MIN_WIDTH, Math.ceil(usedWidth)) : 0,
+    height: kept.length > 0 ? Math.max(SENTINEL_MIN_HEIGHT, Math.ceil(usedHeight)) : 0,
     items: results,
   }
 }
@@ -303,12 +351,14 @@ function sizeSvg(svg) {
 
 let drawn = 0
 
-window.kettuMermaid = async function (code, variables) {
+window.kettuMermaid = async function (code, variables, sentinelHex) {
+  const token = ++activeRenderToken
   try {
     await loadMermaid()
   } catch {
     return { ok: false, code: 'mermaid_load_failed', message: '' }
   }
+  if (token !== activeRenderToken) return { ok: false, stale: true, message: '' }
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
@@ -323,9 +373,10 @@ window.kettuMermaid = async function (code, variables) {
   try {
     svg = (await mermaid.render('kettu-mermaid-' + ++drawn, code)).svg
   } catch (error) {
-    stage('picture')
+    if (token === activeRenderToken) stage('picture')
     return { ok: false, message: error && error.message ? error.message : String(error) }
   }
+  if (token !== activeRenderToken) return { ok: false, stale: true, message: '' }
   // Prefer strict XML parsing; fall back to HTML parsing when labels include bare <br> tags.
   let root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
   if (!root || root.nodeName !== 'svg' || root.querySelector('parsererror')) {
@@ -340,20 +391,21 @@ window.kettuMermaid = async function (code, variables) {
   } else {
     sizeSvg(root)
   }
-  return picture(root)
+  return picture(root, token, sentinelHex)
 }
 
 // The block's first <svg>: the HTML parser takes what agents write for a web page, which an
 // image's strict XML parser rejects, and serializing gives it back as XML.
-window.kettuSvg = async function (code) {
+window.kettuSvg = async function (code, sentinelHex) {
+  const token = ++activeRenderToken
   const svg = new DOMParser().parseFromString(code, 'text/html').querySelector('svg')
   if (!svg) return { ok: false, message: '' }
   sizeSvg(svg)
-  return picture(svg)
+  return picture(svg, token, sentinelHex)
 }
 
 // As an image, none of the SVG's scripts run and nothing it references loads.
-async function picture(svg) {
+async function picture(svg, token, sentinelHex) {
   if (!svg.getAttribute('xmlns')) {
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
   }
@@ -370,7 +422,9 @@ async function picture(svg) {
   } catch {
     return { ok: false, message: '' }
   }
+  if (token !== activeRenderToken) return { ok: false, stale: true, message: '' }
   element.appendChild(image)
+  window.scrollTo(0, 0)
   let dims = size(element)
   if (dims.width > MAX_STAGE_SIDE || dims.height > MAX_STAGE_SIDE) {
     const scale = Math.min(MAX_STAGE_SIDE / dims.width, MAX_STAGE_SIDE / dims.height)
@@ -379,6 +433,7 @@ async function picture(svg) {
     dims = size(element)
   }
   const title = svg.querySelector('title')
+  stampSentinel(sentinelHex)
   return { ok: true, ...dims, title: title ? title.textContent.trim() : null }
 }
 

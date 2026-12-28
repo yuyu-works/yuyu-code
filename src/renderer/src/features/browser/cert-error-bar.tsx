@@ -97,7 +97,7 @@ export function CertErrorBar({
                 </button>
                 <button
                   type="button"
-                  className="kp-btn kp-btn--sm kp-cert-bar__proceed"
+                  className="kp-btn kp-btn--sm"
                   data-browser-cert-proceed=""
                   onClick={proceed}
                 >

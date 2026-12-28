@@ -199,7 +199,8 @@ struct BotAvatarView: View {
 
   private func botLoader(packFile: String? = nil) -> (@Sendable () async -> AvatarFetchResult)? {
     guard let host, let botId else { return nil }
-    return { await host.readBotAvatarResult(botId, packFile: packFile) }
+    let expected = packFile ?? avatar.primaryAssetFile
+    return { await host.readBotAvatarResult(botId, packFile: packFile, expected: expected) }
   }
 
   private func monogramTile(text: String, palette: BotAvatarPalette) -> some View {
@@ -229,7 +230,7 @@ struct BotAvatarView: View {
       case .needsYou:
         dot(color: Palette.attDot)
       case .running:
-        dot(color: Palette.online)
+        dot(color: Palette.fox)
       case .paused:
         dot(color: Palette.disabled)
       case .idle:

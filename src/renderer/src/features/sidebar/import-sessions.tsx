@@ -1266,7 +1266,7 @@ function BatchImportBody({
                   className="kettu-imp__batch-icon--ok size-4"
                 />
               ) : item.status === 'running' ? (
-                <Spinner className="size-4 shrink-0 text-control-on" />
+                <Spinner className="size-4 shrink-0 text-tertiary" />
               ) : item.status === 'error' ? (
                 <HugeiconsIcon
                   icon={Alert02Icon}

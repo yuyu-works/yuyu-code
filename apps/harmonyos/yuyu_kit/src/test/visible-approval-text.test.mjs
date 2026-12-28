@@ -40,6 +40,7 @@ const parts = {
   },
   MONO_FONT_FAMILY: 'monospace',
   scaledFont: (size) => size,
+  withAlpha: (color) => color,
   resolveProtectedPalette: () => palette,
   stringsFor: (lang) => ({ language: lang }),
   PendingActionTracker: class {

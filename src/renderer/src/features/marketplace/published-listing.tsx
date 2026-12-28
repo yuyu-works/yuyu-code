@@ -163,7 +163,7 @@ function OwnListing({
   const standing = takenDown ? (
     <StandingTag tone="red">{t('published.state.takenDown')}</StandingTag>
   ) : current === null && refused ? (
-    <StandingTag tone="red">{t('market.publish.refused')}</StandingTag>
+    <StandingTag tone="amber">{t('market.publish.refused')}</StandingTag>
   ) : current === null && held ? (
     <StandingTag tone="gray">{t('market.publish.inReview')}</StandingTag>
   ) : visibility === 'public' ? (
@@ -437,7 +437,7 @@ function OwnListing({
         {MARKETPLACE_GITHUB_SOURCE && edit && <RevokedAlert listing={listing} />}
         {edit && said && (
           <>
-            <ItemAlert tone="red" title={said.title} line={said.line}>
+            <ItemAlert title={said.title} line={said.line}>
               <MarketButton onClick={fix}>{t('market.publish.fix')}</MarketButton>
             </ItemAlert>
             <ProblemList problems={draft?.problems ?? []} />

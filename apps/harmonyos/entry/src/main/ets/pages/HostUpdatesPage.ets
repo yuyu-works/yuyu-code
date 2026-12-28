@@ -195,7 +195,7 @@ export struct HostUpdatesPage {
                 if (!this.restartTimedOut && (this.store.hostUpdateAccepted(this.hostId) ||
                   trackerIsRestarting(this.tracker()) || this.checking ||
                   this.status()?.stateKind === 'checking' || this.status()?.stateKind === 'downloading')) {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
                 }
               }
               .width('100%');
@@ -220,15 +220,15 @@ export struct HostUpdatesPage {
                   if (!this.store.hostOnline(this.hostId)) {
                     Button(this.strings.hostsReconnect)
                       .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14, this.store.textSizeIndex))
-                      .fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .onClick(this.retryRestartConnection());
                   }
                 } else if (this.store.hostUpdateAccepted(this.hostId)) {
                   Text(updateProcessingText(this.strings.language))
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (this.status()!.stateKind === 'off') {
                   Text(this.status()!.offReason === 'development'
                     ? hostAdminStrings(this.strings.language).updateOffDev
@@ -237,7 +237,7 @@ export struct HostUpdatesPage {
                 } else if (this.status()!.stateKind === 'downloading') {
                   Column({ space: 6 }) {
                     Text(`${hostAdminStrings(this.strings.language).updateDownloading} v${updateTargetVersion(this.status()!) ?? ''} · ${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`)
-                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                     Stack({ alignContent: Alignment.Start }) {
                       Row().width('100%').height(6).borderRadius(3).backgroundColor(this.palette.subtle);
                       Row().width(`${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`).height(6).borderRadius(3).backgroundColor(this.palette.control);
@@ -246,7 +246,7 @@ export struct HostUpdatesPage {
                 } else if (this.status()!.confirmation !== undefined) {
                   Column({ space: 8 }) {
                     Text(hostAdminStrings(this.strings.language).updateAwaitingConfirm)
-                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.warning);
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.att);
                     if (this.status()!.confirmation!.busy.unsavedFiles > 0) {
                       Text(hostAdminStrings(this.strings.language).updateUnsavedWarning)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
@@ -272,10 +272,10 @@ export struct HostUpdatesPage {
                   Text(this.status()!.hostConfirmation!.kind === 'windows_system'
                     ? hostAdminStrings(this.strings.language).updateHostConfirmWindows
                     : hostAdminStrings(this.strings.language).updateHostConfirmMac)
-                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.warning);
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.att);
                 } else if (this.status()!.restartWhenIdle !== undefined) {
                   Text(hostAdminStrings(this.strings.language).updateWaitingIdle)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (this.status()!.stateKind === 'ready') {
                   Column({ space: 10 }) {
                     Text(`${hostAdminStrings(this.strings.language).updateReadyLabel}: v${this.status()!.readyVersion ?? ''}`)

@@ -431,7 +431,7 @@ struct ComputerSections: View {
   @ViewBuilder private var live: some View {
     if !online && host.isRestartingForUpdate {
       Section {
-        Banner(tone: .blue, icon: .refresh) {
+        Banner(tone: .neutral, icon: .refresh) {
           Text(
             "\(Text("\(host.displayName) is restarting to install an update.").fontWeight(.medium).foregroundStyle(Palette.ink)) This \(model) will reconnect automatically once it finishes."
           )
@@ -487,7 +487,7 @@ struct ComputerSections: View {
             Text("Off")
           } else {
             HStack(spacing: 6) {
-              if !admin.sshLeases.isEmpty { Pill(Text("\(admin.sshLeases.count) in use"), tone: .blue) }
+              if !admin.sshLeases.isEmpty { Pill(Text("\(admin.sshLeases.count) in use"), tone: .ok) }
               count(vault.activeServers.count)
             }
           }
@@ -541,7 +541,7 @@ struct ComputerSections: View {
         case .notSynced:
           Text("Not synced", tableName: "Yuyu")
         case .waiting:
-          Pill(Text("Waiting for you", tableName: "Yuyu"), tone: .warn)
+          Pill(Text("Waiting for you", tableName: "Yuyu"), tone: .fox)
         case .off:
           Text("Off")
         case .noKey:
@@ -559,7 +559,7 @@ struct ComputerSections: View {
 
   @ViewBuilder private var away: some View {
     Section {
-      NavigationLink(value: AppRoute.hostSessions(host.id, filter: .all)) {
+      RouteRow(route: .hostSessions(host.id, filter: .all)) {
         LabeledContent {
           count(host.visibleSessions.count)
         } label: {
@@ -602,7 +602,7 @@ struct ComputerSections: View {
   private func row<Value: View>(
     _ title: LocalizedStringKey, _ icon: ImageResource, to route: AppRoute, @ViewBuilder value: () -> Value
   ) -> some View {
-    NavigationLink(value: route) {
+    RouteRow(route: route) {
       LabeledContent {
         value().monospacedDigit()
       } label: {
@@ -627,11 +627,7 @@ private struct ComputerAgentRow: View {
   var body: some View {
     let signIn = host.requiresOfficialSignIn(agent)
     let route = AppRoute.manage(host.id, .agent(agent.id))
-    if signIn {
-      RowLink(value: route) { row(signIn: true) }
-    } else {
-      NavigationLink(value: route) { row(signIn: false) }
-    }
+    RouteRow(route: route, chevron: !signIn) { row(signIn: signIn) }
   }
 
   private func row(signIn: Bool) -> some View {

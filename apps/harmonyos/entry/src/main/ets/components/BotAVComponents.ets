@@ -136,7 +136,7 @@ export struct BotAVProfileHeader {
       case 'offline': return this.palette.warning;
       case 'paused': return this.palette.warning;
       case 'waiting': return this.palette.att;
-      case 'working': return this.palette.online;
+      case 'working': return this.palette.att;
       default: return this.palette.ink3;
     }
   }
@@ -187,7 +187,7 @@ export struct BotAVProfileHeader {
             if (this.statusInfo().kind === 'working') {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.online,
+                color: this.palette.fox,
                 dotGridSize: 10,
                 reduceMotion: this.store.reduceMotion,
               });
@@ -207,7 +207,7 @@ export struct BotAVProfileHeader {
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(999)
                 .backgroundColor(this.statusInfo().kind === 'waiting'
-                  ? this.palette.attTint : this.palette.successTint);
+                  ? this.palette.attTint : this.palette.subtle);
             } else {
               Text(this.statusInfo().text)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -503,7 +503,7 @@ export struct BotAVSegmentPreview {
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.store.reduceMotion,
         });
@@ -652,7 +652,7 @@ export struct BotAVSegmentPreview {
           Row({ space: 8 }) {
             TurnDots({
               phase: 'chase',
-              color: this.palette.online,
+              color: this.palette.fox,
               dotGridSize: 11,
               reduceMotion: this.store.reduceMotion,
             });
@@ -1065,7 +1065,7 @@ export struct BotStatusCapsuleButton {
       } else if (this.activeCount > 0) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.reduceMotion,
         });
@@ -1374,7 +1374,7 @@ export struct BotChatSwitcherSheet {
         if (this.sessionFor(chat)?.phase === 'running') {
           TurnDots({
             phase: 'chase',
-            color: this.palette.online,
+            color: this.palette.fox,
             dotGridSize: 12,
             reduceMotion: this.store.reduceMotion,
           });
@@ -1388,7 +1388,7 @@ export struct BotChatSwitcherSheet {
         } else if (chat.kind === 'channel') {
           YuyuIcon({ icon: chat.channel?.direct === true ? 'user' : 'users', iconSize: 14, tint: this.palette.ink2 });
         } else if (isBotDefaultChat(this.bot, chat)) {
-          YuyuIcon({ icon: 'star-filled', iconSize: 13, tint: this.palette.fox });
+          YuyuIcon({ icon: 'star-filled', iconSize: 13, tint: this.palette.control });
         } else {
           YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.ink3 });
         }

@@ -154,7 +154,7 @@
   vertical-align: 1px;
 }
 .mkt-line b > .mkt-risk {
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
   color: var(--warning);
 }
 .mkt-line b > .mkt-risk[data-risk='high'] {
@@ -162,7 +162,7 @@
   color: var(--danger);
 }
 .mkt-line[data-risk='caution'] .mkt-line__i {
-  color: var(--attention);
+  color: var(--warning);
 }
 .mkt-line[data-risk='high'] .mkt-line__i {
   color: var(--danger);

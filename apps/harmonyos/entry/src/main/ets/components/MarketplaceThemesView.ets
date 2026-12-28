@@ -1954,14 +1954,14 @@ export struct InstalledThemesSection {
 
               if (theme.plugin !== undefined && this.onOpenPlugin !== undefined) {
                 Row({ space: 4 }) {
-                  YuyuIcon({ icon: 'apps', iconSize: 12, tint: this.palette.violet });
+                  YuyuIcon({ icon: 'apps', iconSize: 12, tint: this.palette.control });
                   Text(this.sourceSubtitle(theme))
                     .fontSize(scaledFont(12, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.violet)
+                    .fontColor(this.palette.control)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.violet });
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
                 }
                 .onClick((): void => {
                   if (this.onOpenPlugin !== undefined && theme.plugin !== undefined) {
@@ -2130,8 +2130,8 @@ export struct InstalledThemesSection {
                     .height(28)
                     .padding({ left: 11, right: 11 })
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.violet)
-                    .backgroundColor(this.palette.violetTint)
+                    .fontColor(this.palette.control)
+                    .backgroundColor(this.palette.controlTint)
                     .onClick((): void => {
                       if (this.onOpenPlugin !== undefined) this.onOpenPlugin(entry.plugin.id);
                     });

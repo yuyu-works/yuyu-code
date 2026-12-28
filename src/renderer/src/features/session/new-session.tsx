@@ -342,7 +342,7 @@ import { LetterCredit } from './letter/letter-credit' // yuyu: ours
 import { NewSessionPet } from './pet/new-session-pet'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
-import { StatusGlint, TurnDots } from './turn-dots'
+import { StatusGlint, TurnDots, WaitDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
@@ -2387,7 +2387,7 @@ function DraftComposer({
                           className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
                         >
                           {submitting || (aiGenerateMode && aiPlanning) ? (
-                            <TurnDots phase="working" />
+                            <WaitDots className="text-current" />
                           ) : (
                             <Glyph icon={aiGenerateMode ? SparklesIcon : PlayIcon} size={12} />
                           )}

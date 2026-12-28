@@ -81,7 +81,7 @@ export struct RoutineRunBanner {
 
   build() {
     Row({ space: 10 }) {
-      YuyuIcon({ icon: 'routines', iconSize: 16, tint: this.palette.fox });
+      YuyuIcon({ icon: 'routines', iconSize: 16, tint: this.palette.ink2 });
       Column({ space: 1 }) {
         Text(this.routineName.length > 0 ? this.routineName : this.routineRef.routineId)
           .fontSize(13.5)
@@ -1003,7 +1003,7 @@ export struct RoutinePage {
               .padding({ left: 4 });
 
             Row({ space: 10 }) {
-              YuyuIcon({ icon: 'calendar', iconSize: 16, tint: this.palette.control });
+              YuyuIcon({ icon: 'calendar', iconSize: 16, tint: this.palette.iconInk });
               Text(formatRoutineSchedule($$.rt.trigger.schedule, this.lang))
                 .fontSize(14.5)
                 .fontWeight(FontWeight.Medium)

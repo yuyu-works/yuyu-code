@@ -3423,7 +3423,7 @@ export struct SessionDetailPage {
                   Circle()
                     .width(9)
                     .height(9)
-                    .fill(this.palette.attDot)
+                    .fill(this.pendingDockRequests().length > 0 ? this.palette.attDot : this.palette.control)
                     .border({ width: 1.5, color: this.palette.app })
                     .offset({ x: 1, y: -1 });
                 }

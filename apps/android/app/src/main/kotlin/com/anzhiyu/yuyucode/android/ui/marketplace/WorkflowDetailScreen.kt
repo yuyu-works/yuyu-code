@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -73,6 +74,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
@@ -97,6 +99,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowFile
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.model.modelWords
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -314,9 +317,23 @@ fun WorkflowDetailScreen(
 
                     // 1. 头部概要、启停开关与统计指标
                     item {
+                        val onToggleWorkflow: (Boolean) -> Unit = { on ->
+                            scope.launch {
+                                runCatching {
+                                    val updated = host.client.setWorkflowEnabled(workflowId, on)
+                                    host.marketplaceState.markInstalledDirty()
+                                    file = file?.copy(entry = updated)
+                                }.onFailure { error = it.message }
+                            }
+                        }
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(
+                                        checked = entry.enabled,
+                                        onCheckedChange = onToggleWorkflow,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -326,22 +343,16 @@ fun WorkflowDetailScreen(
                                     color = colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
+                                val awaitsApproval = entry.approval == WorkflowApproval.PENDING || entry.approval == WorkflowApproval.CHANGED
                                 YuyuTag(
                                     text = entry.approval.rawValue.uppercase(Locale.ROOT),
-                                    color = if (entry.usable) colors.success else colors.warning,
-                                    background = if (entry.usable) colors.successTint else colors.warningTint,
+                                    color = if (entry.usable) colors.success else if (awaitsApproval) colors.att else colors.warning,
+                                    background = if (entry.usable) colors.successTint else if (awaitsApproval) colors.attTint else colors.warningTint,
                                 )
                                 YuyuSwitch(
                                     checked = entry.enabled,
-                                    onCheckedChange = { on ->
-                                        scope.launch {
-                                            runCatching {
-                                                val updated = host.client.setWorkflowEnabled(workflowId, on)
-                                                host.marketplaceState.markInstalledDirty()
-                                                file = file?.copy(entry = updated)
-                                            }.onFailure { error = it.message }
-                                        }
-                                    },
+                                    onCheckedChange = onToggleWorkflow,
+                                    decorative = true,
                                 )
                             }
                             if (!entry.plugin.isNullOrBlank()) {
@@ -349,7 +360,7 @@ fun WorkflowDetailScreen(
                                 Text(
                                     text = YuyuStrings.tf("Included with plugin %@", entry.plugin!!),
                                     style = YuyuType.tag,
-                                    color = colors.primaryInk,
+                                    color = colors.ink3,
                                 )
                             }
                             if (shownDesc.isNotBlank()) {
@@ -387,7 +398,7 @@ fun WorkflowDetailScreen(
                         val effectiveApprovedAt = file?.approved?.approvedAt ?: entry.approvedAt
                         val effectiveChangedAt = file?.approved?.changedAt ?: entry.changedAt
                         item {
-                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.warning.copy(alpha = 0.35f)) {
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
                                 SelectionContainer {
                                     Text(
                                         text = if (entry.approval == WorkflowApproval.CHANGED) {
@@ -496,10 +507,10 @@ fun WorkflowDetailScreen(
                                                 modifier = Modifier
                                                     .size(26.dp)
                                                     .clip(CircleShape)
-                                                    .background(if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg)
+                                                    .background(colors.subtle)
                                                     .border(
                                                         0.5.dp,
-                                                        if (node.by == StepBy.YOU) colors.warning else colors.control,
+                                                        colors.line,
                                                         CircleShape,
                                                     ),
                                                 contentAlignment = Alignment.Center,
@@ -507,7 +518,7 @@ fun WorkflowDetailScreen(
                                                 Text(
                                                     text = "${idx + 1}",
                                                     style = YuyuType.tag.copy(fontWeight = FontWeight.Bold),
-                                                    color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
+                                                    color = colors.ink2,
                                                 )
                                             }
                                             if (idx < flowchart.nodes.lastIndex) {
@@ -535,14 +546,14 @@ fun WorkflowDetailScreen(
                                                 Text(text = node.name, style = YuyuType.rowTitle, color = colors.ink)
                                                 YuyuTag(
                                                     text = if (node.by == StepBy.YOU) YuyuStrings.t("You") else YuyuStrings.t("Agent"),
-                                                    color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
-                                                    background = if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg,
+                                                    color = colors.ink2,
+                                                    background = colors.subtle,
                                                 )
                                                 if (node.youReview) {
                                                     YuyuTag(
                                                         text = YuyuStrings.t("Review (step)"),
-                                                        color = colors.violet,
-                                                        background = colors.violetTint,
+                                                        color = colors.ink2,
+                                                        background = colors.subtle,
                                                     )
                                                 }
                                             }
@@ -558,7 +569,7 @@ fun WorkflowDetailScreen(
                                                     Text(
                                                         text = "$arrowPrefix${workflow.outcomeName(edge.from, edge.outcome, locale)}: $dest",
                                                         style = YuyuType.facts,
-                                                        color = if (edge.back) colors.warning else colors.ink3,
+                                                        color = colors.ink3,
                                                     )
                                                 }
                                             }
@@ -580,9 +591,9 @@ fun WorkflowDetailScreen(
                                         val pin = entry.pins[step.id]
                                         val pinnedName = pin?.let { p ->
                                             val agName = hostUi.agents.firstOrNull { it.id == p.agentId }?.name ?: p.agentId
-                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model, includeProvider = false)
+                                            val modelLabel = hostUi.formatModelChoiceLabel(p.agentId, p.model)
                                             val effortLabel = hostUi.formatEffortChoiceLabel(p.agentId, p.model, p.effort)
-                                            listOfNotNull(agName, modelLabel, effortLabel).joinToString(" · ")
+                                            modelWords(agName, modelLabel, effortLabel)
                                         } ?: YuyuStrings.t("Auto pick")
                                         Row(
                                             modifier = Modifier
@@ -1072,7 +1083,7 @@ private fun WorkflowFileSheet(
                                 .height(180.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                         }
                     }
                     failure != null -> {

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.terminal
 
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import androidx.compose.ui.text.TextRange
@@ -435,5 +436,153 @@ class TerminalImeInputTest {
         controller.reset()
         assertFalse(controller.hasActiveComposition)
         assertFalse(controller.hasPendingText)
+    }
+
+    @Test
+    fun `TerminalHardwareKeyController maps printable keys, Space, Enter, and consumes paired KeyUp`() {
+        val hw = TerminalHardwareKeyController()
+
+        val letterA = hw.onKeyDown(KeyEvent.KEYCODE_A, metaState = 0, unicodeChar = 'a'.code)
+        assertTrue(letterA.consumed)
+        assertEquals("a", letterA.bytesToSend)
+        assertFalse(letterA.rawImmediate)
+        assertTrue(hw.onKeyUp(KeyEvent.KEYCODE_A))
+        assertFalse(hw.onKeyUp(KeyEvent.KEYCODE_A))
+
+        val upperA = hw.onKeyDown(
+            KeyEvent.KEYCODE_A,
+            metaState = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON,
+            unicodeChar = 'A'.code,
+        )
+        assertTrue(upperA.consumed)
+        assertEquals("A", upperA.bytesToSend)
+        assertTrue(hw.onKeyUp(KeyEvent.KEYCODE_A))
+
+        val space = hw.onKeyDown(KeyEvent.KEYCODE_SPACE, metaState = 0, unicodeChar = ' '.code)
+        assertTrue(space.consumed)
+        assertEquals(" ", space.bytesToSend)
+        assertTrue(hw.onKeyUp(KeyEvent.KEYCODE_SPACE))
+
+        val enter = hw.onKeyDown(KeyEvent.KEYCODE_ENTER, metaState = 0, unicodeChar = '\n'.code)
+        assertTrue(enter.consumed)
+        assertEquals(TERMINAL_ENTER, enter.bytesToSend)
+        assertTrue(hw.onKeyUp(KeyEvent.KEYCODE_ENTER))
+
+        val backspace = hw.onKeyDown(KeyEvent.KEYCODE_DEL, metaState = 0, unicodeChar = 0)
+        assertTrue(backspace.consumed)
+        assertEquals(TERMINAL_BACKSPACE, backspace.bytesToSend)
+        assertTrue(hw.onKeyUp(KeyEvent.KEYCODE_DEL))
+    }
+
+    @Test
+    fun `TerminalHardwareKeyController encodes Ctrl, Alt, Tab, Escape, arrows, and dead keys`() {
+        val hw = TerminalHardwareKeyController(
+            combineDeadChar = { accent, ch ->
+                if (accent == 0x0301 && ch == 'e'.code) 'é'.code else 0
+            },
+        )
+
+        val ctrlC = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_C,
+            metaState = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON,
+            unicodeChar = 0,
+            unmaskedUnicodeChar = 'c'.code,
+        )
+        assertTrue(ctrlC.consumed)
+        assertTrue(ctrlC.rawImmediate)
+        assertEquals("\u0003", ctrlC.bytesToSend)
+
+        val altF = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_F,
+            metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON,
+            unicodeChar = 0,
+            unmaskedUnicodeChar = 'f'.code,
+        )
+        assertTrue(altF.consumed)
+        assertTrue(altF.rawImmediate)
+        assertEquals("\u001Bf", altF.bytesToSend)
+
+        // Right-Alt (AltGr) producing a distinct localized character forwards that character.
+        val altGrEuro = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_E,
+            metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_RIGHT_ON,
+            unicodeChar = '€'.code,
+            unmaskedUnicodeChar = 'e'.code,
+        )
+        assertTrue(altGrEuro.consumed)
+        assertEquals("€", altGrEuro.bytesToSend)
+
+        val shiftTab = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_TAB,
+            metaState = KeyEvent.META_SHIFT_ON,
+            unicodeChar = '\t'.code,
+        )
+        assertTrue(shiftTab.consumed)
+        assertTrue(shiftTab.rawImmediate)
+        assertEquals("\u001B[Z", shiftTab.bytesToSend)
+
+        val esc = hw.onKeyDown(KeyEvent.KEYCODE_ESCAPE, metaState = 0, unicodeChar = 0)
+        assertTrue(esc.consumed)
+        assertEquals("\u001B", esc.bytesToSend)
+
+        val appUp = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_DPAD_UP,
+            metaState = 0,
+            unicodeChar = 0,
+            encodeArrowKey = { dir -> "\u001BO$dir" },
+        )
+        assertTrue(appUp.consumed)
+        assertEquals("\u001BOA", appUp.bytesToSend)
+
+        val ctrlRight = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_DPAD_RIGHT,
+            metaState = KeyEvent.META_CTRL_ON,
+            unicodeChar = 0,
+            encodeArrowKey = { dir -> "\u001B[$dir" },
+        )
+        assertTrue(ctrlRight.consumed)
+        assertTrue(ctrlRight.rawImmediate)
+        assertEquals("\u001B[1;5C", ctrlRight.bytesToSend)
+
+        val deadAccent = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_APOSTROPHE,
+            metaState = 0,
+            unicodeChar = KeyCharacterMap.COMBINING_ACCENT or 0x0301,
+        )
+        assertTrue(deadAccent.consumed)
+        assertNull(deadAccent.bytesToSend)
+
+        val combinedE = hw.onKeyDown(KeyEvent.KEYCODE_E, metaState = 0, unicodeChar = 'e'.code)
+        assertTrue(combinedE.consumed)
+        assertEquals("é", combinedE.bytesToSend)
+    }
+
+    @Test
+    fun `TerminalHardwareKeyController never consumes Back, system, modifier-only, or Meta keys`() {
+        val hw = TerminalHardwareKeyController()
+
+        for (keyCode in listOf(
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            KeyEvent.KEYCODE_ALT_LEFT,
+            KeyEvent.KEYCODE_META_LEFT,
+        )) {
+            val down = hw.onKeyDown(keyCode, metaState = 0, unicodeChar = 0)
+            assertFalse(down.consumed, "Expected keyCode=$keyCode to pass through")
+            assertNull(down.bytesToSend)
+            assertFalse(hw.onKeyUp(keyCode))
+        }
+
+        val metaK = hw.onKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            metaState = KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON,
+            unicodeChar = 'k'.code,
+        )
+        assertFalse(metaK.consumed)
+        assertNull(metaK.bytesToSend)
     }
 }

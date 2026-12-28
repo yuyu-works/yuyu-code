@@ -1129,6 +1129,7 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
   const { SwarmLanesView } = load('components/SwarmLanesView.ets', {
     ...parts,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
     CanvasRenderingContext2D: class { resetTransform() {} clearRect() {} beginPath() {} moveTo() {} lineTo() {} stroke() {} setLineDash() {} bezierCurveTo() {} },
@@ -1190,6 +1191,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: both actions pause fo
     ...parts,
     ...realTimers,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     ExpandableCode: TrackedExpandableCode,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},

@@ -37,7 +37,7 @@ struct PortTunnelsPage: View {
               LabeledContent {
                 Text(verbatim: tunnel.deviceName).lineLimit(1)
               } label: {
-                Text(verbatim: "\(tunnel.targetHost):\(tunnel.targetPort)")
+                Text(verbatim: "\(tunnel.host):\(tunnel.port)")
                   .font(Typography.mono(14, relativeTo: .callout)).lineLimit(1)
               }
             }
@@ -61,7 +61,7 @@ struct PortTunnelsPage: View {
                 LabeledContent {
                   Text(verbatim: port.process ?? port.label ?? "").lineLimit(1)
                 } label: {
-                  Text(verbatim: "\(port.address):\(port.port)").font(Typography.mono(14, relativeTo: .callout))
+                  Text(verbatim: "\(port.host):\(port.port)").font(Typography.mono(14, relativeTo: .callout))
                 }
               }
             } else if reading {
@@ -107,14 +107,14 @@ struct FileInboxPage: View {
     Form {
       if let inbox = host.admin.inbox {
         Section {
-          NavigationLink(value: AppRoute.hostFiles(host.id, path: inbox.dir)) {
+          NavigationLink(value: AppRoute.hostFiles(host.id, path: inbox.resolvedDir)) {
             LabeledContent {
-              Text(verbatim: NewSessionView.shortPath(inbox.dir)).lineLimit(1).truncationMode(.head)
+              Text(verbatim: NewSessionView.shortPath(inbox.resolvedDir)).lineLimit(1).truncationMode(.head)
             } label: {
               Label("Folder", image: .folder)
             }
           }
-          if let free = inbox.availableBytes {
+          if let free = inbox.freeBytes {
             LabeledContent {
               Text(verbatim: FilePreview.bytes(free))
             } label: {
@@ -129,10 +129,10 @@ struct FileInboxPage: View {
               Text(verbatim: FilePreview.bytes(item.sizeBytes)).monospacedDigit()
             } label: {
               TwoLineLabel(
-                title: Text(verbatim: item.fileName),
+                title: Text(verbatim: item.filename),
                 note: Text(
                   verbatim:
-                    "\(item.fromDeviceName) · \(HostModel.seen(Date(timeIntervalSince1970: item.completedAt / 1000)))"
+                    "\(item.deviceName) · \(HostModel.seen(Date(timeIntervalSince1970: host.clock.local(item.receivedAt) / 1000)))"
                 ), icon: .file
               )
               .lineLimit(1)

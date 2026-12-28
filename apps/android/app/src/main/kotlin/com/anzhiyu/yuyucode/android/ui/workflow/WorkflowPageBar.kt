@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.common.PinMenuDropdownEntry
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletDetailHasBack
@@ -38,6 +39,8 @@ import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarOpen
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletSidebarToggle
 import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
@@ -53,6 +56,7 @@ internal fun WorkflowPageBar(
     open: Boolean,
     onOpen: (Boolean) -> Unit,
     menu: (@Composable ColumnScope.() -> Unit)?,
+    places: @Composable () -> Unit = {},
     middle: @Composable () -> Unit,
 ) {
     val sidebar = LocalTabletSidebarToggle.current
@@ -75,13 +79,23 @@ internal fun WorkflowPageBar(
                 expanded = open, onDismissRequest = { onOpen(false) }, modifier = Modifier.background(Palette.colors.card),
                 content = menu,
             )
+            places()
         }
     }
 }
 
 /** What can be done with a workflow and what it works on, in the menu of its page. */
 @Composable
-internal fun WorkflowPageMenu(task: TaskSummary, enabled: Boolean, stopping: Boolean, act: (WorkflowPageAct) -> Unit) {
+internal fun ColumnScope.WorkflowPageMenu(
+    task: TaskSummary,
+    enabled: Boolean,
+    stopping: Boolean,
+    pinSpec: PinMenuSpec,
+    dismiss: () -> Unit,
+    places: () -> Unit,
+    pin: (PinPlace?) -> Unit,
+    act: (WorkflowPageAct) -> Unit,
+) {
     val line = @Composable { HorizontalDivider(thickness = 0.5.dp, color = Palette.colors.lineSubtle) }
     val row = @Composable { text: String, icon: YuyuIcon, does: WorkflowPageAct, danger: Boolean ->
         val takes = enabled && !(stopping && does == WorkflowPageAct.Stop)
@@ -90,8 +104,10 @@ internal fun WorkflowPageMenu(task: TaskSummary, enabled: Boolean, stopping: Boo
     row("Files", YuyuIcon.Folder, WorkflowPageAct.Files, false)
     row("Changes", YuyuIcon.Branch, WorkflowPageAct.Changes, false)
     line()
-    if (task.pinnedAt == null) row("Pin", YuyuIcon.Pin, WorkflowPageAct.Pin, false)
-    else row("Unpin", YuyuIcon.Unpin, WorkflowPageAct.Pin, false)
+    PinMenuDropdownEntry(
+        spec = pinSpec, enabled = enabled, onDismissParent = dismiss, onOpenPlaces = places,
+        onPickPlace = pin, onUnpin = { pin(null) },
+    )
     if (task.unread) row("Mark as read", YuyuIcon.Circle, WorkflowPageAct.Unread, false)
     else row("Mark as unread", YuyuIcon.MailOpen, WorkflowPageAct.Unread, false)
     row("Rename…", YuyuIcon.Edit, WorkflowPageAct.Rename, false)
@@ -101,7 +117,7 @@ internal fun WorkflowPageMenu(task: TaskSummary, enabled: Boolean, stopping: Boo
     else row("Delete…", YuyuIcon.Trash, WorkflowPageAct.Delete, true)
 }
 
-internal enum class WorkflowPageAct { Files, Changes, Pin, Unread, Rename, Archive, Stop, Delete }
+internal enum class WorkflowPageAct { Files, Changes, Unread, Rename, Archive, Stop, Delete }
 
 /** A workflow's own name in its bar, for one that came from no conversation. It opens the [menu]. */
 @Composable

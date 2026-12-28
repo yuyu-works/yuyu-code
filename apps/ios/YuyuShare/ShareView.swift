@@ -149,8 +149,16 @@ private struct ShareForm: View {
           .padding(10)
           .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
           .padding(.top, 8)
-        ForEach(model.tooLarge, id: \.self) { name in
-          ShareNote(text: Text("\(name) is larger than 20 MB, so it stays out."))
+        if model.tooLarge.count == 1, let name = model.tooLarge.first {
+          ShareWarningNote(text: Text("Skipped 1 item because it is larger than 20 MB (\(name))."))
+        } else if model.tooLarge.count > 1 {
+          ShareWarningNote(text: Text("Skipped \(model.tooLarge.count) items because they are larger than 20 MB."))
+        }
+        if model.skippedForLimit > 0 {
+          ShareWarningNote(
+            text: Text(
+              "Skipped \(model.skippedForLimit) items because one message holds up to \(AttachmentLimits.count) attachments."
+            ))
         }
         TextField(
           model.selectedBot != nil
@@ -589,9 +597,22 @@ private struct ShareNote: View {
 
   var body: some View {
     text
-      .font(.system(size: 13))
+      .font(.footnote)
       .lineSpacing(2)
       .foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.top, 10)
+  }
+}
+
+private struct ShareWarningNote: View {
+  let text: Text
+
+  var body: some View {
+    text
+      .font(.footnote)
+      .lineSpacing(2)
+      .foregroundStyle(Palette.warning)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.top, 10)
   }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
@@ -324,6 +325,8 @@ object RelayDial {
                     (undelivered as? DialEvent.Joined)?.socket?.close()
                 }
                 val jobs = ArrayList<Job>()
+                // Count only sockets that actually started, never time spent waiting for credentials.
+                val inFlight = java.util.concurrent.ConcurrentHashMap<Any, String>()
                 var nextIndex = 0
                 var nextTierIdx = 0
                 var frontierTierIdx = -1
@@ -368,7 +371,12 @@ object RelayDial {
                     scheduled: Long = shared.clock.nowMs(),
                 ): Job = launch {
                     val relayOrigin = endpoint.origin
+                    val attemptId = Any()
+                    fun report(outcome: RelayAttempt) {
+                        if (inFlight.remove(attemptId) != null) attempted(relayOrigin, outcome)
+                    }
                     fun skip() {
+                        inFlight.remove(attemptId)
                         events.trySend(DialEvent.Settled(null, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                     }
                     val officialToken = if (endpoint.sendsToken) {
@@ -399,12 +407,13 @@ object RelayDial {
                             (refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN)
                         if (nodeRefused && nodeToken != null) {
                             regions?.refusedNodeToken(relayOrigin, nodeToken)
-                            attempted(relayOrigin, RelayAttempt.REFUSED_NODE_TOKEN)
+                            report(RelayAttempt.REFUSED_NODE_TOKEN)
                         } else {
-                            attempted(relayOrigin, RelayAttempt.ANSWERED)
+                            report(RelayAttempt.ANSWERED)
                         }
                         return if (nodeRefused) RelayRefusal.OFFLINE else refusal
                     }
+                    inFlight[attemptId] = relayOrigin
                     val url = Relay.socketUrl(relayOrigin, Relay.connectPath(id))
                     val socket = if (url != null) {
                         try {
@@ -421,7 +430,7 @@ object RelayDial {
                         null
                     }
                     if (socket == null) {
-                        attempted(relayOrigin, RelayAttempt.UNREACHABLE)
+                        report(RelayAttempt.UNREACHABLE)
                         events.trySend(DialEvent.Settled(null, sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                         return@launch
                     }
@@ -446,7 +455,7 @@ object RelayDial {
                         if (httpRefusal != null) {
                             events.trySend(DialEvent.Settled(answered(httpRefusal), sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                         } else {
-                            attempted(relayOrigin, RelayAttempt.UNREACHABLE)
+                            report(RelayAttempt.UNREACHABLE)
                             events.trySend(
                                 DialEvent.Settled(
                                     null,
@@ -459,7 +468,7 @@ object RelayDial {
                         return@launch
                     } catch (e: Throwable) {
                         socket.close()
-                        attempted(relayOrigin, RelayAttempt.UNREACHABLE)
+                        report(RelayAttempt.UNREACHABLE)
                         events.trySend(
                             DialEvent.Settled(
                                 null,
@@ -481,7 +490,7 @@ object RelayDial {
                                     socket.close()
                                     return@launch skip()
                                 }
-                                attempted(relayOrigin, RelayAttempt.JOINED)
+                                report(RelayAttempt.JOINED)
                                 if (!events.trySend(DialEvent.Joined(socket, current, tierIndex)).isSuccess) {
                                     socket.close()
                                 }
@@ -497,7 +506,7 @@ object RelayDial {
                         if (e.code == null && e.cause != null && httpRefusal == null) {
                             // A transport failure without a WebSocket close code means the network
                             // dropped, not that the relay reported the computer as offline.
-                            attempted(relayOrigin, RelayAttempt.UNREACHABLE)
+                            report(RelayAttempt.UNREACHABLE)
                             events.trySend(
                                 DialEvent.Settled(
                                     null,
@@ -513,7 +522,7 @@ object RelayDial {
                         }
                     } catch (e: Throwable) {
                         socket.close()
-                        attempted(relayOrigin, RelayAttempt.UNREACHABLE)
+                        report(RelayAttempt.UNREACHABLE)
                         events.trySend(
                             DialEvent.Settled(
                                 null,
@@ -592,6 +601,7 @@ object RelayDial {
                         when (event) {
                             is DialEvent.Joined -> {
                                 chosen = RelayDialResult.Joined(event.socket, event.endpoint.origin)
+                                completedResult = chosen
                             }
                             is DialEvent.Settled -> {
                                 unsettled -= 1
@@ -628,11 +638,19 @@ object RelayDial {
                                 }
                             }
                             DialEvent.Timeout -> {
+                                // Started relays that never answered still count as failed on round
+                                // timeout, so the next round moves past them instead of repeating them.
+                                if (currentCoroutineContext().isActive) {
+                                    for (id in inFlight.keys) {
+                                        inFlight.remove(id)?.let { attempted(it, RelayAttempt.UNREACHABLE) }
+                                    }
+                                }
                                 chosen = verdict()
                             }
                         }
                     }
                 } finally {
+                    inFlight.clear()
                     for (job in jobs) job.cancel()
                     events.close()
                     // 清理在取消窗口内迟到但已接通的其他连接，避免泄露套接字。

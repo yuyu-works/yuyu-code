@@ -71,11 +71,14 @@ small,
   border-radius: var(--status-dot-radius);
   background: var(--tone);
 }
+.mark[data-tone='new'] {
+  --tone: var(--status-dot-unread);
+}
 .mark[data-tone='fox'] {
-  --tone: var(--status-dot-active);
+  --tone: var(--status-dot-waiting);
 }
 .mark[data-tone='live'] {
-  --tone: var(--status-dot-live);
+  --tone: var(--status-dot-running);
 }
 .mark[data-tone='info'] {
   --tone: var(--info);

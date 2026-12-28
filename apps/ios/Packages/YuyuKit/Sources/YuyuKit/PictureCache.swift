@@ -167,7 +167,8 @@ public final class PictureCache: Sendable {
 
   /// Removes every attachment whose picture a discarded session draft kept unsent.
   public func removed(draft: SessionDraft) {
-    let attachments = draft.items.map(\.attachment.id) + draft.held.flatMap { $0.items.map(\.attachment.id) }
+    let attachments = draft.items.map(\.attachment.id)
+      + (draft.held + draft.sending).flatMap { $0.items.map(\.attachment.id) }
     for id in Set(attachments) { removed(attachment: id) }
   }
 

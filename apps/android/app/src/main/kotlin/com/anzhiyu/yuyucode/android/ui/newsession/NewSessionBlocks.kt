@@ -633,7 +633,7 @@ internal fun NewSessionAgentBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.User, size = 13.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.User, size = 13.dp, tint = colors.ink3)
                 Text(
                     text = YuyuStrings.tf("Starting as %@", activeRole.title),
                     style = YuyuType.facts.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
@@ -737,7 +737,7 @@ private fun NewSessionAgentCard(
                         fontSize = 12.sp,
                         fontWeight = if (subtitle.warning) FontWeight.Medium else FontWeight.Normal,
                     ),
-                    color = if (subtitle.warning) colors.att else colors.ink3,
+                    color = if (subtitle.warning) colors.warning else colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -862,7 +862,7 @@ internal fun NewSessionAgentGuideCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                         Text(
                             text = YuyuStrings.t("Installing…"),
                             style = YuyuType.facts,
@@ -945,7 +945,7 @@ internal fun NewSessionAgentGuideCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (detecting) {
-                    DotMatrix(size = 11.dp, color = colors.control, animated = true)
+                    DotMatrix(size = 11.dp, color = colors.ink2, animated = true)
                 } else {
                     YuyuIconView(icon = YuyuIcon.Refresh, size = 14.dp, tint = colors.ink2)
                 }

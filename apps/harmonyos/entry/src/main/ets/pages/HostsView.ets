@@ -483,9 +483,9 @@ struct ComputerRowItem {
             Text(this.strings.hostsDualRelaySubtitle)
               .fontSize(scaledFont(11, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
+              .fontColor(this.palette.ink2)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.primaryBg)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(999);
           }
         }
@@ -1166,7 +1166,7 @@ export struct HostsView {
                           .fontWeight(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? FontWeight.Medium : FontWeight.Regular)
                           .fontColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
-                            ? this.palette.primaryInk : this.palette.ink2)
+                            ? this.palette.onFill : this.palette.ink2)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.hostRouteUiFor(this.inspectedHost()!).preferredSlot === item.slot
                             ? this.palette.control : this.palette.subtle)
@@ -1284,7 +1284,7 @@ export struct HostsView {
             if (this.inspectedHost()!.connection !== 'offline') {
               Row({ space: 12 }) {
                 Stack() {
-                  YuyuIcon({ icon: 'sliders', iconSize: 19, tint: this.palette.control });
+                  YuyuIcon({ icon: 'sliders', iconSize: 19, tint: this.palette.iconInk });
                 }
                 .width(24);
                 Column({ space: 2 }) {

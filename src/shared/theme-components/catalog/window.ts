@@ -84,7 +84,7 @@ export const WINDOW_COMPONENTS = {
       ),
       tone: optional(
         text(
-          'What a folded card points at: `live`, `green` or `danger`; `summary` says it in words',
+          'What a folded card points at: `live` while something works or waits for the user, `warning` or `danger`; `summary` says it in words',
         ),
       ),
     },
@@ -143,7 +143,11 @@ export const WINDOW_COMPONENTS = {
       code: optional(text('Exit code of a terminal that ended')),
       failed: flag('Whether that code is a failure'),
       needs: optional(text('How many sub-agents wait for the user')),
-      tone: optional(text('Its mark: `fox`, `live`, `info`, `warning`, `neutral` or `danger`')),
+      tone: optional(
+        text(
+          'Its mark: `new` for something not seen yet, `fox` while it waits for the user, `live` while it runs something, or `info`, `warning`, `neutral` or `danger`',
+        ),
+      ),
       mark: optional(text('What the mark says, in words')),
       canClose: flag('Whether `close` does something now'),
       closeLabel: text('What `close` is called'),

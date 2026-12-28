@@ -191,9 +191,7 @@ function ServiceRow({
         <span className="ui-sg-label">
           <b>
             {name}
-            <Pill tone={provider === 'cue' ? 'success' : 'neutral'}>
-              {t(`external.kind.${provider}`)}
-            </Pill>
+            <Pill>{t(`external.kind.${provider}`)}</Pill>
           </b>
           <small>
             {count > 0

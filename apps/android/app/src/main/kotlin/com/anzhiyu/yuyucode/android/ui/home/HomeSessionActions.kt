@@ -61,6 +61,9 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -77,6 +80,8 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinMenuDropdownEntry
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesDropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
@@ -84,11 +89,16 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.runningWork
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
+import com.anzhiyu.yuyucode.kit.model.PinScope
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.RunningWork
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 
 /** Request payload for confirming archive of a session that has running sub-sessions. */
 internal data class ArchiveSessionAsk(
@@ -115,26 +125,25 @@ internal fun handleArchiveSessionRequest(
     }
 }
 
-/** Archives [summary] and shows an Undo toast. */
+/** Archives [summary] (clearing any pin) and shows an Undo toast that restores the pin place. */
 internal fun archiveSessionWithUndo(
     app: AppModel,
     host: HostModel,
     summary: SessionSummary,
     cascadeChildren: Boolean,
 ) {
-    host.archiveSession(summary.id, cascadeChildren = cascadeChildren)
-    app.showToast(
-        message = YuyuStrings.t("Archived"),
-        actionLabel = YuyuStrings.t("Undo"),
-        onAction = { host.unarchiveSession(summary.id) },
+    host.archiveSession(
+        sessionId = summary.id,
+        cascadeChildren = cascadeChildren,
+        showUndoToast = true,
     )
 }
 
 /**
  * Full session long-press menu:
- * Stop (while running), Pin/Unpin (top-level), Mark as read/unread, Rename…, Mute/Unmute
- * notifications, Fork, New sub-session, Pull request #N, Copy resume command, Copy session ID,
- * Archive (or Archive all + Archive only this session), and Delete….
+ * Stop (while running), Pin (top-level user sessions only, opening pin places), Mark as read/unread,
+ * Rename…, Mute/Unmute notifications, Fork, New sub-session, Pull request #N, Copy resume command,
+ * Copy session ID, Archive (or Archive all + Archive only this session), and Delete….
  */
 @Composable
 internal fun ColumnScope.HomeSessionContextMenuItems(
@@ -143,9 +152,11 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
     session: SessionSummary,
     hasKids: Boolean,
     online: Boolean,
+    showComputerPlace: Boolean,
     onDismiss: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onPinToggle: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onMarkReadToggle: () -> Unit,
     onRename: () -> Unit,
     onArchiveAll: () -> Unit,
@@ -154,11 +165,32 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val hostState = host.state.value
     val isMuted = remember(host.cachedNotificationChoices.muted, session.id) {
         session.id in host.cachedNotificationChoices.muted
     }
     val copyActions = remember(session) { SessionIdCopyActions.contextActionsFor(session) }
+    val canPin = session.parentId == null && !session.isBotWork && !session.isBotMain
+    val pinSpec = remember(
+        canPin,
+        session.pinnedAt,
+        session.pinScope,
+        session.scratch,
+        showComputerPlace,
+        hostState.supportsSidebarPins,
+    ) {
+        if (!canPin) {
+            null
+        } else {
+            buildPinMenuSpec(
+                kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                isPinned = session.isPinned,
+                rawScope = session.pinScope,
+                showComputerPlace = showComputerPlace,
+                hostSupportsSidebarPins = hostState.supportsSidebarPins,
+            )
+        }
+    }
 
     if (session.hasOpenTurn) {
         DropdownMenuItem(
@@ -167,8 +199,8 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
             enabled = online,
             onClick = {
                 onDismiss()
-                scope.launch {
-                    runCatching { host.client.cancel(session.id) }
+                app.launchPersistentAction {
+                    runCatchingActive { host.client.cancel(session.id) }
                         .onFailure { host.reportActionError(it.message) }
                 }
             },
@@ -176,27 +208,14 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
     }
 
-    if (session.parentId == null) {
-        DropdownMenuItem(
-            text = {
-                Text(
-                    text = if (session.isPinned) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin"),
-                    style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                    color = colors.ink,
-                )
-            },
-            leadingIcon = {
-                YuyuIconView(
-                    icon = if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-                    size = 16.dp,
-                    tint = colors.ink,
-                )
-            },
+    if (pinSpec != null) {
+        PinMenuDropdownEntry(
+            spec = pinSpec,
             enabled = online,
-            onClick = {
-                onDismiss()
-                onPinToggle()
-            },
+            onDismissParent = onDismiss,
+            onOpenPlaces = onOpenPinPlaces,
+            onPickPlace = { place -> onPinDirect(place) },
+            onUnpin = { onPinDirect(null) },
         )
     }
 
@@ -250,7 +269,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         enabled = online,
         onClick = {
             onDismiss()
-            scope.launch {
+            app.launchPersistentAction {
                 ProjectRpcActions.setSessionMuted(host, session.id, !isMuted)
                     .onSuccess { mutedNow ->
                         app.showToast(
@@ -269,12 +288,15 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         leadingIcon = { YuyuIconView(icon = YuyuIcon.GitFork, size = 16.dp, tint = colors.ink) },
         enabled = online,
         onClick = {
+            val originPlace = app.currentNavigationPlace()
             onDismiss()
-            scope.launch {
-                runCatching { host.client.fork(session.id) }
+            app.launchPersistentAction {
+                runCatchingActive { host.client.fork(session.id) }
                     .onSuccess { forked ->
                         host.refreshAll()
-                        onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace())) {
+                            onNavigate(AppRoute.Session(SessionRef(host.id, forked.id)))
+                        }
                     }
                     .onFailure { host.reportActionError(it.message) }
             }
@@ -567,11 +589,12 @@ internal fun HomeProjectContextMenu(
     expanded: Boolean,
     showOpenProject: Boolean,
     online: Boolean,
+    showComputerPlace: Boolean,
     onDismiss: () -> Unit,
     onOpenProject: () -> Unit,
     onNewSession: () -> Unit,
     onMarkAllRead: () -> Unit,
-    onPinToggle: () -> Unit,
+    onPinPlace: (PinPlace?) -> Unit,
     onChangeSessionSort: (SessionSort) -> Unit,
     onEditProject: () -> Unit,
     onWorktreeSettings: () -> Unit,
@@ -584,6 +607,22 @@ internal fun HomeProjectContextMenu(
 ) {
     val colors = Palette.colors
     var sortSubmenuOpen by remember(item.id) { mutableStateOf(false) }
+    var pinSubmenuOpen by remember(item.id) { mutableStateOf(false) }
+    val pinSpec = remember(
+        item.project == null,
+        item.pinnedAt,
+        item.pinScope,
+        showComputerPlace,
+        item.hostState.supportsSidebarPins,
+    ) {
+        buildPinMenuSpec(
+            kind = if (item.project == null) PinTargetKind.NO_PROJECT else PinTargetKind.PROJECT,
+            isPinned = item.isPinned,
+            rawScope = item.pinScope,
+            showComputerPlace = showComputerPlace,
+            hostSupportsSidebarPins = item.hostState.supportsSidebarPins,
+        )
+    }
 
     DropdownMenu(
         expanded = expanded,
@@ -620,29 +659,14 @@ internal fun HomeProjectContextMenu(
 
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-        if (item.project != null) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = if (item.isPinned) YuyuStrings.t("Unpin project") else YuyuStrings.t("Pin project"),
-                        style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
-                        color = colors.ink,
-                    )
-                },
-                leadingIcon = {
-                    YuyuIconView(
-                        icon = if (item.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-                        size = 16.dp,
-                        tint = colors.ink,
-                    )
-                },
-                enabled = online,
-                onClick = {
-                    onDismiss()
-                    onPinToggle()
-                },
-            )
-        }
+        PinMenuDropdownEntry(
+            spec = pinSpec,
+            enabled = online,
+            onDismissParent = onDismiss,
+            onOpenPlaces = { pinSubmenuOpen = true },
+            onPickPlace = { place -> onPinPlace(place) },
+            onUnpin = { onPinPlace(null) },
+        )
 
         DropdownMenuItem(
             text = {
@@ -776,6 +800,17 @@ internal fun HomeProjectContextMenu(
         }
     }
 
+    if (pinSubmenuOpen && pinSpec is PinMenuSpec.Places) {
+        PinPlacesDropdownMenu(
+            expanded = pinSubmenuOpen,
+            spec = pinSpec,
+            hostName = item.hostState.name,
+            onDismiss = { pinSubmenuOpen = false },
+            onPickPlace = { place -> onPinPlace(place) },
+            onUnpin = { onPinPlace(null) },
+        )
+    }
+
     if (sortSubmenuOpen) {
         DropdownMenu(
             expanded = sortSubmenuOpen,
@@ -850,6 +885,8 @@ internal fun ArchiveProjectConfirmDialog(
                 enabled = !working,
                 onClick = {
                     working = true
+                    val prevPinned = project.isPinned
+                    val prevScope = project.pinScope
                     scope.launch {
                         ProjectRpcActions.archiveProject(host, project.path)
                             .onSuccess {
@@ -861,6 +898,24 @@ internal fun ArchiveProjectConfirmDialog(
                                     actionLabel = YuyuStrings.t("Undo"),
                                     onAction = {
                                         ProjectRpcActions.unarchiveProject(host, project.path)
+                                            .onSuccess {
+                                                if (prevPinned) {
+                                                    val restoreScope = if (
+                                                        prevScope == PinScope.SIDEBAR &&
+                                                        host.state.value.supportsSidebarPins
+                                                    ) {
+                                                        PinScope.SIDEBAR
+                                                    } else {
+                                                        PinScope.GLOBAL
+                                                    }
+                                                    ProjectRpcActions.pinProject(
+                                                        host = host,
+                                                        path = project.path,
+                                                        pinned = true,
+                                                        scope = restoreScope,
+                                                    )
+                                                }
+                                            }
                                             .onFailure { err ->
                                                 app.showToast(
                                                     err.message?.takeIf { it.isNotBlank() }
@@ -878,6 +933,7 @@ internal fun ArchiveProjectConfirmDialog(
                 },
             ) {
                 if (working) {
+                    // color-role: the dots take the button's own ink
                     DotMatrix(size = 13.dp, color = colors.control, animated = true)
                 } else {
                     Text(YuyuStrings.t("Archive"), color = colors.control)
@@ -899,9 +955,12 @@ internal fun BotPeekContextSheet(
     place: Int,
     places: Int,
     onMoveTo: (place: Int) -> Unit,
+    pinSpec: PinMenuSpec,
     onDismiss: () -> Unit,
     onOpenBot: () -> Unit,
     onNewChat: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onOpenTasks: () -> Unit,
     onTogglePause: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1077,6 +1136,33 @@ internal fun BotPeekContextSheet(
                     },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle, modifier = Modifier.padding(start = 46.dp))
+                val pinEnabled = online || !hostState.supportsSidebarPins
+                when (pinSpec) {
+                    is PinMenuSpec.PlainToggle -> {
+                        BotPeekActionRow(
+                            icon = if (pinSpec.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
+                            title = if (pinSpec.isPinned) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin"),
+                            enabled = pinEnabled,
+                            onClick = {
+                                onDismiss()
+                                onPinDirect(if (pinSpec.isPinned) null else pinSpec.targetPlace)
+                            },
+                        )
+                    }
+                    is PinMenuSpec.Places -> {
+                        BotPeekActionRow(
+                            icon = YuyuIcon.Pin,
+                            title = YuyuStrings.t("Pin"),
+                            enabled = pinEnabled,
+                            showChevron = true,
+                            onClick = {
+                                onDismiss()
+                                onOpenPinPlaces()
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle, modifier = Modifier.padding(start = 46.dp))
                 BotPeekActionRow(
                     icon = YuyuIcon.TaskDaily,
                     title = YuyuStrings.t("Tasks"),
@@ -1207,6 +1293,7 @@ private fun BotPeekActionRow(
     icon: YuyuIcon,
     title: String,
     enabled: Boolean,
+    showChevron: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1227,5 +1314,8 @@ private fun BotPeekActionRow(
             color = colors.ink,
             modifier = Modifier.weight(1f),
         )
+        if (showChevron) {
+            YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+        }
     }
 }

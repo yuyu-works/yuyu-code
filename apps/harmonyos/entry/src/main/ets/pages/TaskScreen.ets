@@ -809,7 +809,7 @@ export struct TaskScreen {
   @Builder
   private Waiting(tall: number) {
     Column() {
-      TurnDots({ phase: 'think', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.quiet() });
+      TurnDots({ phase: 'think', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.quiet() });
     }
     .width('100%')
     .height(tall > 0 ? tall : '100%')
@@ -1192,7 +1192,7 @@ export struct TaskScreen {
                     Column() {
                       if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
                       Row({ space: 10 }) {
-                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.control });
+                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.iconInk });
                         Column({ space: 2 }) {
                           Text(doc.title)
                             .fontSize(14)

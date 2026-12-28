@@ -50,6 +50,32 @@ import Testing
     }
   }
 
+  private struct FirstRead: HostChannel {
+    let result: String
+    func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      #expect(method == "file.read")
+      switch result {
+      case "cancelled": throw CancellationError()
+      case "unknown_method", "offline": throw HostRequestError(code: result, message: result)
+      default: return ["kind": .string(result)]
+      }
+    }
+  }
+
+  @Test func onlyAnUnknownFirstReadAllowsTheLegacyReader() async throws {
+    func read(_ result: String) async throws -> URL? {
+      try await HostClient(channel: FirstRead(result: result)).downloadFileIfAvailable(path: "a", projectPath: nil)
+    }
+    let legacy = try await read("unknown_method")
+    #expect(legacy == nil)
+    for result in ["forbidden", "not_found", "is_directory", "offline", "malformed", "granted"] {
+      await #expect(throws: HostRequestError.self) { _ = try await read(result) }
+    }
+    await #expect(throws: CancellationError.self) { _ = try await read("cancelled") }
+  }
+
   @Test func missingMiddleChunk() async throws { try await checkFailure(.missing) }
   @Test func emptyMiddleChunk() async throws { try await checkFailure(.empty) }
   @Test func disconnectedMidDownload() async throws { try await checkFailure(.disconnected) }

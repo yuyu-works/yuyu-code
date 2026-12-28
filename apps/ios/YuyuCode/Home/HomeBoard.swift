@@ -21,10 +21,15 @@ final class HomeBoard {
     let sort: HomeProjectSort
     let showEmpty: Bool
     let projectOrder: [String]
+    let pinnedProjectOrder: [String]
     let botOrder: String
+    let pinnedBotOrder: String
+    let botFolds: [String: Bool]
     let limits: HomeLimits
 
-    init(_ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits, activity: Bool) {
+    init(
+      _ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String, limits: HomeLimits, activity: Bool
+    ) {
       self.hosts = hosts.map(ObjectIdentifier.init)
       self.activity = activity
       only = app.homeOnly
@@ -32,7 +37,10 @@ final class HomeBoard {
       sort = app.homeProjectSort
       showEmpty = app.homeShowEmptyProjects
       projectOrder = app.homeFlatProjectOrder
+      pinnedProjectOrder = app.homePinnedProjectOrder
       self.botOrder = botOrder
+      self.pinnedBotOrder = pinnedBotOrder
+      botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
       self.limits = limits
     }
   }

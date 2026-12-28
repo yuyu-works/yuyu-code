@@ -75,6 +75,32 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var subscriptionReplay: Bool?
   /// The Bot whose chat or job it is, as `BotCard.key` names it.
   public var botKey: String?
+  /// What was typed as an answer that wasn't used, on the notification that says so. Only the person
+  /// takes that one away: the text is nowhere else.
+  public var typed: String?
+  private var replyOwner: ReplyOwner?
+
+  /// The pairing key identifies the computer independently of its notification signer.
+  public struct ReplyOwner: Codable, Hashable, Sendable {
+    private let account: String
+    private let instance: String
+    private let host: String
+
+    public init?(account: String?, instance: String, host: String) {
+      guard let account, !account.isEmpty, !instance.isEmpty, !host.isEmpty else { return nil }
+      self.account = account
+      self.instance = instance
+      self.host = host
+    }
+  }
+
+  public func replyText(for owner: ReplyOwner?) -> String? {
+    guard let owner, replyOwner == owner else { return nil }
+    return typed
+  }
+
+  /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
+  public var requestText: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -83,7 +109,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     soundScenario: YuyuNotificationSoundScenario? = nil,
     botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
     primaryDeliverable: PushDeliverable? = nil,
-    limitLevel: String? = nil
+    limitLevel: String? = nil, requestText: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -103,6 +129,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.deliverableCount = deliverableCount
     self.primaryDeliverable = primaryDeliverable
     self.limitLevel = limitLevel
+    self.requestText = requestText
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -114,16 +141,22 @@ public struct PushNotice: Codable, Hashable, Sendable {
     var actions: PushActions?
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
+    var requestText: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
       kind = .permission
       requestId = request
       actions = answers
+      let shown = content.shownText
+      requestText =
+        (shown.title != nil && !content.facts.redacted) ? LiveActivityFeedback.normalizeText(shown.body) : nil
       let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
       // Allow Lock Screen quick choice and inline text reply only when details are visible and this
       // is a single non-multi-select question with a requestId, preventing blind answers.
-      if content.title != nil, content.body != nil, request != nil, isQuestion {
+      if !content.facts.redacted, !content.facts.requireFaceIDToAllow,
+        content.title != nil, content.body != nil, request != nil, isQuestion
+      {
         let quick = content.facts.quickOptions
         let singleQuestion = (quick?.questionCount ?? 1) == 1 && !(quick?.multiSelect ?? false)
         if singleQuestion {
@@ -166,7 +199,9 @@ public struct PushNotice: Codable, Hashable, Sendable {
     }
 
     let isDestructive = content.facts.risk == .destructive
-    let bodyAllowsQuickApprove = !content.facts.redacted && Self.allowsRemoteQuickApproval(content.body)
+    let bodyAllowsQuickApprove =
+      !content.facts.redacted && !content.facts.requireFaceIDToAllow
+      && content.title != nil && content.body == content.shownText.body && Self.allowsRemoteQuickApproval(content.body)
     let allowId = (isDestructive || !bodyAllowsQuickApprove) ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
     if isDestructive {
@@ -184,7 +219,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
       botName: detailsVisible ? content.facts.botName : nil,
       deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
       primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
-      limitLevel: content.facts.limitLevel)
+      limitLevel: content.facts.limitLevel,
+      requestText: requestText)
+  }
+
+  /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
+  public func feedbackDetails(showDetails: Bool) -> (agentId: String?, requestText: String?) {
+    showDetails ? (agentId, requestText) : (nil, nil)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -290,6 +331,23 @@ public struct PushNotice: Codable, Hashable, Sendable {
     return QuestionAnswer(question: 0, choices: [], text: trimmed)
   }
 
+  /// The notice of the notification that says an answer wasn't used: it opens the same session and
+  /// offers no answers itself. `typed` is what was written, kept until it is opened.
+  public func unanswered(typed: String? = nil, owner: ReplyOwner? = nil) -> PushNotice {
+    var notice = self
+    notice.allow = nil
+    notice.deny = nil
+    notice.quickOptionIds = nil
+    notice.allowsTextReply = nil
+    notice.typed = typed
+    notice.replyOwner = typed == nil ? nil : owner
+    return notice
+  }
+
+  /// The identifier of the notification that says an answer wasn't used. One that keeps typed text
+  /// has its own, so nothing the computer sends for the request replaces or withdraws it.
+  public var unansweredId: String { typed == nil ? tag : "typed:\(tag):\(requestId ?? "")" }
+
   /// 解析通知动作标识符中的单选提问选项 ID（如 "question.1" → quickOptionIds[1]）。
   public func questionOptionId(for actionIdentifier: String) -> String? {
     guard actionIdentifier.hasPrefix(Self.questionOptionPrefix),
@@ -353,7 +411,7 @@ public struct PushPresentation: Hashable, Sendable {
     guard let notice = PushNotice(content) else { return nil }
     let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
 
-    if let rawTitle = content.title, let rawBody = content.body, !content.facts.redacted {
+    if !content.facts.redacted, case (let rawTitle?, let rawBody?) = content.shownText {
       self.title = rawTitle
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
       self.body = Self.buildBody(

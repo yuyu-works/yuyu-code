@@ -1787,7 +1787,7 @@ export struct SettingsPage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
       if (this.store.starBusy) {
-        TurnDots({ color: this.palette.fox, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+        TurnDots({ color: this.palette.ink3, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
       } else if (this.starred || this.store.isStarred()) {
         Text(this.strings.helpStarred)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1998,7 +1998,7 @@ export struct SettingsPage {
         .layoutWeight(1);
         TurnDots({
           phase: 'fetch',
-          color: this.livePalette().control,
+          color: this.livePalette().ink3,
           dotGridSize: 16,
           reduceMotion: this.store.reduceMotion,
         });
@@ -3173,10 +3173,10 @@ export struct SettingsPage {
             Text(this.strings.whatsNewThisVersion)
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
           }
           Blank();
           Text(release.date)

@@ -150,7 +150,7 @@ fun FleetUpdateBanner(
                 ) {
                     DotMatrix(
                         size = 22.dp,
-                        color = if (summary.overallPhase == FleetOverallPhase.Checking) colors.ink3 else colors.fox,
+                        color = colors.ink3,
                     )
                 }
             } else {
@@ -783,7 +783,7 @@ private fun FleetHostTrailingStatus(
 
         is FleetHostPhase.Downloading -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DotMatrix(size = 13.dp, color = colors.fox)
+                DotMatrix(size = 13.dp, color = colors.ink3)
                 Text(text = "${phase.percent}%", style = YuyuType.code, color = colors.ink2)
             }
         }
@@ -800,7 +800,7 @@ private fun FleetHostTrailingStatus(
         FleetHostPhase.WaitingForIdle -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DotMatrix(size = 13.dp, color = colors.ink3)
-                Text(text = YuyuStrings.t("Waiting"), style = YuyuType.facts, color = colors.warning)
+                Text(text = YuyuStrings.t("Waiting"), style = YuyuType.facts, color = colors.ink3)
             }
         }
 
@@ -818,14 +818,15 @@ private fun FleetHostTrailingStatus(
         FleetHostPhase.AwaitingConfirmation -> {
             YuyuTag(
                 text = if (item.unsavedFiles > 0) YuyuStrings.t("Unsaved files") else YuyuStrings.t("Needs confirm (tag)"),
-                color = if (item.unsavedFiles > 0) colors.danger else colors.att,
-                background = if (item.unsavedFiles > 0) colors.dangerTint else colors.attTint,
+                // color-role: files that are not saved are a warning
+                color = if (item.unsavedFiles > 0) colors.warning else colors.att,
+                background = if (item.unsavedFiles > 0) colors.warningTint else colors.attTint,
             )
         }
 
         FleetHostPhase.Restarting -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DotMatrix(size = 13.dp, color = colors.fox)
+                DotMatrix(size = 13.dp, color = colors.ink3)
                 Text(text = YuyuStrings.t("Restarting…"), style = YuyuType.facts, color = colors.ink2)
             }
         }
@@ -940,7 +941,7 @@ private fun LocalAndroidUpdateCard(
                 is AppUpdateState.Checking -> DotMatrix(size = 13.dp, color = colors.ink3)
                 is AppUpdateState.Downloading -> {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DotMatrix(size = 13.dp, color = colors.fox)
+                        DotMatrix(size = 13.dp, color = colors.ink3)
                         Text(
                             text = "${(state.progress * 100f).toInt()}%",
                             style = YuyuType.code,
@@ -948,7 +949,7 @@ private fun LocalAndroidUpdateCard(
                         )
                     }
                 }
-                is AppUpdateState.Verifying -> DotMatrix(size = 13.dp, color = colors.fox)
+                is AppUpdateState.Verifying -> DotMatrix(size = 13.dp, color = colors.ink3)
                 is AppUpdateState.NeedsInstallPermission -> {
                     YuyuButton(
                         text = YuyuStrings.t("Allow"),

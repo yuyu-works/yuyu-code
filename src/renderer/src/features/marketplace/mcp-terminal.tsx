@@ -189,7 +189,7 @@ function RowFacts({ row }: { row: McpTerminalRow }) {
   return (
     <span className="mkt-dotted">
       {row.changed > 0 ? (
-        <span data-tone="bad">{t('mcpTerminal.changed', { count: row.changed })}</span>
+        <span data-tone="warn">{t('mcpTerminal.changed', { count: row.changed })}</span>
       ) : row.on ? (
         <span data-tone="good">{t('mcpTerminal.uses')}</span>
       ) : (
@@ -464,7 +464,7 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
                     name={item.name}
                     detail={
                       item.keys ? (
-                        <span data-tone="bad">{t('mcpTerminal.keyMoves')}</span>
+                        <span data-tone="warn">{t('mcpTerminal.keyMoves')}</span>
                       ) : (
                         <code>{item.command}</code>
                       )
@@ -805,7 +805,7 @@ function BackupsDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
             ))}
           </Tray>
         )}
-        <p data-tone="bad">{t('mcpTerminal.restoreWarn')}</p>
+        <p data-tone="warn">{t('mcpTerminal.restoreWarn')}</p>
         <p>{t('mcpTerminal.sealed')}</p>
       </MarketDialogBody>
       <MarketDialogFoot>

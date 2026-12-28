@@ -21,7 +21,6 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -34,6 +33,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.common.DISABLE_WEBRTC_INLINE_SCRIPT
+import com.anzhiyu.yuyucode.android.ui.common.applyKettuSandboxDefaults
+import com.anzhiyu.yuyucode.android.ui.common.injectSandboxedHtmlHead
+import com.anzhiyu.yuyucode.android.ui.common.isSafeInlinePreviewScheme
+import com.anzhiyu.yuyucode.android.ui.common.sandboxSecurityHeaders
 import com.anzhiyu.yuyucode.kit.model.ArtifactContent
 import com.anzhiyu.yuyucode.kit.model.ArtifactPaths
 import com.anzhiyu.yuyucode.kit.model.ArtifactRuntime
@@ -61,16 +65,11 @@ private const val PRINT_STATIC_FILE_TIMEOUT_MS = 10_000L
 private const val CANVAS_PRINT_WRAPPER_CSP =
     "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; img-src 'none'; script-src 'none'; form-action 'none'; base-uri 'self'"
 
-private val ALLOWED_ARTIFACT_CDN_HOSTS: Set<String> = Artifacts.CDNS
-    .mapNotNull { origin ->
-        origin.removePrefix("https://").substringBefore('/').lowercase().takeIf { it.isNotEmpty() }
-    }
-    .toSet()
-
 /** Prepared self-contained print job for rendering a WEB or CANVAS artifact locally via WebView. */
 internal data class LocalPdfPrintDocument(
     val jobName: String,
     val version: Int,
+    val sandboxHost: String,
     val mainUrl: String,
     val mainUrlPath: String,
     val mainHtml: String,
@@ -114,17 +113,12 @@ internal fun computeCanvasPrintLoadTimeoutMs(pageCount: Int): Long =
         .coerceAtMost(PRINT_MAX_LOAD_TIMEOUT_MS)
 
 /** Security headers for the synthetic canvas print wrapper document (no script execution). */
-internal fun artifactPrintCompositeHeaders(): Map<String, String> = mapOf(
-    "Content-Security-Policy" to CANVAS_PRINT_WRAPPER_CSP,
-    "Referrer-Policy" to "no-referrer",
-    "Cache-Control" to "no-store",
-    "X-Content-Type-Options" to "nosniff",
-    "Cross-Origin-Resource-Policy" to "same-origin",
-)
+internal fun artifactPrintCompositeHeaders(): Map<String, String> =
+    sandboxSecurityHeaders(csp = CANVAS_PRINT_WRAPPER_CSP)
 
 /**
  * Resolves the request interception policy for the local PDF export WebView:
- * - Blocks `file://`, `content://`, cleartext HTTP, and non-allowlisted external hosts.
+ * - Blocks `file://`, `content://`, cleartext HTTP, other artifact origins, and non-allowlisted hosts.
  * - Matches the exact print main document path (either a regular entry page or the synthetic
  *   `/_kettu/print/<version>/canvas.html` composite wrapper, avoiding any collision with a canvas
  *   page file named `index.html`).
@@ -136,20 +130,22 @@ internal fun planArtifactPrintIntercept(
     port: Int,
     encodedPath: String?,
     mainDocumentUrlPath: String,
+    expectedHost: String,
+    userInfo: String? = null,
 ): ArtifactInterceptPlan {
-    val lowerScheme = scheme?.lowercase() ?: return ArtifactInterceptPlan.Forbidden
-    if (lowerScheme == "data" || lowerScheme == "blob" || lowerScheme == "about") {
+    val lowerScheme = scheme?.lowercase(Locale.ROOT) ?: return ArtifactInterceptPlan.Forbidden
+    if (isSafeInlinePreviewScheme(lowerScheme)) {
         return ArtifactInterceptPlan.PassThrough
     }
     if (lowerScheme != "https") {
         return ArtifactInterceptPlan.Forbidden
     }
-    val lowerHost = host?.lowercase() ?: return ArtifactInterceptPlan.Forbidden
+    val lowerHost = host?.lowercase(Locale.ROOT) ?: return ArtifactInterceptPlan.Forbidden
     val standardHttpsPort = port == -1 || port == 443
-    if (!standardHttpsPort) {
+    if (!standardHttpsPort || !userInfo.isNullOrEmpty()) {
         return ArtifactInterceptPlan.Forbidden
     }
-    if (lowerHost == ARTIFACT_SANDBOX_HOST) {
+    if (lowerHost == expectedHost.lowercase(Locale.ROOT)) {
         val rawPath = encodedPath.orEmpty()
         if (rawPath == "/favicon.ico") {
             return ArtifactInterceptPlan.LocalEmpty(204, "No Content")
@@ -189,12 +185,8 @@ internal fun prepareArtifactPrintHtml(
     val safeRuntimeScript = runtimeScript.replace("</script", "<\\/script", ignoreCase = true)
     val headStartMarkup = buildString {
         append("""<meta http-equiv="x-dns-prefetch-control" content="off">""")
+        append(DISABLE_WEBRTC_INLINE_SCRIPT)
         append("<script>(function(){")
-        append(
-            "['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceCandidate'," +
-                "'RTCSessionDescription','RTCRtpSender','RTCRtpReceiver','RTCRtpTransceiver']" +
-                ".forEach(function(n){try{Object.defineProperty(window,n,{value:undefined,writable:false,configurable:false});}catch(e){}});",
-        )
         append(
             "const origFetch=window.fetch?window.fetch.bind(window):null;" +
                 "if(origFetch){window.fetch=function(input,init){" +
@@ -220,7 +212,12 @@ internal fun prepareArtifactPrintHtml(
         append("})();</script>")
     }
     val printStyle = "<style>html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}</style>"
-    return Artifacts.withHeadEnd(Artifacts.withHeadStart(rawHtml, headStartMarkup), printStyle)
+    val withHeadStart = injectSandboxedHtmlHead(
+        html = rawHtml,
+        headContent = headStartMarkup,
+        fragmentHeadPrefix = """<meta charset="utf-8">""",
+    )
+    return Artifacts.withHeadEnd(withHeadStart, printStyle)
 }
 
 /**
@@ -228,6 +225,7 @@ internal fun prepareArtifactPrintHtml(
  * artifact on its own paginated PDF sheet at proportional scale, plus any readable canvas notes.
  */
 internal fun buildCanvasPrintDocumentHtml(
+    sandboxHost: String,
     version: Int,
     title: String,
     pages: List<CanvasPrintPageItem>,
@@ -242,7 +240,7 @@ internal fun buildCanvasPrintDocumentHtml(
             val scaledW = (pageW * scale).roundToInt().coerceAtLeast(1)
             val scaledH = (pageH * scale).roundToInt().coerceAtLeast(1)
             val scaleStr = String.format(Locale.US, "%.5f", scale)
-            val frameUrl = escapePrintHtml(buildArtifactSandboxUrl(version, page.file))
+            val frameUrl = escapePrintHtml(buildArtifactSandboxUrl(sandboxHost, version, page.file))
             append("""<section class="canvas-page">""")
             if (page.label.isNotBlank()) {
                 append("""<header class="canvas-page-title">${escapePrintHtml(page.label)}</header>""")
@@ -361,6 +359,8 @@ html, body {
 internal suspend fun buildLocalPdfPrintDocument(
     content: ArtifactContent,
     title: String,
+    hostId: String = "",
+    artifactId: String = "",
     entryPath: String = ArtifactPaths.ENTRY,
     runtimeScript: String = "",
     fileCache: CoalescingArtifactFileCache,
@@ -368,6 +368,7 @@ internal suspend fun buildLocalPdfPrintDocument(
 ): LocalPdfPrintDocument {
     val effectiveTitle = title.ifBlank { content.title }.ifBlank { "artifact" }
     val jobName = sanitizePrintJobName(effectiveTitle)
+    val sandboxHost = artifactSandboxHost(hostId, artifactId.ifBlank { effectiveTitle })
 
     if (content.isCanvasDocument) {
         val canvasJson = runCatching {
@@ -428,6 +429,7 @@ internal suspend fun buildLocalPdfPrintDocument(
             if (pages.isNotEmpty() || notes.isNotEmpty()) {
                 val mainUrlPath = buildArtifactPrintCanvasUrlPath(content.version)
                 val html = buildCanvasPrintDocumentHtml(
+                    sandboxHost = sandboxHost,
                     version = content.version,
                     title = effectiveTitle,
                     pages = pages,
@@ -436,7 +438,8 @@ internal suspend fun buildLocalPdfPrintDocument(
                 return LocalPdfPrintDocument(
                     jobName = jobName,
                     version = content.version,
-                    mainUrl = "https://$ARTIFACT_SANDBOX_HOST$mainUrlPath",
+                    sandboxHost = sandboxHost,
+                    mainUrl = "https://$sandboxHost$mainUrlPath",
                     mainUrlPath = mainUrlPath,
                     mainHtml = html,
                     isCanvasComposite = true,
@@ -473,7 +476,8 @@ internal suspend fun buildLocalPdfPrintDocument(
     return LocalPdfPrintDocument(
         jobName = jobName,
         version = content.version,
-        mainUrl = "https://$ARTIFACT_SANDBOX_HOST$mainUrlPath",
+        sandboxHost = sandboxHost,
+        mainUrl = "https://$sandboxHost$mainUrlPath",
         mainUrlPath = mainUrlPath,
         mainHtml = preparedHtml,
         isCanvasComposite = false,
@@ -540,23 +544,15 @@ internal suspend fun printLocalArtifactWebViewPdf(
             isFocusable = false
             isFocusableInTouchMode = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                cacheMode = WebSettings.LOAD_NO_CACHE
-                allowFileAccess = false
-                allowContentAccess = false
-                @Suppress("DEPRECATION")
-                allowFileAccessFromFileURLs = false
-                @Suppress("DEPRECATION")
-                allowUniversalAccessFromFileURLs = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                setSupportMultipleWindows(false)
-                javaScriptCanOpenWindowsAutomatically = false
-                useWideViewPort = true
-                loadWithOverviewMode = false
-                displayZoomControls = false
-            }
+            settings.applyKettuSandboxDefaults(
+                javaScriptEnabled = true,
+                domStorageEnabled = true,
+                blockNetworkLoads = false,
+                allowFileAccess = false,
+                allowFileAccessFromFileURLs = false,
+                useWideViewPort = true,
+                loadWithOverviewMode = false,
+            )
         }
 
         var cleanupFn: () -> Unit = {}
@@ -585,10 +581,13 @@ internal suspend fun printLocalArtifactWebViewPdf(
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return true
-                val standardPort = uri.port == -1 || uri.port == 443
-                return !(uri.scheme.equals("https", ignoreCase = true) &&
-                    uri.host.equals(ARTIFACT_SANDBOX_HOST, ignoreCase = true) &&
-                    standardPort)
+                return !isSameArtifactOriginUri(
+                    scheme = uri.scheme,
+                    host = uri.host,
+                    port = uri.port,
+                    userInfo = uri.userInfo,
+                    expectedHost = document.sandboxHost,
+                )
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -600,6 +599,8 @@ internal suspend fun printLocalArtifactWebViewPdf(
                         port = uri.port,
                         encodedPath = uri.encodedPath,
                         mainDocumentUrlPath = document.mainUrlPath,
+                        expectedHost = document.sandboxHost,
+                        userInfo = uri.userInfo,
                     )
                 ) {
                     ArtifactInterceptPlan.Forbidden -> WebResourceResponse(

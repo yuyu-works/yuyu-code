@@ -213,7 +213,7 @@ private struct QuestionCardBody: View {
             font: Typography.scaled(15, selected ? .medium : .regular, relativeTo: .callout),
             color: Palette.ink
           ) {
-            Pill(Text("Recommended"), tone: .fox)
+            Pill(Text("Recommended"), tone: .blue)
           }
           if let description = choice.description, !description.isEmpty {
             Text(verbatim: description)
@@ -539,7 +539,7 @@ struct PlanApprovalCard: View {
     } label: {
       HStack(spacing: 9) {
         ChoiceMark(on: selected)
-        Text(verbatim: PermissionOptionCopy.title(for: option))
+        Text(verbatim: VisibleText.marked(PermissionOptionCopy.title(for: option)))
           .threadFont(14.5, selected ? .medium : .regular, relativeTo: .subheadline)
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
@@ -576,7 +576,7 @@ struct PlanApprovalCard: View {
     let name = PermissionOptionCopy.title(for: option)
     return option.note == true
       ? String(localized: "\(model.agentName) stays in plan mode with your feedback.")
-      : String(localized: "\(model.agentName) leaves plan mode and starts in \(name).")
+      : String(localized: "\(model.agentName) leaves plan mode and starts in \(VisibleText.marked(name)).")
   }
 
   private func send() {

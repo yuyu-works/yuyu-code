@@ -312,7 +312,7 @@ function RunArea({
     case 'running':
       line = (
         <>
-          <Badge variant="success">{t('command.state.running')}</Badge>
+          <Badge variant="attention">{t('command.state.running')}</Badge>
           <Elapsed since={run.startedAt} />
           <span className="command-run-state__sep">·</span>
           <span className="command-run-state__name">{name}</span>

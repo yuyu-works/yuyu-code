@@ -138,7 +138,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
         aria-label={t('ssh.forwards.regionLabel')}
       >
         <div className="ks-row" data-tone="neutral">
-          <span className="ks-row__mark ks-row__mark--ssh-forward" aria-hidden>
+          <span className="ks-row__mark" aria-hidden>
             <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} className="size-3.75" />
           </span>
           <span className="ks-row__text" title={mappingTitle}>
@@ -223,7 +223,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
       aria-label={t('ssh.forwards.regionLabel')}
     >
       <div className="ks-row ks-row--head">
-        <span className="ks-row__mark ks-row__mark--ssh-forward" aria-hidden>
+        <span className="ks-row__mark" aria-hidden>
           <HugeiconsIcon icon={Link01Icon} strokeWidth={1.9} className="size-3.75" />
         </span>
         <span className="ks-row__text">
@@ -275,7 +275,7 @@ export const SshForwardsBar = memo(function SshForwardsBar({
               data-item=""
               data-forward-id={forward.id}
             >
-              <span className="ks-row__mark ks-row__mark--ssh-forward" aria-hidden>
+              <span className="ks-row__mark" aria-hidden>
                 <span className="ks-ssh-fwd__dot" />
               </span>
               <span className="ks-row__text" title={formatForwardMapping(forward)}>

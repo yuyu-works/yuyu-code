@@ -25,7 +25,7 @@ const badgeVariants = cva(
         warning: 'bg-warning-tint text-warning',
         error: 'bg-danger-tint text-danger [button]:hover:bg-destructive-tint-hover',
         attention: 'bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] text-attention',
-        // The choice to take, such as Recommended: the fox of chosen controls on its tint.
+        // The choice to take, such as Recommended: the blue of chosen controls on its tint.
         recommended: 'bg-control-on-tint text-control-on',
         neutral:
           'bg-subtle font-normal text-secondary shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)]',

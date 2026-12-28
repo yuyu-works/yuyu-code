@@ -2,7 +2,7 @@
 // surfacing only actionable alerts.
 
 import { useMemo, useState } from 'react'
-import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, ArrowUp02Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning } from '@shared/agent-host'
@@ -44,7 +44,7 @@ const QUOTA_ALERT_PERCENT = 85
 
 interface SystemAlertItem {
   id: string
-  tone: 'warning' | 'danger'
+  tone: 'warning' | 'danger' | 'new'
   text: string
   actionLabel?: string
   onAction?: () => void
@@ -286,7 +286,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
     if (readyUpdateVersion && !isWeb) {
       list.push({
         id: `update:${readyUpdateVersion}`,
-        tone: 'warning',
+        tone: 'new',
         text: t('workbench.alerts.updateReady', { version: readyUpdateVersion }),
         actionLabel: t('workbench.alerts.updateAction'),
         onAction: () => openUpdateDialog(true),
@@ -323,7 +323,7 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
     <div className="k-ov-alert" data-tone={primary.tone} role="status" aria-live="polite">
       <div className="k-ov-alert__left">
         <span className="k-ov-alert__icon" aria-hidden="true">
-          <Icon icon={Alert02Icon} size={15} />
+          <Icon icon={primary.tone === 'new' ? ArrowUp02Icon : Alert02Icon} size={15} />
         </span>
         <span
           className={

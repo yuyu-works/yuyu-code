@@ -9,6 +9,7 @@ enum BotChatsPage: String, Identifiable {
 struct BotChatsDrawer: View {
   let host: HostModel
   let botId: String
+  let current: String?
   let start: (() -> Void)?
   let open: (String) -> Void
   @Environment(AppModel.self) private var app
@@ -17,14 +18,30 @@ struct BotChatsDrawer: View {
   @State private var query = ""
   @State private var selecting = false
   @State private var chosen: Set<String> = []
-  @State private var deleting: [BotChat]?
+  @State private var deleting: [BotChatTarget]?
+  @State private var attempt = 0
+  @State private var loading = false
+  @State private var failed = false
+
+  private struct Load: Equatable {
+    let host: ObjectIdentifier
+    let connection: Int
+    let account: String?
+    let store: ObjectIdentifier
+    let botId: String
+    let createdAt: Double
+    let page: BotChatsPage
+    let active: Bool
+    let attempt: Int
+  }
 
   init(
-    host: HostModel, botId: String, page: BotChatsPage = .chats, start: (() -> Void)? = nil,
+    host: HostModel, botId: String, page: BotChatsPage = .chats, current: String? = nil, start: (() -> Void)? = nil,
     open: @escaping (String) -> Void
   ) {
     self.host = host
     self.botId = botId
+    self.current = current
     self.start = start
     self.open = open
     _page = State(initialValue: page)
@@ -40,7 +57,14 @@ struct BotChatsDrawer: View {
     #endif
   }
 
-  private var online: Bool { host.state.isConnected }
+  private var online: Bool { host.botsLoadedLive && app.host(host.id) === host && !app.lock.locked }
+
+  private func resetSelection() {
+    deleting = nil
+    actions = BotChatActions()
+    finish([])
+  }
+
   private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
@@ -54,6 +78,12 @@ struct BotChatsDrawer: View {
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(selecting)
     .modifier(BotChatAlerts(actions: actions))
+    .onChange(of: ObjectIdentifier(host)) { resetSelection() }
+    .onChange(of: host.bot(botId)?.createdAt) { resetSelection() }
+    .onChange(of: botId) { resetSelection() }
+    .onChange(of: app.account.signedInId.value) { resetSelection() }
+    .onChange(of: ObjectIdentifier(app.draftStore)) { resetSelection() }
+    .onChange(of: host.welcomeGeneration) { resetSelection() }
     .onChange(of: page) { _, _ in
       query = ""
       finish([])
@@ -65,6 +95,13 @@ struct BotChatsDrawer: View {
     let archived = item.bot.allChats.filter(\.archived).sorted { $0.updatedAt > $1.updatedAt }
     let emptyArchive = page == .archived && archived.isEmpty
     let all = page == .chats ? list.chats : archived
+    let away = item.bot.archivedChatCount
+    let total = page == .chats ? item.bot.openChatCount : away
+    let more = page != .dispatched && item.bot.chatCursor(archived: page == .archived) != nil
+    let load = Load(
+      host: ObjectIdentifier(host), connection: host.welcomeGeneration, account: app.account.signedInId.value,
+      store: ObjectIdentifier(app.draftStore), botId: botId, createdAt: item.bot.createdAt, page: page,
+      active: more && online && !actions.busy, attempt: attempt)
     let words = words
     let shown = all.filter { chat in
       words.isEmpty || chat.shownTitle(in: item.bot, on: host).localizedCaseInsensitiveContains(words)
@@ -78,7 +115,7 @@ struct BotChatsDrawer: View {
     return List {
       if !online { SessionListOffline(host: host) }
       if !selecting {
-        tabs(list.chats.count, dispatched, archived.count)
+        tabs(item.bot.openChatCount, dispatched, item.bot.archivedChatCount)
         if !emptyArchive {
           SessionListSearch(query: $query, prompt: prompt(chats: all.count, sessions: dispatched))
             .padding(.bottom, page == .dispatched ? 0 : 10)
@@ -110,6 +147,18 @@ struct BotChatsDrawer: View {
           row(BotChatTarget(item: item, chat: chat), main: chat.id == list.mainId)
         }
       }
+      if more {
+        HStack {
+          Text("\(all.count) of \(total)")
+          if loading {
+            ProgressView()
+          } else if failed {
+            Button("Retry") { attempt += 1 }.disabled(!load.active)
+          } else {
+            Button("Load more") { attempt += 1 }.disabled(!load.active)
+          }
+        }
+      }
     }
     .sessionCardList()
     .toolbar { bar(item, ids: ids) }
@@ -124,22 +173,46 @@ struct BotChatsDrawer: View {
         BotListNewChat(item: item, enabled: !actions.busy, start: start)
       }
     }
+    .task(id: load) {
+      failed = false
+      loading = load.active
+      guard load.active else { return }
+      do {
+        try await host.loadBotChats(BotChatContext(item), archived: load.page == .archived)
+      } catch {
+        guard !Task.isCancelled else { return }
+        failed = true
+      }
+      if !Task.isCancelled { loading = false }
+    }
     .onChange(of: ids) { _, ids in
       if !actions.busy { chosen.formIntersection(ids) }
+    }
+    .onChange(of: shown) { old, new in
+      guard !actions.busy else { return }
+      let previous = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+      chosen.formIntersection(new.filter { previous[$0.id] == nil || previous[$0.id] == $0 }.map(\.id))
+      if let deleting, !deleting.allSatisfy({ new.contains($0.chat) }) { self.deleting = nil }
     }
     .alert(
       Text("Delete \(deleting?.count ?? 0) chats?", tableName: "Yuyu"),
       isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting
     ) { targets in
-      Button("Delete permanently", role: .destructive) { perform(.delete, targets, of: item) }.disabled(!online)
-      if targets.first?.archived == false {
-        Button("Archive instead") { perform(.archive, targets, of: item) }.disabled(!online)
+      Button("Delete permanently", role: .destructive) {
+        actions.perform(.delete, targets: targets, in: app, finished: finishBatch)
+      }.disabled(!online)
+      if targets.first?.chat.archived == false {
+        Button("Archive instead") {
+          actions.perform(.archive, targets: targets, in: app, finished: finishBatch)
+        }.disabled(!online)
       }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("They are deleted from the computer with everything in them. This cannot be undone.")
     }
   }
+
+  private var insets: EdgeInsets { EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14) }
 
   private func offlineTargets(_ work: [BotDispatchSession]) -> [HostModel] {
     let targets = Set(work.map(\.host.id))
@@ -261,10 +334,15 @@ struct BotChatsDrawer: View {
 
   private func openButton(_ target: BotChatTarget, main: Bool) -> some View {
     Button {
-      open(target.chat.id)
+      guard target.item.currentHomeBot(in: app) != nil else { return }
+      if target.chat.id != current { open(target.chat.id) }
     } label: {
-      label(target, main: main)
+      HStack {
+        label(target, main: main)
+        if target.chat.id == current { Image(icon: .check).accessibilityHidden(true) }
+      }
     }
+    .accessibilityAddTraits(target.chat.id == current ? .isSelected : [])
     .accessibilityElement(children: .combine)
   }
 
@@ -348,7 +426,7 @@ struct BotChatsDrawer: View {
       } else {
         control("Restore", icon: .undo) { perform(.restore, picked, of: item) }
       }
-      control("Delete", icon: .trash, danger: true) { deleting = picked }
+      control("Delete", icon: .trash, danger: true) { deleting = picked.map { BotChatTarget(item: item, chat: $0) } }
         .disabled(!canRemove)
     }
     .disabled(picked.isEmpty || !online || actions.busy)
@@ -377,7 +455,15 @@ struct BotChatsDrawer: View {
   }
 
   private func perform(_ operation: BotChatActions.Batch, _ chats: [BotChat], of item: HostBot) {
-    actions.perform(operation, on: chats, of: item, in: app, finished: finish)
+    actions.perform(operation, on: chats, of: item, in: app, finished: finishBatch)
+  }
+
+  // A previous Bot can still be live when its batch fails. Never select its IDs in the new drawer.
+  private var finishBatch: (Set<String>) -> Void {
+    { [batch = actions] failed in
+      guard batch === self.actions else { return }
+      self.finish(failed)
+    }
   }
 
   private func finish(_ failed: Set<String>) {

@@ -72,6 +72,7 @@ class PairingRequestsControllerTest {
         startedAt: Double = 1_000_000.0,
         expiresAt: Double = 1_120_000.0,
         deviceConfirmed: Boolean = true,
+        remainingMs: Double? = null,
         transcript: DiscoveryTranscript? = null,
         group: PairGroup? = null,
         known: Boolean = false,
@@ -87,6 +88,7 @@ class PairingRequestsControllerTest {
         startedAt = startedAt,
         expiresAt = expiresAt,
         deviceConfirmed = deviceConfirmed,
+        remainingMs = remainingMs,
         transcript = transcript,
         group = group,
     )
@@ -736,5 +738,55 @@ class PairingRequestsControllerTest {
         assertNotNull(controller.state.value.frontCard)
         assertEquals("Fresh Device", controller.state.value.frontCard!!.device.name)
         assertEquals(notifiedBeforeClosed + 1, notified.size)
+    }
+
+    @Test
+    fun `a request lasts as long as the computer says, whichever clock is ahead`() = runTest {
+        for (ahead in listOf(300_000L, -300_000L, 0L)) {
+            val hostNow = 1_790_000_000_000L
+            var now = hostNow + ahead
+            val toasts = mutableListOf<String>()
+            val host = FakePairingHost(id = "host-a", displayName = "Studio")
+            val controller = PairingRequestsController(
+                scope = TestScope(StandardTestDispatcher(testScheduler)),
+                hostsProvider = { listOf(host) },
+                onToast = { toasts.add(it) },
+                nowMs = { now },
+            )
+            fun hear(remainingMs: Double, confirmed: Boolean) = controller.receive(
+                HostAdminEvent.Discovery(
+                    DiscoveryRequestEvent(
+                        1,
+                        DiscoveryRequestEvent.State.Confirm(
+                            sampleConfirm(
+                                deviceName = "Sam's iPad",
+                                code = "482915",
+                                startedAt = hostNow.toDouble(),
+                                expiresAt = hostNow + 300_000.0,
+                                deviceConfirmed = confirmed,
+                                remainingMs = remainingMs,
+                            ),
+                        ),
+                    ),
+                ),
+                host,
+            )
+
+            hear(remainingMs = 300_000.0, confirmed = false)
+            assertEquals(now + 300_000.0, controller.state.value.frontCard?.endsAt)
+
+            // Heard again when the code is confirmed there, with a minute left.
+            now += 240_000L
+            hear(remainingMs = 60_000.0, confirmed = true)
+            assertEquals(now + 60_000.0, controller.state.value.frontCard?.endsAt)
+
+            now += 59_000L
+            controller.expire(now)
+            assertNotNull(controller.state.value.frontCard)
+            now += 1_000L
+            controller.expire(now)
+            assertNull(controller.state.value.frontCard)
+            assertEquals(listOf("The request from Sam's iPad expired"), toasts)
+        }
     }
 }

@@ -1376,17 +1376,17 @@ export struct FileAccessCard {
 
           // Finish on Mac banner
           Row({ space: 7 }) {
-            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.control });
+            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink2 });
             Text(requestStrings(this.lang).fileAccessAway.replace('{host}', this.hostDisplay()))
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .layoutWeight(1);
           }
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .borderRadius(10)
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.subtle)
           .alignItems(VerticalAlign.Center);
 
           // Read-only options summary matching desktop

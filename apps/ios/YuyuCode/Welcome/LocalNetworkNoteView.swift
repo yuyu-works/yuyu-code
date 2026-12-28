@@ -29,7 +29,7 @@ struct LocalNetworkNoteView: View {
         Button("Cancel", role: .cancel, action: onCancel).buttonStyle(.secondary(.large, fill: true))
       }
     }
-    .navigationTitle("Local network")
+    .yuyuNavigationTitle(Text("Local network"))
     .navigationBarTitleDisplayMode(.inline)
     .yuyuProtectedSurface()
   }

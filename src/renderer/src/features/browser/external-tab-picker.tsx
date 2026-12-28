@@ -14,7 +14,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { menuCollisionPadding } from '@renderer/lib/platform'
@@ -248,7 +248,7 @@ export function ExternalTabList({
       </ComboboxList>
       {reading && (tabs === null || tabs.length === 0) && (
         <div className="flex items-center gap-2 px-2 py-2 text-hint text-secondary">
-          <TurnDots phase="working" />
+          <WaitDots />
           <span>{t('external.connecting')}</span>
         </div>
       )}

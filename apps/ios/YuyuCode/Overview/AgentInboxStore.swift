@@ -188,7 +188,7 @@ final class AgentInboxStore {
   func markAllRead(hosts: [HostModel]) {
     let affected = state.markAllRead()
     guard !affected.isEmpty else { return }
-    let hostsById = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0) })
+    let hostsById = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     Task { @MainActor in
       await withTaskGroup(of: Void.self) { group in
         for hostId in affected {

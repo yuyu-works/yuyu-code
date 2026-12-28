@@ -26,10 +26,10 @@ struct PersonalAgentBadgePill: View {
           relativeTo: compact ? .caption2 : .caption
         )
       )
-      .foregroundStyle(Palette.primaryInk)
+      .foregroundStyle(Palette.ink2)
       .padding(.horizontal, compact ? 6 : 7.5)
       .padding(.vertical, compact ? 1.5 : 2.5)
-      .background(Palette.primaryBg, in: Capsule())
+      .background(Palette.subtle, in: Capsule())
       .fixedSize()
       .accessibilityLabel(Text("Assistant", tableName: "Yuyu"))
   }
@@ -206,10 +206,11 @@ struct AskingBotAnswers: View {
 struct OfflineBotSharesBanner: View {
   let shares: [PendingShare]
   let host: HostModel?
-  let canSendNow: (PendingShare) -> Bool
+  var canSendNow: ((PendingShare) -> Bool)? = nil
   let onRetry: (PendingShare) -> Void
   let onCancel: (UUID) -> Void
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var copiedId: UUID?
 
@@ -221,7 +222,7 @@ struct OfflineBotSharesBanner: View {
   }
 
   var body: some View {
-    if !shares.isEmpty {
+    if app.lock.canProcessShares, !shares.isEmpty {
       let anyFailed = shares.contains(where: \.isFailed)
       let allSending = shares.allSatisfy(\.isSending)
       let tone = anyFailed ? Palette.danger : Palette.warning
@@ -341,24 +342,13 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
-  @ViewBuilder private func retryButton(_ share: PendingShare) -> some View {
-    if !share.isSending, canSendNow(share) {
-      Button {
-        onRetry(share)
-      } label: {
-        if share.isFailed {
-          Text("Try again", tableName: "Yuyu")
-        } else {
-          Text("Send now", tableName: "Yuyu")
-        }
-      }
-      .buttonStyle(.primary(.small))
-    }
-  }
-
   /// What was shared and, where it was not sent, why.
   private func item(_ share: PendingShare) -> some View {
     VStack(alignment: .leading, spacing: 2) {
+      if shares.count > 1, let computer = app.host(share.destination.hostId) {
+        Text(verbatim: [computer.displayName, botName(of: share)].compactMap { $0 }.joined(separator: " · "))
+          .font(.caption).foregroundStyle(Palette.ink2)
+      }
       Text(verbatim: previewLabel(for: share))
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink2)
@@ -384,7 +374,8 @@ struct OfflineBotSharesBanner: View {
   private func copyButton(_ share: PendingShare, compact: Bool = false) -> some View {
     if let text = share.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
       Button {
-        UIPasteboard.general.string = text
+        guard app.lock.canProcessShares else { return }
+        SensitiveClipboard.copy(text)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         copiedId = share.id
       } label: {
@@ -406,6 +397,23 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
+  @ViewBuilder private func retryButton(_ preview: PendingShare) -> some View {
+    if !preview.isSending, preview.effectiveAction == .sendNow,
+      canSendNow?(preview) != false, app.canRetryOfflineBotShare(preview)
+    {
+      Button {
+        onRetry(preview)
+      } label: {
+        if preview.isFailed {
+          Text("Try again", tableName: "Yuyu")
+        } else {
+          Text("Send now", tableName: "Yuyu")
+        }
+      }
+      .buttonStyle(.primary(.small))
+    }
+  }
+
   private func cancelButton(_ share: PendingShare) -> some View {
     Button(role: .destructive) {
       onCancel(share.id)
@@ -416,8 +424,8 @@ struct OfflineBotSharesBanner: View {
   }
 
   private func botName(of share: PendingShare) -> String? {
-    guard case .bot(_, let botId, let name) = share.destination else { return nil }
-    return host?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
+    guard case .bot(let hostId, let botId, let name) = share.destination else { return nil }
+    return app.host(hostId)?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
   }
 
   private func previewLabel(for share: PendingShare) -> String {
@@ -684,21 +692,21 @@ struct BotRoutingReceiptCard: View {
       switch job.status {
       case .received, .running:
         HStack(spacing: 5) {
-          DotMatrix(phase: .chase, size: 10, tint: Palette.online)
+          DotMatrix(phase: .chase, size: 10)
           Text(verbatim: words)
             .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(Palette.success)
+            .foregroundStyle(Palette.att)
         }
         .padding(.horizontal, 7.5)
         .padding(.vertical, 3)
-        .background(Palette.online.opacity(0.12), in: Capsule())
+        .background(Palette.attTint, in: Capsule())
         .fixedSize()
       case .waitingUser, .approvalTimeout:
         pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12))
       case .waitingHost:
         pill(words, ink: Palette.warning, bg: Palette.warningTint)
       case .delivered:
-        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg)
+        pill(words, ink: Palette.success, bg: Palette.successTint)
       case .failed:
         pill(words, ink: Palette.danger, bg: Palette.dangerTint)
       case .queued, .expired, .cancelled, .other:
@@ -735,7 +743,7 @@ struct BotRoutingReceiptCard: View {
   }
 
   private func interruptedStrip(_ job: JobPresentation) -> some View {
-    strip(icon: .pause, ink: Palette.att, tint: Palette.attTint, text: BotV2Labels.interruptedNote) {
+    strip(icon: .pause, ink: Palette.warning, tint: Palette.warningTint, text: BotV2Labels.interruptedNote) {
       Button {
         retryJob(job)
       } label: {
@@ -1366,9 +1374,9 @@ struct BotReassignSheet: View {
         } else {
           Image(icon: .sparkles)
             .font(Typography.icon(17))
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.ink2)
             .frame(width: 36, height: 36)
-            .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {

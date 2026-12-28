@@ -659,8 +659,8 @@ export struct YuyuHomePage {
 
   private swipeTint(action: HomeAction, background: boolean): string {
     if (action === 'delete') return background ? this.palette.dangerTint : this.palette.danger;
-    if (action === 'archive' || action === 'archiveAll') return background ? this.palette.violetTint : this.palette.violet;
-    if (action === 'pin' || action === 'unpin') return background ? this.palette.warningTint : this.palette.warning;
+    if (action === 'archive' || action === 'archiveAll') return background ? this.palette.infoTint : this.palette.info;
+    if (action === 'pin' || action === 'unpin') return background ? this.palette.infoTint : this.palette.info;
     return background ? this.palette.controlTint : this.palette.control;
   }
 

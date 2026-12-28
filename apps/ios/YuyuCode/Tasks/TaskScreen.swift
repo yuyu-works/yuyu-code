@@ -23,6 +23,8 @@ struct TaskScreen: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var openedFile: WorkflowOutput.File?
+  @State private var onScreen = false
   @State private var chart = false
   /// The step whose card is unfolded.
   @State private var unfolded: String?
@@ -117,12 +119,15 @@ struct TaskScreen: View {
       }
     }
     .navigationBarTitleDisplayMode(.inline)
+    .onAppear { onScreen = true }
+    .onDisappear { onScreen = false }
     .navigationDestination(item: $panel) { item in
       TaskPanelPage(panel: item, model: model, session: stepSession)
     }
     .navigationDestination(item: $stepOpened) { opened in
       SessionScreen(model: host.session(opened.id)).environment(\.taskBelow, model.taskId)
     }
+    .sheet(item: $openedFile) { DeliveredFileSheet(host: host, path: $0.id) }
     .drawer(item: $picking) { target in pickSheet(target) }
     .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
@@ -185,7 +190,7 @@ struct TaskScreen: View {
           stepOpened = StepOpened(id: id)
         }
       },
-      openDocument: { app.openDocument(of: taskRef, roundId: $0) },
+      openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
       removeWorktree: { kept in
@@ -295,10 +300,17 @@ struct TaskScreen: View {
       }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         KeyboardSafeBottomBar(observer: keyboard, fill: needs.isEmpty && !talks(task, view) ? nil : Palette.desk) {
-          if let view { bottom(view, needs) }
+          if let view {
+            VStack(spacing: 0) {
+              TaskLeftNotes(view: view, host: host)
+              bottom(view, needs)
+                .modifier(holdsAnswers(view, !chart || docked ? needs : []))
+            }
+          }
         }
       }
       .ownKeyboardRoom()
+      .yuyuScrollEdgeSoftTop()
       .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
       // What waits is in front from the start; once put away it stays a pill until tapped.
       .onAppear {
@@ -340,6 +352,17 @@ struct TaskScreen: View {
     } extra: {
       if let view { extra(view) }
     }
+  }
+
+  /// The dock comes up where the pill or the composer was, and turns to the next need by itself.
+  private func holdsAnswers(_ view: TaskView, _ needs: [TaskNeed]) -> HoldsAnswers {
+    let need = needs.isEmpty ? nil : needs[TaskDock.index(of: dockNeed, in: needs)]
+    return HoldsAnswers(
+      id: need.map(TaskDockWords.key), chosen: dockNeed,
+      place: AnswersPlace(
+        page: "\(host.id)/\(model.taskId)", onScreen: onScreen, live: host.state.isConnected,
+        writing: keyboard.isVisible, keyboard: keyboard),
+      answeredHere: { _ in false }, says: { need.map { TaskDockWords.title($0, view: view, host: host) } })
   }
 
   @ViewBuilder private func bottom(_ view: TaskView, _ needs: [TaskNeed]) -> some View {
@@ -416,6 +439,7 @@ struct TaskScreen: View {
           } else {
             app.open(.artifact(hostId: host.id, id: id, sheet: nil))
           }
+        case .file(let file): openedFile = file
         case .link(let url): openURL(url)
         }
       }
@@ -506,10 +530,19 @@ struct TaskScreen: View {
   /// while it runs or Delete once it ended.
   private func menuItems(_ task: TaskSummary) -> [PopItem] {
     let off = !host.state.isConnected
+    let node = host.homeTree.first(where: { $0.task?.id == task.id })
+    let currentPin = TaskPinTransition.effectiveScope(taskScope: task.effectivePinScope, originSessionScope: nil)
+    let pinModel = PinMenuModel.build(
+      PinMenuInput(
+        kind: .task(scratch: node?.scratch ?? false), current: currentPin,
+        showsComputerLevel: app.showsComputerLevel, supportsSidebarPins: host.supportsSidebarPins,
+        computerName: host.displayName))
     return [
-      task.pinnedAt == nil
-        ? .row(String(localized: "Pin"), icon: .pin, disabled: off) { Task { await model.update(pinned: true) } }
-        : .row(String(localized: "Unpin"), icon: .unpin, disabled: off) { Task { await model.update(pinned: false) } },
+      PinPopMenuItems.item(
+        model: pinModel, disabled: off,
+        onPick: { app.pinTask(host, task, to: $0) },
+        onUnpin: { app.pinTask(host, task, to: nil) }
+      ),
       .row(
         task.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
         icon: task.unread ? .circle : .mailOpen, disabled: off
@@ -543,6 +576,7 @@ struct TaskScreen: View {
         Text(subtitle(task)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
       .frame(maxWidth: 270)
+      .modifier(TitleGround())
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -562,11 +596,13 @@ struct TaskScreen: View {
 
   private func archive(_ summary: TaskSummary) {
     let model = model
+    let host = host
+    let previousPin = summary.effectivePinScope
     Task {
       await model.update(archived: true)
       guard model.actionError == nil else { return }
       app.toast = Toast(message: String(localized: "Archived \u{201C}\(summary.title)\u{201D}")) {
-        Task { await model.update(archived: false) }
+        host.unarchiveTask(summary.id, restorePin: previousPin)
       }
       dismiss()
     }

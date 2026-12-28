@@ -65,14 +65,14 @@ export struct FleetUpdateBanner {
     if (this.visible()) {
       Row({ space: 10 }) {
         if (this.summary().overallPhase === 'running' || this.summary().overallPhase === 'checking') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         } else {
           YuyuIcon({
             icon: this.summary().overallPhase === 'done' ? 'check-circle'
               : this.summary().overallPhase === 'attention' ? 'alert' : 'download',
             iconSize: 18,
             tint: this.summary().overallPhase === 'done' ? this.palette.success
-              : this.summary().overallPhase === 'attention' ? this.palette.warning : this.palette.control,
+              : this.summary().overallPhase === 'attention' ? this.palette.att : this.palette.control,
           });
         }
         Column({ space: 2 }) {
@@ -90,11 +90,11 @@ export struct FleetUpdateBanner {
       }
       .padding({ left: 14, right: 14, top: 11, bottom: 11 })
       .borderRadius(14)
-      .backgroundColor(this.summary().overallPhase === 'attention' ? this.palette.warningTint
+      .backgroundColor(this.summary().overallPhase === 'attention' ? this.palette.attTint
         : this.summary().overallPhase === 'done' ? this.palette.successTint : this.palette.controlTint)
       .border({
         width: 0.5,
-        color: this.summary().overallPhase === 'attention' ? this.palette.warning
+        color: this.summary().overallPhase === 'attention' ? this.palette.attRing
           : this.summary().overallPhase === 'done' ? this.palette.success : this.palette.control,
       })
       .width('100%')
@@ -305,14 +305,14 @@ export struct FleetUpdateSheet {
           Text(this.phaseLabel(item))
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(item.phase === 'failed' ? this.palette.dangerStrong
-              : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.warning
+              : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.att
                 : item.phase === 'updated' ? this.palette.success : this.palette.ink2);
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
 
         if (item.phase === 'downloading' || item.phase === 'restarting' || item.phase === 'checking') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         } else if (item.phase === 'ready') {
           Button(hostAdminStrings(this.language).updateRestartNow)
             .height(28).padding({ left: 10, right: 10 })
@@ -379,7 +379,7 @@ export struct FleetUpdateSheet {
           ? hostAdminStrings(this.language).updateHostConfirmWindows
           : hostAdminStrings(this.language).updateHostConfirmMac)
           .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontColor(this.palette.warning);
+          .fontColor(this.palette.att);
       }
 
       if (item.phase === 'waitingForIdle' || (item.phase === 'downloading' && !this.store.hostUpdateAccepted(item.id))) {
@@ -445,7 +445,7 @@ export struct FleetUpdateSheet {
           .height(38)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontWeight(600)
-          .fontColor(this.canUpdateAll() ? '#FFFFFF' : this.palette.ink)
+          .fontColor(this.canUpdateAll() ? this.palette.onFill : this.palette.ink)
           .backgroundColor(this.canUpdateAll() ? this.palette.control : this.palette.disabled)
           .borderRadius(12)
           .enabled(this.canUpdateAll())

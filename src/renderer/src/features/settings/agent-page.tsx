@@ -194,7 +194,7 @@ function AgentPageLine({ status, settling }: { status: AgentStatus; settling: bo
     }
     return (
       <>
-        <Pill tone={sources.loaded ? 'attention' : 'neutral'}>{t(sourcesLine(sources))}</Pill>
+        <Pill tone={sources.loaded ? 'warning' : 'neutral'}>{t(sourcesLine(sources))}</Pill>
         <span className="k-name">· {harness}</span>
       </>
     )

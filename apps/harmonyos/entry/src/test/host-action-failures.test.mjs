@@ -6,6 +6,7 @@ import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { contrastRatio, parseColor } from '../../../../../tools/lint/contrast.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
@@ -1668,12 +1669,18 @@ test('a read already in flight before the missing receipt cannot settle a new wr
 test('Update all uses contrasting ink for both fills', async () => {
   const mac = await paired();
   const sheet = await show(FleetUpdateSheet, mac);
-  sheet.palette = { control: 'blue', disabled: 'gray', ink: 'text', primaryInk: 'blue' };
-  for (const [enabled, fill, ink] of [[true, 'blue', '#FFFFFF'], [false, 'gray', 'text']]) {
-    sheet.canUpdateAll = () => enabled;
-    const button = all(sheet, 'Button').find(b => b.backgroundColor?.[0] === fill && b.layoutWeight);
-    assert.equal(button.enabled[0], enabled);
-    assert.equal(button.fontColor[0], ink);
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    sheet.palette = palette;
+    for (const enabled of [true, false]) {
+      sheet.canUpdateAll = () => enabled;
+      const fill = enabled ? palette.control : palette.disabled;
+      const button = all(sheet, 'Button').find(b => b.backgroundColor?.[0] === fill && b.layoutWeight);
+      assert.equal(button.enabled[0], enabled);
+      const ink = button.fontColor[0];
+      assert.ok(contrastRatio(parseColor(ink), parseColor(fill)) >= 4.5, ink + ' on ' + fill);
+      assert.equal(ink, enabled ? palette.onFill : palette.ink);
+    }
   }
 });
 

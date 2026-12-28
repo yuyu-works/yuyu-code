@@ -569,18 +569,18 @@ export struct RemoteDelegationEntryCard {
       Row({ space: 5 }) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.control,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.store.reduceMotion,
         });
         Text(sessionStrings(this.lang).subagentRunning)
           .fontSize(scaledFont(11.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control);
+          .fontColor(this.palette.att);
       }
       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
       .borderRadius(999)
-      .backgroundColor(this.palette.controlTint);
+      .backgroundColor(this.palette.attTint);
     } else if (this.startedStatus() === 'background') {
       BackgroundWait({
         palette: this.palette,
@@ -1100,7 +1100,7 @@ export struct ComputerUseLiveBanner {
 
   build() {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.control });
+      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.iconInk });
       Text(sessionStrings(this.lang).computerUseLiveBanner)
         .fontSize(scaledFont(13, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -1188,14 +1188,14 @@ export struct BotWorkHeaderPill {
 
   build() {
     Row({ space: 6 }) {
-      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink2 });
       Text(this.botName.length > 0 ? this.botName : sessionStrings(this.lang).botWorkHeaderLabel)
         .fontSize(scaledFont(12, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.control)
+        .fontColor(this.palette.ink)
         .maxLines(1);
       if (this.canTap) {
-        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.ink3 });
       }
     }
     .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })

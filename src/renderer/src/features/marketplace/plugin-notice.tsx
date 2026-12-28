@@ -86,6 +86,7 @@ export function usePluginNotice({
     const last = latestError(logs.logs)
     return (
       <ItemAlert
+        tone="red"
         title={t('market.is.stopped')}
         line={
           last
@@ -165,7 +166,9 @@ export function usePluginNotice({
     )
   }
   if (plugin.updateError) {
-    return <ItemAlert title={t('plugin.row.updateError', { error: plugin.updateError })} />
+    return (
+      <ItemAlert tone="red" title={t('plugin.row.updateError', { error: plugin.updateError })} />
+    )
   }
   return null
 }

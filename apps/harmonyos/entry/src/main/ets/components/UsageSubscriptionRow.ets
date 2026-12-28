@@ -87,8 +87,8 @@ export struct UsageSubscriptionRow {
             }
             if (subscriptionRisk(this.card, this.now) !== 'other') {
               Text(subscriptionBadge(this.card, this.now, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
-                .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.att)
-                .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.attTint)
+                .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.warning)
+                .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.warningTint)
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 }).borderRadius(7).margin({ left: 4 });
             }
           }.width('100%');

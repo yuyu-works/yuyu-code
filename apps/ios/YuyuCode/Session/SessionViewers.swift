@@ -99,7 +99,7 @@ struct ViewersDrawer: View {
 /// A user message as the outline lists it.
 struct OutlineRow: Identifiable, Hashable {
   let entryId: String
-  let text: String
+  var text: String
   /// Full prompt text when provided by `sessions.outline` or read from the thread.
   var body: String? = nil
   /// When the message was sent, in epoch ms.
@@ -139,6 +139,13 @@ final class SessionOutline {
         let text = Self.firstLine(plain)
         return text.isEmpty ? nil : OutlineRow(entryId: user.id, text: text, body: plain, at: user.at)
       }
+    }
+    // A run's message reads as it does in the thread, not as it was written for the agent.
+    rows = rows.map { row in
+      guard let command = ShellBlock.runNoticeFirstLine(row.body ?? row.text) else { return row }
+      var row = row
+      row.text = String(localized: "Ran \(command) in a terminal")
+      return row
     }
   }
 

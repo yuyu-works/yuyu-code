@@ -564,7 +564,7 @@ export function MarketStatus({
   tone,
   children,
 }: {
-  tone: 'ok' | 'off' | 'warn' | 'new' | 'seen'
+  tone: 'ok' | 'off' | 'warn' | 'bad' | 'new' | 'seen'
   children: ReactNode
 }) {
   return (

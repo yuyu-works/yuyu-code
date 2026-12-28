@@ -1112,7 +1112,7 @@ function ThemeHomeInner({
         }
         menu={<MoreMenu name={themeName} actions={actions} />}
         state={
-          <MarketStatus tone={isActive ? 'ok' : 'off'}>
+          <MarketStatus tone={isActive && !saving ? 'ok' : 'off'}>
             {saving
               ? t('themes.tweaks.saving')
               : isActive

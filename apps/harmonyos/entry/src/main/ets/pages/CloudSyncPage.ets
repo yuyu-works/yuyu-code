@@ -203,8 +203,8 @@ export struct CloudSyncPage {
   private statusColor(s: HostConfigSyncState): string {
     switch (syncStanding(s)) {
       case 'synced': return this.palette.success;
-      case 'syncing': return this.palette.fox;
-      case 'waiting': return this.palette.warning;
+      case 'syncing': return this.palette.ink3;
+      case 'waiting': return this.palette.att;
       case 'noKey':
       case 'error': return this.palette.danger;
       default: return this.palette.ink3;
@@ -214,8 +214,8 @@ export struct CloudSyncPage {
   private statusTint(s: HostConfigSyncState): string {
     switch (syncStanding(s)) {
       case 'synced': return this.palette.successTint;
-      case 'syncing': return this.palette.attTint;
-      case 'waiting': return this.palette.warningTint;
+      case 'syncing': return this.palette.subtle;
+      case 'waiting': return this.palette.attTint;
       case 'noKey':
       case 'error': return this.palette.dangerTint;
       default: return this.palette.subtle;
@@ -366,7 +366,7 @@ export struct CloudSyncPage {
         if (this.isOnline()) {
           Button({ type: ButtonType.Circle }) {
             if (this.loading) {
-              TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
             } else {
               YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
             }
@@ -397,7 +397,7 @@ export struct CloudSyncPage {
               .backgroundColor(this.palette.card)
           } else if (this.loading && this.syncState === null) {
             Row({ space: 10 }) {
-              TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
               Text(providersThemesStrings(this.lang).loading)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
@@ -510,12 +510,12 @@ export struct CloudSyncPage {
                 Text(providersThemesStrings(this.lang).syncPendingSection)
                   .fontSize(scaledFont(12.5, this.textScaleIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.fox)
+                  .fontColor(this.palette.att)
                   .padding({ left: 4 })
 
                 if (this.handoff() !== undefined) {
                   Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'key', iconSize: 18, tint: this.palette.control })
+                    YuyuIcon({ icon: 'key', iconSize: 18, tint: this.palette.iconInk })
                     Column({ space: 2 }) {
                       Text(providersThemesStrings(this.lang).syncSasTitle)
                         .fontSize(scaledFont(14.5, this.textScaleIndex))
@@ -534,7 +534,7 @@ export struct CloudSyncPage {
                       .fontSize(scaledFont(14, this.textScaleIndex))
                       .fontWeight(FontWeight.Bold)
                       .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.control)
+                      .fontColor(this.palette.ink)
                   }
                   .width('100%')
                   .padding(14)

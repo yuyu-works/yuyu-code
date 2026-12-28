@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Signing in to a server that keeps an account: starts it on the computer, shows the code or
 /// where the browser waits, and says when it is ready. Installed first when it is new there.
@@ -96,11 +96,11 @@ struct MarketSignInView: View {
   private var startingBrowserWaitingContent: some View {
     VStack(spacing: 16) {
       Circle()
-        .fill(Palette.primaryBg)
+        .fill(Palette.subtle)
         .frame(width: 72, height: 72)
         .overlay {
           HostIcon(host.info, size: 30, relativeTo: .title2)
-            .foregroundStyle(Palette.control)
+            .foregroundStyle(Palette.ink2)
         }
 
       VStack(spacing: 6) {
@@ -117,7 +117,7 @@ struct MarketSignInView: View {
       .padding(.horizontal, 8)
 
       HStack(spacing: 12) {
-        DotMatrix(phase: .chase, size: 16, tint: Palette.control)
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           .frame(width: 24)
         VStack(alignment: .leading, spacing: 2) {
           Text("Starting sign-in")
@@ -147,11 +147,11 @@ struct MarketSignInView: View {
 
     return VStack(spacing: 16) {
       Circle()
-        .fill(Palette.primaryBg)
+        .fill(Palette.subtle)
         .frame(width: 72, height: 72)
         .overlay {
           HostIcon(host.info, size: 30, relativeTo: .title2)
-            .foregroundStyle(Palette.control)
+            .foregroundStyle(Palette.ink2)
         }
 
       VStack(spacing: 6) {
@@ -168,7 +168,7 @@ struct MarketSignInView: View {
       .padding(.horizontal, 8)
 
       HStack(spacing: 12) {
-        DotMatrix(phase: .chase, size: 16, tint: Palette.control)
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           .frame(width: 24)
         VStack(alignment: .leading, spacing: 2) {
           Text(reopenedNotice ? "Opened on \(host.displayName)" : "Waiting for the sign-in")
@@ -265,7 +265,7 @@ struct MarketSignInView: View {
   }
 
   private func deviceWaitingContent(code: String, uri: String, expiresAt: Double) -> some View {
-    let expiryDate = Date(timeIntervalSince1970: expiresAt / 1000)
+    let expiryDate = Date(timeIntervalSince1970: host.clock.local(expiresAt) / 1000)
     return VStack(spacing: 14) {
       VStack(spacing: 6) {
         Text("Enter this code at \(title)")
@@ -290,7 +290,7 @@ struct MarketSignInView: View {
         let remaining = Int(ceil(expiryDate.timeIntervalSince(context.date) / 60))
         VStack(spacing: 4) {
           HStack(spacing: 8) {
-            DotMatrix(phase: .chase, size: 14, tint: Palette.control)
+            DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
             Text("Waiting for \(title)…")
               .font(Typography.scaled(14, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink3)
@@ -313,7 +313,7 @@ struct MarketSignInView: View {
           title: Text(copiedCode ? "Copied" : "Copy code"),
           icon: copiedCode ? .check : .copy
         ) {
-          UIPasteboard.general.string = code
+          SensitiveClipboard.copy(code)
           copiedCode = true
         }
         MarketBlueCapsuleButton(title: Text("Open \(title)"), icon: .external) {
@@ -321,6 +321,13 @@ struct MarketSignInView: View {
         }
       }
       .sensoryFeedback(.success, trigger: copiedCode)
+
+      if copiedCode {
+        Text("Copied on this device · clears in 60 seconds.")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink2)
+          .multilineTextAlignment(.center)
+      }
 
       MarketGrayCapsuleButton(title: Text("Cancel"), tint: Palette.ink2) {
         model.cancelConnect(serverId: serverId)

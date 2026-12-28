@@ -331,7 +331,7 @@ export struct PairingRequestSheet {
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
               .letterSpacing(4)
-              .fontColor(this.request.deviceConfirmed ? this.palette.control : this.palette.ink3)
+              .fontColor(this.request.deviceConfirmed ? this.palette.ink : this.palette.ink3)
               .maxLines(1);
           } else {
             TurnDots({
@@ -419,7 +419,7 @@ export struct PairingRequestSheet {
 
       // D4 one-way authorization notice
       Row({ space: 8 }) {
-        YuyuIcon({ icon: 'info', iconSize: 15, tint: this.palette.control });
+        YuyuIcon({ icon: 'info', iconSize: 15, tint: this.palette.iconInk });
         Text(this.oneWayNoticeText())
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .lineHeight(scaledFont(17.5, this.store.textSizeIndex))
@@ -429,7 +429,7 @@ export struct PairingRequestSheet {
       .width('100%')
       .alignItems(VerticalAlign.Top)
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .backgroundColor(this.palette.controlTint)
+      .backgroundColor(this.palette.subtle)
       .borderRadius(12);
 
       // Editable device name input (pre-filled with device.name, max 64 chars)

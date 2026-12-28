@@ -274,7 +274,7 @@ export struct MarketplacePublishSheet {
 
               if (this.checking) {
                 Row() {
-                  TurnDots({ color: this.palette.control });
+                  TurnDots({ color: this.palette.ink3 });
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Center)

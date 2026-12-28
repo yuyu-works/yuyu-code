@@ -162,7 +162,7 @@ export struct HarnessLogSheet {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
         if (this.task?.status === 'running') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         }
         Text(this.agentName.length > 0
           ? `${this.agentName} · ${hostAdminStrings(this.language).agentTaskLogTitle}`

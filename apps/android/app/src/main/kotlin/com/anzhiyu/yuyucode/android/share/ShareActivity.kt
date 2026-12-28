@@ -63,14 +63,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.anzhiyu.yuyucode.android.app.AppLockGate
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -79,8 +83,8 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MainActivity
-import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -97,13 +101,16 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
+import com.anzhiyu.yuyucode.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
 import com.anzhiyu.yuyucode.android.app.ShareLogin
-import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveConfiguredDefaultAgentId
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.android.ui.usage.formatInteger
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.BotView
+import java.io.File
 import java.net.URI
 
 /**
@@ -122,10 +129,9 @@ class ShareActivity : AppCompatActivity() {
         enableEdgeToEdge()
         secureScreen.sync()
         val app = (application as YuyuApplication).appModel
-        val sharedSubject = intent?.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
-        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val sharedUris = extractSharedUris(intent)
-        copies.start(sharedUris)
+        val payload = extractSharePayload(intent, sharedUris)
+        copies.bindInitial(payload, sharedUris)
         lifecycleScope.launch {
             copies.handOver.state.first { it is ShareHandOverState.Done }
             finish()
@@ -134,6 +140,8 @@ class ShareActivity : AppCompatActivity() {
         setContent {
             val ui by app.state.collectAsState()
             val shared by copies.copies.collectAsState()
+            val activePayload by copies.payload.collectAsState()
+            val formState by copies.form.collectAsState()
             YuyuTheme(
                 appearance = ui.appearance,
                 textSizeStep = ui.textSizeStep,
@@ -145,11 +153,11 @@ class ShareActivity : AppCompatActivity() {
                 AppLockGate(lock = app.lock, activity = this@ShareActivity) {
                     ShareSheetScreen(
                         app = app,
-                        sharedSubject = sharedSubject,
-                        initialText = sharedText,
-                        sharesFiles = sharedUris.isNotEmpty(),
+                        payload = activePayload,
+                        form = formState,
                         copies = shared,
                         handOver = copies.handOver,
+                        onUpdateForm = copies::updateForm,
                         onCancel = { finish() },
                         onOpenMainApp = {
                             startActivity(
@@ -174,6 +182,38 @@ class ShareActivity : AppCompatActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A Bot may still need the previous copies. Give the new share its own model.
+        if (copies.handOver.state.value == ShareHandOverState.Sending ||
+            copies.handOver.state.value == ShareHandOverState.Done
+        ) {
+            startActivity(Intent(intent).apply {
+                setClass(this@ShareActivity, ShareActivity::class.java)
+                flags = flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+            })
+            return
+        }
+        copies.handOver.dismissFailure()
+        setIntent(intent)
+        val sharedUris = extractSharedUris(intent)
+        val payload = extractSharePayload(intent, sharedUris)
+        copies.replaceWithNewShare(payload, sharedUris)
+    }
+
+    private fun extractSharePayload(intent: Intent?, uris: List<Uri>): ShareIncomingPayload =
+        ShareIncomingPayload(
+            action = intent?.action.orEmpty(),
+            subject = (intent?.getStringExtra(Intent.EXTRA_SUBJECT)
+                ?: intent?.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
+                ?.trim()
+                .orEmpty(),
+            text = (intent?.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+                .orEmpty(),
+            uriStrings = uris.map { it.toString() },
+        )
 
     override fun onStart() {
         super.onStart()
@@ -224,21 +264,42 @@ class ShareActivity : AppCompatActivity() {
 }
 
 /**
- * Copies what was shared once per share, kept while the screen is recreated. The grant to read a
- * shared address ends with the screen, so the copies are what a draft gets; those no draft took
- * are removed with the screen.
+ * Holds incoming shared file copies and share form state across configuration changes and
+ * background process death.
+ *
+ * The grant to read a shared URI ends with the share screen, so copies are staged in cache while
+ * the screen is open and discarded if no draft claims them. Form fields are saved via
+ * [SavedStateHandle], with long notes spilled to a private disk file so Binder saved state stays
+ * small.
  */
-class SharedCopiesModel(application: Application) : AndroidViewModel(application) {
+class SharedCopiesModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
+    private val spillStore = ShareNoteSpillStore.forContext(application)
+    private val persistence = ShareDraftPersistence(
+        store = SavedStateHandleShareStore(savedStateHandle),
+        spillStore = spillStore,
+    )
+
+    private val appModel = (application as YuyuApplication).appModel
+    private val page = appModel.openShareCopies.Page()
     private val _copies = MutableStateFlow<SharedCopies?>(null)
 
     /** Null while what was shared is read. */
     val copies: StateFlow<SharedCopies?> = _copies.asStateFlow()
 
+    private val _payload = MutableStateFlow(ShareIncomingPayload("", "", "", emptyList()))
+    internal val payload: StateFlow<ShareIncomingPayload> = _payload.asStateFlow()
+
+    private val _form = MutableStateFlow(ShareFormState())
+    internal val form: StateFlow<ShareFormState> = _form.asStateFlow()
+
     /** Set once a draft took the copies, which then removes each as it is sent. */
     var handedOff = false
 
     /** Kept with the copies it sends, so the page finds it again after the screen turned. */
-    internal val handOver = (application as YuyuApplication).appModel.let { app ->
+    internal val handOver = appModel.let { app ->
         ShareHandOver(
             launch = app::launchPersistentAction,
             submit = { share -> app.submitShareToBot(share.hostId, share.botId, share.text, share.files) },
@@ -247,29 +308,153 @@ class SharedCopiesModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private var started = false
+    private var bound = false
+    private var draftId: String? = null
+    private var payloadSignature: String = ""
+    private var copyJob: Job? = null
+    private var spillWriteJob: Job? = null
 
-    fun start(uris: List<Uri>) {
-        if (started) return
-        started = true
-        if (uris.isEmpty()) {
-            _copies.value = SharedCopies()
-            return
-        }
-        viewModelScope.launch {
-            _copies.value = withContext(Dispatchers.IO) { copySharedFiles(getApplication(), uris) }
+    init {
+        savedStateHandle.setSavedStateProvider(KEY_SPILL_FLUSH_PROVIDER) {
+            persistence.flushPendingSpillSync()
+            Bundle.EMPTY
         }
     }
 
-    override fun onCleared() {
-        if (handedOff) return
-        val app = getApplication<YuyuApplication>()
-        val files = _copies.value?.files.orEmpty()
-        handOver.whenSettled {
-            // The outbox keeps its own copies, or these when there was no room for others.
-            val kept = app.appModel.pendingBotShares.snapshot().flatMap { it.sharedFiles }
-            (files - kept.toSet()).forEach { it.discard(app) }
+    internal fun bindInitial(incoming: ShareIncomingPayload, uris: List<Uri>) {
+        if (bound) return
+        bound = true
+        val sig = incoming.signature()
+        payloadSignature = sig
+        _payload.value = incoming
+
+        val restored = persistence.restoreOrInitialize(incoming)
+        draftId = restored.draftId
+        _form.value = restored.form
+        viewModelScope.launch(Dispatchers.IO) { spillStore.pruneStale() }
+
+        val restoredCopies = if (restored.restoredFromSavedState) restoreSavedCopies(sig) else null
+        if (restoredCopies != null) {
+            page.hold(restoredCopies.files)
+            _copies.value = restoredCopies
+        } else {
+            startCopying(uris, sig)
         }
+    }
+
+    internal fun replaceWithNewShare(incoming: ShareIncomingPayload, uris: List<Uri>) {
+        bound = true
+        copyJob?.cancel()
+        spillWriteJob?.cancel()
+        releaseCopies()
+        handedOff = false
+        clearSavedCopies()
+
+        val sig = incoming.signature()
+        payloadSignature = sig
+        _payload.value = incoming
+        val fresh = persistence.resetForNewShare(draftId, incoming)
+        draftId = fresh.draftId
+        _form.value = fresh.form
+        startCopying(uris, sig)
+    }
+
+    internal fun updateForm(transform: (ShareFormState) -> ShareFormState) {
+        val current = _form.value
+        val next = transform(current)
+        if (next == current) return
+        _form.value = next
+        val activeDraftId = draftId ?: return
+        val persist = persistence.prepareSave(activeDraftId, payloadSignature, next)
+        spillWriteJob?.cancel()
+        spillWriteJob = viewModelScope.launch(Dispatchers.IO) { persist() }
+    }
+
+    private fun startCopying(uris: List<Uri>, sig: String) {
+        if (uris.isEmpty()) {
+            val empty = SharedCopies()
+            _copies.value = empty
+            saveCopies(sig, empty)
+            return
+        }
+        _copies.value = null
+        copyJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                copySharedFiles(getApplication(), uris, protectedPaths = appModel::protectedShareCopyPaths)
+            }
+            if (payloadSignature == sig) {
+                page.hold(result.files)
+                _copies.value = result
+                saveCopies(sig, result)
+            } else {
+                val ctx = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    result.files.forEach { runCatching { it.discard(ctx) } }
+                }
+            }
+        }
+    }
+
+    private fun saveCopies(sig: String, copies: SharedCopies) {
+        savedStateHandle[KEY_COPIES_SIG] = sig
+        savedStateHandle[KEY_COPIES_FILES] = copiesJson.encodeToString(copies.files)
+        savedStateHandle[KEY_COPIES_TOO_LARGE] = ArrayList(copies.tooLarge)
+        savedStateHandle[KEY_COPIES_UNREADABLE] = ArrayList(copies.unreadable)
+        savedStateHandle[KEY_COPIES_SKIPPED] = copies.skippedOverLimit
+    }
+
+    private fun clearSavedCopies() {
+        savedStateHandle.remove<String>(KEY_COPIES_SIG)
+        savedStateHandle.remove<String>(KEY_COPIES_FILES)
+        savedStateHandle.remove<ArrayList<String>>(KEY_COPIES_TOO_LARGE)
+        savedStateHandle.remove<ArrayList<String>>(KEY_COPIES_UNREADABLE)
+        savedStateHandle.remove<Int>(KEY_COPIES_SKIPPED)
+    }
+
+    private fun restoreSavedCopies(expectedSig: String): SharedCopies? {
+        if (savedStateHandle.get<String>(KEY_COPIES_SIG) != expectedSig) return null
+        val filesJson = savedStateHandle.get<String>(KEY_COPIES_FILES) ?: return null
+        val files = runCatching { copiesJson.decodeFromString<List<SharedFile>>(filesJson) }.getOrNull()
+            ?: return null
+        val root = runCatching {
+            sharedCopyRoot(getApplication()).canonicalPath + File.separator
+        }.getOrNull() ?: return null
+        if (files.any { sf ->
+                val f = File(sf.path)
+                !f.isFile || !runCatching { f.canonicalPath.startsWith(root) }.getOrDefault(false)
+            }
+        ) {
+            return null
+        }
+        val tooLarge = savedStateHandle.get<ArrayList<String>>(KEY_COPIES_TOO_LARGE).orEmpty()
+        val unreadable = savedStateHandle.get<ArrayList<String>>(KEY_COPIES_UNREADABLE).orEmpty()
+        val skipped = savedStateHandle.get<Int>(KEY_COPIES_SKIPPED) ?: 0
+        return SharedCopies(
+            files = files,
+            tooLarge = tooLarge,
+            unreadable = unreadable,
+            skippedOverLimit = skipped,
+        )
+    }
+
+    private fun releaseCopies() {
+        val files = page.release()
+        if (!handedOff) appModel.discardUnusedShareCopies(files)
+    }
+
+    override fun onCleared() {
+        persistence.clearSpill(draftId)
+        handOver.whenSettled { releaseCopies() }
+    }
+
+    private companion object {
+        const val KEY_SPILL_FLUSH_PROVIDER = "kettu_share_note_spill_flush"
+        const val KEY_COPIES_SIG = "kettu_share_copies_sig"
+        const val KEY_COPIES_FILES = "kettu_share_copies_files"
+        const val KEY_COPIES_TOO_LARGE = "kettu_share_copies_too_large"
+        const val KEY_COPIES_UNREADABLE = "kettu_share_copies_unreadable"
+        const val KEY_COPIES_SKIPPED = "kettu_share_copies_skipped"
+        val copiesJson = Json { ignoreUnknownKeys = true }
     }
 }
 
@@ -278,6 +463,7 @@ internal data class SharedLinkPreview(
     val url: String,
     val title: String,
     val subtitle: String,
+    val subject: String = "",
 )
 
 /** Destination segment inside [ShareActivity]. */
@@ -377,8 +563,35 @@ internal fun extractSharedLinkPreview(rawText: String, subject: String): SharedL
     val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
     val path = uri.rawPath?.trimEnd('/').orEmpty()
     val subtitle = (host + path).ifBlank { trimmed }
-    val title = subject.trim().ifBlank { host }
-    return SharedLinkPreview(url = trimmed, title = title, subtitle = subtitle)
+    val cleanSubject = subject.trim()
+    val title = cleanSubject.ifBlank { host }
+    return SharedLinkPreview(
+        url = trimmed,
+        title = title,
+        subtitle = subtitle,
+        subject = cleanSubject,
+    )
+}
+
+/**
+ * Prepends [subject] on the first line before [text] when [subject] is non-blank and not already
+ * contained in [text]. Returns [subject] alone when [text] is blank.
+ */
+internal fun combineSharedSubjectAndText(subject: String, text: String): String {
+    val trimmedSubject = subject.trim()
+    if (trimmedSubject.isEmpty()) return text
+    if (text.isBlank()) return trimmedSubject
+    if (containsSharedSubject(haystack = text, subject = trimmedSubject)) return text
+    val body = text.trimStart('\r', '\n')
+    return if (body.isBlank()) trimmedSubject else "$trimmedSubject\n$body"
+}
+
+private fun containsSharedSubject(haystack: String, subject: String): Boolean {
+    if (subject.isEmpty()) return true
+    val normalizedHaystack = haystack.replace("\r\n", "\n").replace('\r', '\n')
+    val normalizedSubject = subject.replace("\r\n", "\n").replace('\r', '\n')
+    return normalizedHaystack.contains(normalizedSubject) ||
+        normalizedHaystack.trim().equals(normalizedSubject, ignoreCase = true)
 }
 
 /** Combines an optional user note with a shared link or shared text snippet into the final payload. */
@@ -394,11 +607,16 @@ internal fun buildSharedDraftText(
         quote != null && trimmedNote.isEmpty() -> quote
         else -> trimmedNote
     }
-    val url = sharedLink?.url ?: return base
+    val link = sharedLink ?: return base
+    val url = link.url
+    val trimmedSubject = link.subject.trim()
+    val includeSubject = trimmedSubject.isNotEmpty() &&
+        !containsSharedSubject(haystack = url, subject = trimmedSubject) &&
+        !containsSharedSubject(haystack = base, subject = trimmedSubject)
     return when {
-        base.isEmpty() -> url
-        base.contains(url) -> base
-        else -> "$base\n$url"
+        base.isEmpty() -> if (includeSubject) "$trimmedSubject\n$url" else url
+        base.contains(url) -> if (includeSubject) "$trimmedSubject\n$base" else base
+        else -> if (includeSubject) "$base\n$trimmedSubject\n$url" else "$base\n$url"
     }
 }
 
@@ -442,14 +660,7 @@ internal fun formatShareFooter(offlineHostNames: List<String>): String {
 
 /** Returns agents eligible for selection when creating a new session from Share. */
 internal fun selectableShareAgents(agents: List<AgentStatus>): List<AgentStatus> {
-    val primary = agents.filter {
-        it.disabled != true &&
-            it.uninstalled != true &&
-            it.hidden != true &&
-            it.state != "uninstalled"
-    }
-    if (primary.isNotEmpty()) return primary
-    return agents.filter { it.disabled != true && it.uninstalled != true }
+    return agents.menuAgents().filter { it.uninstalled != true && it.state != "uninstalled" }
 }
 
 /** Localized summary lines shown under the note field while reading or after copying shared files. */
@@ -458,6 +669,9 @@ internal fun sharedFileSummaryLines(copies: SharedCopies?): List<String> = when 
     else -> buildList {
         if (copies.files.isNotEmpty()) {
             add(YuyuStrings.tf("^[%lld attachment](inflect: true)", copies.files.size))
+        }
+        if (copies.skippedOverLimit > 0) {
+            add(YuyuStrings.tf("Up to %lld attachments per message.", MAX_ATTACHMENTS_PER_MESSAGE))
         }
         copies.tooLarge.forEach { name ->
             add(YuyuStrings.tf("%@ is larger than 20 MB, so it stays out.", name))
@@ -497,11 +711,11 @@ internal fun canSubmitShareSegment(
 @Composable
 private fun ShareSheetScreen(
     app: AppModel,
-    sharedSubject: String,
-    initialText: String,
-    sharesFiles: Boolean,
+    payload: ShareIncomingPayload,
+    form: ShareFormState,
     copies: SharedCopies?,
     handOver: ShareHandOver,
+    onUpdateForm: ((ShareFormState) -> ShareFormState) -> Unit,
     onCancel: () -> Unit,
     onOpenMainApp: () -> Unit,
     onAddToDraft: (AppRoute) -> Unit,
@@ -527,13 +741,19 @@ private fun ShareSheetScreen(
     val multiBotHosts = remember(botTargets) {
         botTargets.mapTo(HashSet()) { it.hostId }.size > 1
     }
+    val connectingHostIds = hostStates
+        .filter { (_, state) ->
+            val visual = state.effectiveLinkVisual()
+            visual == HostLinkVisual.Connecting || visual == HostLinkVisual.Reconnecting
+        }
+        .mapTo(HashSet()) { (host, _) -> host.id }
+    val projectsReady = onlineHostStates.filter { it.first.hasLiveListsSnapshot }.mapTo(HashSet()) { it.first.id }
+    val agentsReady = onlineHostStates.filter { it.first.hasAuthoritativeAgents }.mapTo(HashSet()) { it.first.id }
 
-    val linkPreview = remember(initialText, sharedSubject) {
-        extractSharedLinkPreview(initialText, sharedSubject)
-    }
-    val hasSharedTextQuote = remember(initialText, linkPreview) {
-        linkPreview == null && initialText.isNotBlank()
-    }
+    val linkPreview = remember(payload) { payload.linkPreview }
+    val sharesFiles = payload.sharesFiles
+    val initialText = remember(payload) { payload.defaultNote }
+    val hasSharedTextQuote = linkPreview == null && initialText.isNotBlank()
 
     val recentSessions = remember(onlineHostStates) {
         onlineHostStates
@@ -544,27 +764,39 @@ private fun ShareSheetScreen(
             .take(6)
     }
 
-    // Turning the screen keeps the Bot and the note, so a second try goes to the same place with the same words.
-    val segmentState = if (personalSegmentVisible) {
-        rememberSaveable { mutableStateOf(ShareTargetSegment.PERSONAL_AGENT) }
-    } else {
-        remember { mutableStateOf(ShareTargetSegment.RECENT_SESSION) }
+    val destinationSnapshot = remember(onlineHostStates, connectingHostIds, projectsReady, agentsReady, recentSessions) {
+        shareDestinations(
+            online = onlineHostStates.map { it.second },
+            connectingHostIds = connectingHostIds,
+            recentSessions = recentSessions.map { (host, _, session) -> SessionRef(host.id, session.id) },
+            projectsReady = projectsReady,
+            agentsReady = agentsReady,
+        )
     }
-    var selectedSegment by segmentState
-    var selectedBotKey by rememberSaveable { mutableStateOf(botTargets.firstOrNull()?.stableKey) }
-    var selectedSession by remember { mutableStateOf<SessionRef?>(null) }
-    var selectedHostId by remember { mutableStateOf(onlineHostStates.firstOrNull()?.first?.id) }
-    var selectedProjectPath by remember { mutableStateOf<String?>(null) }
-    var selectedAgentId by remember { mutableStateOf<String?>(null) }
-    var shareLogin by remember { mutableStateOf<ShareLogin?>(null) }
-    val agentUserSelected = shareLogin != null
-    // In Personal Agent mode, keep shared text as a quote card and let the note field stay clean for an extra line.
-    val noteState = if (personalSegmentVisible) {
-        rememberSaveable { mutableStateOf("") }
-    } else {
-        remember { mutableStateOf(if (linkPreview != null) "" else initialText) }
+    val reconciled = remember(form, destinationSnapshot) {
+        reconcileShareFormState(form, destinationSnapshot)
     }
-    var note by noteState
+    LaunchedEffect(reconciled.state, destinationSnapshot) {
+        if (reconciled.state != form) {
+            onUpdateForm { current ->
+                reconcileShareFormState(current, destinationSnapshot).state
+            }
+        }
+    }
+
+    val targetMode = reconciled.state.targetMode
+    val selectedSession = reconciled.effectiveSession
+    val selectedHostId = reconciled.effectiveHostId
+    val selectedProjectPath = reconciled.state.selectedProjectPath
+    val selectedAgentId = reconciled.state.selectedAgentId
+    var toPersonalAgent by rememberSaveable(payload) { mutableStateOf(true) }
+    val selectedSegment = when {
+        personalSegmentVisible && toPersonalAgent -> ShareTargetSegment.PERSONAL_AGENT
+        targetMode == 1 -> ShareTargetSegment.NEW_SESSION
+        else -> ShareTargetSegment.RECENT_SESSION
+    }
+    var selectedBotKey by rememberSaveable(payload) { mutableStateOf(botTargets.firstOrNull()?.stableKey) }
+    val note = if (personalSegmentVisible && form.note == initialText) "" else form.note
     val handOverState by handOver.state.collectAsState()
     val submitting = handOverState is ShareHandOverState.Sending || handOverState is ShareHandOverState.Done
     val submitError = (handOverState as? ShareHandOverState.Failed)?.reason
@@ -579,24 +811,7 @@ private fun ShareSheetScreen(
     }
     val hostByIdMap = remember(hostStates) { hostStates.associate { (h, _) -> h.id to h } }
 
-    // Keep defaults valid as hosts come online or sessions refresh.
-    val firstRecentRef = recentSessions.firstOrNull()?.let { (host, _, session) -> SessionRef(host.id, session.id) }
-    LaunchedEffect(firstRecentRef, recentSessions) {
-        if (selectedSession == null || recentSessions.none { (h, _, s) -> SessionRef(h.id, s.id) == selectedSession }) {
-            selectedSession = firstRecentRef
-        }
-    }
     val selectedOnlineHost = onlineHostStates.firstOrNull { (host, _) -> host.id == selectedHostId }
-        ?: onlineHostStates.firstOrNull()
-    LaunchedEffect(selectedOnlineHost?.first?.id) {
-        val nextHostId = selectedOnlineHost?.first?.id
-        if (selectedHostId != nextHostId) {
-            selectedHostId = nextHostId
-            selectedProjectPath = null
-            selectedAgentId = null
-            shareLogin = null
-        }
-    }
     LaunchedEffect(selectedOnlineHost?.first?.id, selectedOnlineHost?.second?.hostSettingsLoaded) {
         val (host, hostState) = selectedOnlineHost ?: return@LaunchedEffect
         if (host.isOnline && !hostState.hostSettingsLoaded) {
@@ -609,28 +824,7 @@ private fun ShareSheetScreen(
             ?.sortedByDescending { it.lastOpenedAt }
             .orEmpty()
     }
-    val activeAgents = remember(selectedOnlineHost) {
-        selectableShareAgents(selectedOnlineHost?.second?.agents.orEmpty())
-    }
-    LaunchedEffect(
-        selectedHostId,
-        activeProjects,
-        activeAgents,
-        selectedOnlineHost?.second?.defaultAgentId,
-        selectedOnlineHost?.second?.disabledAgentIds,
-    ) {
-        if (selectedProjectPath != null && activeProjects.none { it.path == selectedProjectPath }) {
-            selectedProjectPath = activeProjects.firstOrNull()?.path
-        } else if (selectedProjectPath == null && activeProjects.isNotEmpty() && selectedAgentId == null) {
-            selectedProjectPath = activeProjects.first().path
-        }
-        if (!agentUserSelected) {
-            selectedAgentId = resolveConfiguredDefaultAgentId(
-                activeAgents, selectedOnlineHost?.second?.defaultAgentId, selectedOnlineHost?.second?.disabledAgentIds.orEmpty(),
-            )
-        }
-    }
-
+    val activeAgents = selectedHostId?.let { destinationSnapshot.agentsByHost[it] }.orEmpty()
     val finalText = resolveSharedSubmissionText(
         segment = selectedSegment,
         note = note,
@@ -730,7 +924,11 @@ private fun ShareSheetScreen(
                     selected = selectedSegment,
                     onSelect = {
                         handOver.dismissFailure()
-                        selectedSegment = it
+                        toPersonalAgent = it == ShareTargetSegment.PERSONAL_AGENT
+                        if (!toPersonalAgent) {
+                            val mode = if (it == ShareTargetSegment.NEW_SESSION) 1 else 0
+                            onUpdateForm { current -> current.copy(targetMode = mode) }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -914,15 +1112,7 @@ private fun ShareSheetScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (sharedSubject.isNotBlank()) {
-                            Text(
-                                text = sharedSubject,
-                                style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        // The draft already combines the subject and body without repeating the title.
                         Text(
                             text = initialText.trim(),
                             style = YuyuType.body,
@@ -951,7 +1141,7 @@ private fun ShareSheetScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (copies == null) {
-                                DotMatrix(size = 15.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 15.dp, color = colors.ink3, animated = true)
                             } else {
                                 YuyuIconView(icon = YuyuIcon.Attach, size = 16.dp, tint = colors.ink)
                             }
@@ -978,7 +1168,7 @@ private fun ShareSheetScreen(
             YuyuCard(padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 BasicTextField(
                     value = note,
-                    onValueChange = { note = it },
+                    onValueChange = { updated -> onUpdateForm { it.copy(note = updated) } },
                     textStyle = YuyuType.body.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.control),
                     modifier = Modifier.fillMaxWidth(),
@@ -1119,7 +1309,7 @@ private fun ShareSheetScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(if (picked) colors.controlTint else colors.card)
-                                        .clickable { selectedSession = ref }
+                                        .clickable { onUpdateForm { it.copy(selectedSession = ref) } }
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1160,10 +1350,22 @@ private fun ShareSheetScreen(
                     var agentMenuOpen by remember { mutableStateOf(false) }
 
                     val currentHostState = selectedOnlineHost?.second
+                        ?: hostStates.firstOrNull { (host, _) -> host.id == reconciled.state.selectedHostId }?.second
                     val currentProject = activeProjects.firstOrNull { it.path == selectedProjectPath }
-                    val currentAgent = activeAgents.firstOrNull { it.id == selectedAgentId }
+                    val currentAgent = if (reconciled.state.agentUserSelected) {
+                        activeAgents.firstOrNull {
+                            it.id == selectedAgentId && reconciled.state.shareLogin?.accountId == it.sessionLoginId()
+                        }
+                    } else {
+                        // A suggested fallback in the restored form isn't a configured account.
+                        val configured = resolveConfiguredDefaultAgentId(
+                            activeAgents, currentHostState?.defaultAgentId, currentHostState?.disabledAgentIds.orEmpty(),
+                        )
+                        activeAgents.firstOrNull { it.id == configured }
+                    }
 
                     YuyuCard(padding = PaddingValues(0.dp)) {
+                        // Computer row
                         Box {
                             SharePickerRow(
                                 label = YuyuStrings.t("Computer"),
@@ -1171,7 +1373,7 @@ private fun ShareSheetScreen(
                                 leading = {
                                     HostSystemIcon(currentHostState?.platform, size = 15.dp, tint = colors.ink2)
                                 },
-                                enabled = onlineHostStates.size > 1,
+                                enabled = onlineHostStates.size > 1 || (selectedHostId == null && onlineHostStates.isNotEmpty()),
                                 onClick = { hostMenuOpen = true },
                             )
                             DropdownMenu(
@@ -1200,10 +1402,16 @@ private fun ShareSheetScreen(
                                         },
                                         onClick = {
                                             hostMenuOpen = false
-                                            selectedHostId = host.id
-                                            selectedProjectPath = null
-                                            selectedAgentId = null
-                                            shareLogin = null
+                                            onUpdateForm {
+                                                it.copy(
+                                                    selectedHostId = host.id,
+                                                    selectedProjectPath = null,
+                                                    projectUserSelected = false,
+                                                    selectedAgentId = null,
+                                                    agentUserSelected = false,
+                                                    shareLogin = null,
+                                                )
+                                            }
                                         },
                                     )
                                 }
@@ -1212,10 +1420,11 @@ private fun ShareSheetScreen(
 
                         HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
 
+                        // Project row ("No project" matches New Session v21)
                         Box {
                             SharePickerRow(
                                 label = YuyuStrings.t("Project"),
-                                value = currentProject?.name ?: YuyuStrings.t("No project"),
+                                value = currentProject?.name ?: selectedProjectPath ?: YuyuStrings.t("No project"),
                                 leading = {
                                     YuyuIconView(icon = YuyuIcon.Folder, size = 15.dp, tint = colors.ink2)
                                 },
@@ -1246,7 +1455,12 @@ private fun ShareSheetScreen(
                                     },
                                     onClick = {
                                         projectMenuOpen = false
-                                        selectedProjectPath = null
+                                        onUpdateForm {
+                                            it.copy(
+                                                selectedProjectPath = null,
+                                                projectUserSelected = true,
+                                            )
+                                        }
                                     },
                                 )
                                 activeProjects.forEach { project ->
@@ -1272,7 +1486,12 @@ private fun ShareSheetScreen(
                                         },
                                         onClick = {
                                             projectMenuOpen = false
-                                            selectedProjectPath = project.path
+                                            onUpdateForm {
+                                                it.copy(
+                                                    selectedProjectPath = project.path,
+                                                    projectUserSelected = true,
+                                                )
+                                            }
                                         },
                                     )
                                 }
@@ -1282,6 +1501,7 @@ private fun ShareSheetScreen(
                         if (activeAgents.isNotEmpty()) {
                             HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
 
+                            // Agent row
                             Box {
                                 SharePickerRow(
                                     label = YuyuStrings.t("Agent"),
@@ -1313,15 +1533,20 @@ private fun ShareSheetScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f),
                                                     )
-                                                    if (agent.id == selectedAgentId) {
+                                                    if (agent.id == currentAgent?.id) {
                                                         YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control)
                                                     }
                                                 }
                                             },
                                             onClick = {
                                                 agentMenuOpen = false
-                                                selectedAgentId = agent.id
-                                                shareLogin = ShareLogin(agent.sessionLoginId())
+                                                onUpdateForm {
+                                                    it.copy(
+                                                        selectedAgentId = agent.id,
+                                                        agentUserSelected = true,
+                                                        shareLogin = ShareLogin(agent.sessionLoginId()),
+                                                    )
+                                                }
                                             },
                                         )
                                     }
@@ -1344,12 +1569,17 @@ private fun ShareSheetScreen(
         // Bottom action bar:
         // - Personal Agent segment: "Save to draft" (secondary) + "Hand over" (primary)
         // - Legacy segments: "Cancel" + "Add to draft"
+        val newSessionTarget = if (selectedSegment == ShareTargetSegment.NEW_SESSION) {
+            reconciled.newSessionTarget(destinationSnapshot, finalText, copies?.files.orEmpty())
+        } else {
+            null
+        }
         val canSubmit = canSubmitShareSegment(
             copies = copies,
             segment = selectedSegment,
             selectedBot = selectedBot,
             selectedSession = selectedSession,
-            selectedHostId = selectedHostId,
+            selectedHostId = newSessionTarget?.hostId,
             hasPayload = hasPayload,
             submitting = submitting,
         )
@@ -1411,39 +1641,13 @@ private fun ShareSheetScreen(
                         val files = copies?.files.orEmpty()
                         val legacyText = finalText
                         if (selectedSegment == ShareTargetSegment.RECENT_SESSION && selectedSession != null) {
-                            val ref = selectedSession!!
-                            val host = app.hostById(ref.hostId)
-                            val sm = host?.sessionModel(ref.sessionId)
-                            if (legacyText.isNotBlank()) sm?.appendToDraft(legacyText)
-                            sm?.attachShared(
-                                files.map { file ->
-                                    suspend {
-                                        withContext(Dispatchers.IO) {
-                                            try {
-                                                file.readPrepared(appContext)
-                                            } finally {
-                                                file.discard(appContext)
-                                            }
-                                        }
-                                    }
-                                },
-                            )
+                            val ref = selectedSession
+                            val sm = app.hostById(ref.hostId)?.sessionModel(ref.sessionId) ?: return@YuyuButton
+                            if (legacyText.isNotBlank()) sm.appendToDraft(legacyText)
+                            sm.attachShared(files.map { it.toAttachmentUpload(appContext) })
                             onAddToDraft(AppRoute.Session(ref))
-                        } else {
-                            onAddToDraft(
-                                AppRoute.NewSession(
-                                    NewSessionTarget(
-                                        hostId = selectedHostId,
-                                        projectPath = selectedProjectPath,
-                                        agentId = if (agentUserSelected) selectedAgentId else null,
-                                        shareLogin = shareLogin,
-                                        draft = legacyText,
-                                        draftIsTyped = true,
-                                        sharedFiles = files,
-                                        noProject = selectedProjectPath == null,
-                                    ),
-                                ),
-                            )
+                        } else if (newSessionTarget != null) {
+                            onAddToDraft(AppRoute.NewSession(newSessionTarget))
                         }
                     },
                     modifier = Modifier.weight(1f),

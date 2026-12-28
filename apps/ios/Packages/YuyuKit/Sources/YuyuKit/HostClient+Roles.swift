@@ -61,7 +61,7 @@ public struct EditableRoles: Codable, Hashable, Sendable {
 /// What a role's editor saves.
 public struct RoleDraft: Hashable, Sendable {
   public var slug: String
-  /// The file it replaces, when the role was renamed.
+  /// The file being edited, even if its name stays the same. Omit for new roles and copies.
   public var previousSlug: String?
   public var title: String
   public var description: String
@@ -98,7 +98,7 @@ public struct RoleDraft: Hashable, Sendable {
       ],
       "body": .string(body),
     ]
-    if let previousSlug, previousSlug != slug { object["previousSlug"] = .string(previousSlug) }
+    if let previousSlug { object["previousSlug"] = .string(previousSlug) }
     return .object(object)
   }
 

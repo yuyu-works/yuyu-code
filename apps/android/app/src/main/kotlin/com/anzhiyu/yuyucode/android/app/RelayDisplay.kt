@@ -31,7 +31,7 @@ object RelayDisplay {
     /** Visual tone for compact route pills in Computers and Connection settings. */
     enum class RoutePillTone {
         Success,
-        Primary,
+        Warning,
         Neutral,
     }
 
@@ -581,7 +581,7 @@ object RelayDisplay {
                     } else {
                         YuyuStrings.t("Own relay")
                     }
-                    RoutePillSpec(label = label, tone = RoutePillTone.Primary)
+                    RoutePillSpec(label = label, tone = RoutePillTone.Success)
                 } else {
                     val regionName = resolveOfficialRegionNameOrNull(
                         origin = r.origin,
@@ -686,7 +686,7 @@ object RelayDisplay {
         if (hostUi.linkVisual != HostLinkVisual.Online && hostUi.isActivelyRestartingForUpdate()) {
             return ConnectionHostRouteSummary(
                 detail = YuyuStrings.t("Restarting to install update…"),
-                pill = RoutePillSpec(YuyuStrings.t("Restarting…"), RoutePillTone.Primary),
+                pill = RoutePillSpec(YuyuStrings.t("Restarting…"), RoutePillTone.Neutral),
             )
         }
         return when (hostUi.linkVisual) {
@@ -704,9 +704,9 @@ object RelayDisplay {
                         }
                         val rtt = snapshot.ownRoundTripFor(r.origin)
                         val pill = if (rtt != null) {
-                            RoutePillSpec("$rtt ms", RoutePillTone.Primary)
+                            RoutePillSpec("$rtt ms", RoutePillTone.Success)
                         } else {
-                            RoutePillSpec(YuyuStrings.t("Own relay"), RoutePillTone.Primary)
+                            RoutePillSpec(YuyuStrings.t("Own relay"), RoutePillTone.Success)
                         }
                         ConnectionHostRouteSummary(detail = detail, pill = pill)
                     } else {
@@ -742,11 +742,11 @@ object RelayDisplay {
             }
             HostLinkVisual.Connecting -> ConnectionHostRouteSummary(
                 detail = YuyuStrings.t("Connecting…"),
-                pill = RoutePillSpec(YuyuStrings.t("Connecting"), RoutePillTone.Primary),
+                pill = RoutePillSpec(YuyuStrings.t("Connecting"), RoutePillTone.Neutral),
             )
             HostLinkVisual.Reconnecting -> ConnectionHostRouteSummary(
                 detail = YuyuStrings.t("Reconnecting…"),
-                pill = RoutePillSpec(YuyuStrings.t("Connecting"), RoutePillTone.Primary),
+                pill = RoutePillSpec(YuyuStrings.t("Connecting"), RoutePillTone.Warning),
             )
             HostLinkVisual.Offline, HostLinkVisual.Failed -> {
                 if (officialPaused) {

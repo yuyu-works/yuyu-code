@@ -47,9 +47,15 @@ struct HomeSessionRow<Label: View>: View {
       if swipes && host.state.isConnected {
         let unread = summary.attention == .unread
         HomeSwipeButton(unread ? .read : .unread) { host.markUnread(summary.id, !unread) }
-        if summary.parentId == nil && !summary.isBotWork {
+        if summary.parentId == nil && !summary.isBotWork && host.state.isConnected {
           let pinned = summary.pinnedAt != nil
-          HomeSwipeButton(pinned ? .unpin : .pin) { host.pin(summary.id, !pinned) }
+          HomeSwipeButton(pinned ? .unpin : .pin) {
+            if pinned {
+              app.pinSession(host, summary, to: nil)
+            } else {
+              app.pinning = PinPickerTarget(subject: .session(host, summary))
+            }
+          }
         }
       }
     }

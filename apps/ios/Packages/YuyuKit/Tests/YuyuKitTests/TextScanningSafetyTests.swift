@@ -248,3 +248,29 @@ struct TextScanningSafetyTests {
     #expect(refs.count == 1 && refs[0].reference.number == 314)
   }
 }
+
+@Suite("A head start goes before everything a delivered page brings")
+struct LeadingHeadStartTests {
+  private static let meta = "<meta policy>"
+
+  @Test(
+    "It follows a leading doctype, so the page keeps its mode, and comes first without one",
+    arguments: [
+      ("<!doctype html><html></html>", "<!doctype html>|<html></html>"),
+      (" \n<!-- a --> <!DOCTYPE html>\n<p>", " \n<!-- a --> <!DOCTYPE html>|\n<p>"),
+      ("\u{FEFF}<!doctype html><p>", "<!doctype html>|<p>"),
+      ("\u{FEFF}<p>", "|<p>"),
+      ("<?xml version=\"1.0\"?>\n<!DOCTYPE html><p>", "<?xml version=\"1.0\"?>\n<!DOCTYPE html>|<p>"),
+      ("<!-- <head> --><p>", "|<!-- <head> --><p>"),
+      ("<script>x()</script><head></head>", "|<script>x()</script><head></head>"),
+      // Comments the parser has already closed must not hide a tag from the scan.
+      ("<!--><link a><!-- --><!doctype html>", "|<!--><link a><!-- --><!doctype html>"),
+      ("<!---><link a><!-- --><!doctype html>", "|<!---><link a><!-- --><!doctype html>"),
+      ("<!-- a --!><link a><!-- --><!doctype html>", "|<!-- a --!><link a><!-- --><!doctype html>"),
+      // A vertical tab is text to the parser, so a doctype after it comes too late.
+      ("\u{0B}<!doctype html><p>", "|\u{0B}<!doctype html><p>"),
+    ])
+  func placement(html: String, expected: String) {
+    #expect(Artifacts.withLeadingHeadStart(html, Self.meta) == expected.replacingOccurrences(of: "|", with: Self.meta))
+  }
+}

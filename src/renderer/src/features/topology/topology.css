@@ -301,11 +301,6 @@
   white-space: nowrap;
 }
 
-.topo-badge[data-self] {
-  background: var(--control-on-tint);
-  color: var(--control-on);
-}
-
 .topo-status {
   position: absolute;
   right: -2px;
@@ -335,7 +330,7 @@
 }
 
 .topo-node[data-account='remote_off'] .topo-status {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 
 .topo-node[data-state='offline'] .topo-status {

@@ -748,7 +748,7 @@ function RelayInspector({
           <div className="topo-insp__title">{relayName(relay, i18n.language)}</div>
           <div className="topo-insp__sub">{t(`remote.topology.path.${relay.pool}`)}</div>
         </div>
-        <Pill tone={down ? 'attention' : relay.state === 'connected' ? 'success' : 'neutral'}>
+        <Pill tone={down ? 'warning' : relay.state === 'connected' ? 'success' : 'neutral'}>
           {t(`remote.topology.relayState.${relay.state}`)}
         </Pill>
       </div>

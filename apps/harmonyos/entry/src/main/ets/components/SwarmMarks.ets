@@ -317,7 +317,7 @@ export struct SwarmThreadApprovalRows {
 
 /**
  * Indented Swarm member rows shown underneath a Coordinator row in the session list:
- * shared 16 vp member mark, member name, and trailing working dots or amber needs-you dot.
+ * shared 16 vp member mark, member name, and trailing working dots or orange needs-you dot.
  */
 @Component
 export struct SwarmSidebarMemberRows {

@@ -39,7 +39,7 @@ import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { ExternalTabPicker } from '@renderer/features/browser/external-tab-picker'
 import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign-in-text'
 import { useBrowserList, useBrowserListReason } from '@renderer/features/browser/use-browser-list'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneEmpty, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useBrowserProfileHostName } from '@renderer/stores/hosts'
@@ -379,7 +379,7 @@ export function ExternalBrowserPanel({
               >
                 {connecting ? (
                   <>
-                    <TurnDots phase="working" />
+                    <WaitDots className="text-current" />
                     {t('external.connecting')}
                   </>
                 ) : state.engine === 'extension' ? (
