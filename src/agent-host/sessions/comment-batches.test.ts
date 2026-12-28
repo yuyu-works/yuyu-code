@@ -65,7 +65,7 @@ const closers: Array<() => Promise<void>> = []
 
 afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close()
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 3 })
 })
 
 function batchMeta(batchId: string, artifactId: string, threadId: string): CommentBatchMessage {
