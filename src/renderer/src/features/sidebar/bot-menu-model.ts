@@ -2,6 +2,7 @@
 export type BotMenuItem =
   | 'openPage'
   | 'newChat'
+  | 'pin'
   | 'edit'
   | 'togglePersonal'
   | 'group'
@@ -24,6 +25,10 @@ export interface BotMenuContext {
   away: boolean
   /** 当前主机是否支持个人智能体能力位（`personal-agent-v1`）。 */
   supportsPersonal?: boolean
+  /** The Bot stands for an account elsewhere, so it has no files here to show or export. */
+  external?: boolean
+  /** Its service lets no other program start a conversation. */
+  noNewChat?: boolean
 }
 
 /**
@@ -35,14 +40,17 @@ export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
   return [
     [
       'openPage',
-      'newChat',
+      ...(ctx.noNewChat ? [] : (['newChat'] as const)),
+      'pin',
       'edit',
       ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : []),
       'group',
       ...(ctx.expandable ? (['toggleChats'] as const) : []),
       ...(ctx.ordered ? (['sortChats'] as const) : []),
     ],
-    [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
+    ...(ctx.external
+      ? []
+      : [[...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export' as const]]),
     ['togglePause', 'delete'],
   ]
 }
@@ -58,6 +66,7 @@ export function isBotMenuItemDisabled(
   switch (item) {
     case 'newChat':
     case 'togglePersonal':
+    case 'pin':
     case 'group':
     case 'showInFileManager':
     case 'export':
@@ -72,38 +81,9 @@ export function isBotMenuItemDisabled(
   }
 }
 
-/** 侧边栏 Bot 展开子对话行的菜单项标识。 */
-export type BotSubChatMenuItem = 'closeEmpty' | 'rename' | 'setDefault' | 'archive' | 'delete'
-
-/** 决定侧边栏 Bot 子对话菜单项与禁用状态的上下文。 */
-export interface BotSubChatMenuContext {
-  /** 该对话是否尚未发送过消息（空对话仅提供关闭）。 */
-  isEmpty: boolean
-  /** 该对话是否满足设为默认对话的条件（非当前默认且属于可接默认对话的普通对话）。 */
-  canSetDefault: boolean
-  /** 空对话是否允许关闭（多对话时可关闭，仅剩唯一空对话时不可关闭）。 */
-  canDismiss: boolean
-  /** 所属主机是否离线。 */
-  away: boolean
-}
-
-/**
- * 生成侧边栏 Bot 子对话行的菜单分组，与工作台对话条右键菜单保持一致。
- */
-export function botSubChatMenuGroups(ctx: BotSubChatMenuContext): BotSubChatMenuItem[][] {
-  if (ctx.isEmpty) return [['closeEmpty']]
-  return [
-    ['rename', ...(ctx.canSetDefault ? (['setDefault'] as const) : [])],
-    ['archive', 'delete'],
-  ]
-}
-
-/** 判断侧边栏 Bot 子对话菜单单项是否置灰禁用。 */
-export function isBotSubChatMenuItemDisabled(
-  item: BotSubChatMenuItem,
-  ctx: Pick<BotSubChatMenuContext, 'away' | 'canDismiss'>,
-): boolean {
-  if (ctx.away) return true
-  if (item === 'closeEmpty') return !ctx.canDismiss
-  return false
-}
+export {
+  botSubChatMenuGroups,
+  isBotSubChatMenuItemDisabled,
+  type BotSubChatMenuContext,
+  type BotSubChatMenuItem,
+} from '@shared/bot-chat-menu'

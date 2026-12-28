@@ -14,6 +14,7 @@ import {
   lineProblem,
   marketAccountIdentity,
   parseDraftEdits,
+  publishFixesOf,
   sameMarketAccount,
   suggestedPublisherName,
   type MarketAccount,
@@ -318,5 +319,12 @@ describe('what a listing does not have yet', () => {
       })?.unsaved,
     ).toEqual({})
     expect(parseDraftEdits(edits)).toEqual(edits)
+  })
+})
+
+describe('publishFixesOf', () => {
+  it('keeps each id once and drops what cannot be one', () => {
+    expect(publishFixesOf(['a1', 'a1', '../x', 3, 'b-2'])).toEqual(['a1', 'b-2'])
+    expect(publishFixesOf('a1')).toBeNull()
   })
 })

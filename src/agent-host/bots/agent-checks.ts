@@ -44,6 +44,9 @@ export function assertBotAgentUsable(
   agents: readonly AgentStatus[],
   settings: HostSettings,
 ): void {
+  if (agentId.startsWith('external~')) {
+    throw botChangeError('agent_unusable', invalidParams('External accounts are not available.'))
+  }
   if (settings.disabledAgents.includes(agentId)) {
     throw botChangeError(
       'agent_unusable',

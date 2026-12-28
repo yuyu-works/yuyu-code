@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
-import { checkBeat } from './beat.mjs'
+import { checkBeat, checkRest } from './beat.mjs'
 import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
@@ -181,10 +181,12 @@ try {
   await walkPages()
   await walkMarketplace()
   await walkBotSettings()
+  await walkProjectSettings()
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+  await step('frames of a Bot at rest', () => checkRest(browser, page))
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
@@ -263,11 +265,13 @@ async function walkMarketplace() {
     await step(`marketplace: ${id}`, () => page.locator(`[data-market-tab="${id}"]`).click())
   }
   await step('marketplace: installed', () => page.locator('[data-market-tab="installed"]').click())
-  const kinds = await page.locator('[role="tab"][data-installed-tab]').count()
+  const filters = page.locator('.mkt-installed-filters .mkt-chips > button[aria-pressed]')
+  await filters.first().waitFor()
+  const kinds = await filters.count()
+  // Five installed kinds and the built-in shelf, in either language.
+  if (kinds < 6) throw new Error(`Only ${kinds} installed filters appeared`)
   for (let index = 0; index < kinds; index += 1) {
-    await step(`marketplace: installed tab ${index + 1}`, () =>
-      page.locator('[role="tab"][data-installed-tab]').nth(index).click(),
-    )
+    await step(`marketplace: installed filter ${index + 1}`, () => filters.nth(index).click())
   }
 }
 
@@ -295,6 +299,34 @@ async function walkBotSettings() {
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
     await page.locator('.kbt-dialog').waitFor({ state: 'detached' })
+  })
+}
+
+/** Every page of a project's settings, from its menu in the sidebar. */
+async function walkProjectSettings() {
+  await step('project settings: open', async () => {
+    const project = join(root, 'settings-project')
+    mkdirSync(project, { recursive: true })
+    spawnSync('git', ['init', '--quiet', project])
+    await page.evaluate(
+      (path) => /** @type {any} */ (window).kettu.agents.request('projects.add', { path }),
+      project,
+    )
+    await page
+      .locator('[data-project-row]', { hasText: 'settings-project' })
+      .first()
+      .click({ button: 'right' })
+    await page.locator('[data-project-settings-item]').click()
+    await page.locator('.kettu-ps__nav [data-page="worktrees"]').waitFor()
+  })
+  for (const id of ['folders', 'skills', 'mcp', 'worktrees', 'general']) {
+    await step(`project settings: ${id}`, async () => {
+      await page.locator(`.kettu-ps__nav [data-page="${id}"]`).click()
+    })
+  }
+  await step('project settings: close', async () => {
+    await page.keyboard.press('Escape')
+    await page.locator('.kettu-ps').waitFor({ state: 'detached' })
   })
 }
 

@@ -21,6 +21,7 @@ import {
   qualifySessionRoutine,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { qualifyRemoteSessionSummaryIds } from '@renderer/lib/host-session-qualify'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/agent-options'
@@ -46,7 +47,12 @@ import {
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
-import { remotePersistedSummaries, sameSummary, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  hostOfSession,
+  remotePersistedSummaries,
+  sameSummary,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { endTerminals, reattachTerminals, takeTerminalEvent } from '@renderer/stores/terminals'
 import { listFailed, readList, stopLists } from './list-reads'
 
@@ -92,7 +98,7 @@ export function hostLists(
   const lists: HostLists = {}
   const of = (hostId: string) => (lists[hostId] ??= { sessions: [], projects: [] })
   for (const summary of remotePersistedSummaries(byId)) {
-    const hostId = hostOfPath(summary.projectPath)
+    const hostId = hostOfSession(summary)
     if (hostId !== null) of(hostId).sessions.push(summary)
   }
   for (const project of projects) {
@@ -252,7 +258,7 @@ export function persistedHostLists(
   const lists: HostLists = {}
   const of = (hostId: string) => (lists[hostId] ??= { sessions: [], projects: [] })
   for (const summary of remotePersistedSummaries(byId)) {
-    const hostId = hostOfPath(summary.projectPath)
+    const hostId = hostOfSession(summary)
     if (hostId !== null) of(hostId).sessions.push(persistedSummary(summary))
   }
   for (const project of projects) {
@@ -276,7 +282,7 @@ function changedRemoteSessionHosts(
   if (prevRemote === nextRemote) return null
   const dirty = new Set<string>()
   const note = (summary: SessionSummary): void => {
-    const hostId = hostOfPath(summary.projectPath)
+    const hostId = hostOfSession(summary)
     if (hostId !== null) dirty.add(hostId)
   }
   if (prevRemote.length === nextRemote.length) {
@@ -377,7 +383,7 @@ function persistedHostSlices(
     return entry
   }
   for (const summary of remotePersistedSummaries(byId)) {
-    const hostId = hostOfPath(summary.projectPath)
+    const hostId = hostOfSession(summary)
     if (hostId !== null && targetHosts.has(hostId)) {
       of(hostId).sessions.push(persistedSummary(summary))
     }
@@ -587,14 +593,14 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
     cachedHostIds.add(hostId)
+    const rawIds: string[] = []
     for (const summary of lists.sessions) {
+      const rawId = qualifyRemoteSessionSummaryIds(hostId, summary)
+      if (rawId) rawIds.push(rawId)
       qualifySessionBot(hostId, summary)
       qualifySessionRoutine(hostId, summary)
     }
-    learnSessionHosts(
-      hostId,
-      lists.sessions.map((summary) => summary.id),
-    )
+    learnSessionHosts(hostId, rawIds)
     allCachedSessions.push(...lists.sessions)
     allCachedProjects.push(...lists.projects)
     if (Array.isArray(lists.projectGroups)) {

@@ -8,6 +8,8 @@ import { reorderPinnedModels, type AgentOptions, type HostParams } from '@shared
 import type { HostRequest } from '@renderer/lib/host'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { AGY_AUTO_COMPACT_SINCE } from '@shared/auto-compact'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { FavoriteModelsGroup } from '@renderer/features/settings/favorite-models'
 import * as sortable from '@renderer/features/sidebar/sortable-list'
@@ -171,5 +173,161 @@ describe('an older host that takes four favorite models', () => {
     })
     await newer.toggle('e')
     expect(newer.host.pinned).toEqual(['a', 'b', 'c', 'd', 'e'])
+  })
+})
+
+describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () => {
+  it('shows default 85% with the idle description and updates settings without calling agents.autoCompact', async () => {
+    applyLanguage('en')
+    seedStores()
+    const agyStatus = {
+      ...useAgentsStore.getState().byId[AGENT]!,
+      id: 'antigravity' as AgentId,
+      harnessId: 'antigravity' as const,
+      name: 'Antigravity',
+      harnessName: 'Antigravity',
+    }
+    const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
+    const patches: unknown[] = []
+    const baseState = LOCAL_SCOPE.useSettingsStore.getState()
+    const useSettingsStore = create(() => ({
+      ...baseState,
+      update: vi.fn(async (patch: unknown) => {
+        patches.push(patch)
+      }),
+    }))
+
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          request,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+
+    expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
+    expect(
+      screen.getAllByText((text) =>
+        text.includes(`${PRODUCT_NAME} sends /compact while a session is idle`),
+      ).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
+
+    const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
+    expect(trigger.textContent).toContain('85%')
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: '70%' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: 70 } } })
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: false } } })
+  })
+
+  it('disables Antigravity idle auto-compact at 85% until a remote host is known to support it (#11457)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const agyStatus = {
+      ...useAgentsStore.getState().byId[AGENT]!,
+      id: 'antigravity' as AgentId,
+      harnessId: 'antigravity' as const,
+      name: 'Antigravity',
+      harnessName: 'Antigravity',
+    }
+    const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
+    const update = vi.fn(async () => {})
+    const baseState = LOCAL_SCOPE.useSettingsStore.getState()
+    const useSettingsStore = create(() => ({
+      ...baseState,
+      settings: {
+        ...baseState.settings,
+        agents: { ...baseState.settings.agents, antigravity: { autoCompactThreshold: 60 } },
+      },
+      update,
+    }))
+    const oldInfo = create(() => ({
+      info: { version: '0.0.1', pinnedModels: true } as HostInfo,
+    }))
+
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: oldInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+
+    const trigger = screen.getByRole<HTMLButtonElement>('combobox', {
+      name: 'Auto-compact: All models',
+    })
+    expect(trigger.disabled).toBe(true)
+    expect(trigger.textContent).toContain('85%')
+    expect(
+      screen.getByText('The version on Studio does not support this setting.', { exact: false }),
+    ).toBeTruthy()
+    expect(update).not.toHaveBeenCalled()
+
+    // A remote cannot opt in with a high version until the first compatible release is known.
+    cleanup()
+    applyLanguage('zh-CN')
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: oldInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+    expect(screen.getByText('Studio 上的版本暂不支持修改此项。', { exact: false })).toBeTruthy()
+
+    cleanup()
+    applyLanguage('en')
+    const newInfo = create(() => ({
+      info: { version: AGY_AUTO_COMPACT_SINCE ?? '9.9.9', pinnedModels: true } as HostInfo,
+    }))
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          hostId: 'studio',
+          request,
+          useInfoStore: newInfo,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+    const enabledTrigger = screen.getByRole<HTMLButtonElement>('combobox', {
+      name: 'Auto-compact: All models',
+    })
+    if (AGY_AUTO_COMPACT_SINCE === null) {
+      expect(enabledTrigger.disabled).toBe(true)
+      expect(enabledTrigger.textContent).toContain('85%')
+      expect(update).not.toHaveBeenCalled()
+    } else {
+      expect(enabledTrigger.disabled).toBe(false)
+      expect(enabledTrigger.textContent).toContain('60%')
+    }
   })
 })

@@ -6,9 +6,9 @@ import {
   showsFailure,
   type SessionSummary,
 } from '@shared/agent-host'
-import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
+import { taskNeedKey } from '@shared/task-workbench'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -22,21 +22,17 @@ import {
   type Workflow,
   type StepPick,
   type StuckReason,
-  type TaskNeed,
   type TaskStepSummary,
   type TaskSummary,
   type TaskView,
 } from '@shared/workflow'
 import type { ReviewReason } from '@shared/message-templates'
 import type { AgentId } from '@shared/thread'
-import {
-  resolveProviderChoiceEffortLabel,
-  resolveProviderChoiceLabel,
-} from '@renderer/features/session/new-session/start-options'
+import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
+import { pickNames, type PickNames } from '@renderer/features/session/new-session/workflow-picks'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
 import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
-import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { hostWords } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
@@ -46,6 +42,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useShallow } from 'zustand/react/shallow'
+import { resolveStepSession } from './step-session'
 import { stepAt } from './current-step'
 
 const t = i18n.getFixedT(null, 'tasks')
@@ -166,10 +163,7 @@ export function progressText(task: TaskSummary): string | null {
 }
 
 /** A model's or an effort's name as its agent lists it, else the value itself. */
-export function useModelText(
-  hostId: string | null,
-  pick: StepPick | null,
-): { model: string | null; effort: string | null } {
+export function useModelText(hostId: string | null, pick: StepPick | null): PickNames {
   const { providers } = useHostModelProviders(hostId)
   const levelName = useLevelName()
   const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
@@ -182,46 +176,24 @@ export function modelTextOf(
   hostId: string | null,
   pick: StepPick | null,
   providers?: readonly ModelProvider[],
-): { model: string | null; effort: string | null } {
+): PickNames {
   if (!pick) return NO_MODEL
-  const resolvedProviders =
-    providers ?? useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? []
-  const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
-  if (providerModel) {
-    return {
-      model: providerModel.modelName,
-      effort: resolveProviderChoiceEffortLabel(
-        pick.agentId,
-        pick.model,
-        pick.effort,
-        resolvedProviders,
-      ),
-    }
-  }
-  const entry = optionsOn(s, hostId)[pick.agentId]
-  const option = entry?.config.find((o) => o.category === 'model')
-  const model = pick.model
-    ? (option?.choices?.find((c) => c.value === pick.model)?.name ?? pick.model)
-    : null
-  const level = modelHasNoLevels(entry?.noLevels, pick.model)
-    ? undefined
-    : ((pick.model ? entry?.levels[pick.model] : undefined) ??
-      entry?.config.find((o) => o.category === 'thought_level'))
-  const effort = pick.effort
-    ? (level?.choices?.find((c) => c.value === pick.effort)?.name ?? pick.effort)
-    : null
-  return { model, effort }
+  return pickNames(
+    optionsOn(s, hostId)[pick.agentId],
+    pick,
+    providers ?? useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? [],
+  )
 }
 
-const NO_MODEL = { model: null, effort: null }
+const NO_MODEL: PickNames = { model: null, origin: null, effort: null }
 
 /** "Claude Code · Sonnet 5.5 · Medium", as far as each is known. */
 export function pickLine(
   pick: StepPick,
   hostId: string | null,
-  text: { model: string | null; effort: string | null },
+  text: { model: string | null; origin?: string | null; effort: string | null },
 ): string {
-  return [agentName(pick.agentId, hostId), text.model, text.effort]
+  return [agentName(pick.agentId, hostId), text.origin, text.model, text.effort]
     .filter(Boolean)
     .join(t('separator'))
 }
@@ -418,35 +390,19 @@ export function openStepSession(
   stepHostId?: string | null,
   stepProjectPath?: string | null,
 ): void {
-  const existing = useSessionsStore.getState().byId[sessionId]
-  if (existing) {
-    openSession(existing.id, existing.projectPath)
-    return
-  }
-  if (stepHostId) {
-    learnSessionHosts(stepHostId, [sessionId])
-    const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
-    openSession(sessionId, onHost(stepHostId, rawPath))
-    return
-  }
-  openSession(sessionId, fallbackProjectPath)
+  const target = resolveStepSession(
+    useSessionsStore.getState().byId,
+    sessionId,
+    fallbackProjectPath,
+    stepHostId,
+    stepProjectPath,
+  )
+  if (target.learnHostId) learnSessionHosts(target.learnHostId, [sessionId])
+  openSession(target.id, target.projectPath)
 }
 
 /** A key for a need, stable while it waits. */
-export function needKey(need: TaskNeed): string {
-  switch (need.kind) {
-    case 'person':
-    case 'review':
-    case 'asking':
-    case 'stuck':
-      return `${need.kind}:${need.roundId}`
-    case 'blocked':
-    case 'end_merge':
-      return `${need.kind}:${need.stepId}`
-    case 'circuit_breaker':
-      return `circuit_breaker:${need.reason}`
-  }
-}
+export const needKey = taskNeedKey
 
 /** Where the steps after `stepId` lead, by name, for an Approve button: the next steps or the end. */
 export function nextAfter(view: TaskView, round: RoundView): string | null {

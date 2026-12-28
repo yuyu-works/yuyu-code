@@ -108,6 +108,7 @@ export function setUserStartOptions(live: Live, input: UserStartOptions): void {
   const preparedHasMode = hasAnyModeKey(preparedOptions)
   const optionsHasMode = hasAnyModeKey(effectiveOptions)
   for (const id of Object.keys(remembered)) {
+    if (!(id in effectiveOptions) && !(id in preparedOptions)) skipRemember.add(id)
     if (
       modeIds.has(id) &&
       !startHasMode &&

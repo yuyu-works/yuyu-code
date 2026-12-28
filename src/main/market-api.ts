@@ -5,6 +5,7 @@
 import { isLocale, type Locale } from '@shared/locale'
 import {
   AVATAR_PACK_IMAGE_MIMES,
+  AVATAR_PACK_MAX_BYTES,
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_MODES,
   AVATAR_PACK_STATES,
@@ -15,6 +16,7 @@ import {
   type MarketAvatarPackSample,
   type MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
+import { CARD_LIMITS, readCardSummary, type MarketCardSummary } from '@shared/market-cards'
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
 import {
   DIRECTORY_CURSOR,
@@ -31,6 +33,7 @@ import {
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   PIN_PATH,
+  PUBLISH_LIMITS,
   VERSION,
   type GithubAccess,
   type GithubSource,
@@ -71,8 +74,17 @@ import {
   type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
+import {
+  askPeople,
+  PUBLIC_PEOPLE_CALLS,
+  readAuthors,
+  readIssueSum,
+  readPublisherCard,
+  readTipSum,
+} from './market-people-api'
 import { marketplaceAddress, marketplaceShareUrl } from '@shared/marketplace-links'
 import { reportEntriesOf, type PluginReportEntry } from '@shared/plugin-activity'
+import { marketPeopleCallOf, type MarketPeopleCall } from '@shared/market-people'
 import {
   FINGERPRINT,
   isPluginReportCategory,
@@ -84,14 +96,17 @@ import {
   isThemeBackgroundToken,
   parseColor,
   parseGradient,
+  LISTING_PREVIEW_TOKENS,
   PREVIEW_TOKENS,
   THEME_MODES,
+  THEME_PACKAGE_MAX_BYTES,
   type ThemeMode,
 } from '@shared/themes'
 import { languageTag } from '@shared/listing-locale'
 import { locale, t } from './i18n'
 import { parseListedNative } from './market-native'
 import { readBody } from './read-body'
+import { type Sent, failureText } from './market-failure'
 
 const TIMEOUT_MS = 120_000
 /** The programs a plugin's new version names are read and checked before the answer comes. */
@@ -103,6 +118,13 @@ const MAX_MESSAGE = 500
 const MAX_PROBLEMS = 100
 const MAX_CHECKS = 50
 const MAX_FINDINGS = 30
+/** Largest byte cap for any listing file across all Marketplace kinds. */
+export const MAX_MARKET_FILE_BYTES = Math.max(
+  PUBLISH_LIMITS.bytes,
+  THEME_PACKAGE_MAX_BYTES,
+  AVATAR_PACK_MAX_BYTES,
+  CARD_LIMITS.bytes,
+)
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -153,6 +175,7 @@ const KINDS: readonly PublishKind[] = [
   'agent-plugin',
   'theme',
   'avatar-pack',
+  'card',
 ]
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
@@ -482,6 +505,11 @@ function parseVersion(value: unknown): MineVersion {
   }
 }
 
+function parseMinKettuVersion(value: unknown): { minKettuVersion?: string } {
+  const wanted = text(value)
+  return wanted !== null && VERSION.test(wanted) ? { minKettuVersion: wanted } : {}
+}
+
 export function parseMineListing(value: unknown): MineListing {
   const { fields, base } = listingBase(value, 'listing')
   const installs = record(fields.installs)
@@ -496,8 +524,10 @@ export function parseMineListing(value: unknown): MineListing {
     ...parseLocales(fields.locales),
     ...parseMineListingText(fields),
     ...parseListingRefusal(fields.refusal),
+    ...parseMinKettuVersion(fields.minKettuVersion),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
+    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,
@@ -685,7 +715,7 @@ function parseThemeSummary(value: unknown): { theme?: MarketThemeSummary } {
       const rawColors = record(rawPreview[mode])
       if (!rawColors) continue
       const colors: Record<string, string> = {}
-      for (const token of PREVIEW_TOKENS) {
+      for (const token of [...PREVIEW_TOKENS, ...LISTING_PREVIEW_TOKENS]) {
         const rawColor = rawColors[token]
         if (typeof rawColor !== 'string') continue
         const validColor = rawColor.length <= MAX_PREVIEW_COLOR && parseColor(rawColor) !== null
@@ -745,6 +775,11 @@ function parseAvatarPackAsset(value: unknown): MarketAvatarPackAsset | null {
     return null
   }
   return { url, sha256, type }
+}
+
+function parseCardSummary(value: unknown): { card?: MarketCardSummary } {
+  const card = readCardSummary(value)
+  return card ? { card } : {}
 }
 
 function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPackSummary } {
@@ -834,6 +869,7 @@ function parseListing(value: unknown): MarketListing {
     icon: parseIcon(fields.icon),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
+    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
     ...parseAdds(fields.adds),
     ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),
@@ -841,6 +877,10 @@ function parseListing(value: unknown): MarketListing {
     updatedAt: text(fields.updatedAt) ?? '',
     mine: fields.mine === true,
     shareUrl: marketplaceShareUrl(fields.shareUrl),
+    ...parseMinKettuVersion(fields.minKettuVersion),
+    ...readPublisherCard(fields.publisher),
+    ...readTipSum(fields.tips),
+    ...readIssueSum(fields.issues),
   }
 }
 
@@ -914,119 +954,6 @@ function parseProblems(value: unknown): MarketProblem[] | undefined {
     const path = text(fields?.path)
     return [{ ...(path !== null ? { path } : {}), message: message.slice(0, MAX_MESSAGE) }]
   })
-}
-
-/** What the call sent that an error names, which the service's answer does not repeat. */
-interface Sent {
-  version?: string
-}
-
-/** The most problems of a failed check the sentence lists; `problems` holds them all. */
-const MAX_LISTED_PROBLEMS = 5
-
-/** A size in the interface language, such as 8.4 MB. */
-function sizeText(bytes: number): string {
-  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'] as const
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit++
-  }
-  return new Intl.NumberFormat(locale(), {
-    style: 'unit',
-    unit: units[unit],
-    unitDisplay: 'short',
-    maximumFractionDigits: 1,
-  }).format(value)
-}
-
-/** What a failed check found, one problem a line, as the service wrote each. */
-function problemLines(problems: readonly MarketProblem[]): string {
-  const lines = problems
-    .slice(0, MAX_LISTED_PROBLEMS)
-    .map((problem) => `- ${problem.path ? `${problem.path}: ` : ''}${problem.message}`)
-  if (problems.length > MAX_LISTED_PROBLEMS) {
-    lines.push(t('market.failure.moreProblems', { count: problems.length - MAX_LISTED_PROBLEMS }))
-  }
-  return lines.join('\n')
-}
-
-/** The sentence for an error code the service gives, in the user's language; null for any other. */
-function failureText(
-  code: string,
-  status: number,
-  found: { problems?: MarketProblem[]; bytes?: number; limit?: number; message?: string },
-  sent: Sent,
-): string | null {
-  switch (code) {
-    case 'not_found':
-      return t('market.failure.notFound')
-    case 'taken_down':
-      // Taken down for good is answered 410; a publish to one is refused 403.
-      return t(status === 403 ? 'market.failure.takenDownNoVersions' : 'market.failure.takenDown')
-    case 'check_failed':
-      return found.problems?.length
-        ? t('market.failure.checkFailedWith', { problems: problemLines(found.problems) })
-        : t('market.failure.checkFailed')
-    case 'too_large':
-      return t('market.failure.tooLarge')
-    case 'unreviewed_quota_exceeded':
-      if (found.message?.trim()) return found.message.trim()
-      return found.bytes !== undefined && found.limit !== undefined
-        ? t('market.failure.unreviewedQuotaUsed', {
-            used: sizeText(found.bytes),
-            limit: sizeText(found.limit),
-          })
-        : t('market.failure.unreviewedQuota')
-    case 'storage_full':
-      return found.bytes !== undefined && found.limit !== undefined
-        ? t('market.failure.storageFullUsed', {
-            used: sizeText(found.bytes),
-            limit: sizeText(found.limit),
-          })
-        : t('market.failure.storageFull')
-    case 'version_exists':
-      return sent.version
-        ? t('market.failure.versionExists', { version: sent.version })
-        : t('market.failure.versionExistsAny')
-    case 'withdrawn':
-      return t('market.failure.withdrawn')
-    case 'handle_taken':
-      return t('market.failure.handleTaken')
-    case 'no_publisher':
-      return t('market.failure.noPublisher')
-    case 'too_many_listings':
-      return t('market.failure.tooManyListings')
-    case 'conflict':
-      return t('market.failure.conflict')
-    case 'script_not_allowed':
-      return t('market.failure.scriptNotAllowed')
-    case 'kind_closed':
-      return t('market.failure.kindClosed')
-    case 'github_unavailable':
-      return t('market.failure.githubUnavailable')
-    case 'github_app_not_installed':
-      return t('market.failure.githubApp')
-    case 'github_not_linked':
-      return t('market.failure.githubNotLinked')
-    case 'github_permission':
-      return t('market.failure.githubPermission')
-    case 'github_revoked':
-      return t('market.failure.githubRevoked')
-    case 'github_ref':
-      return t('market.failure.githubRef')
-    case 'source_taken':
-      return t('market.failure.sourceTaken')
-    case 'source_changed':
-      return t('market.failure.sourceChanged')
-    case 'slug_taken':
-      return t('market.failure.slugTaken')
-    case 'already_yours':
-      return t('market.failure.alreadyYours')
-    default:
-      return null
-  }
 }
 
 /**
@@ -1330,11 +1257,39 @@ export class MarketApi {
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
     if (!Array.isArray(body?.items)) throw unexpected('directory')
     const total = isCount(body.total) ? body.total : undefined
+    const authors = readAuthors(body.authors)
     return {
       items: body.items.map(parseListing),
       next: text(body.next),
       ...(total !== undefined ? { total } : {}),
+      ...(authors.length > 0 ? { authors } : {}),
     }
+  }
+
+  /** Publishers, feedback, counts and tips. */
+  people(call: MarketPeopleCall): Promise<unknown> {
+    return askPeople(
+      {
+        json: (path, init) => this.json(path, init),
+        bytes: async (path, accept, maxBytes) => {
+          const response = await this.send(path, { method: 'GET', headers: { accept } })
+          if (!response.ok) await this.refused(response)
+          const bytes = await readBody(response, maxBytes)
+          if (bytes === null) throw unexpected('request')
+          const type = response.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
+          return { bytes, type }
+        },
+        listing: (item) => {
+          try {
+            return parseListing(item)
+          } catch {
+            return null
+          }
+        },
+        unexpected: () => unexpected('request'),
+      },
+      call,
+    )
   }
 
   async listing(id: string): Promise<MarketListing> {
@@ -1405,20 +1360,35 @@ export class MarketApi {
     )
   }
 
-  /** A file's bytes, with the SHA-256 the service says it has; the caller checks it. */
+  /**
+   * A file's bytes, with the SHA-256 the service says it has; the caller checks it.
+   * Streams up to `maxBytes` (clamped to `MAX_MARKET_FILE_BYTES`) and cancels oversize responses.
+   */
   async file(
     id: string,
     at: string,
     path: string,
+    maxBytes: number = MAX_MARKET_FILE_BYTES,
   ): Promise<{ bytes: Uint8Array; sha256: string | null }> {
     const parts = path.split('/').map((part) => segment(part, 'file path'))
+    const limit =
+      typeof maxBytes === 'number' && Number.isFinite(maxBytes)
+        ? Math.max(0, Math.min(Math.trunc(maxBytes), MAX_MARKET_FILE_BYTES))
+        : MAX_MARKET_FILE_BYTES
     const response = await this.send(
       `/listings/${listing(id)}/versions/${version(at)}/files/${parts.join('/')}`,
       { method: 'GET' },
     )
     if (!response.ok) await this.refused(response)
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    return { bytes, sha256: response.headers.get('x-content-sha256') }
+    const bytes = await readBody(response, limit)
+    if (bytes === null) {
+      throw new MarketApiError({
+        code: 'too_large',
+        status: null,
+        message: 'The file is too large.',
+      })
+    }
+    return { bytes: new Uint8Array(bytes), sha256: response.headers.get('x-content-sha256') }
   }
 
   /**
@@ -1630,7 +1600,7 @@ const PUBLIC_MARKET_CALLS = new Set<MarketCall['kind']>([
   'icon',
 ])
 
-const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official']
+const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official', 'tips']
 
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
@@ -1751,7 +1721,16 @@ export function marketCallOf(value: unknown): MarketCall | null {
         ? (call as MarketCall)
         : null
     case 'file':
-      return id() && at() && isText(call.path, 1024) ? (call as MarketCall) : null
+      return id() &&
+        at() &&
+        isText(call.path, 1024) &&
+        (call.maxBytes === undefined ||
+          (typeof call.maxBytes === 'number' &&
+            Number.isInteger(call.maxBytes) &&
+            call.maxBytes >= 0 &&
+            call.maxBytes <= MAX_MARKET_FILE_BYTES))
+        ? (call as MarketCall)
+        : null
     case 'icon':
       return isText(call.url, 1024) &&
         (call.preview === undefined || typeof call.preview === 'boolean') &&
@@ -1773,6 +1752,8 @@ export function marketCallOf(value: unknown): MarketCall | null {
       return isPluginReport(call.report) ? (call as MarketCall) : null
     case 'recalls':
       return call.etag === null || isText(call.etag, 256) ? (call as MarketCall) : null
+    case 'people':
+      return marketPeopleCallOf(call.call) ? (call as MarketCall) : null
     default:
       return null
   }
@@ -1809,7 +1790,7 @@ export async function runMarketCall(
     if (error instanceof MarketApiError) return { error: error.failure }
     if (deps.signedOut(error)) {
       // Fall back to anonymous access for public read-only endpoints when signed out.
-      if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
+      if (isPublicCall(call) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(
             new MarketApi({
@@ -1848,6 +1829,11 @@ export async function runMarketCall(
     return { error: { code: 'failed', status: null, message: (error as Error).message } }
   }
 }
+
+const isPublicCall = (call: MarketCall): boolean =>
+  call.kind === 'people'
+    ? PUBLIC_PEOPLE_CALLS.has(call.call.do)
+    : PUBLIC_MARKET_CALLS.has(call.kind)
 
 /** What is the same for everyone is asked for without the account, always. */
 async function readPublic(
@@ -1924,7 +1910,7 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
     case 'version':
       return api.version(call.id, call.version)
     case 'file': {
-      const { bytes, sha256 } = await api.file(call.id, call.version, call.path)
+      const { bytes, sha256 } = await api.file(call.id, call.version, call.path, call.maxBytes)
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'icon': {
@@ -1952,6 +1938,8 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
     case 'plugin-report':
       await api.reportPlugin(call.report)
       return null
+    case 'people':
+      return api.people(call.call)
     default:
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Unknown call.' })
   }

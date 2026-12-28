@@ -7,7 +7,8 @@ import { resolveHandoffEffectiveState } from './personal-deliverables'
  * The jobs `bot` handed to other Bots, and the jobs those passed on: rows of its Tasks marked with
  * the Bot doing them, placed in their true live group (`you`, `running`, `queued`, `host`, or
  * `done`) based on linked specialist requests. Jobs handed to `bot` itself are its own work, and
- * a job reassigned since is listed once, where it went.
+ * a job reassigned since is listed once, where it went. The panel uses only the done keys for
+ * Today and Not done so a handoff with a live specialist request stays in its active group.
  */
 export function handoffTaskRows(
   bot: BotView,

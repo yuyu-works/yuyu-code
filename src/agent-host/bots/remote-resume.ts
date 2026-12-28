@@ -7,6 +7,7 @@ import { isAgentId } from '@shared/agents'
 import type { BotRemoteAnswer, BotRemoteCall, BotRequest, BotWorkSessionState } from '@shared/bots'
 import type { FromSession } from '@shared/thread'
 import { HostError } from '../errors'
+import { classifyRemoteWorkProbe } from './remote-work-reconcile'
 import { remoteError } from './outside-reasons'
 import { noteTurnEnd, requestTimes, runnerWasCut } from './request-times'
 
@@ -77,13 +78,7 @@ export async function probeRemoteWork(
     }
   }
   if (res.code === 'not_found' && isRecordDamaged(res.data)) return { kind: 'damaged' }
-  if (res.code === 'not_found' || /session not found/i.test(res.message)) {
-    return { kind: 'missing' }
-  }
-  if (res.code === 'offline' || res.code === 'timeout') {
-    return { kind: 'offline', message: res.message }
-  }
-  return { kind: 'failed', message: res.message }
+  return classifyRemoteWorkProbe(res, request.targetHostName)
 }
 
 /** The computer cannot tell whether the prompt arrived, so the user decides how to go on. */

@@ -1,6 +1,6 @@
 import { ReminderMenu } from '@renderer/features/reminders/reminder-menu'
 import { useRemindable } from '@renderer/features/reminders/use-remindable'
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
   Archive03Icon,
@@ -14,14 +14,11 @@ import {
   Delete02Icon,
   Download04Icon,
   FolderOpenIcon,
-  FolderPinIcon,
   GitBranchIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
   MessageAdd01Icon,
   PencilEdit02Icon,
-  PinIcon,
-  PinOffIcon,
   RefreshIcon,
   SidebarBottomIcon,
   SidebarRightIcon,
@@ -37,7 +34,8 @@ import { resumeCommand } from '@shared/resume-command'
 import type { SessionSummary } from '@shared/agent-host'
 import { botWorkVisibility, isActiveBotRequest, resolveShownBotChatSession } from '@shared/bots'
 import { canStartNewSessionInWorktree } from '@shared/existing-worktree'
-import { sessionPinScope } from '@shared/session-pin'
+import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
+import { planMultiPinMenu, planPinMenu, type PlanPinMenuInput } from '@shared/sidebar-pin-model'
 import type { SessionView } from '@shared/thread'
 import {
   deleteSession,
@@ -46,9 +44,7 @@ import {
   leaveSession,
   markSessionUnread,
   openNewSessionInWorktree,
-  pinSession,
   regenerateSessionTitle,
-  renameSession,
   retrySession,
   treeIds,
 } from '@renderer/app/actions'
@@ -102,12 +98,11 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
-import { copyWithToast } from '@renderer/lib/clipboard'
+import { copySessionId, copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
-import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import {
   agentName,
@@ -118,9 +113,19 @@ import {
 } from '@renderer/stores/agents'
 import { useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
-import { useHostSupportsExistingWorktree, useTerminalAllowed } from '@renderer/stores/hosts'
+import {
+  isAway,
+  useHostSupportsExistingWorktree,
+  useOtherHost,
+  useOtherHosts,
+  useTerminalAllowed,
+} from '@renderer/stores/hosts'
+import {
+  findProjectForSession,
+  hostSupportsSidebarPins,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { hostSupportsTopLevel, useHostSupportsTopLevel } from '@renderer/stores/host-top-level'
-import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { clearSelection } from '@renderer/stores/session-selection'
@@ -131,7 +136,6 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { extractEditableStepSuffix } from '@shared/workflow-step-title'
 import {
   allPanes,
   canSplit,
@@ -159,20 +163,21 @@ import {
   isRunning,
   MULTI_ACCELERATORS,
   multiSessionMenuGroups,
-  PIN_SECONDARY,
   QUICK_DELETE,
   rootSessionIds,
   rowCopyItems,
   rowWorktreeItems,
   runSessionMenuAccelerator,
   sessionMenuGroups,
-  sessionPinItems,
   settle,
   SPLIT_ACCELERATORS,
   ARCHIVE_ALONE,
   type SessionMenuItem,
   type SessionMenuPlace,
 } from './session-menu-model'
+import { useHostLabel } from './host-label'
+import { runPinSession, runPinSessions, useHasHostLayer } from './pin-actions'
+import { PinMenuEntry } from './pin-menu'
 import {
   useAnyArchiveChecking,
   useAnyArchivePending,
@@ -202,6 +207,7 @@ import {
   offerWorktreeRemoval,
 } from '@renderer/features/worktrees/remove-worktree-model'
 import { terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
+export { SessionTitleField } from './session-title-field'
 
 /** An accelerator as the menu shows it: macOS's symbols, or the key names elsewhere. */
 function shortcutLabel(shortcut: string): string {
@@ -370,21 +376,22 @@ export function SessionMenuItems({
     if (terminal) void refreshSessionTerminals(summary.projectPath)
   }, [terminal, summary.projectPath])
 
-  const pinScope = sessionPinScope(summary)
-  const pinItems = sessionPinItems(summary)
-  const acceleratorOf = (name: SessionMenuItem) =>
-    name === 'pinProject' && pinScope === 'global' ? PIN_SECONDARY : ACCELERATORS[name]
-  const pin = (name: SessionMenuItem) => {
-    const run =
-      name === 'pinProject'
-        ? pinSession(id, true, 'project')
-        : name === 'pinGlobal'
-          ? pinSession(id, true, 'global')
-          : name === 'unpin'
-            ? pinSession(id, false)
-            : pinSession(id, !summary.pinnedAt)
-    void run.catch((error: unknown) => toast(errorMessage(error)))
-  }
+  const hasHostLayer = useHasHostLayer()
+  const hostLabel = useHostLabel(hostId)
+  const hostAway = isAway(useOtherHost(hostId)?.connection ?? null)
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const pinPlan = planPinMenu({
+    kind: 'session',
+    scope: sessionPinScope(summary),
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    canProjectPin: supportsProjectPin(
+      { parentId: summary.parentId, origin: summary.origin, scratch: summary.scratch },
+      { allowScratch: supportsSidebarPins },
+    ),
+    away: hostAway,
+  })
+  const acceleratorOf = (name: SessionMenuItem) => ACCELERATORS[name]
 
   const item = (name: SessionMenuItem): ReactNode => {
     const accelerator = acceleratorOf(name)
@@ -509,37 +516,10 @@ export function SessionMenuItems({
           </DropdownMenuItem>
         )
       case 'pin':
-        return (
-          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
-            {summary.pinnedAt ? <MenuGlyph icon={PinOffIcon} /> : <MenuGlyph icon={PinIcon} />}
-            {summary.pinnedAt ? t('row.unpin') : t('row.pin')}
-            {shortcut}
-          </DropdownMenuItem>
-        )
       case 'pinProject':
-        return (
-          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
-            <MenuGlyph icon={FolderPinIcon} />
-            {t('row.pinProject')}
-            {shortcut}
-          </DropdownMenuItem>
-        )
       case 'pinGlobal':
-        return (
-          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
-            <MenuGlyph icon={PinIcon} />
-            {t('row.pinGlobal')}
-            {shortcut}
-          </DropdownMenuItem>
-        )
       case 'unpin':
-        return (
-          <DropdownMenuItem key={name} {...props} onClick={() => pin(name)}>
-            <MenuGlyph icon={PinOffIcon} />
-            {t('row.unpin')}
-            {shortcut}
-          </DropdownMenuItem>
-        )
+        return null
       case 'unread':
         return (
           <UnreadMenuItem
@@ -740,31 +720,44 @@ export function SessionMenuItems({
       case 'pinMenu':
         return (
           <Fragment key={name}>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                <MenuGlyph icon={PinIcon} />
-                {t('row.pin')}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent
-                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-              >
-                {pinItems.map(item)}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            <PinMenuEntry
+              plan={pinPlan}
+              hostName={hostLabel}
+              onChoose={(nextPlace) => void runPinSession(summary, nextPlace, hasHostLayer)}
+            />
             {/* The pin keys work from the top level as well, through these inert stand-ins. */}
-            {onClose &&
-              pinItems.map((pinItem) => (
+            {pinPlan.mode === 'submenu' &&
+              pinPlan.options.map(
+                (opt) =>
+                  opt.shortcut &&
+                  !opt.disabled && (
+                    <span
+                      key={`pin-${opt.place}`}
+                      hidden
+                      data-accelerator={opt.shortcut}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void runPinSession(summary, opt.place, hasHostLayer)
+                        onClose?.()
+                      }}
+                    />
+                  ),
+              )}
+            {pinPlan.mode === 'submenu' &&
+              pinPlan.canUnpin &&
+              pinPlan.unpinShortcut &&
+              !pinPlan.unpinDisabled && (
                 <span
-                  key={pinItem}
+                  key="pin-unpin"
                   hidden
-                  data-accelerator={acceleratorOf(pinItem)}
+                  data-accelerator={pinPlan.unpinShortcut}
                   onClick={(event) => {
                     event.stopPropagation()
-                    pin(pinItem)
-                    onClose()
+                    void runPinSession(summary, null, hasHostLayer)
+                    onClose?.()
                   }}
                 />
-              ))}
+              )}
           </Fragment>
         )
       case 'worktreeMenu':
@@ -802,12 +795,7 @@ export function SessionMenuItems({
                       </DropdownMenuItem>
                     )
                   ) : copyItem === 'copySessionId' ? (
-                    <DropdownMenuItem
-                      key={copyItem}
-                      onClick={() =>
-                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                      }
-                    >
+                    <DropdownMenuItem key={copyItem} onClick={() => copySessionId(summary)}>
                       <MenuGlyph icon={Copy01Icon} />
                       {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
@@ -976,13 +964,7 @@ export function SessionMenuItems({
         )
       case 'copySessionId':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => copySessionId(summary)}>
             <MenuGlyph icon={Copy01Icon} />
             {t('row.copySessionId')}
           </DropdownMenuItem>
@@ -1260,11 +1242,16 @@ export function SessionMenuHeader({
 export function MultiSessionMenuItems({
   ids,
   onDelete,
+  onClose,
 }: {
   ids: readonly string[]
   onDelete: () => void
+  onClose?: () => void
 }) {
   const { t } = useTranslation(['sidebar', 'composer', 'yuyu'])
+  const hasHostLayer = useHasHostLayer()
+  const others = useOtherHosts()
+  const noProjects = useProjectsStore((s) => s.noProjects)
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
@@ -1322,6 +1309,30 @@ export function MultiSessionMenuItems({
     (index) => activeBotWork[index] ?? false,
     (index) => movable[index] ?? false,
   )
+  const multiPinInputs: PlanPinMenuInput[] = summaries.map((s) => {
+    const h = hostOfSession(s)
+    const supportsSidebar = hostSupportsSidebarPins(noProjects, h)
+    const away = isAway(others.find((o) => o.id === h)?.connection ?? null)
+    return {
+      kind: 'session',
+      scope: sessionPinScope(s),
+      hasHostLayer,
+      hostSupportsSidebarPins: supportsSidebar,
+      canProjectPin: supportsProjectPin(
+        { parentId: s.parentId, origin: s.origin, scratch: s.scratch },
+        { allowScratch: supportsSidebar },
+      ),
+      away,
+    }
+  })
+  const multiPinPlan = planMultiPinMenu(multiPinInputs)
+  const unsupportedHostId =
+    summaries.map((s) => hostOfSession(s)).find((h) => !hostSupportsSidebarPins(noProjects, h)) ??
+    null
+  const unsupportedHostName =
+    unsupportedHostId === null
+      ? t('rowMenu.thisComputer')
+      : (others.find((o) => o.id === unsupportedHostId)?.name ?? t('hosts.unknown'))
   const shortcut = (accelerator: string | undefined) =>
     accelerator && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
 
@@ -1414,42 +1425,58 @@ export function MultiSessionMenuItems({
                     onMark={each((s) => markSessionUnread(s.id, name === 'unread'))}
                   />
                 )
+              case 'pinMenu':
+                return (
+                  <Fragment key={name}>
+                    <PinMenuEntry
+                      plan={multiPinPlan}
+                      hostName={unsupportedHostName}
+                      onChoose={(nextPlace) => {
+                        clearSelection()
+                        void runPinSessions(summaries, nextPlace, hasHostLayer)
+                      }}
+                    />
+                    {multiPinPlan.mode === 'submenu' &&
+                      multiPinPlan.options.map(
+                        (opt) =>
+                          opt.shortcut &&
+                          !opt.disabled && (
+                            <span
+                              key={`mpin-${opt.place}`}
+                              hidden
+                              data-accelerator={opt.shortcut}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                clearSelection()
+                                void runPinSessions(summaries, opt.place, hasHostLayer)
+                                onClose?.()
+                              }}
+                            />
+                          ),
+                      )}
+                    {multiPinPlan.mode === 'submenu' &&
+                      multiPinPlan.canUnpin &&
+                      multiPinPlan.unpinShortcut &&
+                      !multiPinPlan.unpinDisabled && (
+                        <span
+                          key="mpin-unpin"
+                          hidden
+                          data-accelerator={multiPinPlan.unpinShortcut}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            clearSelection()
+                            void runPinSessions(summaries, null, hasHostLayer)
+                            onClose?.()
+                          }}
+                        />
+                      )}
+                  </Fragment>
+                )
               case 'pin':
               case 'pinProject':
               case 'pinGlobal':
               case 'unpin':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    onClick={each((s) =>
-                      pinSession(
-                        s.id,
-                        name !== 'unpin',
-                        name === 'pinProject'
-                          ? 'project'
-                          : name === 'pinGlobal'
-                            ? 'global'
-                            : undefined,
-                      ),
-                    )}
-                  >
-                    {name === 'pinProject' ? (
-                      <MenuGlyph icon={FolderPinIcon} />
-                    ) : name === 'unpin' ? (
-                      <MenuGlyph icon={PinOffIcon} />
-                    ) : (
-                      <MenuGlyph icon={PinIcon} />
-                    )}
-                    {name === 'pinProject'
-                      ? t('row.pinProject')
-                      : name === 'pinGlobal'
-                        ? t('row.pinGlobal')
-                        : name === 'pin'
-                          ? t('row.pin')
-                          : t('row.unpin')}
-                  </DropdownMenuItem>
-                )
+                return null
               case 'moveToTopLevel':
                 return (
                   <DropdownMenuItem
@@ -1627,79 +1654,6 @@ function OpenInSplitItem({
       </span>
       {!reason && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>}
     </DropdownMenuItem>
-  )
-}
-
-/**
- * The session's title as a text field. Enter or a blur saves, Esc cancels, and an empty title
- * returns to the agent's. The field stays until the host has the new title, so the old one never
- * flashes back.
- */
-export function SessionTitleField({
-  summary,
-  caretAt,
-  onDone,
-  className,
-  style,
-}: {
-  summary: SessionSummary
-  /** Where the title was pressed to rename it. */
-  caretAt: CaretPoint | null
-  onDone: (restoreFocus: boolean) => void
-  className?: string
-  style?: CSSProperties
-}) {
-  const { t } = useTranslation(['sidebar', 'tasks'])
-  const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
-  const [error, setError] = useState<string | null>(null)
-  const field = useRef<HTMLInputElement>(null)
-  useRenameCaret(field, caretAt)
-  // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
-  const settled = useRef(false)
-
-  const finish = async (value: string | null, restoreFocus: boolean) => {
-    if (settled.current) return
-    settled.current = true
-    const title = value?.trim() ?? null
-    if (title === null || title === current) return onDone(restoreFocus)
-    try {
-      await renameSession(summary.id, title || null)
-      onDone(restoreFocus)
-    } catch (err) {
-      settled.current = false
-      setError(errorMessage(err))
-      field.current?.focus()
-    }
-  }
-
-  return (
-    <input
-      ref={field}
-      autoFocus
-      aria-label={t('row.renameTitle')}
-      aria-invalid={error !== null}
-      title={error ?? (summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined)}
-      placeholder={summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined}
-      defaultValue={current}
-      maxLength={200}
-      autoComplete="off"
-      spellCheck={false}
-      className={cn('min-w-0 outline-none', className)}
-      style={style}
-      onChange={() => setError(null)}
-      // Leaving a field that failed to save gives up instead of trying again.
-      onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          void finish(event.currentTarget.value, true)
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          void finish(null, true)
-        }
-      }}
-    />
   )
 }
 

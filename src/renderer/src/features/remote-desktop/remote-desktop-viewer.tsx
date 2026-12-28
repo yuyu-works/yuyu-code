@@ -308,10 +308,32 @@ export function RemoteDesktopViewer({
     canvasRef,
     hostPlatform,
   )
+  const canCompose =
+    phase === 'live' &&
+    mode === 'control' &&
+    hasFirstFrame &&
+    !heldFrame &&
+    !noActiveDisplay &&
+    !displayAsleep &&
+    !lockedDark &&
+    screenSaver === null
   const modeRef = useRef(mode)
-  useEffect(() => {
+  const canComposeRef = useRef(canCompose)
+  const resetImeSink = useCallback(() => {
+    composingRef.current = false
+    const el = imeRef.current
+    if (!el) return
+    el.value = ''
+    el.removeAttribute('data-composing')
+  }, [])
+  useLayoutEffect(() => {
     modeRef.current = mode
-  }, [mode])
+    canComposeRef.current = canCompose
+    if (!canCompose) resetImeSink()
+  }, [mode, canCompose, resetImeSink])
+  useLayoutEffect(() => {
+    resetImeSink()
+  }, [hostId, viewerId, activeDisplayIndex, resetImeSink])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
@@ -392,11 +414,17 @@ export function RemoteDesktopViewer({
   // Pause capture when browser tab/window is hidden, resume with fresh keyframe when visible.
   useEffect(() => {
     const onVisibility = (): void => {
+      if (document.hidden) resetImeSink()
       setRemoteDesktopDocumentHidden(hostId, document.hidden)
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [hostId])
+  }, [hostId, resetImeSink])
+
+  useEffect(() => {
+    window.addEventListener('blur', resetImeSink)
+    return () => window.removeEventListener('blur', resetImeSink)
+  }, [resetImeSink])
 
   // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
@@ -487,6 +515,14 @@ export function RemoteDesktopViewer({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
+      if (
+        composingRef.current &&
+        event.key === 'Escape' &&
+        !event.nativeEvent.isComposing &&
+        event.keyCode !== 229
+      ) {
+        resetImeSink()
+      }
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
         'down',
@@ -507,7 +543,7 @@ export function RemoteDesktopViewer({
         event.stopPropagation()
       }
     },
-    [capturing, hostId],
+    [capturing, hostId, resetImeSink],
   )
 
   const handleKeyUp = useCallback(
@@ -533,10 +569,11 @@ export function RemoteDesktopViewer({
   const handleStageBlur = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        resetImeSink()
         blur()
       }
     },
-    [blur],
+    [blur, resetImeSink],
   )
 
   // Something may have been copied in this window since.
@@ -559,20 +596,37 @@ export function RemoteDesktopViewer({
     setCaptureShortcuts((v) => !v)
   }, [blur])
 
-  const handleCompositionStart = useCallback(() => {
-    composingRef.current = true
+  const syncCompositionBox = useCallback((hasText: boolean) => {
+    imeRef.current?.toggleAttribute(
+      'data-composing',
+      canComposeRef.current && composingRef.current && hasText,
+    )
   }, [])
+
+  const handleCompositionStart = useCallback(
+    (event: CompositionEvent<HTMLTextAreaElement>) => {
+      composingRef.current = canComposeRef.current
+      syncCompositionBox(event.data.length > 0 || (imeRef.current?.value.length ?? 0) > 0)
+    },
+    [syncCompositionBox],
+  )
+
+  const handleCompositionUpdate = useCallback(
+    (event: CompositionEvent<HTMLTextAreaElement>) => {
+      syncCompositionBox(event.data.length > 0)
+    },
+    [syncCompositionBox],
+  )
 
   const handleCompositionEnd = useCallback(
     (event: CompositionEvent<HTMLTextAreaElement>) => {
-      composingRef.current = false
-      const text = event.data
-      if (imeRef.current) imeRef.current.value = ''
-      if (text && modeRef.current === 'control') {
+      const text = composingRef.current && canComposeRef.current ? event.data : ''
+      resetImeSink()
+      if (text) {
         sendRemoteDesktopInput(hostId, { kind: 'text', text })
       }
     },
-    [hostId],
+    [hostId, resetImeSink],
   )
 
   const handlePaste = useCallback(
@@ -1164,10 +1218,17 @@ export function RemoteDesktopViewer({
             autoCapitalize="off"
             spellCheck={false}
             onCompositionStart={handleCompositionStart}
+            onCompositionUpdate={handleCompositionUpdate}
             onCompositionEnd={handleCompositionEnd}
+            onBlur={resetImeSink}
             onPaste={handlePaste}
             onChange={(e) => {
-              if (!composingRef.current) e.target.value = ''
+              if (!composingRef.current) {
+                e.target.value = ''
+                e.target.removeAttribute('data-composing')
+                return
+              }
+              syncCompositionBox(e.target.value.length > 0)
             }}
           />
           {showWatchedCursor && <ViewerCursor cursor={cursor} />}

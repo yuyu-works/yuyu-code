@@ -108,12 +108,16 @@ export interface PortDevice {
    * owners confirmed, never from what the device says of itself.
    */
   hostId?: string
+  /** `ios`, `android`, `harmonyos`, `web`, or `desktop`; absent from older hosts. */
+  kind?: string
   /** The device is a desktop app, whose main runs the browser calls of the turns it sends. */
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
   imageRefs?: true
   /** The device reads prepared slash commands by their hash (`COMMAND_REFS_FEATURE`). */
   commandRefs?: true
+  /** The device reads stored image refs inside live `session.patches` (`PATCH_IMAGE_REFS_FEATURE`). */
+  patchImageRefs?: true
   /** The device's pages hold long tool outputs and inputs as digests (`TOOL_DIGESTS_FEATURE`). */
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
@@ -180,9 +184,11 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     id,
     name,
     hostId,
+    kind,
     browser,
     imageRefs,
     commandRefs,
+    patchImageRefs,
     toolDigests,
     toolOutputAppend,
     structuredDiff,
@@ -198,9 +204,11 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     name,
     ...(typeof hostId === 'string' && DEVICE_ID.test(hostId) ? { hostId } : {}),
     ...(typeof livePortId === 'string' && /^[a-f0-9-]{36}$/.test(livePortId) ? { livePortId } : {}),
+    ...(isDeviceField(kind) ? { kind } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
     ...(commandRefs === true ? { commandRefs } : {}),
+    ...(patchImageRefs === true ? { patchImageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
