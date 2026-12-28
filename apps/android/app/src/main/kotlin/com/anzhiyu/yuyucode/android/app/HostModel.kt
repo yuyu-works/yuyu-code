@@ -3758,7 +3758,7 @@ class HostModel(
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
         onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
-        onTypedUnused: (TypedAnswer) -> Unit = { app?.onTypedAnswerUnused(this, sessionId, requestId, it) },
+        onTypedUnused: ((TypedAnswer) -> Unit)? = null,
     ): Boolean {
         if (NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = app?.lock?.lockApp?.value == true)) {
             onNotSent(YuyuStrings.t("Open Yuyu Code to answer this question."))
@@ -3767,7 +3767,12 @@ class HostModel(
         val computerName = _state.value.name
         val typed = answer.text
         if (typed != null) {
-            fun unused(why: TypedAnswer.Unused) = onTypedUnused(TypedAnswer(typed, why, computerName))
+            val keep = onTypedUnused ?: app?.typedAnswers?.capture(id, sessionId, requestId) {
+                if (app?.hostById(id) === this) app?.requests?.rereadSession(this, sessionId)
+            }
+            fun unused(why: TypedAnswer.Unused) {
+                keep?.invoke(TypedAnswer(typed, why, computerName))
+            }
             var why = TypedAnswer.Unused.NOT_RECEIVED
             val accepted = answers.send(
                 sessionId = sessionId,
@@ -4273,7 +4278,7 @@ class HostModel(
                             sidebarPins = supportsSidebar,
                             scratch = scratch,
                         )
-                    }
+                    }.onFailure { reportSessionPinError(it) }
                 }
                 refreshAll()
             }.onFailure { reportActionError(it.message) }
@@ -4759,6 +4764,13 @@ class HostModel(
         pinSession(sessionId, if (pinned) PinScope.GLOBAL else null)
     }
 
+    private fun reportSessionPinError(error: Throwable) {
+        val message = if (error is HostRpcException && error.code == "unsupported") {
+            YuyuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", _state.value.name)
+        } else error.message
+        reportActionError(message)
+    }
+
     /**
      * Pins [sessionId] at [scope] (or unpins when [scope] is null).
      * Applies optimistically and rolls back with an error notice if the host refuses.
@@ -4794,7 +4806,7 @@ class HostModel(
                     hostCache.setSessionPin(sessionId, pinnedAt = prev.pinnedAt, pinScope = prev.pinScope)
                     publishCache()
                 }
-                reportActionError(err.message)
+                reportSessionPinError(err)
             }
         }
         return prev ?: PinSnapshot(summary?.pinnedAt, summary?.pinScope)

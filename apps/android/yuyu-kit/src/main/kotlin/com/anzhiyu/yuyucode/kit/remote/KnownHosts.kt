@@ -153,7 +153,7 @@ data class KnownHost(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Optional device-local display name (alias) overriding [name] in UI and surviving reconnects/re-pairing. */
     val displayName: String? = null,
-    /** The desktop reported an account to an already paired, unsigned LAN or self-hosted client. */
+    /** Legacy pairing marker retained for storage migration. It never overrides the owner. */
     val unsignedLocalPairing: Boolean = false,
 ) {
     /** 主机唯一标识：公钥 SHA-256 前 16 字节小写十六进制（与主机端设备 ID 算法一致）。 */
@@ -243,12 +243,8 @@ data class KnownHost(
         return result
     }
 
-    /** A desktop sign-in alone cannot turn an anonymous local pairing into a phone account binding. */
-    fun belongsToOtherAccount(signedInAccountId: String?): Boolean {
-        val owner = accountId ?: return false
-        if (signedInAccountId != null) return owner != signedInAccountId
-        return !unsignedLocalPairing || wasRemoved
-    }
+    fun belongsToOtherAccount(signedInAccountId: String?): Boolean =
+        accountId != null && accountId != signedInAccountId
 
     companion object {
         /** 派生密钥对应的主机/设备 ID（SHA-256 前 16 字节小写 hex）。 */

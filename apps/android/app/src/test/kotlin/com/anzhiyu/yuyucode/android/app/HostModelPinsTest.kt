@@ -140,6 +140,19 @@ class HostModelPinsTest {
     }
 
     @Test
+    fun `a sidebar pin blocked on replay rolls back and reports the missing support`() = runTest {
+        val channel = baseChannel(sidebarPins = true)
+        channel.fail("sessions.pin", "unsupported", "Host does not support global sidebar pins")
+        val host = makeHost(channel)
+        host.pinSession("s1", PinScope.SIDEBAR)
+        assertEquals(PinScope.SIDEBAR, host.state.value.session("s1")?.pinScope)
+        runCurrent()
+        assertNull(host.state.value.session("s1")?.pinScope)
+        assertNull(host.state.value.session("s1")?.pinnedAt)
+        assertFalse(host.state.value.actionError.isNullOrBlank())
+    }
+
+    @Test
     fun `older host without sidebarPins blocks sidebar and never sends unsupported fields`() {
         runTest {
             val channel = baseChannel(sidebarPins = false)

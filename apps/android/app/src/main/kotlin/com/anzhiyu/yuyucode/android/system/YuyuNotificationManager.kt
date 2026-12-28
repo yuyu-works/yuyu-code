@@ -22,7 +22,7 @@ import androidx.core.content.ContextCompat
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
-import com.anzhiyu.yuyucode.android.app.TypedAnswer
+import com.anzhiyu.yuyucode.android.app.SavedAnswer
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
@@ -167,6 +167,8 @@ class YuyuNotificationManager(
         const val EXTRA_CHOICE_INDEX = "choice_index"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
         const val EXTRA_TYPED_ANSWER = "typed_answer"
+        const val EXTRA_TYPED_ANSWER_TOKEN = "typed_answer_token"
+        const val ACTION_DISMISS_ANSWER = "${YuyuBrand.APPLICATION_ID}.action.DISMISS_ANSWER"
         const val EXTRA_DISCOVERY_HOST_ID = "discovery_host_id"
         const val EXTRA_DISCOVERY_REQUEST_ID = "discovery_request_id"
 
@@ -902,11 +904,9 @@ class YuyuNotificationManager(
         post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
     }
 
-    /**
-     * An answer typed under a notification that was not used. It keeps the text, which is nowhere
-     * else, until the text is in the session's composer or the user puts the notification away.
-     */
-    fun showTypedAnswerUnused(hostId: String, sessionId: String, requestId: String, answer: TypedAnswer) {
+    internal fun showTypedAnswerUnused(saved: SavedAnswer) {
+        val (token, hostId, sessionId, requestId, answer) = saved
+        if (answer.owner == null) return
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = typedAnswerNotificationId(hostId, sessionId, requestId)
@@ -915,7 +915,15 @@ class YuyuNotificationManager(
             notifId,
             sessionIntent(context, hostId, sessionId)
                 .putExtra(EXTRA_REQUEST_ID, requestId)
-                .putExtra(EXTRA_TYPED_ANSWER, answer.text),
+                .setAction("typed-answer:$token")
+                .putExtra(EXTRA_TYPED_ANSWER_TOKEN, token),
+        )
+        val dismiss = PendingIntent.getBroadcast(
+            context, token.hashCode(),
+            Intent(context, NotificationActionReceiver::class.java)
+                .setAction(ACTION_DISMISS_ANSWER)
+                .putExtra(EXTRA_TYPED_ANSWER_TOKEN, token),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val display = resolveAnswerNoticeDisplay(
             title = answer.title,
@@ -928,6 +936,8 @@ class YuyuNotificationManager(
             .setContentText(display.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(display.body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDeleteIntent(dismiss)
+            .addExtras(android.os.Bundle().apply { putString(EXTRA_TYPED_ANSWER_TOKEN, token) })
             // Opening it withdraws it only once the text is in the composer.
             .setAutoCancel(false)
             .setContentIntent(contentPi)
@@ -939,9 +949,31 @@ class YuyuNotificationManager(
         runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
     }
 
-    /** Whether the notification that keeps this typed answer is still shown. */
-    fun keepsTypedAnswer(hostId: String, sessionId: String, requestId: String): Boolean =
-        isPosted(typedAnswerNotificationId(hostId, sessionId, requestId))
+    /** Older inline failures had no token and were the only persistent, actionless attention text. */
+    internal fun retainTypedAnswers(allowed: Set<String>): Set<String> {
+        val manager = NotificationManagerCompat.from(context)
+        val kept = mutableSetOf<String>()
+        val active = runCatching { manager.activeNotifications }.getOrElse { return kept }
+        for (posted in active) {
+            val notice = posted.notification
+            if (notice.channelId != CHANNEL_ATTENTION) continue
+            val token = notice.extras.getString(EXTRA_TYPED_ANSWER_TOKEN)
+            val legacy = notice.flags and (Notification.FLAG_AUTO_CANCEL or Notification.FLAG_ONGOING_EVENT) == 0 &&
+                notice.actions.isNullOrEmpty() && notice.extras.containsKey(Notification.EXTRA_BIG_TEXT)
+            when {
+                token != null && token in allowed -> kept.add(token)
+                token != null || legacy -> manager.cancel(posted.id)
+            }
+        }
+        return kept
+    }
+
+    internal fun keepsTypedAnswer(saved: SavedAnswer): Boolean = runCatching {
+        val id = typedAnswerNotificationId(saved.hostId, saved.sessionId, saved.requestId)
+        NotificationManagerCompat.from(context).activeNotifications.any {
+            it.id == id && it.notification.extras.getString(EXTRA_TYPED_ANSWER_TOKEN) == saved.token
+        }
+    }.getOrDefault(false)
 
     fun cancelTypedAnswer(hostId: String, sessionId: String, requestId: String) =
         NotificationManagerCompat.from(context).cancel(typedAnswerNotificationId(hostId, sessionId, requestId))
@@ -1635,6 +1667,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == YuyuNotificationManager.ACTION_DISMISS_ANSWER) {
+            val token = intent.getStringExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN) ?: return
+            (context.applicationContext as? YuyuApplication)?.appModel?.typedAnswers?.dismiss(token)
+            return
+        }
         if (intent.action == LiveUpdatesController.ACTION_LIVE_UPDATE_DISMISSED) {
             // Detach keep-alive and cancel the card immediately so "Got it" always clears the card.
             YuyuKeepAliveService.detachIfUsing(LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID)

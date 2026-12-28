@@ -205,7 +205,7 @@ class PairingAndDiscoveryTest {
     }
 
     @Test
-    fun `local pairings remain visible after a desktop sign-in but stay scoped on account switch`() {
+    fun `legacy unsigned pairing flags cannot override desktop ownership`() {
         val dir = Files.createTempDirectory("yuyu-local-pairings").toFile()
         try {
             val file = File(dir, "known-hosts.json")
@@ -219,9 +219,9 @@ class PairingAndDiscoveryTest {
             listOf(local, a, b).forEach(store::save)
             val reopened = KnownHostStore(file)
             val groupsSignedOut = reopened.accountGroups(null)
-            assertEquals(listOf("Studio", "Mac A", "Mac B"), groupsSignedOut.current.map { it.name })
-            assertTrue(groupsSignedOut.otherAccounts.isEmpty())
-            assertEquals(listOf("Studio", "Mac A", "Mac B"), reopened.hostsForAccount(null).map { it.name })
+            assertEquals(listOf("Studio"), groupsSignedOut.current.map { it.name })
+            assertEquals(mapOf("acc-a" to listOf(a), "acc-b" to listOf(b)), groupsSignedOut.otherAccounts)
+            assertEquals(listOf("Studio"), reopened.hostsForAccount(null).map { it.name })
             assertEquals(listOf(local, a), reopened.hostsForAccount("acc-a"))
             assertEquals(listOf(local, b), reopened.accountGroups("acc-b").current)
             assertEquals(listOf(a), reopened.accountGroups("acc-b").otherAccounts["acc-a"])

@@ -682,7 +682,7 @@ class AccountTransitionPreservationTest {
     }
 
     @Test
-    fun `a local LAN welcome preserves unsigned access only for a previously local pairing`(): Unit = runBlocking {
+    fun `a LAN welcome with an owner hides the pairing from a signed-out phone`(): Unit = runBlocking {
         for (owner in listOf(null, "acct_desktop")) {
             val hostKey = NoiseKeyPair.generate()
             val deviceKey = NoiseKeyPair.generate()
@@ -712,10 +712,11 @@ class AccountTransitionPreservationTest {
                 channel.start()
                 withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
                 assertEquals("acct_desktop", channel.host.accountId)
-                assertEquals(owner != null, channel.host.belongsToOtherAccount(null))
+                assertTrue(channel.host.belongsToOtherAccount(null))
+                assertFalse(channel.host.belongsToOtherAccount("acct_desktop"))
                 assertTrue(channel.host.belongsToOtherAccount("another_account"))
                 channel.accountChanged()
-                assertEquals(owner != null, phone.isClosed)
+                assertTrue(phone.isClosed)
             } finally {
                 channel.stop()
                 server.cancel()
@@ -725,7 +726,7 @@ class AccountTransitionPreservationTest {
     }
 
     @Test
-    fun `unsigned phone keeps self-hosted relay host visible and connected after desktop signs in`(): Unit = runBlocking {
+    fun `desktop sign-in hides the self-hosted relay until the phone signs into the same account`(): Unit = runBlocking {
         val dir = Files.createTempDirectory("yuyu-unsigned-own-relay").toFile()
         val storeFile = File(dir, "known-hosts.json")
         val hostStore = KnownHostStore(storeFile)
@@ -822,37 +823,23 @@ class AccountTransitionPreservationTest {
                 "Unsigned phone must dial only the self-hosted relay, got: $dialedUrls",
             )
 
-            // Even after welcome stamps the desktop's accountId, unsigned phone keeps it visible.
             val groups = hostStore.accountGroups(null)
-            assertEquals(listOf(initialHost.id), groups.current.map { it.id })
-            assertTrue(groups.otherAccounts.isEmpty())
-            assertEquals(listOf(initialHost.id), KnownHostStore(storeFile).hostsForAccount(null).map { it.id })
+            assertTrue(groups.current.isEmpty())
+            assertEquals(listOf(initialHost.id), groups.otherAccounts["acct_desktop"]?.map { it.id })
+            assertTrue(KnownHostStore(storeFile).hostsForAccount(null).isEmpty())
             assertTrue(hostStore.accountGroups("another_account").current.isEmpty())
-
-            // Re-evaluating account state while signed out must keep the self-hosted relay open.
             channel.accountChanged()
-            assertFalse(sockets[0].closed.get(), "Self-hosted relay session must stay open while phone is signed out")
+            assertTrue(sockets[0].closed.get())
 
-            // Dropping the socket after desktopDualRelay (cloud + own) is stored must still reconnect
-            // cleanly via the self-hosted relay while the phone stays signed out.
-            sockets[0].close()
+            activeAccount.set("acct_desktop")
+            assertEquals(listOf(initialHost.id), KnownHostStore(storeFile).hostsForAccount("acct_desktop").map { it.id })
+            channel.accountChanged()
             withTimeout(10_000L) { secondOnline.await() }
             withTimeout(10_000L) {
                 channel.connectionState.first { it is ConnectionState.Online }
             }
-            assertTrue(
-                dialedUrls.all { it.startsWith("wss://relay.example.com") },
-                "Reconnect with dual-relay metadata while signed out must still dial only self-hosted relay: $dialedUrls",
-            )
-            assertEquals(listOf<String?>(null, null), observedHelloAccounts)
-            assertTrue(channel.host.unsignedLocalPairing)
-
-            // Once the phone also signs in, this pairing must follow the account on sign-out.
-            activeAccount.set("acct_desktop")
-            channel.accountChanged()
+            assertEquals(listOf(null, "acct_desktop"), observedHelloAccounts)
             assertFalse(sockets[1].closed.get())
-            assertFalse(channel.host.unsignedLocalPairing)
-            assertTrue(KnownHostStore(storeFile).hostsForAccount(null).isEmpty())
             activeAccount.set(null)
             channel.accountChanged()
             assertTrue(sockets[1].closed.get())

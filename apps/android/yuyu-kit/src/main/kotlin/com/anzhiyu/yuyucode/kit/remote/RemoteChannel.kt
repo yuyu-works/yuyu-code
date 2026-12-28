@@ -1383,8 +1383,7 @@ class RemoteChannel private constructor(
     /**
      * Handles Kettu account sign-in, sign-out, or account switch:
      * - Drops official Kettu relay sessions/standbys whenever signed out or switched to another account;
-     * - Keeps compatible LAN and self-hosted sessions, including a local pairing where only
-     *   the desktop signed in;
+     * - Keeps LAN and self-hosted sessions only when the owner matches or the host is unbound;
      * - Closes sessions belonging to another account immediately;
      * - Wakes disconnected or recoverable `OTHER_ACCOUNT`-ended channels so they reconnect immediately
      *   with the updated `hello.account`.
@@ -1766,7 +1765,7 @@ class RemoteChannel private constructor(
                         manualRetryPending = false
                         retryFromMissed = false
                         regionUpdatedWhileAttempting = false
-                        rememberWelcomeLocked(welcome, active.reach, currentAccount)
+                        rememberWelcomeLocked(welcome, active.reach)
                         if (resumed) {
                             checkRdViewersLocked(welcome)
                             tellRdEndedLocked()
@@ -5497,6 +5496,12 @@ class RemoteChannel private constructor(
         val active = session ?: return
         val call = calls[callId] ?: return
         // A queued or replayed write must be valid on the connection that actually sends it.
+        if (call.method == "sessions.pin" && params.str("scope") == "sidebar" && sidebarPinsConnection != connectionId) {
+            finishCallLocked(callId, Result.failure(
+                HostRpcException("unsupported", "Host does not support global sidebar pins", notSent = true),
+            ))
+            return
+        }
         val requiresSidebarPins = when (call.method) {
             "bots.pin" -> true
             "projects.pin" -> (params as? JsonObject)?.containsKey("scope") == true
@@ -6347,7 +6352,7 @@ class RemoteChannel private constructor(
         store?.bindLocalPairing(_host.id, account)
     }
 
-    private fun rememberWelcomeLocked(welcome: Welcome, reach: HostReach, currentAccount: String?) {
+    private fun rememberWelcomeLocked(welcome: Welcome, reach: HostReach) {
         val existingStored = if (pairing != null) store?.find(_host.id) else null
         val baseHost = existingStored ?: _host
         val mainOrigin = relay?.main ?: Relay.MAIN
@@ -6373,13 +6378,9 @@ class RemoteChannel private constructor(
         }
         // Protocol 4+ omits the account when the desktop signs out. Older hosts may omit it at any time.
         val owner = if (welcome.version >= PROTOCOL_VERSION) welcome.account else welcome.account ?: baseHost.accountId
-        // Keep anonymous local access only if neither the stored record nor the hello was account-bound.
-        val unsignedLocal = owner != null && sentAccount == null && currentAccount == null &&
-            !baseHost.wasRemoved && !baseHost.belongsToOtherAccount(null) &&
-            (reach is HostReach.Direct || (reach is HostReach.Relay && !onKettuRelay(reach)))
         _host = _host.copy(
             name = welcome.name,
-            unsignedLocalPairing = unsignedLocal,
+            unsignedLocalPairing = false,
             displayName = KnownHost.normalizeHostDisplayName(_host.displayName)
                 ?: KnownHost.normalizeHostDisplayName(baseHost.displayName),
             platform = welcome.platform,

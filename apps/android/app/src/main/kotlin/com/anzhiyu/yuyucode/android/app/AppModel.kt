@@ -507,6 +507,13 @@ class AppModel(val context: Context) {
     val lock = AppLockController(context)
     val themeStore = ThemeStore.getInstance(context)
     val notifications = YuyuNotificationManager(context, soundManager = themeStore.soundManager)
+    private fun answerInbox(target: InstanceScope) = TypedAnswerInbox(
+        context.getSharedPreferences(target.layout.prefsName, Context.MODE_PRIVATE), notifications,
+    ) { id -> if (target === activeScope) typedAnswerOwner(id) else null }
+
+    internal var typedAnswers = answerInbox(activeScope)
+        private set
+
     private fun replyTracker(owner: InstanceScope) = BotReplyCatchUpTracker(
         SharedPreferencesBotReplyCatchUpStore(context.getSharedPreferences(owner.layout.prefsName, Context.MODE_PRIVATE)),
     )
@@ -833,7 +840,6 @@ class AppModel(val context: Context) {
         }
         NotificationActionReceiver.onQuestionAnswer = { hostId, sessionId, requestId, answer, onAccepted ->
             val host = hostModels[hostId]
-            val typed = answer.text
             if (host != null) {
                 host.answerQuestionFromNotification(
                     sessionId = sessionId,
@@ -841,10 +847,13 @@ class AppModel(val context: Context) {
                     answer = answer,
                     onAccepted = onAccepted,
                 )
-            } else if (typed != null) {
-                // The computer is not among the paired ones, or they could not be read yet.
-                onAccepted()
-                notifications.showTypedAnswerUnused(hostId, sessionId, requestId, TypedAnswer(typed))
+            } else {
+                // The pairing can already be available before its live model on cold start.
+                answer.text?.let { text ->
+                    val keep = typedAnswers.capture(hostId, sessionId, requestId)
+                    onAccepted()
+                    keep?.invoke(TypedAnswer(text))
+                }
             }
         }
     }
@@ -854,6 +863,7 @@ class AppModel(val context: Context) {
         // 待拿到远端在线权威快照后再按真实活跃任务重建，杜绝已结束任务继续挂卡计时。
         liveUpdates.cancel()
         notifications.cancelLegacyLiveWaiting()
+        typedAnswers.sync()
         notifications.onCancelLiveUpdates = {
             liveUpdateReducer.reset()
             clearAllLiveDigests()
@@ -1194,23 +1204,20 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** An answer typed under a notification was not used: a notification of its own keeps the text. */
-    internal fun onTypedAnswerUnused(host: HostModel, sessionId: String, requestId: String, answer: TypedAnswer) {
-        if (hostModels[host.id] !== host) return
-        if (answer.why == TypedAnswer.Unused.GONE) requests.rereadSession(host, sessionId)
-        notifications.showTypedAnswerUnused(host.id, sessionId, requestId, answer)
+    private fun typedAnswerOwner(hostId: String): TypedAnswerOwner? {
+        val status = account.status.value
+        if (status is AccountStatus.SigningIn || currentInstancePolicy().isLockedDown) return null
+        val accountId = status.accountOrNull?.profile?.id
+        val host = knownHostStore.find(hostId) ?: return null
+        if (host.wasRemoved || host.belongsToOtherAccount(accountId)) return null
+        return TypedAnswerOwner(activeScope.instance.key, accountId, HexCodec.encode(host.publicKey), host.signingId)
     }
 
-    /**
-     * Opens the session of a notification that keeps a typed answer. The text goes into an empty
-     * composer, and the notification goes with it; a composer that holds something stays as it is,
-     * and so does the notification. One put in before does not come back with an old intent.
-     */
-    fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, text: String) {
-        openExternalSession(hostId, sessionId)
-        if (!notifications.keepsTypedAnswer(hostId, sessionId, requestId)) return
-        if (hostModels[hostId]?.sessionModel(sessionId)?.fillEmptyDraft(text) == true) {
-            notifications.cancelTypedAnswer(hostId, sessionId, requestId)
+    fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, token: String) {
+        typedAnswers.open(hostId, sessionId, requestId, token) { text ->
+            val host = hostModels[hostId] ?: return@open false
+            openExternalSession(hostId, sessionId)
+            host.sessionModel(sessionId).fillEmptyDraft(text)
         }
     }
 
@@ -1326,6 +1333,7 @@ class AppModel(val context: Context) {
                 var initialized = false
                 targetScope.account.status.collect { status ->
                     if (activeScope !== targetScope) return@collect
+                    typedAnswers.sync()
                     subscriptionAlerts?.syncLogin(subscriptionLogin())
                     externalPairing.invalidateSession()
                     val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
@@ -1699,7 +1707,9 @@ class AppModel(val context: Context) {
         } else {
             previousScope.clearRoutineDrafts()
         }
+        notifications.retainTypedAnswers(emptySet())
         activeScope = nextScope
+        typedAnswers = answerInbox(nextScope)
         botReplyCatchUp = replyTracker(nextScope)
         stoppedWorkflowBanners = workflowBanners(nextScope)
         nextScope.regions.cellularOnly = lastCellularOnly
@@ -1898,6 +1908,7 @@ class AppModel(val context: Context) {
             )
         }
         visibleHostsInitialized = true
+        typedAnswers.syncIfNeeded()
         subscriptionAlerts?.reconcile(subscriptionHosts())
         pendingExpiry?.let { notice ->
             pendingExpiry = null

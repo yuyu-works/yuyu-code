@@ -76,7 +76,7 @@ class DamagedPairingsTest {
         try {
             channel.start()
             if (!coldStart) {
-                assertEquals(listOf(local, travel), store.hostsForAccount(null))
+                assertEquals(listOf(travel), store.hostsForAccount(null))
                 account = local.accountId
                 channel.accountChanged()
             }

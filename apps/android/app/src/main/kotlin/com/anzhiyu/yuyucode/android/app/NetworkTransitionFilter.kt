@@ -185,7 +185,7 @@ internal class NetworkTransitionFilter(
             return@synchronized decision(Transition.NONE, retryAfterMs = remainingMs)
         }
         val fp = pendingLinkFingerprint
-        val cellular = pendingCellularOnly
+        val cellular = pendingCellularOnly ?: lastCellularOnly
         val linkChanged = fp == null || fp != lastLinkFingerprint
         val cellularChanged = cellular != lastCellularOnly
         clearPendingLocked()

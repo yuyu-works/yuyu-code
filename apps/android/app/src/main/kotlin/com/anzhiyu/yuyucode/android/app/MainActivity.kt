@@ -293,9 +293,15 @@ class MainActivity : AppCompatActivity() {
         val deliverableArtifactId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_ARTIFACT_ID)
         val deliverableHostId = intent.getStringExtra(YuyuNotificationManager.EXTRA_DELIVERABLE_HOST_ID)
         val openArtifactDirectly = intent.getBooleanExtra(YuyuNotificationManager.EXTRA_OPEN_DELIVERABLE_ARTIFACT, false)
-        if (!hostId.isNullOrBlank() && !intent.hasExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER) &&
-            (!botId.isNullOrBlank() || !requestId.isNullOrBlank() || openArtifactDirectly)
-        ) {
+        if (intent.hasExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER)) return
+        if (intent.hasExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN)) {
+            val token = intent.getStringExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN) ?: return
+            if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank() && !requestId.isNullOrBlank()) {
+                appModel.openTypedAnswer(hostId, sessionId, requestId, token)
+            }
+            return
+        }
+        if (!hostId.isNullOrBlank() && (!botId.isNullOrBlank() || !requestId.isNullOrBlank() || openArtifactDirectly)) {
             appModel.openExternalBotDelivery(
                 hostId = hostId,
                 botId = botId,
@@ -308,11 +314,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
-            val typed = intent.getStringExtra(YuyuNotificationManager.EXTRA_TYPED_ANSWER)
-            if (typed != null && requestId != null) {
-                appModel.openTypedAnswer(hostId, sessionId, requestId, typed)
-                return
-            }
             appModel.openExternalSession(hostId, sessionId)
         }
     }

@@ -286,6 +286,19 @@ class RelayColdStartAndNetworkTransitionAppTest {
     }
 
     @Test
+    fun `deferred link change keeps the network type learned after the snapshots`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = false)
+        filter.onAvailable(2L, null, 100L)
+        filter.onLinkPropertiesChanged(2L, "first", null, 110L)
+        filter.onLinkPropertiesChanged(2L, "second", null, 120L)
+        assertTrue(filter.hasPendingChange())
+        assertEquals(true, filter.onCapabilitiesChanged(2L, true, 130L).cellularOnly)
+        val flushed = filter.onDebounceElapsed(2_000L)
+        assertEquals(Transition.CHANGED, flushed.transition)
+        assertEquals(true, flushed.cellularOnly)
+    }
+
+    @Test
     fun `NetworkTransitionFilter defers LinkProperties changes inside debounce window and coalesces or cancels cleanly`() {
         val filter = NetworkTransitionFilter(
             initialNetworkHandle = null,

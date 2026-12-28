@@ -83,6 +83,7 @@ internal object InternalIntentAuth {
         YuyuNotificationManager.EXTRA_DELIVERABLE_HOST_ID,
         YuyuNotificationManager.EXTRA_DELIVERABLE_ARTIFACT_ID,
         YuyuNotificationManager.EXTRA_TYPED_ANSWER,
+        YuyuNotificationManager.EXTRA_TYPED_ANSWER_TOKEN,
         YuyuNotificationManager.EXTRA_REQUEST_ID,
     )
 
