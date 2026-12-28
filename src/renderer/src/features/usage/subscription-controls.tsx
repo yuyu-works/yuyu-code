@@ -80,12 +80,15 @@ export function SubscriptionErrors({ edit, disabled }: { edit: Edit; disabled: b
   const name = useHostName()
   if (!edit.failedHosts.length && !edit.unavailable) return null
   const names = (ids: (string | null)[]) => ids.map(name).join(t('subscription.hostSeparator'))
+  const messages = [
+    edit.connected.length > 0 && t('subscription.failed', { hosts: names(edit.connected) }),
+    edit.disconnected.length > 0 &&
+      t('subscription.disconnected', { hosts: names(edit.disconnected) }),
+    edit.unavailable && t('subscription.unavailable'),
+  ].filter(Boolean)
   return (
     <div role="alert" className="k-sub-error">
-      {edit.connected.length > 0 && t('subscription.failed', { hosts: names(edit.connected) })}
-      {edit.disconnected.length > 0 &&
-        t('subscription.disconnected', { hosts: names(edit.disconnected) })}
-      {edit.unavailable && t('subscription.unavailable')}
+      {messages.join(currentLocale() === 'zh-CN' ? '' : ' ')}
       <button
         type="button"
         className="k-u-qfoot__link"
@@ -165,23 +168,23 @@ function DateCell({ plan, today, edit }: { plan: AccountPlan; today: string; edi
   const count = Math.round((atNoon(date.day) - atNoon(today)) / 86_400_000)
   const soon = attention === 'soon'
   const day = monthDay(atNoon(date.day))
-  const detail = soon
-    ? date.source === 'estimated'
-      ? t('subscription.estimate', { date: day })
-      : day
-    : count > 0
-      ? t('subscription.left', { count })
-      : count === 0
-        ? t('subscription.renewsToday')
-        : date.source !== 'user'
-          ? t('subscription.unchecked')
-          : null
   const source =
     date.source === 'user'
       ? t('subscription.manual')
       : date.asOf
         ? t('subscription.asOf', { date: monthDay(atNoon(date.asOf)) })
         : null
+  const detail = soon
+    ? date.source === 'estimated'
+      ? t('subscription.estimate', { date: day })
+      : day
+    : count > 0
+      ? t(source ? 'subscription.leftShort' : 'subscription.left', { count })
+      : count === 0
+        ? t('subscription.renewsToday')
+        : date.source !== 'user'
+          ? t('subscription.unchecked')
+          : null
   return (
     <>
       <b data-tone={soon ? 'attention' : undefined}>

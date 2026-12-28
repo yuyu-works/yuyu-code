@@ -373,3 +373,38 @@ it('keeps the sidebar and overview clear when subscription notices are off', asy
     'Codex’s subscription stopped',
   )
 })
+
+it('formats English days remaining and separates simultaneous save errors', async () => {
+  seedStores()
+  await applyLanguage('en')
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'mixed', label: 'Pro', email: null },
+    subscription: { renews: false, date: { day: '2028-04-05', source: 'estimated' } },
+  }
+  useAgentsStore.getState().setAll([agent])
+  setHostAgents('studio', [agent])
+  setHostAgents('build', [agent])
+  list.mockResolvedValue([agent])
+  save.mockImplementation(async (id) => {
+    if (id === 'studio') throw new Error('Unavailable')
+  })
+  const page = render(
+    <SubscriptionEdits>
+      <SubscriptionControls
+        plan={{ target: { agent, hostId: null }, subscription: agent.subscription }}
+        name="Sample"
+        now={new Date(2028, 2, 10, 12).getTime()}
+        away={false}
+        onSettings={vi.fn()}
+      />
+    </SubscriptionEdits>,
+  )
+  expect(page.container.querySelector('.k-sub-date small')?.textContent).toBe('26 days left')
+  await activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+  await activate(screen.getByRole('switch'))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toContain(
+    'Not saved on: Studio. Not connected, so not saved on: Build box.',
+  )
+})

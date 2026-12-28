@@ -278,6 +278,7 @@
     "today": "今天到期",
     "soon_other": "{{count}} 天后到期",
     "left_other": "还有 {{count}} 天",
+    "leftShort_other": "还有 {{count}} 天",
     "renewsToday": "今天续费",
     "expiry": "{{date}}到期",
     "renewal": "{{date}}续费",
