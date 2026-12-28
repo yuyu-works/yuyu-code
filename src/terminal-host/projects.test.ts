@@ -1,31 +1,35 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectRegistry, type Canonicalize } from './projects'
 
 const neverSettle = (): Promise<string> => new Promise<string>(() => {})
 
 describe('ProjectRegistry (#12388)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('matches healthy projects immediately without waiting for a hung sibling path', async () => {
     const canonicalize: Canonicalize = async (target) => {
       if (target === '/mnt/hung') return neverSettle()
       if (target === '/link/app') return '/real/app'
       return target
     }
-    // Use a long timeout so any accidental await on /mnt/hung would clearly delay the match.
+    vi.useFakeTimers()
     const projects = new ProjectRegistry('linux', canonicalize, () => '/home/user', 2_000)
     projects.set(['/mnt/hung', '/work/good', '/link/app'])
 
-    const startedAt = Date.now()
-    const [direct, viaReal, viaLink] = await Promise.all([
+    const matches = Promise.all([
       projects.match('/work/good'),
       projects.match('/real/app'),
       projects.match('/link/app'),
     ])
-    const elapsedMs = Date.now() - startedAt
+    await vi.advanceTimersByTimeAsync(0)
+    const [direct, viaReal, viaLink] = await matches
 
     expect(direct).toEqual({ projectPath: '/work/good', cwd: '/work/good' })
     expect(viaReal).toEqual({ projectPath: '/link/app', cwd: '/real/app' })
     expect(viaLink).toEqual({ projectPath: '/link/app', cwd: '/real/app' })
-    expect(elapsedMs).toBeLessThan(500)
+    expect(vi.getTimerCount()).toBe(1) // The hung mount is still pending.
   })
 
   it('bounds canonicalize calls with a per-path timeout in match, home, folderIn, and unknown lookups', async () => {
@@ -33,6 +37,7 @@ describe('ProjectRegistry (#12388)', () => {
       if (target.startsWith('/mnt/hung') || target === '/hung-home') return neverSettle()
       return target
     }
+    vi.useFakeTimers()
     const projects = new ProjectRegistry('linux', canonicalize, () => '/hung-home', 40)
     projects.set(['/mnt/hung', '/work/good'])
 
@@ -41,21 +46,24 @@ describe('ProjectRegistry (#12388)', () => {
     const good = await projects.match('/work/good')
     expect(good).toEqual({ projectPath: '/work/good', cwd: '/work/good' })
 
-    const [hungMatch, hungHome, hungFolder, unknownMatch] = await Promise.all([
+    const pending = Promise.all([
       projects.match('/mnt/hung'),
       projects.home(),
       projects.folderIn(good!, '/mnt/hung/sub'),
       projects.match('/work/unknown'),
     ])
+    await vi.advanceTimersByTimeAsync(40)
+    const [hungMatch, hungHome, hungFolder, unknownMatch] = await pending
     expect(hungMatch).toBeNull()
     expect(hungHome).toBeNull()
     expect(hungFolder).toBeNull()
     expect(unknownMatch).toBeNull()
 
     // Once the hung sibling has timed out, further unknown lookups return immediately.
-    const startedAt = Date.now()
-    expect(await projects.match('/work/still-unknown')).toBeNull()
-    expect(Date.now() - startedAt).toBeLessThan(30)
+    const unknown = projects.match('/work/still-unknown')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await unknown).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('stays responsive across repeated set() calls and ignores late rejections after timeout', async () => {
