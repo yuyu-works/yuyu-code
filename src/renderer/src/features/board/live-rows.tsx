@@ -14,7 +14,7 @@ import {
   useLoadSubagent,
   type SubagentDigestOf,
 } from '@renderer/features/session/subagent/progress'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { fullTime, scheduledTime } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
@@ -81,13 +81,13 @@ export const AgentLive = memo(function AgentLive({
           />
         }
         icon={<AgentMark agent={child.agentId} hostId={hostOfSession(child)} size={14} />}
-        iconTone={waiting ? 'reject' : 'info'}
+        iconTone={waiting ? 'wait' : 'live'}
         badgeDot={waiting}
         title={title}
         subinfo={subinfo}
         metric={startedAt !== null ? <Clock since={startedAt} /> : undefined}
         label={waiting ? t('status.agent.waiting') : t('status.agent.running')}
-        labelTone={waiting ? 'reject' : 'info'}
+        labelTone={waiting ? 'wait' : 'live'}
         subtitle={
           one ? undefined : waiting ? (
             <span className="kb-sub-seg kb-sub-seg--flex">
@@ -124,7 +124,7 @@ export const AgentLive = memo(function AgentLive({
               }}
             >
               {stopping ? (
-                <TurnDots phase="working" className="kb-stop-dots" />
+                <WaitDots className="kb-stop-dots" />
               ) : (
                 <PaneIcon icon={StopIcon} size={10} />
               )}
@@ -207,7 +207,7 @@ export const TaskLive = memo(function TaskLive({
     : task.kind === 'monitor'
       ? t('status.terminal.watching')
       : t('status.terminal.running')
-  const tone = isScheduled || task.kind === 'monitor' ? 'info' : 'success'
+  const tone = isScheduled ? 'draft' : 'live'
 
   const renderTrailing = () => {
     if (stopMode === 'stop') {
@@ -230,7 +230,7 @@ export const TaskLive = memo(function TaskLive({
           }}
         >
           {stopping ? (
-            <TurnDots phase="working" className="kb-stop-dots" />
+            <WaitDots className="kb-stop-dots" />
           ) : (
             <PaneIcon icon={StopIcon} size={10} />
           )}
@@ -262,7 +262,7 @@ export const TaskLive = memo(function TaskLive({
           }}
         >
           {stopping ? (
-            <TurnDots phase="working" className="kb-stop-dots" />
+            <WaitDots className="kb-stop-dots" />
           ) : (
             <PaneIcon icon={Message01Icon} size={10} />
           )}
@@ -288,7 +288,7 @@ export const TaskLive = memo(function TaskLive({
           }}
         >
           {restarting ? (
-            <TurnDots phase="working" className="kb-stop-dots" />
+            <WaitDots className="kb-stop-dots" />
           ) : (
             <PaneIcon icon={RefreshIcon} size={10} />
           )}

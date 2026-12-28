@@ -1018,7 +1018,7 @@ private fun BoxScope.LocalNetworkStageArt() {
                 .border(0.5.dp, colors.line, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.ink2)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(56.dp),
@@ -1631,10 +1631,10 @@ private fun WelcomeStepChooseMode(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(colors.controlTint),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Computer, size = 20.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Computer, size = 20.dp, tint = colors.ink2)
                     }
                 },
                 title = YuyuStrings.t("Local"),
@@ -1731,11 +1731,7 @@ private fun OnboardingModeCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!badgeText.isNullOrBlank()) {
-                        YuyuTag(
-                            text = badgeText,
-                            color = colors.primaryInk,
-                            background = colors.controlTint,
-                        )
+                        YuyuTag(text = badgeText)
                     }
                 }
                 Text(
@@ -2035,7 +2031,7 @@ private fun WelcomeStepComputers(
                             .height(72.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 failed -> {
@@ -2094,7 +2090,7 @@ private fun WelcomeStepComputers(
                             number = 3,
                             text = YuyuStrings.t("It appears here by itself"),
                             trailing = {
-                                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             },
                         )
                     }
@@ -2321,7 +2317,7 @@ private fun WelcomeStepInstall(
                         number = 3,
                         text = YuyuStrings.t("It appears here by itself"),
                         trailing = {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         },
                     )
                 }

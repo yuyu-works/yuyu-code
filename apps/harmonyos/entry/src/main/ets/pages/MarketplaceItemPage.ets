@@ -1012,7 +1012,7 @@ export struct MarketplaceItemPage {
       if (this.detail !== null && this.detail.state !== 'listed') {
         // Taken-down / Gone state
         Column({ space: 12 }) {
-          YuyuIcon({ icon: 'alert', iconSize: 32, tint: this.palette.att });
+          YuyuIcon({ icon: 'alert', iconSize: 32, tint: this.palette.warning });
           Text(this.ms().itemUnavailableTitle)
             .fontSize(scaledFont(18, this.textSizeIndex))
             .fontWeight(FontWeight.Bold)
@@ -1208,12 +1208,12 @@ export struct MarketplaceItemPage {
                     }
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
-                        YuyuIcon({ icon: fact.icon, iconSize: 16, tint: this.palette.control });
+                        YuyuIcon({ icon: fact.icon, iconSize: 16, tint: this.palette.iconInk });
                       }
                       .width(28)
                       .height(28)
                       .borderRadius(8)
-                      .backgroundColor(this.palette.controlTint);
+                      .backgroundColor(this.palette.subtle);
 
                       Column({ space: 4 }) {
                         Text(fact.title)
@@ -1261,7 +1261,7 @@ export struct MarketplaceItemPage {
 
             if (this.loadingDetail) {
               Row() {
-                TurnDots({ color: this.palette.control });
+                TurnDots({ color: this.palette.ink3 });
               }
               .width('100%')
               .justifyContent(FlexAlign.Center)
@@ -1293,12 +1293,12 @@ export struct MarketplaceItemPage {
                           Text(String(idx + 1))
                             .fontSize(scaledFont(12, this.textSizeIndex))
                             .fontWeight(FontWeight.Bold)
-                            .fontColor(step.waitsForYou ? this.palette.att : this.palette.control);
+                            .fontColor(this.palette.ink2);
                         }
                         .width(24)
                         .height(24)
                         .borderRadius(12)
-                        .backgroundColor(step.waitsForYou ? this.palette.attTint : this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
 
                         Column({ space: 2 }) {
                           Row({ space: 6 }) {
@@ -1311,10 +1311,10 @@ export struct MarketplaceItemPage {
                               Text(this.ms().itemWorkflowWaits)
                                 .fontSize(scaledFont(11, this.textSizeIndex))
                                 .fontWeight(FontWeight.Medium)
-                                .fontColor(this.palette.att)
+                                .fontColor(this.palette.ink2)
                                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                                 .borderRadius(9)
-                                .backgroundColor(this.palette.attTint);
+                                .backgroundColor(this.palette.subtle);
                             } else if (step.differentAgent) {
                               Text(this.ms().itemWorkflowStepFreshAgent)
                                 .fontSize(scaledFont(11, this.textSizeIndex))
@@ -1352,12 +1352,12 @@ export struct MarketplaceItemPage {
                           Text(String(idx + 1))
                             .fontSize(scaledFont(12, this.textSizeIndex))
                             .fontWeight(FontWeight.Bold)
-                            .fontColor(this.item.waits.indexOf(stepName) >= 0 ? this.palette.att : this.palette.control);
+                            .fontColor(this.palette.ink2);
                         }
                         .width(24)
                         .height(24)
                         .borderRadius(12)
-                        .backgroundColor(this.item.waits.indexOf(stepName) >= 0 ? this.palette.attTint : this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
 
                         Text(stepName)
                           .fontSize(scaledFont(14.5, this.textSizeIndex))
@@ -1369,10 +1369,10 @@ export struct MarketplaceItemPage {
                           Text(this.ms().itemWorkflowWaits)
                             .fontSize(scaledFont(11, this.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.att)
+                            .fontColor(this.palette.ink2)
                             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                             .borderRadius(9)
-                            .backgroundColor(this.palette.attTint);
+                            .backgroundColor(this.palette.subtle);
                         }
                       }
                       .width('100%')

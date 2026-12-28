@@ -1,5 +1,5 @@
 import {
-  allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  canPinSessionSummary, allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
   activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
@@ -68,6 +68,7 @@ export interface HomeInput {
   style?: HomeProjectStyle;
   sort?: HomeProjectSort;
   flatOrder?: string[];
+  flatPinnedProjects?: Record<string, Project>;
   showEmpty?: boolean;
   showBots?: boolean;
 }
@@ -85,6 +86,7 @@ export interface HomeLine {
   channel?: BotChannelView;
   members?: SwarmSidebarMember[];
   dispatchedBy?: BotView;
+  ownerPending?: boolean;
   pinnedProjectName?: string;
   batch?: number;
   waiting: number;
@@ -105,6 +107,7 @@ export interface HomeBlock {
   lines: HomeLine[];
   total: number;
   unplaced?: HomeLine[];
+  sentTotal?: number;
   running: number;
   waiting: number;
   open: boolean;
@@ -295,7 +298,7 @@ export function homeStack(block: HomeBlock, choice: HomeSelection): HomeStack | 
   const sent = block.kind === 'bot' && !choice.hidden.length;
   const stack: HomeStack = {
     kind: sent ? 'sent' : block.bot ? 'chats' : 'project',
-    total: sent ? rest.length : block.total,
+    total: sent ? block.sentTotal ?? rest.length : block.total,
     marks: rest.slice(0, 4).map((line: HomeLine): string => line.agentId),
     running: choice.stack?.running ?? 0, waiting: choice.stack?.waiting ?? 0,
     fresh: choice.stack?.fresh ?? 0, names: [],
@@ -317,7 +320,26 @@ function workLine(s: SessionSummary): HomeLine {
     waiting, running: !waiting && s.phase === 'running' ? 1 : 0, fresh: s.unread, failed: s.phase === 'error' };
 }
 
+// The dispatch list includes project work too, even though only work outside
+// projects makes Home show a separate tail when all chats fit.
+export function dispatchedByBot(sessions: SessionSummary[], hidden: Set<string>): Map<string, SessionSummary[]> {
+  const unique = new Map<string, SessionSummary>();
+  for (const s of sessions) {
+    if (s.origin === 'bot_work' && s.bot && s.archivedAt === undefined && !hidden.has(s.id)) unique.set(s.id, s);
+  }
+  const byBot = new Map<string, SessionSummary[]>();
+  unique.forEach((s: SessionSummary): void => {
+    if (!s.bot) return;
+    const key = (s.bot.homeHostId || s.hostId) + '/' + s.bot.botId;
+    const list = byBot.get(key) ?? [];
+    list.push(s);
+    byBot.set(key, list);
+  });
+  return byBot;
+}
+
 interface HomeWork {
+  sent: Map<string, SessionSummary[]>;
   placed: Map<string, HomeLine[]>;
   unplaced: Map<string, HomeLine[]>;
   batchedChildren: Set<string>;
@@ -325,6 +347,7 @@ interface HomeWork {
 
 function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
   const work: HomeWork = {
+    sent: dispatchedByBot(input.botSessions ?? [], hidden),
     placed: new Map<string, HomeLine[]>(), unplaced: new Map<string, HomeLine[]>(), batchedChildren: new Set<string>(),
   };
   const batches = new Map<string, HomeLine[]>();
@@ -342,25 +365,27 @@ function homeWork(input: HomeInput, hidden: Set<string>): HomeWork {
       if (project.archivedAt === undefined) paths.add(homeProjectFoldKey(host.id, project.path));
     }
   }
-  for (const s of input.botSessions ?? []) {
-    if (s.origin !== 'bot_work' || !s.bot || s.archivedAt !== undefined || hidden.has(s.id)) continue;
-    const key = (s.bot.homeHostId || s.hostId) + '/' + s.bot.botId;
-    const line = workLine(s);
-    line.dispatchedBy = bots.get(key);
-    const projectKey = homeProjectFoldKey(s.hostId, s.projectPath);
-    const listed = isProjectListed(s, input.visibilityBySession?.[s.id],
-      shown.has(key) || (owners.get(s.bot.botId) === key && shown.has(s.bot.botId)));
-    if (!listed || !paths.has(projectKey)) {
-      const loose = work.unplaced.get(key) ?? [];
-      loose.push(line);
-      work.unplaced.set(key, loose);
-    } else {
-      const batchKey = JSON.stringify([projectKey, key]);
-      const lines = batches.get(batchKey) ?? [];
-      lines.push(line);
-      batches.set(batchKey, lines);
+  work.sent.forEach((sessions: SessionSummary[], key: string): void => {
+    for (const s of sessions) {
+      if (!s.bot) continue;
+      const line = workLine(s);
+      line.dispatchedBy = bots.get(key);
+      line.ownerPending = !line.dispatchedBy;
+      const projectKey = homeProjectFoldKey(s.hostId, s.projectPath);
+      const listed = isProjectListed(s, input.visibilityBySession?.[s.id],
+        shown.has(key) || (owners.get(s.bot.botId) === key && shown.has(s.bot.botId)));
+      if (!listed || !paths.has(projectKey)) {
+        const loose = work.unplaced.get(key) ?? [];
+        loose.push(line);
+        work.unplaced.set(key, loose);
+      } else {
+        const batchKey = JSON.stringify([projectKey, key]);
+        const lines = batches.get(batchKey) ?? [];
+        lines.push(line);
+        batches.set(batchKey, lines);
+      }
     }
-  }
+  });
   // Resolve all batches in one tree while each session still has its own row.
   const members: HomeLine[] = [];
   batches.forEach((lines: HomeLine[]): void => {
@@ -408,6 +433,19 @@ function projectMeta(row: HomeProjectRowModel, work: HomeWork): HomeTreeProjectM
   return meta;
 }
 
+// HomeTree omits Bot parents. Filter its resulting roots, after it has
+// already grouped descendants under their host-qualified parent.
+export function projectRoots(input: HomeInput, nodes: HomeNode[]): HomeNode[] {
+  const botRoots = new Set<string>((input.botSessions ?? []).map(s => s.id));
+  if (!botRoots.size) return nodes;
+  return nodes.filter((node: HomeNode): boolean => {
+    const parent = node.session?.parentId;
+    if (!parent) return true;
+    const prefix = node.hostId + '/';
+    return !botRoots.has(parent.startsWith(prefix) ? parent : prefix + parent);
+  });
+}
+
 export function homeView(input: HomeInput): HomeView {
   const layout = input.layout ?? 'computer';
   const hiddenSessions = new Set<string>(input.dustHiddenSessionIds ?? []);
@@ -421,7 +459,7 @@ export function homeView(input: HomeInput): HomeView {
   const others = input.sessions.concat(input.subSessions ?? [], input.botSessions ?? [], input.archivedSessions ?? []);
   const records = workflowRecords(input.tasks ?? [], new WorkflowSources(sessions, others));
   const tree = buildHomeGroups(sessions, tasks, input.taskSessions ?? [], null, input.projectsByHost, others);
-  const nodes = tree.needsYou.concat(tree.running, tree.recent);
+  const nodes = projectRoots(input, tree.needsYou.concat(tree.running, tree.recent));
   const pinsByHost = new Map<string, HomeNode[]>();
   const away = new Set<string>(input.hosts.filter(homeAway).map((host: HostSummary): string => host.id));
   // The tree owns these nodes. Swarm activity is supplied separately from session snapshots.
@@ -442,8 +480,9 @@ export function homeView(input: HomeInput): HomeView {
       node.requests = Math.max(node.requests, waiting);
     }
   }
+  // Request separate pin sections so detached pins below are not also counted in each project row.
   const snap = buildHomeProjectsSnapshot(input.hosts, input.projectsByHost, nodes,
-    true, layout, input.sort ?? 'custom', true, input.flatOrder ?? [], input.noProjectByHost);
+    true, layout, input.sort ?? 'custom', true, input.flatOrder ?? [], input.noProjectByHost, {});
   const byId = new Map<string, SessionSummary>();
   for (const s of input.sessions.concat(input.botSessions ?? [])) byId.set(s.id, s);
   const sections: HomeSection[] = [];
@@ -467,6 +506,7 @@ export function homeView(input: HomeInput): HomeView {
       if (!host || read?.missing?.includes('bots.list')) continue;
       const block = botBlock(host, read, bot, byId, input.channels ?? [],
         work.unplaced.get(host.id + '/' + bot.id) ?? []);
+      block.sentTotal = work.sent.get(host.id + '/' + bot.id)?.length ?? 0;
       bots.push(block);
       const own = byHost.get(host.id) ?? [];
       own.push(block);
@@ -495,6 +535,9 @@ export function homeView(input: HomeInput): HomeView {
     }
     let hidden = 0;
     for (const row of group.items) {
+      // The flat snapshot keeps projects in one lane. Menus and moves need their actual pin state.
+      const pinnedProject = input.flatPinnedProjects?.[row.id];
+      if (pinnedProject) row.project = pinnedProject;
       const path = row.project?.path ?? null;
       const key = homeProjectFoldKey(host.id, path);
       const order = row.project ?? prefs;
@@ -752,6 +795,7 @@ export type HomeAction =
 
 export interface HomeTarget {
   hostId: string;
+  noProject?: boolean;
   path: string | null;
   botId?: string;
   chatId?: string;
@@ -761,6 +805,7 @@ export interface HomeTarget {
 
 export function homeTarget(block: HomeBlock, line?: HomeLine): HomeTarget {
   return { hostId: block.host.id, path: block.project?.project?.path ?? null, botId: block.bot?.id,
+    noProject: block.kind === 'project' && !block.project?.project,
     chatId: line?.chat?.id, sessionId: line?.session?.id, taskId: line?.node?.task?.id };
 }
 
@@ -837,7 +882,7 @@ export function lineActions(block: HomeBlock, line: HomeLine): HomeAction[] {
   }
   if (s && hasOpenTurn(s) && can('sessions.cancel')) actions.push('stop');
   const task = line.node?.task;
-  if (!s?.parentId && can(task ? 'tasks.update' : 'sessions.pin')) {
+  if ((task || canPinSessionSummary(s)) && can(task ? 'tasks.update' : 'sessions.pin')) {
     actions.push(line.node?.pinnedAt !== undefined || s?.pinned ? 'unpin' : 'pin');
   }
   if (can(task ? 'tasks.update' : 'sessions.markUnread')) actions.push(line.fresh ? 'read' : 'unread');

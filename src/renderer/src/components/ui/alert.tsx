@@ -12,6 +12,9 @@ const alertVariants = cva(
           'bg-card text-destructive *:data-[slot=alert-description]:text-secondary *:[svg]:text-current',
         warning:
           'bg-card text-primary *:data-[slot=alert-description]:text-secondary *:[svg]:text-warning',
+        // Something waits for the user's answer.
+        attention:
+          'bg-card text-primary *:data-[slot=alert-description]:text-secondary *:[svg]:text-attention-dot',
         // Something to decide or a task under way, such as an agent update: the icon in its color.
         info: 'bg-card text-primary *:data-[slot=alert-description]:text-secondary *:[svg]:text-info',
         success:

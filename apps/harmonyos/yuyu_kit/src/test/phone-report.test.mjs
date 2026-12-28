@@ -147,3 +147,12 @@ test('standalone pairing codes, credentials split across lines and account paths
     assert.doesNotMatch(value, /ABC2|DEF3|2BC3|privateValue|AKIA|other-account/i);
   }
 });
+
+test('phone log labels use the filter clock, local midnight and the recorded boundaries', () => {
+  assert.deepEqual(kit.phoneLogBounds({ kind: 'hour' }, now), { from: now - 3600000, to: now });
+  assert.deepEqual(kit.phoneLogBounds({ kind: 'today' }, now), { from: new Date(now).setHours(0, 0, 0, 0), to: now });
+  assert.deepEqual(kit.phoneLogBounds({ kind: 'twoDays' }, now), { from: now - 48 * 3600000, to: now });
+  assert.deepEqual(kit.phoneLogBounds({ kind: 'span', from: now - 5000, to: now + 1 }, now),
+    { from: now - 5000, to: now });
+  assert.equal(kit.phoneLogBounds({ kind: 'span' }, now), undefined);
+});

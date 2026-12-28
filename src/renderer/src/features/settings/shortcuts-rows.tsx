@@ -591,7 +591,7 @@ export function GlobalShortcutControl({
           <Pill tone="warning">{t('shortcuts.global.unavailableBadge')}</Pill>
         )}
         {!recording && !persistedConflict && waylandLimited && (
-          <Pill tone="attention">{t('shortcuts.global.waylandBadge')}</Pill>
+          <Pill tone="warning">{t('shortcuts.global.waylandBadge')}</Pill>
         )}
         {!recording && registrationFailed && (
           <SetButton variant="ghost" size="sm" disabled={busy} onClick={onRetry}>

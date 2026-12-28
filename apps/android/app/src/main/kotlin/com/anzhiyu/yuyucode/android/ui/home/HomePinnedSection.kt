@@ -245,13 +245,13 @@ internal fun HomePinnedBotRow(
 
     val latestOnSwipePin by rememberUpdatedState(onSwipePinBot)
     val pinSwipeLabel = YuyuStrings.t("Pin")
-    val leadingActions = remember(online, hostState.supportsSidebarPins, pinSwipeLabel, colors.usageOrange) {
+    val leadingActions = remember(online, hostState.supportsSidebarPins, pinSwipeLabel, colors.info) {
         if (online || !hostState.supportsSidebarPins) {
             listOf(
                 SwipeRowAction(
                     icon = YuyuIcon.Pin,
                     label = pinSwipeLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnSwipePin() },
                 ),
             )
@@ -524,7 +524,7 @@ internal fun HomePinnedNodeRow(
     } else {
         ""
     }
-    val leadingActions = remember(session, task, online, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, online, pinLabel, readLabel, colors.info, colors.control) {
         if (!online) {
             emptyList()
         } else if (session != null) {
@@ -532,7 +532,7 @@ internal fun HomePinnedNodeRow(
                 SwipeRowAction(
                     icon = YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnOpenPinSessionSheet(session) },
                 ),
                 SwipeRowAction(
@@ -547,7 +547,7 @@ internal fun HomePinnedNodeRow(
                 SwipeRowAction(
                     icon = YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnOpenPinTaskSheet(task) },
                 ),
             )

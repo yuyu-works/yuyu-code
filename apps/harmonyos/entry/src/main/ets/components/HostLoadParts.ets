@@ -267,7 +267,7 @@ export struct HostLoadPowerCard {
           if (primaryPowerReading(this.load.power) !== undefined) {
             Column({ space: 4 }) {
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'bolt', iconSize: 15, tint: this.palette.fox });
+                YuyuIcon({ icon: 'bolt', iconSize: 15, tint: this.palette.ink3 });
                 Text(primaryPowerReading(this.load.power)?.kind === 'cpu'
                   ? hostAdminStrings(this.language).loadCpuPower
                   : hostAdminStrings(this.language).loadSystemPower)

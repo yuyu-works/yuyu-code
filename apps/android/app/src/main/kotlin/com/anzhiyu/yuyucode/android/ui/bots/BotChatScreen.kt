@@ -1854,7 +1854,7 @@ fun BotChatScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                                 Text(
                                     text = YuyuStrings.t("Opening conversation…"),
                                     style = YuyuType.facts,
@@ -1948,7 +1948,7 @@ fun BotChatScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         if (sessionState.loadingOlder) {
-                                            DotMatrix(size = 10.dp, color = colors.fox, animated = true)
+                                            DotMatrix(size = 10.dp, color = colors.ink3, animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Loading earlier\u2026"),
                                                 style = YuyuType.tag,
@@ -4338,7 +4338,7 @@ private fun BotWorkApprovalDock(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                                 Text(
                                     text = YuyuStrings.t("Loading approval…"),
                                     style = YuyuType.facts,

@@ -55,7 +55,7 @@ struct ShelfItem: Identifiable {
       if plugin.held?.requiresDesktopUpdate == true { return Text(verbatim: yuyuText("Update on your computer.")) }
       if plugin.held != nil { return Text("Its update asks for more").foregroundStyle(Palette.att) }
       switch plugin.state {
-      case .needsSetup: return Text("Needs setup").foregroundStyle(Palette.att)
+      case .needsSetup: return Text("Needs setup").foregroundStyle(Palette.warning)
       case .error: return Text("Stopped").foregroundStyle(Palette.danger)
       default: break
       }
@@ -67,8 +67,8 @@ struct ShelfItem: Identifiable {
       let check = library.state(of: server, connection: places[0].connections[server.id])
       var parts: [String] = []
       switch check {
-      case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.att)
-      case .keysHeld?: return Text(verbatim: McpWords.keysHeld).foregroundStyle(Palette.att)
+      case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.warning)
+      case .keysHeld?: return Text(verbatim: McpWords.keysHeld).foregroundStyle(Palette.warning)
       case .error?: return Text("Couldn't connect").foregroundStyle(Palette.danger)
       case .connected(let tools, _, _, _)? where tools > 0 && everywhere:
         parts.append(String(localized: "\(tools) tools"))

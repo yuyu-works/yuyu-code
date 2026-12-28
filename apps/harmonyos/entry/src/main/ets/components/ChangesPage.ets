@@ -710,7 +710,7 @@ export struct ChangesPage {
       Row({ space: 10 }) {
         Button(this.zh() ? `推送 ${step.ahead} 个提交` : `Push ${step.ahead} ${step.ahead === 1 ? 'commit' : 'commits'}`)
           .height(42).layoutWeight(1).fontSize(14).fontWeight(600)
-          .fontColor(this.palette.onFill).backgroundColor(gitPushesToDefault(st) ? this.palette.warning : this.palette.control).borderRadius(12)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
           .enabled(!this.busy)
           .onClick((): void => {
             const remote = st.push?.remote ?? st.remote?.name ?? 'origin';
@@ -747,7 +747,7 @@ export struct ChangesPage {
       Column({ space: 4 }) {
         Button(step.kind === 'conflicts' ? this.copy().askResolve : step.kind === 'diverged' ? this.copy().askRebase : this.copy().askFix)
           .height(42).width('100%').fontSize(14).fontWeight(600)
-          .fontColor(this.palette.onFill).backgroundColor(this.palette.fox).borderRadius(12)
+          .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
           .onClick((): void => {
             if (step.handoffPrompt !== undefined) {
               if (this.onHandoffToComposer !== undefined) {
@@ -891,7 +891,7 @@ export struct ChangesPage {
       .onClick((): void => { void this.toggleCommitExpanded(commit); });
 
       Text(commit.oid.slice(0, 7))
-        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.control);
+        .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
       Text(commit.subject)
         .fontSize(13).fontColor(this.palette.ink)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -1161,7 +1161,7 @@ export struct ChangesPage {
             Column({ space: 12 }) {
               Row({ space: 10 }) {
                 Row({ space: 8 }) {
-                  YuyuIcon({ icon: 'branch', iconSize: 16, tint: this.palette.control });
+                  YuyuIcon({ icon: 'branch', iconSize: 16, tint: this.palette.iconInk });
                   Column({ space: 2 }) {
                     Text(this.status.head.branch ?? (this.status.head.oid ? `Detached ${this.status.head.oid.slice(0, 7)}` : 'HEAD'))
                       .fontSize(15).fontWeight(600).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)

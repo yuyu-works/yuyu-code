@@ -545,7 +545,7 @@ function LocalSkillBatchPreviewBody({
       )
     }
     if (outcome?.status === 'failed' || item.status === 'error') {
-      return <MarketStatus tone="warn">{t('skills.localPreview.statusFailed')}</MarketStatus>
+      return <MarketStatus tone="bad">{t('skills.localPreview.statusFailed')}</MarketStatus>
     }
     const existing = item.conflictKind === 'existing' || item.conflictKind === 'both'
     const twice = item.conflictKind === 'batch-duplicate' || item.conflictKind === 'both'

@@ -599,3 +599,26 @@ test('Home placement follows three-place rules across By computer, Flat, Single 
   const resolved = resolveBotPin('h1', 'b-glob', { 'b-glob': { pinnedAt: 500, pinScope: 'sidebar' } }, ['h1/b-glob']);
   assert.deepEqual(resolved, { scope: 'sidebar', pinnedAt: 500, localOnly: false, localIndex: -1 });
 });
+
+test('project totals retain pinned sessions and tasks unless Home requests separate pin sections', () => {
+  const host = makeHost('h1', 'Studio');
+  const projects = { h1: [makeProject('/p', 'Project')] };
+  const nodes = [
+    makeSessionNode('one', 'h1', 'Studio', '/p', { pinnedAt: 1, pinScope: 'sidebar' }),
+    makeTaskNode('two', 'h1', 'Studio', '/p', { pinnedAt: 2 }),
+    makeSessionNode('three', 'h1', 'Studio', '/p', { pinnedAt: 3, pinScope: 'project' }),
+  ];
+  for (const layout of ['computer', 'flat']) {
+    const args = [[host], projects, nodes, true, layout, 'custom', true, [], {}];
+    const projectsOnly = buildHomeProjectsSnapshot(...args);
+    const row = projectsOnly.groups[0].items[0];
+    assert.deepEqual(row.nodes.map(n => n.id).sort(), nodes.map(n => n.id).sort());
+    assert.equal(projectsOnly.pinned.nodes.length, 0);
+    assert.equal(projectsOnly.groups[0].pinnedNodes.length, 0);
+    const complete = buildHomeProjectsSnapshot(...args, {});
+    assert.deepEqual(complete.groups[0].items[0].nodes.map(n => n.id), ['h1/three']);
+    assert.equal(complete.pinned.nodes.length, layout === 'computer' ? 1 : 2);
+    assert.equal(complete.groups[0].pinnedNodes.length, layout === 'computer' ? 1 : 0);
+    assert.equal(nodes[0].pinScope, 'sidebar');
+  }
+});

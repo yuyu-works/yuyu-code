@@ -409,7 +409,7 @@
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-dot[data-tone='warn'] {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 :is(.kettu-settings, .kettu-sd) .ui-sg-label small .k-mono {
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));

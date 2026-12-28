@@ -2299,7 +2299,7 @@ private fun RestartingHostBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DotMatrix(size = 14.dp, color = colors.control, animated = true)
+            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
             SelectionContainer(modifier = Modifier.weight(1f)) {
                 Text(
                     text = YuyuStrings.tf("%@ is restarting to install an update.", hostName),

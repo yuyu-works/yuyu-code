@@ -198,7 +198,7 @@ export function StandingTag({
   tone,
   children,
 }: {
-  tone?: 'red' | 'green' | 'gray'
+  tone?: 'red' | 'amber' | 'green' | 'gray'
   children: ReactNode
 }) {
   return (

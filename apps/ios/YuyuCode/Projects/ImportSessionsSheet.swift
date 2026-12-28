@@ -245,7 +245,7 @@ struct ImportSessionsSheet: View {
       let left = (cache.lastRequestAt + ttl) / 1000 - now.timeIntervalSince1970
       if left > 0 {
         let minutes = max(1, Int((left / 60).rounded(.up)))
-        let warm = Text("\(Text(Image(icon: .timer))) Cache \(minutes) min left").foregroundStyle(Palette.att)
+        let warm = Text("\(Text(Image(icon: .timer))) Cache \(minutes) min left").foregroundStyle(Palette.warning)
         return age.map { Text("\(warm) · \($0.foregroundStyle(Palette.ink3))") } ?? warm
       }
     }

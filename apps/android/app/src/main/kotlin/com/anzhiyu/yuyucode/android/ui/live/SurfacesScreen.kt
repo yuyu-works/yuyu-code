@@ -1105,7 +1105,7 @@ fun SurfacesPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TurnDots(size = 20.dp, color = colors.fox, animated = true)
+                    TurnDots(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             activeTerminal != null -> {
@@ -1456,8 +1456,8 @@ private fun SurfacesMoreDropdownMenu(
             )
             if (activeTerminal.agentAllowed == true) {
                 DropdownMenuItem(
-                    text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.warning) },
-                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.warning) },
+                    text = { Text(YuyuStrings.tf("Stop %@ using it", agentName), style = YuyuType.body, color = colors.dangerStrong) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Stop, size = 16.dp, tint = colors.dangerStrong) },
                     onClick = { onRevokeTerminalAgent(activeTerminal) },
                 )
             }
@@ -1771,10 +1771,10 @@ private fun ColumnScope.SurfacesTerminalPane(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(colors.controlTint),
+                                .background(colors.subtle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.control)
+                            YuyuIconView(icon = YuyuIcon.Lock, size = 24.dp, tint = colors.ink2)
                         }
                         Text(text = YuyuStrings.t("Terminal is locked"), style = YuyuType.navTitle, color = colors.ink)
                         Text(
@@ -2093,7 +2093,7 @@ private fun ColumnScope.SurfacesDevicePane(
                                     textAlign = TextAlign.Center,
                                 )
                             } else {
-                                TurnDots(size = 18.dp, color = colors.paneAgent, animated = true)
+                                TurnDots(size = 18.dp, color = Color.White.copy(alpha = 0.8f), animated = true)
                                 Text(
                                     text = YuyuStrings.t("Connecting to screen…"),
                                     style = YuyuType.tag,

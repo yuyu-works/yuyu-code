@@ -663,7 +663,7 @@ private fun BackgroundTaskBoardItem(
                 }
                 when {
                     loadingOutput -> {
-                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
                     output == null || output.output.isBlank() -> {
                         Text(
@@ -1363,7 +1363,7 @@ fun ModelRequestsPanelScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             unavailable -> {
@@ -1573,7 +1573,7 @@ fun ModelRequestsPanelScreen(
                 when {
                     loadingRaw -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                         }
                     }
                     rawError != null -> {
@@ -1677,7 +1677,7 @@ private fun RequestsSystemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Doc, size = 18.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Doc, size = 18.dp, tint = colors.iconInk)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (system.kind == "instructions") {

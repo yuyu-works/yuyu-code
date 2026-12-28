@@ -137,11 +137,11 @@ private struct PublishedPageRow: View {
         Text(verbatim: title).lineLimit(1)
         Text(verbatim: line).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
         if page.takenDown {
-          Text("Taken down", tableName: "Yuyu").font(.caption.weight(.medium)).foregroundStyle(Palette.att)
+          Text("Taken down", tableName: "Yuyu").font(.caption.weight(.medium)).foregroundStyle(Palette.danger)
           ShareSheet.takenDownNote.font(Typography.facts).foregroundStyle(Palette.ink3)
         }
         if page.otherAccount {
-          Text("Another account").font(.caption.weight(.medium)).foregroundStyle(Palette.att)
+          Text("Another account").font(.caption.weight(.medium)).foregroundStyle(Palette.warning)
         }
       }
       Spacer(minLength: 4)

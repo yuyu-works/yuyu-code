@@ -58,7 +58,7 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { openPluginPage as openMarketplacePluginPage } from '@renderer/features/marketplace/plugin-landing'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import {
   DangerButton,
   Pill,
@@ -1100,7 +1100,7 @@ function PairingCard({
         </div>
       </div>
       <div className="kbc-wait">
-        <TurnDots phase="thinking" className="size-3 shrink-0" />
+        <WaitDots phase="thinking" className="size-3 shrink-0" />
         <span>{t('channel.waiting', { channel: channelName })}</span>
         <span className="kbc-wait__left">{t('channel.expiresIn', { time: countdown(left) })}</span>
       </div>

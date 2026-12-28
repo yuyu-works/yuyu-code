@@ -18,11 +18,11 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--pane-fox);
+  background: var(--status-dot-unread);
   box-shadow: 0 0 0 2px var(--bg-app);
 }
 .kp-bar-dot--needs {
-  background: var(--warning);
+  background: var(--attention-dot);
 }
 
 /* The edge between the main area and a pane: thin 1px fading line with a wider centered hit strip. */

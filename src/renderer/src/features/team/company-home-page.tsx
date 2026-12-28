@@ -82,6 +82,10 @@ const ACCESS_PAGES: Partial<
   'sign-in-unconfirmed': { note: 'teamInstances.switcher.noteUnconfirmed', first: 'wait' },
 }
 
+/** Only requests to approve wait for the user; the other states say what is wrong. */
+const teamTone = (kind: ReturnType<typeof teamSwitcherStatusKind>) =>
+  kind === 'ready' ? 'success' : kind === 'pending-approvals' ? 'attention' : 'warning'
+
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
 function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; saved?: boolean }) {
   const { t: ty } = useTeamText()
@@ -93,7 +97,7 @@ function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; sav
       mark={<TeamIcon icon={UserGroupIcon} size={18} />}
       name={team.name}
       badge={
-        <Pill tone={teamSwitcherStatusKind(team) === 'ready' ? 'success' : 'attention'}>
+        <Pill tone={teamTone(teamSwitcherStatusKind(team))}>
           {teamStatusText(team, t, ty, details?.[team.teamId]?.myPendingEnrollment)}
         </Pill>
       }

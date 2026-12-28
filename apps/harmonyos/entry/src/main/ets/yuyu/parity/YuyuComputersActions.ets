@@ -3,6 +3,7 @@ import { accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import type { InstanceViewSnapshot } from '../../state/InstanceStore';
 import { rpcFailureWords } from '../YuyuServerCopy';
+import { tabComputers } from './YuyuComputersModel';
 import type { ComputerDiscovery } from './YuyuComputersModel';
 
 export function signedInComputerOwner(account: AccountViewState, instance: InstanceViewSnapshot): string {
@@ -11,10 +12,31 @@ export function signedInComputerOwner(account: AccountViewState, instance: Insta
 }
 
 export function computerIdentity(store: AppStore, id: string): string {
-  const host = store.hosts.find(item => item.id === id && item.connectionReason !== 'other_account');
+  const host = tabComputers(store.hosts).find(item => item.id === id);
   if (!host) return '';
   return JSON.stringify([accountSession.sessionGeneration, store.hostPairingKey(id), host.pairedAt,
     store.hostConnectionGeneration(id), store.hostOnline(id), host.connectionReason]);
+}
+
+export interface ComputerRemoval {
+  id: string;
+  name: string;
+  current: () => boolean;
+  samePairing: () => boolean;
+}
+
+export function computerRemoval(store: AppStore, id: string): ComputerRemoval | undefined {
+  const host = tabComputers(store.hosts).find(item => item.id === id);
+  if (!host) return undefined;
+  const identity = computerIdentity(store, id);
+  const pairing = store.hostPairingKey(id);
+  const pairedAt = host.pairedAt;
+  const name = host.name;
+  const samePairing = (): boolean => store.hostPairingKey(id) === pairing &&
+    store.hosts.some(item => item.id === id && item.pairedAt === pairedAt);
+  const current = (): boolean => samePairing() && computerIdentity(store, id) === identity &&
+    store.hosts.some(item => item.id === id && item.name === name);
+  return { id, name, current, samePairing };
 }
 
 function sameChoice(a: AccountComputer, b: AccountComputer): boolean {

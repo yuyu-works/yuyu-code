@@ -15,7 +15,7 @@ import { isSessionInArchivedProject } from '@renderer/stores/projects'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { agentNeed } from './start-options'
 
-export type LineTone = 'muted' | 'attention' | 'danger'
+export type LineTone = 'muted' | 'warning' | 'danger'
 
 /**
  * The line under an agent in the picker: what it needs before it can start, else its harness when
@@ -41,7 +41,7 @@ export function agentLine(
           : 'session:newSession.picker.versionUnsupported',
         { version: warning.version },
       ),
-      tone: 'attention',
+      tone: 'warning',
     }
   }
   const { officialDisabled } = resolveAgentProviderState(status, providerOverlay)
@@ -56,7 +56,7 @@ export function agentLine(
       text: i18n.t('session:newSession.picker.needsUpdate', {
         problem: problem ? shortLabel(problem.reason) : i18n.t('agents:problem.tooOld'),
       }),
-      tone: 'attention',
+      tone: 'warning',
       ...(problem ? { title: problem.text } : {}),
     }
   }
@@ -78,10 +78,10 @@ export function agentLine(
   }
   if (need === 'failed') return { text: i18n.t('session:newSession.picker.failed'), tone: 'danger' }
   if (sourceStatus === 'no_model_source') {
-    return { text: i18n.t('session:newSession.picker.noModelSources'), tone: 'attention' }
+    return { text: i18n.t('session:newSession.picker.noModelSources'), tone: 'warning' }
   }
   if (sourceStatus === 'needs_sign_in')
-    return { text: i18n.t('session:newSession.picker.signedOut'), tone: 'attention' }
+    return { text: i18n.t('session:newSession.picker.signedOut'), tone: 'warning' }
   const parts: string[] = []
   if (status.name !== status.harnessName) parts.push(status.harnessName)
   if (!officialDisabled && status.account?.label) parts.push(status.account.label)

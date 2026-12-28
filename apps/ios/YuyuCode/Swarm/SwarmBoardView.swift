@@ -243,10 +243,10 @@ struct SwarmBoardView: View {
             if msg.kind == .question {
               Text("Needs you")
                 .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-                .foregroundStyle(SwarmPalette.laneWarnFg)
+                .foregroundStyle(SwarmPalette.laneAskFg)
                 .padding(.horizontal, 6)
                 .frame(height: 18)
-                .background(SwarmPalette.laneWarnBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(SwarmPalette.laneAskBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
 
             Spacer(minLength: 8)

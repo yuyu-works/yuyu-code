@@ -334,7 +334,8 @@ data class HostUpdateBadge(
     val label: String,
     val tone: Tone,
 ) {
-    enum class Tone { Blue, Fox }
+    /** Blue offers an update, orange waits for the user, gray is an update under way. */
+    enum class Tone { Blue, Fox, Gray }
 }
 
 private const val PROVIDER_CHOICE_PREFIX = "kettu-provider:"
@@ -947,7 +948,7 @@ data class HostUiState(
     /** 电脑列表与仪表盘管理入口展示的 Kettu 更新实时徽标。 */
     fun updateBadge(): HostUpdateBadge? {
         if (isRestartingForUpdate) {
-            return HostUpdateBadge(YuyuStrings.t("Restarting…"), HostUpdateBadge.Tone.Blue)
+            return HostUpdateBadge(YuyuStrings.t("Restarting…"), HostUpdateBadge.Tone.Gray)
         }
         val status = updateStatus ?: return updateReadyVersion?.takeIf { it.isNotBlank() }?.let {
             HostUpdateBadge(YuyuStrings.t("Update ready"), HostUpdateBadge.Tone.Blue)
@@ -962,11 +963,11 @@ data class HostUiState(
             HostUpdateStatus.Phase.AwaitingConfirmation ->
                 HostUpdateBadge(YuyuStrings.t("Confirm update"), HostUpdateBadge.Tone.Fox)
             HostUpdateStatus.Phase.WaitingForIdle ->
-                HostUpdateBadge(YuyuStrings.t("Waiting to restart"), HostUpdateBadge.Tone.Blue)
+                HostUpdateBadge(YuyuStrings.t("Waiting to restart"), HostUpdateBadge.Tone.Gray)
             HostUpdateStatus.Phase.Downloading ->
-                HostUpdateBadge(YuyuStrings.t("Downloading"), HostUpdateBadge.Tone.Blue)
+                HostUpdateBadge(YuyuStrings.t("Downloading"), HostUpdateBadge.Tone.Gray)
             HostUpdateStatus.Phase.Accepted, HostUpdateStatus.Phase.Moving ->
-                HostUpdateBadge(YuyuStrings.t("Updating…"), HostUpdateBadge.Tone.Blue)
+                HostUpdateBadge(YuyuStrings.t("Updating…"), HostUpdateBadge.Tone.Gray)
             HostUpdateStatus.Phase.Ready ->
                 if (readyNotDismissed) HostUpdateBadge(YuyuStrings.t("Update ready"), HostUpdateBadge.Tone.Blue) else null
             HostUpdateStatus.Phase.Available ->

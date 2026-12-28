@@ -576,7 +576,7 @@ fun BotSettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (movingHome) {
-                                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                                 } else {
                                     YuyuIconView(
                                         icon = YuyuIcon.Swap,
@@ -697,7 +697,7 @@ fun BotSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (exporting) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         } else {
                             YuyuIconView(
                                 icon = YuyuIcon.Download,
@@ -1276,8 +1276,8 @@ private fun BotRoleSettingsCard(
                     if (hasDeliveryRules) {
                         BotMiniTag(
                             text = YuyuStrings.t("Delivery rules"),
-                            fg = colors.primaryInk,
-                            bg = colors.primaryBg,
+                            fg = colors.ink2,
+                            bg = colors.subtle,
                         )
                     }
                 }
@@ -1725,7 +1725,7 @@ private fun BotAccessSettingsBlock(
                         } ?: if (!ask.registerProjectOnly) {
                             BotGrantLevelPill(ask.level)
                         } else {
-                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.control, bg = colors.controlTint)
+                            BotMiniTag(text = YuyuStrings.t("Project"), fg = colors.ink2, bg = colors.subtle)
                         }
                         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                     }
@@ -1969,7 +1969,7 @@ private fun BotAccessSettingsBlock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Mcp, size = 16.dp, tint = colors.control)
+                        YuyuIconView(icon = YuyuIcon.Mcp, size = 16.dp, tint = colors.iconInk)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = resolveBotGrantDisplay(grant, grantLookup).title,
@@ -2050,12 +2050,12 @@ private fun BotWhoCanCallSettingsBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.attTint.copy(alpha = 0.7f))
+                        .background(colors.subtle)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Lock, size = 15.dp, tint = colors.att)
+                    YuyuIconView(icon = YuyuIcon.Lock, size = 15.dp, tint = colors.ink2)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = YuyuStrings.t("Private mode is on"),
@@ -2080,7 +2080,7 @@ private fun BotWhoCanCallSettingsBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Chat, size = 17.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.Chat, size = 17.dp, tint = colors.iconInk)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = YuyuStrings.t("Bot page & mobile"),
@@ -2192,7 +2192,7 @@ private fun BotWhoCanCallSettingsBlock(
                     YuyuIconView(
                         icon = YuyuIcon.Link,
                         size = 16.dp,
-                        tint = if (wh.enabled) colors.control else colors.ink3,
+                        tint = if (wh.enabled) colors.ink2 else colors.ink3,
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -2247,7 +2247,7 @@ private fun BotWhoCanCallSettingsBlock(
                     YuyuIconView(
                         icon = YuyuIcon.Routines,
                         size = 16.dp,
-                        tint = if (routine.enabled) colors.control else colors.ink3,
+                        tint = if (routine.enabled) colors.ink2 else colors.ink3,
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -2396,7 +2396,7 @@ private fun BotWhoCanCallSettingsBlock(
                     val (statusFg, statusBg) = when {
                         ho.reassignedTo != null -> colors.ink3 to colors.subtle
                         status.waitsForUser -> colors.att to colors.attTint
-                        status == BotRequestStatus.Running -> colors.fox to colors.controlTint
+                        status == BotRequestStatus.Running -> colors.att to colors.attTint
                         status == BotRequestStatus.Delivered -> colors.success to colors.successTint
                         status == BotRequestStatus.Failed -> colors.dangerStrong to colors.dangerTint
                         else -> colors.ink3 to colors.subtle

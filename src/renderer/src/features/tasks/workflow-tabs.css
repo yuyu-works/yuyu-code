@@ -23,7 +23,7 @@
   color: var(--shell-muted);
 }
 .k-tabs__label > em[data-tone='wait'] {
-  color: var(--warning);
+  color: var(--attention);
 }
 .k-tabs__label > em[data-tone='bad'] {
   color: var(--danger);

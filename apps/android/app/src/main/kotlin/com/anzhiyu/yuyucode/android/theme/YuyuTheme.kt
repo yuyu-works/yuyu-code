@@ -393,7 +393,7 @@ private fun buildMaterialColorScheme(colors: YuyuColors) = if (colors.isDark) {
     darkColorScheme(
         primary = colors.control,
         onPrimary = colors.onFill,
-        secondary = colors.fox,
+        secondary = colors.control,
         background = colors.app,
         onBackground = colors.ink,
         surface = colors.card,
@@ -408,7 +408,7 @@ private fun buildMaterialColorScheme(colors: YuyuColors) = if (colors.isDark) {
     lightColorScheme(
         primary = colors.control,
         onPrimary = colors.onFill,
-        secondary = colors.fox,
+        secondary = colors.control,
         background = colors.app,
         onBackground = colors.ink,
         surface = colors.card,

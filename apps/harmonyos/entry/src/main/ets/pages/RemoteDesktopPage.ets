@@ -82,6 +82,7 @@ function showStatusBar(shown: boolean): void {
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop setupOnly: boolean = false;
   @Prop language: string;
   @Prop palette: ThemePalette;
   onBack: () => void = () => {};
@@ -139,6 +140,7 @@ export struct RemoteDesktopPage {
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
           reconnecting: this.reconnecting, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
+          setupOnly: this.setupOnly && attempt === 0,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (user: boolean = true): void => {
             this.reconnect.stop();
@@ -162,6 +164,7 @@ struct DesktopStage {
   reconnect?: DesktopReconnect;
   choices: DesktopChoices = new DesktopChoices();
   retry: boolean = false;
+  setupOnly: boolean = false;
   onBack: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (user?: boolean) => void = () => {};
@@ -245,6 +248,12 @@ struct DesktopStage {
     this.areaWidth = this.windowWidth;
     this.areaHeight = this.windowHeight;
     this.arrange();
+    // A permission shortcut is only a guide, even if access changed since the last status check.
+    if (this.setupOnly) {
+      this.info.phase = 'stopped';
+      this.info.issue = 'permission';
+      return;
+    }
     this.choices.reopen = (): void => this.reopen();
     this.openViewer(this.retry);
   }
@@ -827,7 +836,7 @@ struct DesktopStage {
   private RelayNotice() {
     Scroll() {
       Column({ space: 18 }) {
-        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.control });
+        YuyuIcon({ icon: 'relay', iconSize: 32, tint: this.palette.iconInk });
         Text(this.copy().rdAsk.replace('%s', () => this.switchPrompt || this.info.approval))
           .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
         Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);
@@ -854,8 +863,8 @@ struct DesktopStage {
       Column({ space: 18 }) {
         Column({ space: 10 }) {
           Row() {
-            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.control });
-          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.controlTint);
+            YuyuIcon({ icon: 'computer', iconSize: 29, tint: this.palette.ink2 });
+          }.width(58).height(58).justifyContent(FlexAlign.Center).borderRadius(17).backgroundColor(this.palette.subtle);
           Text(this.store.hostById(this.hostId)?.name ?? this.copy().title)
             .fontSize(14).fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(this.statusTitle()).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)

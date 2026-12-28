@@ -398,8 +398,8 @@
 .ks-status__label--waiting {
   padding: 1px 7px;
   border-radius: var(--radius-pill);
-  background: var(--warning-tint);
-  color: var(--warning);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
+  color: var(--attention);
   font-weight: var(--weight-medium);
 }
 .ks-status__label {

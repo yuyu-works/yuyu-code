@@ -180,12 +180,13 @@ function NativePage({ plugin, back }: { plugin: NativePluginRecord; back: ItemBa
 
   const maker = nativeMaker(manifest)
   const status = !installed ? null : recall ? (
-    <MarketStatus tone="warn">{t('plugin.state.recalled')}</MarketStatus>
+    <MarketStatus tone="bad">{t('plugin.state.recalled')}</MarketStatus>
   ) : failed ? (
-    <MarketStatus tone="warn">{t('nativePlugins.state.failed')}</MarketStatus>
+    <MarketStatus tone="bad">{t('nativePlugins.state.failed')}</MarketStatus>
   ) : onDemand ? (
     <MarketStatus tone="ok">{t('nativePlugins.state.onDemand')}</MarketStatus>
   ) : runState.state === 'running' ? (
+    // color-role: a part of the app that is up, not an agent at work
     <MarketStatus tone="ok">
       {t(isIsland ? 'nativePlugins.state.running' : 'nativePlugins.state.runningGeneric')}
     </MarketStatus>
@@ -296,19 +297,28 @@ function NativePage({ plugin, back }: { plugin: NativePluginRecord; back: ItemBa
   } else if (failed) {
     notice = (
       <ItemAlert
+        tone="red"
         title={t(`nativePlugins.failure.${runState.reason}Title`)}
         line={t(`nativePlugins.failure.${runState.reason}Body`)}
       />
     )
   } else if (plugin.installError && chosen.thisComputer) {
     notice = (
-      <ItemAlert title={t('nativePlugins.failure.installErrorTitle')} line={plugin.installError}>
+      <ItemAlert
+        tone="red"
+        title={t('nativePlugins.failure.installErrorTitle')}
+        line={plugin.installError}
+      >
         {again(t('market.do.tryAgain'), () => void install())}
       </ItemAlert>
     )
   } else if (installed && plugin.updateError) {
     notice = (
-      <ItemAlert title={t('nativePlugins.failure.updateErrorTitle')} line={plugin.updateError}>
+      <ItemAlert
+        tone="red"
+        title={t('nativePlugins.failure.updateErrorTitle')}
+        line={plugin.updateError}
+      >
         {again(t('market.do.tryAgain'), update)}
       </ItemAlert>
     )

@@ -8,7 +8,9 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import * as pairingCopy from '../main/ets/yuyu/YuyuPairingText.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { rememberComputer, restoreComputer } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { parseDeviceActivityList } from '../main/ets/state/HostAdminProtocol.ts';
+import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { SLOW_LOOK_MS, SLOW_PING_MS } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -256,7 +258,7 @@ test('main discovery cancels a pending retry after sign-in replacement or relay 
   }
 });
 
-function storeFixture() {
+function storeFixture(parity = kit.IOS_PARITY_UI) {
   const saved = [];
   const pairings = [];
   const links = [];
@@ -328,7 +330,8 @@ function storeFixture() {
   }
   f.LiveHost = LiveHost;
   class CompressionStub {}
-  const deps = { ...kit, ...languageSync, ...drafts,
+  const deps = { ...kit, ...languageSync, ...drafts, sameHostAccount, IOS_PARITY_UI: parity,
+    forgetHomeModes() {},
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
     parseDeviceActivityList, HostCallError, normalizeLoadedDraft, SessionSendCoordinator, withSessionChanges, withThread,
@@ -365,8 +368,8 @@ function storeFixture() {
   return f;
 }
 
-function sessionFixture() {
-  const { store } = storeFixture();
+function sessionFixture(parity) {
+  const { store } = storeFixture(parity);
   const host = { id: 'host', name: 'Desk', platform: 'linux', addresses: [], signal: 'connected' };
   const link = store.newLink(host.id);
   store.connections.set(host.id, link);
@@ -2414,7 +2417,11 @@ test('a pairing identity survives metadata updates and restarts but changes on r
 
 /** The store of the app over the real `LiveHost` storage and a made-up asset store. */
 function pairedFixture(...records) {
-  const f = storeFixture();
+  return pairedFixtureForUI(kit.IOS_PARITY_UI, ...records);
+}
+
+function pairedFixtureForUI(parity, ...records) {
+  const f = storeFixture(parity);
   f.regions.onStateChange = () => {};
   const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', DATA_LABEL_NORMAL_3: 'version', SECRET: 'secret',
     ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
@@ -2456,7 +2463,7 @@ function pairedFixture(...records) {
     },
     async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
   };
-  const deps = { ...kit, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
+  const deps = { ...kit, IOS_PARITY_UI: parity, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const storage = new Function(...Object.keys(deps),
     code + '\nreturn { LiveHost, currentHostStorageScope, setHostStorageScope };')(...Object.values(deps));
@@ -2471,7 +2478,7 @@ function pairedFixture(...records) {
   ]));
   f.rows = rows;
   f.restart = () => {
-    const restarted = pairedFixture();
+    const restarted = pairedFixtureForUI(parity);
     for (const [name, data] of rows) restarted.rows.set(name, new Map(data));
     return restarted;
   };
@@ -2491,6 +2498,53 @@ function pairedFixture(...records) {
   for (const record of records) f.put(record.id, JSON.stringify(record));
   return f;
 }
+
+test('wide computer choice survives two restores of the same two records at different times', async t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const first = pairedFixtureForUI(true, desk, travel);
+  await first.store.restoreHosts();
+  const scope = JSON.stringify(['official', 'account-one']);
+  const selected = first.store.hosts.find(host => host.id === travel.id);
+  assert.equal(selected.pairedAt, 10000);
+  const saved = rememberComputer('[]', scope, selected, first.store.hostPairingKey(travel.id));
+  now = 20000;
+  const next = first.restart();
+  await next.store.restoreHosts();
+  assert.deepEqual(next.store.hosts.map(host => host.pairedAt), [20000, 20000]);
+  const restored = restoreComputer(saved, scope, next.store.hosts, id => next.store.hostPairingKey(id));
+  assert.equal(restored, travel.id);
+});
+
+test('a new pairing identity survives a rename and restart but expires after removal and pairing again', async () => {
+  const first = pairedFixtureForUI(true, desk);
+  await first.store.restoreHosts();
+  await first.repair(travel);
+  const key = first.store.hostPairingKey(travel.id);
+  await first.LiveHost.updatePairedHost({ ...travel, name: 'renamed' });
+  const next = first.restart();
+  await next.store.restoreHosts();
+  assert.ok(next.names().includes('renamed'));
+  assert.equal(next.store.hostPairingKey(travel.id), key);
+  await next.store.removeHost(travel.id);
+  await next.repair(travel);
+  const last = next.restart();
+  await last.store.restoreHosts();
+  assert.ok(last.names().includes(travel.name));
+  assert.notEqual(last.store.hostPairingKey(travel.id), key);
+});
+
+test('the legacy interface also keeps its pairing identity across restarts', async () => {
+  const first = pairedFixtureForUI(false, desk);
+  await first.store.restoreHosts();
+  await first.repair(travel);
+  const identity = first.store.hostPairingKey(travel.id);
+  assert.notEqual(identity, JSON.stringify(['official', travel.id, 0]));
+  assert.ok(first.rows.get('kettu.host.' + travel.id).has('version'));
+  const next = first.restart();
+  await next.store.restoreHosts();
+  assert.equal(next.store.hostPairingKey(travel.id), identity);
+});
 
 const { buildUnifiedReviewItems, buildOverviewResolvedEntries } = load('components/OverviewReviewTypes.ets', kit);
 
@@ -3185,6 +3239,93 @@ test('the name of a relay gives way to the badge beside it, which stays inside t
   assert.match(row, /\.flexShrink\(1\)/);
   assert.match(row, /\}\s*\.width\('100%'\)\s*\.alignItems\(VerticalAlign\.Center\);\s*$/);
 });
+
+for (const enabled of [false, true]) {
+  for (const reader of [false, true]) {
+    test(`usage between two patches preserves the frame (parity ${enabled}, reader ${reader})`, t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const { store, client, send } = sessionFixture(enabled);
+      t.after(() => client.close());
+      const request = client.wire.snapshotSession('s1');
+      client.wire.receive({ type: 'response', id: request.id, result: {
+        session: { id: 's1', agentId: 'codex', status: 'ready', projectPath: '/repo' }, entries: [], seq: 1,
+      } });
+      const published = [], heard = [], reads = [], forwarded = [];
+      const receive = client.receive.bind(client);
+      client.receive = (message, ...rest) => {
+        forwarded.push((message.event ?? message).type);
+        receive(message, ...rest);
+      };
+      const update = store.receiveUpdate.bind(store);
+      store.receiveUpdate = (id, change) => {
+        published.push(change.thread?.title ?? change.agentChanged?.id ?? change.hostEvent?.type);
+        if (!change.thread) update(id, change);
+      };
+      store.onHostEvent((_id, event) => heard.push(event.type));
+      if (reader) store.usageFeed = { receive(_id, message) {
+        const type = (message.event ?? message).type;
+        if (!type.startsWith('usage.')) return false;
+        reads.push(type);
+        return true;
+      } };
+      const patch = seq => send({ type: 'event', event: { type: 'session.patches', batch: {
+        sessionId: 's1', seq, patches: [{ op: 'session.update', changes: { title: 'title ' + seq } }],
+      } } });
+      patch(2);
+      send({ type: 'event', event: { type: 'usage.changed' } });
+      patch(3);
+      send({ type: 'usage.status', status: { logs: [], scanning: null } });
+      assert.deepEqual(published, []);
+      t.mock.timers.tick(16);
+      assert.deepEqual(published, ['title 3']);
+      const types = ['usage.changed', 'usage.status'];
+      assert.deepEqual(reads, reader ? types : []);
+      assert.deepEqual(forwarded.filter(type => type.startsWith('usage.')), reader || enabled ? [] : types);
+      send({ type: 'agent.status', status: { id: 'codex', name: 'Codex', state: 'ready' } });
+      assert.deepEqual(published, ['title 3', 'codex']);
+      assert.deepEqual(heard, enabled ? [...types, 'agent.status'] : []);
+    });
+  }
+}
+
+for (const connection of ['direct', 'relay']) {
+  test(connection + ' usage events reach both the existing reader and the page listener exactly once', t => {
+    const { store, host, client, send } = sessionFixture(true);
+    t.after(() => client.close());
+    host.connection = connection;
+    const events = [
+      { type: 'usage.changed' },
+      { type: 'usage.status', status: { fromComputer: true, logs: [], scanning: null } },
+      { type: 'agent.status', status: { id: 'codex', name: 'Codex', state: 'ready' } },
+    ];
+    const read = [], limits = [], received = [];
+    store.usageFeed = { receive(id, message) {
+      const event = message.event ?? message;
+      if (!event.type.startsWith('usage.')) return false;
+      read.push([id, event]);
+      return true;
+    } };
+    store.usageLimitsFeed = { receive(id, message) { limits.push([id, message.event ?? message]); } };
+    const stop = store.onHostEvent((id, event) => received.push([id, event.type, event.raw]));
+    for (const event of events) send({ type: 'event', event });
+    assert.deepEqual(read, events.slice(0, 2).map(event => [host.id, event]));
+    assert.deepEqual(limits, [[host.id, events[2]]]);
+    assert.deepEqual(received, events.map(event => [host.id, event.type, event]));
+    stop();
+    send(events[0]);
+    assert.equal(received.length, 3);
+    assert.equal(read.length, 3);
+    store.usageFeed = undefined;
+    store.usageLimitsFeed = undefined;
+    const alone = store.onHostEvent((id, event) => received.push([id, event.type, event.raw]));
+    for (const event of events) send(event);
+    assert.deepEqual(received.slice(3), events.map(event => [host.id, event.type, event]));
+    store.connections.delete(host.id);
+    send(events[0]);
+    assert.equal(received.length, 6);
+    alone();
+  });
+}
 
 test('a removal queued behind a replacement leaves the new record and local data intact', async () => {
   const f = pairedFixture(desk);

@@ -12,7 +12,7 @@ const MARKS = `
   background-color: var(--mark);
 }
 ::highlight(find-current) {
-  background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+  background-color: color-mix(in srgb, var(--control-on) 45%, transparent);
 }`
 
 let sheet: CSSStyleSheet | null = null

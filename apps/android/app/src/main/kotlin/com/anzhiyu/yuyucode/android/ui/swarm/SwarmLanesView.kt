@@ -792,7 +792,7 @@ private fun SwarmLaneBlock(
         }
 
         if (task.status == SwarmLaneTaskStatus.WAITING) {
-            // Waiting ("Needs you") block: title (if wide enough) + trailing amber "▲ Needs you" flag
+            // Waiting ("Needs you") block: title (if wide enough) + trailing orange "▲ Needs you" flag
             val showFullFlag = blockWidth >= 82.dp
             val showTitleWithFlag = blockWidth >= 140.dp
             Row(

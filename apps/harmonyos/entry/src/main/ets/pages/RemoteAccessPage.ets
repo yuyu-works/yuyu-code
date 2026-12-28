@@ -1177,7 +1177,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.danger;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warning;
+    if (st === 'conflict') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -1188,7 +1188,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.dangerTint;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warningTint;
+    if (st === 'conflict') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -1207,7 +1207,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.danger;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warning;
     }
     return this.palette.ink3;
@@ -1222,7 +1222,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.dangerTint;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warningTint;
     }
     return this.palette.subtle;
@@ -1230,7 +1230,7 @@ export struct RemoteAccessPage {
 
   private regionStatusInk(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.success;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warning;
+    if (region.state === 'conflict') return this.palette.warning;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.danger;
@@ -1240,7 +1240,7 @@ export struct RemoteAccessPage {
 
   private regionStatusTint(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.successTint;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warningTint;
+    if (region.state === 'conflict') return this.palette.warningTint;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.dangerTint;
@@ -1309,7 +1309,7 @@ export struct RemoteAccessPage {
             if (this.host() !== undefined) {
               Row({ space: 12 }) {
                 HostMarkTile({
-                  platform: this.host()!.platform,
+                  platform: this.host()?.platform ?? '',
                   palette: this.palette,
                   tileSize: 44,
                   tileRadius: 12,
@@ -1333,7 +1333,7 @@ export struct RemoteAccessPage {
 
                 if (this.loading || this.savingToggle) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 16,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -1346,7 +1346,7 @@ export struct RemoteAccessPage {
 
             if (this.infoNotice.length > 0) {
               Row({ space: 9 }) {
-                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.control });
+                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.ink3 });
                 Text(this.infoNotice)
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
@@ -1356,7 +1356,7 @@ export struct RemoteAccessPage {
               .width('100%')
               .alignItems(VerticalAlign.Top)
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(14);
             }
 
@@ -1481,10 +1481,10 @@ export struct RemoteAccessPage {
                         Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.success)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.primaryBg);
+                          .backgroundColor(this.palette.successTint);
                       }
                     }
                     Text(this.strings.raOfficialAutoNote)
@@ -1623,10 +1623,10 @@ export struct RemoteAccessPage {
                           Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg);
+                            .backgroundColor(this.palette.successTint);
                         }
                         if (this.status()?.ownRelay.pinned === true) {
                           Text(this.strings.raOwnCertPinned)
@@ -1818,10 +1818,10 @@ export struct RemoteAccessPage {
                       Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.success)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.palette.primaryBg);
+                        .backgroundColor(this.palette.successTint);
                     }
                   }
                   .layoutWeight(1);
@@ -2110,10 +2110,10 @@ export struct RemoteAccessPage {
                         : remoteInboxDefaultBadge(this.strings.language))
                         .fontSize(scaledFont(11, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.inboxIsCustomDir() ? this.palette.primaryInk : this.palette.ink3)
+                        .fontColor(this.palette.ink3)
                         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.inboxIsCustomDir() ? this.palette.primaryBg : this.palette.subtle);
+                        .backgroundColor(this.palette.subtle);
                     }
                     .width('100%');
 
@@ -2150,7 +2150,7 @@ export struct RemoteAccessPage {
                 if (this.inboxActiveTransferCount() > 0) {
                   Text(remoteInboxActiveTransfersText(this.strings.language, this.inboxActiveTransferCount()))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.primaryInk)
+                    .fontColor(this.palette.ink2)
                     .width('100%');
 
                   Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
@@ -2258,9 +2258,9 @@ export struct RemoteAccessPage {
                             Text(this.strings.raDeviceThis)
                               .fontSize(scaledFont(11, this.store.textSizeIndex))
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(this.palette.primaryInk)
+                              .fontColor(this.palette.ink2)
                               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                              .backgroundColor(this.palette.primaryBg)
+                              .backgroundColor(this.palette.subtle)
                               .borderRadius(999)
                               .margin({ bottom: 2 });
                           }
@@ -2604,9 +2604,9 @@ export struct RemoteAccessPage {
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.control)
+              .fontColor(entry.rank === 1 ? this.palette.control : this.palette.ink2)
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(entry.rank === 1 ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(6);
           }
           .alignItems(HorizontalAlign.Center)
@@ -2628,25 +2628,25 @@ export struct RemoteAccessPage {
               Text(yuyuAppText(this.strings.language).officialBadgePro)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.control)
+                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(entry.lockedReason !== null ? this.palette.subtle : this.palette.controlTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'community') {
               Text(relayComboStrings(this.strings.language).communityBadgeFree)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.success)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.successTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'own') {
               Text(relayComboStrings(this.strings.language).ownBadge)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.violet)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.violetTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
               if (entry.ownConfig?.pin !== null && entry.ownConfig?.pin !== undefined) {
                 Text(this.strings.raOwnCertPinned)

@@ -12,6 +12,7 @@ import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const scope = {
+  emptySecuritySnapshot: () => ({ locked: false }), securityLock: { locked: false, lockCount: 0 },
   ...kit, ...protocol, ...model, ...words, partsWords, scaledFont: n => n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   HostCallError: class extends Error {}, accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'one',
@@ -43,7 +44,7 @@ function mount(t, data = {}, props = {}) {
     unreadableHostIds: [], routines: [routine('a', 'Sunrise')], routinesLoadedByHost: { a: true },
     routinesErrorByHost: {}, routineRunsByKey: { 'a/daily': [run('Saved run')] }, pendingAsksBySession: {},
     routineRunsFor: (host, id) => store.routineRunsByKey[host + '/' + id] ?? [],
-    workflowOwner: () => 'first', hostConnectionGeneration: id => generation[id],
+    workflowOwner: () => 'first', hostPairingKey: id => id, hostConnectionGeneration: id => generation[id],
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online), hostOnline: id => store.isHostConnected(id),
     onHostEvent: watch(events), onHostConnectionChange: watch(connections), globalNeedItems: () => [],
     refreshRoutines: async host => { calls.push([host, 'routines.list']); store.routinesErrorByHost[host] = 'timeout'; },

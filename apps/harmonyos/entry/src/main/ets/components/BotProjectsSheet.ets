@@ -295,7 +295,7 @@ export struct BotProjectsSheet {
         .width(38)
         .height(38)
         .borderRadius(11)
-        .backgroundColor(this.palette.primaryBg);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 1.5 }) {
           Text(botStrings(this.lang).managedProjects)

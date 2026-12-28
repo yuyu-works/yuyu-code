@@ -101,7 +101,7 @@
   background: var(--success);
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-chip__dot[data-tone='warn'] {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 :is(.kettu-settings, .kettu-sd) .k-relay-chip-actions {
   display: inline-flex;

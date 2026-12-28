@@ -141,15 +141,15 @@ export struct MemorySemanticBadge {
 
   build() {
     Row({ space: 4 }) {
-      YuyuIcon({ icon: 'sparkles', iconSize: 11, tint: this.palette.control });
+      YuyuIcon({ icon: 'sparkles', iconSize: 11, tint: this.palette.ink2 });
       Text(hostAdminStrings(this.language).memorySemanticBadge)
         .fontSize(scaledFont(10.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.control);
+        .fontColor(this.palette.ink2);
     }
     .padding({ left: 7, right: 7, top: 3, bottom: 3 })
     .borderRadius(999)
-    .backgroundColor(this.palette.controlTint)
+    .backgroundColor(this.palette.subtle)
     .alignItems(VerticalAlign.Center);
   }
 }

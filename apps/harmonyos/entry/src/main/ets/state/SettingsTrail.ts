@@ -13,10 +13,10 @@ export function settingsForward<Page>(trail: Page[], from: Page): Page[] {
 
 /**
  * Where back leads, or undefined when it leaves You. Beside its list, `beside`, the list itself is no page to go
- * back to.
+ * back to. With an explicit root, a lone parent reached through a direct link is still a page.
  */
-export function settingsBack<Page>(trail: Page[], beside: boolean): SettingsPlace<Page> | undefined {
-  if (trail.length === 0 || (beside && trail.length === 1)) return undefined;
+export function settingsBack<Page>(trail: Page[], beside: boolean, root?: Page): SettingsPlace<Page> | undefined {
+  if (trail.length === 0 || (beside && trail.length === 1 && (root === undefined || trail[0] === root))) return undefined;
   return { page: trail[trail.length - 1], trail: trail.slice(0, trail.length - 1) };
 }
 

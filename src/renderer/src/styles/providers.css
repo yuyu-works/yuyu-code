@@ -85,7 +85,7 @@
 }
 
 .kmp-warn {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 /* "Converted" inline pill tag (when agent and provider protocols differ) */

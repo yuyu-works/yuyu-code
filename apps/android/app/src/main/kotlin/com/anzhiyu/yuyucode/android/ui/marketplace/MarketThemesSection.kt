@@ -466,7 +466,7 @@ internal fun ThemeDiscoverRow(
             when {
                 isBusy -> {
                     Box(modifier = Modifier.width(64.dp).height(34.dp), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 14.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
                 }
                 isActive -> {
@@ -877,7 +877,7 @@ internal fun LazyListScope.installedThemesSectionItems(
                     "%@ is offline. You can still switch between built-in Kettu and cached themes on this device.",
                     hostName,
                 ),
-                tone = "info",
+                tone = "warn",
             )
         }
     }

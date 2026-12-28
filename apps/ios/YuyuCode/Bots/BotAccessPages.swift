@@ -138,7 +138,7 @@ struct BotProjectsPage: View {
         } label: {
           MenuValue(
             text: Text(verbatim: BotV2Labels.grantLevelShort(level))
-              .foregroundStyle(level == .full ? Palette.att : Palette.ink2)
+              .foregroundStyle(level == .full ? Palette.warning : Palette.ink2)
           )
           .font(Typography.scaled(14, .medium, relativeTo: .footnote))
           .frame(minHeight: 32)

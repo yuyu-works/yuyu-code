@@ -700,12 +700,16 @@
   align-items: center;
   padding: 0 5px;
   border-radius: calc(var(--radius) * 2 / 3);
-  background: var(--control-on-tint);
-  color: var(--control-on);
+  background: var(--bg-selected);
+  color: var(--text-secondary);
   font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-semibold);
   line-height: calc(15px * var(--ui-scale));
   flex: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__badge[data-recommended] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-tile__sub {
   font-size: var(--text-caption);

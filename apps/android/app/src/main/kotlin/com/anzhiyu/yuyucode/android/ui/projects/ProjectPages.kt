@@ -1699,7 +1699,7 @@ private fun ProjectTreeNodeItem(
     } else {
         ""
     }
-    val leadingActions = remember(session, task, canPinSession, pinLabel, readLabel, colors.usageOrange, colors.control) {
+    val leadingActions = remember(session, task, canPinSession, pinLabel, readLabel, colors.info, colors.control) {
         if (session != null) {
             buildList {
                 if (canPinSession) {
@@ -1707,7 +1707,7 @@ private fun ProjectTreeNodeItem(
                         SwipeRowAction(
                             icon = YuyuIcon.Pin,
                             label = pinLabel,
-                            backgroundColor = colors.usageOrange,
+                            backgroundColor = colors.info,
                             onClick = { latestOnOpenSessionPinPlaces(session) },
                         ),
                     )
@@ -1726,7 +1726,7 @@ private fun ProjectTreeNodeItem(
                 SwipeRowAction(
                     icon = YuyuIcon.Pin,
                     label = pinLabel,
-                    backgroundColor = colors.usageOrange,
+                    backgroundColor = colors.info,
                     onClick = { latestOnOpenTaskPinPlaces(task) },
                 ),
             )
@@ -2526,7 +2526,7 @@ fun ProjectWorktreeSettingsScreen(
             }
             if (allowed && loaded != null) {
                 if (saving) {
-                    DotMatrix(size = 14.dp, color = colors.fox, modifier = Modifier.padding(end = 14.dp))
+                    DotMatrix(size = 14.dp, color = colors.ink3, modifier = Modifier.padding(end = 14.dp))
                 } else {
                     TextButton(
                         enabled = !fieldsDisabled,
@@ -2591,7 +2591,7 @@ fun ProjectWorktreeSettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox)
+                        DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
                 else -> {

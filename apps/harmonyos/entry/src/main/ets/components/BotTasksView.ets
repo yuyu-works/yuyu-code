@@ -74,6 +74,7 @@ import {
   botNotDoneMetaLine,
   botNotDoneSubtitle,
   botRunAgainText,
+  botWorkMetaText,
   botWorkStatusBadge,
 } from '../yuyu/YuyuBotStatus';
 import type { BotNotDoneInfo } from '../yuyu/YuyuBotStatus';
@@ -473,7 +474,10 @@ export struct BotTaskDetailSheet {
               this.MetaRow(botV2Strings(this.lang).metaFrom, this.sourceSummary(this.liveReq()));
               this.MetaRow(
                 botV2Strings(this.lang).metaWhere,
-                `${this.liveReq().workspace === true ? botV2Strings(this.lang).filesTab : this.liveReq().projectName} · ${this.liveReq().targetHostName}`,
+                botWorkMetaText([
+                  this.liveReq().workspace === true ? botV2Strings(this.lang).filesTab : this.liveReq().projectName,
+                  this.liveReq().targetHostName,
+                ]),
               );
               this.MetaRow(botV2Strings(this.lang).metaWorktree, this.liveReq().branch ?? '', true);
               this.MetaRow(
@@ -1322,7 +1326,7 @@ struct BotDoneIssuesSheet {
           .fontColor(this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(`${req.projectName} · ${relativeTimeText(requestEndTs(req), this.lang)}`)
+        Text(botWorkMetaText([req.projectName, relativeTimeText(requestEndTs(req), this.lang)]))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1);
@@ -1643,7 +1647,7 @@ export struct BotTasksView {
     Column({ space: 8 }) {
       Text(`${personalAgentCopy(this.lang).statusInterrupted} · ${personalAgentCopy(this.lang).interruptedNote}`)
         .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontColor(this.palette.att);
+        .fontColor(this.palette.warning);
       Row({ space: 8 }) {
         Row({ space: 4 }) {
           if (this.isTaskSpinning(`retry:${req.id}`)) {
@@ -1684,7 +1688,7 @@ export struct BotTasksView {
       if (req.status === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 13,
           reduceMotion: this.store.reduceMotion,
         });
@@ -1721,7 +1725,10 @@ export struct BotTasksView {
         }
         .width('100%');
 
-        Text(`${req.workspace === true ? botV2Strings(this.lang).botSpace : req.projectName} · ${req.targetHostName} · ${relativeTimeText(req.updatedAt, this.lang)}`)
+        Text(botWorkMetaText([
+          req.workspace === true ? botV2Strings(this.lang).botSpace : req.projectName,
+          req.targetHostName, relativeTimeText(req.updatedAt, this.lang),
+        ]))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1)
@@ -1800,7 +1807,7 @@ export struct BotTasksView {
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 12,
           reduceMotion: this.store.reduceMotion,
         });

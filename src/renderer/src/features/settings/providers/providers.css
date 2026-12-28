@@ -1666,7 +1666,7 @@
 .kmp-m5-import > svg {
   flex: none;
   margin-top: 1px;
-  color: var(--attention);
+  color: var(--warning);
 }
 .kmp-m5-import.is-verified > svg {
   color: var(--success);

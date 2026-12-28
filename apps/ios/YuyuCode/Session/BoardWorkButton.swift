@@ -33,7 +33,6 @@ struct BoardWorkButton: View {
   let work: SessionBoardWork
   let compact: Bool
   let open: () -> Void
-  @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var tasks: Int { work.taskCount }
@@ -81,7 +80,7 @@ struct BoardWorkButton: View {
               .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
             if !short || work.unnamed { Text("running").fontWeight(.semibold) }
           }
-          .foregroundStyle(scheme == .dark ? Color.orange : Palette.fox)
+          .foregroundStyle(Palette.fox)
         }
         if !short && !work.unnamed { rule }
         if tasks > 0 {

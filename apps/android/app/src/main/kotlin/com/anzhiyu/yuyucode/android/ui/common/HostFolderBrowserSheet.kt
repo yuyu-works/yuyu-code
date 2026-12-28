@@ -716,7 +716,7 @@ private fun HostFolderBrowserContent(
                             .height(minListHeight),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.control, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
                 loadError != null && completion == null && listedDrives == null -> {

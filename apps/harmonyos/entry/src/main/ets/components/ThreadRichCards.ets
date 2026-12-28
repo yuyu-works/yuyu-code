@@ -301,11 +301,11 @@ export struct ThreadArtifactCard {
         if (this.isWritingNow()) {
           Row({ space: 6 }) {
             // The turn's own line under the thread is the one that moves.
-            YuyuIcon({ icon: 'edit', iconSize: 12, tint: this.palette.control });
+            YuyuIcon({ icon: 'edit', iconSize: 12, tint: this.palette.att });
             Text(sessionStrings(this.language).artifactWriting)
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control);
+              .fontColor(this.palette.att);
           }
           .alignItems(VerticalAlign.Center);
         } else {

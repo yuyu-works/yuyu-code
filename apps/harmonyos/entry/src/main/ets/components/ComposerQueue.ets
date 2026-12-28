@@ -806,9 +806,9 @@ export struct ComposerQueue {
   private HeldRow(item: HeldMessage) {
     Row({ space: 8 }) {
       if (item.sending === true) {
-        TurnDots({ phase: 'chase', color: this.palette.warning, dotGridSize: 14 });
+        TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
       } else {
-        YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.attDot });
+        YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.ink3 });
       }
       Column({ space: 2 }) {
         Text(this.heldText(item))
@@ -882,7 +882,7 @@ export struct ComposerQueue {
 
       // Front summary card
       Row({ space: 8 }) {
-        YuyuIcon({ icon: 'queue', iconSize: 14, tint: this.queuePaused ? this.palette.att : this.palette.ink3 });
+        YuyuIcon({ icon: 'queue', iconSize: 14, tint: this.queuePaused ? this.palette.warning : this.palette.ink3 });
         Column({ space: 1 }) {
           Row({ space: 6 }) {
             Text(sessionStrings(this.language).queueCountHeader.replace('{count}', String(this.totalCount())))
@@ -892,10 +892,10 @@ export struct ComposerQueue {
             if (this.queuePaused && !this.hasWork()) {
               Text(sessionStrings(this.language).queuePausedBadge)
                 .fontSize(scaledFont(11, this.textSizeIndex))
-                .fontColor(this.palette.att)
+                .fontColor(this.palette.warning)
                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                 .borderRadius(5)
-                .backgroundColor(this.palette.attTint);
+                .backgroundColor(this.palette.warningTint);
             }
           }
           if (this.topSnippet().length > 0) {
@@ -986,10 +986,10 @@ export struct ComposerQueue {
             if (this.queuePaused) {
               Text(sessionStrings(this.language).queuePausedBadge)
                 .fontSize(scaledFont(11, this.textSizeIndex))
-                .fontColor(this.palette.att)
+                .fontColor(this.palette.warning)
                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                 .borderRadius(5)
-                .backgroundColor(this.palette.attTint);
+                .backgroundColor(this.palette.warningTint);
             }
             if (!this.hasWork()) {
               Blank();

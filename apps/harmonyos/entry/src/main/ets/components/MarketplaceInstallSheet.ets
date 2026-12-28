@@ -1543,7 +1543,7 @@ export struct MarketplaceInstallSheet {
       // Permissions card
       Column({ space: 8 }) {
         Row({ space: 8 }) {
-          YuyuIcon({ icon: 'shield-check', iconSize: 16, tint: this.palette.control });
+          YuyuIcon({ icon: 'shield-check', iconSize: 16, tint: this.palette.iconInk });
           Text(this.ms().installSheetPluginPermissions)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
@@ -1574,10 +1574,10 @@ export struct MarketplaceInstallSheet {
         if (plan.warnings.length > 0) {
           ForEach(plan.warnings, (warn: string) => {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
+              YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
               Text(warn)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
-                .fontColor(this.palette.att)
+                .fontColor(this.palette.warning)
                 .layoutWeight(1);
             }
             .width('100%');
@@ -1679,7 +1679,7 @@ export struct MarketplaceInstallSheet {
 
   private pluginPermRiskColor(perm: PluginPermission): string {
     if (perm.risk === 'high') return this.palette.dangerStrong;
-    if (perm.risk === 'caution') return this.palette.att;
+    if (perm.risk === 'caution') return this.palette.warning;
     return this.palette.ink2;
   }
 
@@ -1868,7 +1868,7 @@ export struct MarketplaceInstallSheet {
 
       if (this.stage === 'loading') {
         Column({ space: 12 }) {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           Text(this.displayTitle())
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink3);
@@ -1886,7 +1886,7 @@ export struct MarketplaceInstallSheet {
             tileSize: 64,
             palette: this.palette,
           });
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           Text(this.ms().installSheetWaitingTitle.replace('{host}', this.currentHostName()))
             .fontSize(scaledFont(19, this.textSizeIndex))
             .fontWeight(FontWeight.Bold)
@@ -2003,7 +2003,7 @@ export struct MarketplaceInstallSheet {
               }
             });
           }
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
           if (this.deviceExpiryText().length > 0) {
             Text(this.deviceExpiryText())
               .fontSize(scaledFont(12.5, this.textSizeIndex))

@@ -206,7 +206,8 @@ import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 /** Only a start that takes a while shows its Starting tab, so a quick one shows its tab at once. */
 const SLOW_START_MS = 400
 
-type Tone = 'fox' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
+/** `new` is content not seen yet, `fox` something that waits for the user, `live` what runs. */
+type Tone = 'new' | 'fox' | 'live' | 'info' | 'warning' | 'neutral' | 'danger'
 
 /** One tab of the row, whatever its kind. */
 interface SurfaceItem {
@@ -311,6 +312,17 @@ const TONE_OF = {
   warning: 'warning',
   error: 'danger',
 } as const
+
+/** What the theme contract calls each mark. */
+const TAB_STATUS: Record<Tone, string> = {
+  new: 'unread',
+  fox: 'waiting',
+  live: 'running',
+  info: 'active',
+  warning: 'warning',
+  neutral: 'idle',
+  danger: 'error',
+}
 
 const NOT_A_DOC = { note: '', preview: false, doc: null } as const
 const NO_DOCS: DocTab[] = []
@@ -484,7 +496,7 @@ function useSingleItems(
         const name = t(`shell:surfaces.list.${kind}`)
         const dot: SurfaceItem['dot'] =
           kind === 'board' && boardNews === 'news' && activity.needs === 0
-            ? { tone: 'fox', label: t('shell:surfaces.news') }
+            ? { tone: 'new', label: t('shell:surfaces.news') }
             : kind === 'swarm' && swarmActiveCount > 0 && swarmNeeds === 0
               ? {
                   tone: 'live',
@@ -605,7 +617,7 @@ function useSurfaceItems(
         terminal.waiting === 'password' && !terminal.stale
           ? { tone: 'fox', label: t('terminal:tab.password') }
           : terminal.activity && !selected
-            ? { tone: 'fox', label: t('terminal:tab.newOutput') }
+            ? { tone: 'new', label: t('terminal:tab.newOutput') }
             : terminal.busy && !exited
               ? { tone: 'live', label: t('terminal:tab.running') }
               : null
@@ -1430,7 +1442,7 @@ function SurfaceTab({
           role="img"
           aria-label={item.dot.label}
           data-kettu-slot="status-dot"
-          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          data-status={TAB_STATUS[item.dot.tone]}
           className="kp-stab__dot"
           data-tone={item.dot.tone}
         />

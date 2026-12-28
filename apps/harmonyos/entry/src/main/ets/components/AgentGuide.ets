@@ -66,12 +66,12 @@ export struct AgentGuide {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'sparkles', iconSize: 18, tint: this.palette.control });
+          YuyuIcon({ icon: 'sparkles', iconSize: 18, tint: this.palette.ink2 });
         }
         .width(36)
         .height(36)
         .borderRadius(10)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(workflowCopy(this.lang).agentGuideTitle)

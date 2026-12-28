@@ -657,7 +657,7 @@ fun RoutinesTabScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (refreshing) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(YuyuIcon.Refresh, size = 17.dp, tint = colors.ink2)
                     }
@@ -1251,7 +1251,7 @@ private fun RoutineRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    // 未读提示圆点（失败为红点，普通结束未读为狐狸橙点）
+                    // 未读提示圆点（失败为红点，普通结束未读为蓝点）
                     if (routine.failedUnseen) {
                         Box(
                             modifier = Modifier
@@ -1264,7 +1264,7 @@ private fun RoutineRowCard(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(colors.attDot),
+                                .background(colors.control),
                         )
                     }
                 }
@@ -1440,7 +1440,7 @@ private fun RoutineRowStatusBadge(
         }
         is Routine.RowStatus.Next -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                YuyuIconView(YuyuIcon.Clock, size = 13.dp, tint = colors.control)
+                YuyuIconView(YuyuIcon.Clock, size = 13.dp, tint = colors.ink3)
                 Text(
                     text = tr(
                         isZh,
@@ -1511,10 +1511,10 @@ private fun RoutinesEmptyState(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(colors.primaryBg),
+                        .background(colors.subtle),
                     contentAlignment = Alignment.Center,
                 ) {
-                    YuyuIconView(YuyuIcon.Routines, size = 24.dp, tint = colors.primaryInk)
+                    YuyuIconView(YuyuIcon.Routines, size = 24.dp, tint = colors.ink2)
                 }
                 Text(
                     text = tr(isZh, "Automate recurring agent work", "让 Agent 按计划自动工作"),
@@ -1903,7 +1903,7 @@ fun RoutineDetailScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (saving) {
-                            DotMatrix(size = 10.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 10.dp, color = colors.ink3, animated = true)
                         }
                     }
                 }
@@ -1920,7 +1920,7 @@ fun RoutineDetailScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (reloading) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(YuyuIcon.Refresh, size = 16.dp, tint = colors.ink2)
                     }
@@ -1970,7 +1970,7 @@ fun RoutineDetailScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 24.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 24.dp, color = colors.ink3, animated = true)
                 }
             }
 
@@ -2361,7 +2361,7 @@ fun RoutineDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    YuyuIconView(YuyuIcon.Clock, size = 18.dp, tint = colors.control)
+                                    YuyuIconView(YuyuIcon.Clock, size = 18.dp, tint = colors.ink2)
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = formatFullDateTime(nextScheduledAt, isZh),
@@ -2392,7 +2392,7 @@ fun RoutineDetailScreen(
                                     .padding(vertical = 20.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                             }
                         }
                     } else if (runs.isEmpty()) {
@@ -2465,7 +2465,7 @@ fun RoutineDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (loadingMoreRuns) {
-                                        DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                                         Spacer(Modifier.width(8.dp))
                                     }
                                     YuyuButton(
@@ -3614,7 +3614,7 @@ private fun ScheduleEditorCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        YuyuIconView(YuyuIcon.Calendar, size = 14.dp, tint = colors.control)
+                        YuyuIconView(YuyuIcon.Calendar, size = 14.dp, tint = colors.ink3)
                         Text(
                             text = if (schedule is Schedule.Once) YuyuStrings.t("Runs once") else YuyuStrings.t("Next three runs"),
                             style = YuyuType.section.copy(fontWeight = FontWeight.SemiBold),
@@ -3642,13 +3642,13 @@ private fun ScheduleEditorCard(
                                     modifier = Modifier
                                         .size(18.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primaryBg),
+                                        .background(colors.subtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = "${idx + 1}",
                                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.primaryInk,
+                                        color = colors.ink2,
                                     )
                                 }
                                 Text(

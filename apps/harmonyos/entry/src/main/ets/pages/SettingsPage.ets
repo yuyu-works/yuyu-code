@@ -2,6 +2,10 @@
 // Computers, This device, Connection and About & Support groups, plus the Appearance, Language and
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
+import { YuyuThemeAdjustment } from '../yuyu/parity/YuyuThemeAdjustment';
+import { settingsGuard } from '../yuyu/parity/YuyuSettingsGuard';
+import { YuyuNotificationAccess } from '../yuyu/parity/YuyuNotificationAccess';
+import { YuyuHomeCountSettings } from '../yuyu/parity/YuyuHomeCountSettings';
 import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
 import { VoiceSettings } from './VoiceSettings';
 import { voiceText } from '../yuyu/YuyuVoiceText';
@@ -16,6 +20,7 @@ import type {
 } from '@yuyu/kit';
 import {
   emptyHarmonyUpdateSnapshot,
+  IOS_PARITY_UI,
   extractReleaseSummary,
   HARMONY_GITHUB_RELEASES_URL,
   KETTU_THEME_BUILTIN_ID,
@@ -52,6 +57,7 @@ import { HostIcon } from '../components/HostIcon';
 import { HostSwitch } from '../components/HostSwitch';
 import { HostNotificationSources } from '../components/HostNotificationSources';
 import { NotificationSoundRows } from '../components/NotificationSoundRows';
+import { searchWords } from '../yuyu/parity/YuyuSearchText';
 import { soundSectionNote, soundSectionTitle } from '../yuyu/YuyuSoundText';
 import { AccountPage, companyAccountView } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
@@ -100,7 +106,7 @@ import {
 } from '../state/InstanceStore';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { BOTTOM_INSET_KEY, SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
-import type { ThemePalette } from '../theme/Palette';
+import type { ThemePalette, ThemePreviewColors } from '../theme/Palette';
 import {
   kettuThemePreview,
   resolveInstalledThemePreview,
@@ -141,7 +147,7 @@ import { Scrim } from '../components/Scrim';
 
 export type YouSubPage =
   'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'voice' | 'whatsNew'
-  | 'notifications' | 'hostNotifications' | 'themeLibrary' | 'appIcon' | 'report';
+  | 'notificationSounds' | 'licenses' | 'notifications' | 'hostNotifications' | 'themeLibrary' | 'appIcon' | 'report';
 
 type AppIconGroup = 'classic' | 'origami';
 const READING_FONT_CHOICES: ReadingFontChoice[] = ['system', 'serif', 'mono'];
@@ -593,6 +599,8 @@ export struct SettingsPage {
     if (active === 'whatsNew') {
       return this.strings.youWhatsNew;
     }
+    if (IOS_PARITY_UI && active === 'notificationSounds') return searchWords(this.strings.language).alertSounds;
+    if (IOS_PARITY_UI && active === 'licenses') return searchWords(this.strings.language).licenses;
     if (active === 'notifications') {
       return providersThemesStrings(this.strings.language).youNotificationsTitle;
     }
@@ -799,7 +807,8 @@ export struct SettingsPage {
 
   /** To the page this one was opened from; false when that is outside You. Index does the same for the system back. */
   private stepBack(): boolean {
-    const place = settingsBack<YouSubPage>(this.trail, this.splitRole === 'detail');
+    const place = settingsBack<YouSubPage>(this.trail, this.splitRole === 'detail',
+      IOS_PARITY_UI ? 'none' : undefined);
     if (place === undefined) return false;
     this.trail = place.trail;
     this.subPage = place.page;
@@ -822,7 +831,8 @@ export struct SettingsPage {
   }
 
   private showDetailBackButton(): boolean {
-    return this.splitRole !== 'detail' || settingsBack<YouSubPage>(this.trail, true) !== undefined;
+    return this.splitRole !== 'detail' ||
+      settingsBack<YouSubPage>(this.trail, true, IOS_PARITY_UI ? 'none' : undefined) !== undefined;
   }
 
   private scrollerOf(page: YouSubPage): Scroller {
@@ -991,6 +1001,16 @@ export struct SettingsPage {
                   this.InputContent();
                 } else if (page === 'whatsNew') {
                   this.WhatsNewContent();
+                } else if (IOS_PARITY_UI && page === 'licenses') {
+                  this.LicenseList();
+                  this.TrademarkNote();
+                } else if (IOS_PARITY_UI && page === 'notificationSounds') {
+                  if (!this.security.locked) {
+                    Column() {
+                      this.SoundPreferences();
+                    }
+                    .width('100%');
+                  }
                 } else if (page === 'notifications') {
                   this.NotificationsContent();
                 } else if (page === 'appIcon') {
@@ -1767,7 +1787,7 @@ export struct SettingsPage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
       if (this.store.starBusy) {
-        TurnDots({ color: this.palette.fox, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+        TurnDots({ color: this.palette.ink3, dotGridSize: 16, phase: 'fetch', reduceMotion: this.store.reduceMotion });
       } else if (this.starred || this.store.isStarred()) {
         Text(this.strings.helpStarred)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1978,7 +1998,7 @@ export struct SettingsPage {
         .layoutWeight(1);
         TurnDots({
           phase: 'fetch',
-          color: this.livePalette().control,
+          color: this.livePalette().ink3,
           dotGridSize: 16,
           reduceMotion: this.store.reduceMotion,
         });
@@ -2157,6 +2177,57 @@ export struct SettingsPage {
 
   // Android licenses AlertDialog: library / license rows plus the trademark note.
   @Builder
+  private LicenseList() {
+    Column({ space: 9 }) {
+      ForEach(this.licenseEntries(), (entry: LicenseEntry) => {
+        Row() {
+          Text(entry.name)
+            .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(entry.url !== undefined ? this.palette.control : this.palette.ink)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          Text(entry.license)
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontFamily(MONO_FONT_FAMILY)
+            .fontColor(this.palette.ink3);
+        }
+        .width('100%')
+        .onClick(() => {
+          if (entry.url !== undefined) {
+            this.openExternal(entry.url);
+          }
+        });
+      }, (entry: LicenseEntry) => entry.name);
+      Text(yuyuUiCopy(this.strings.language).thirdPartyNotices)
+        .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.control)
+        .width('100%')
+        .onClick(() => {
+          this.showingNotices = true;
+        })
+        .bindSheet($$this.showingNotices, this.NoticesSheet, {
+          height: SheetSize.LARGE,
+          dragBar: true,
+          showClose: false,
+          backgroundColor: this.palette.desk,
+        });
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private TrademarkNote() {
+    Text(this.strings.aboutTrademarkNote)
+      .fontSize(scaledFont(YuyuType.tag.size, this.store.textSizeIndex))
+      .fontColor(this.palette.faint)
+      .width('100%')
+      .margin({ top: 4 });
+  }
+
+  @Builder
   private LicensesDialog() {
     Stack() {
       Scrim({ tint: this.palette.scrim, onBack: () => {
@@ -2170,52 +2241,11 @@ export struct SettingsPage {
           .width('100%')
           .margin({ bottom: 4 });
         Scroll() {
-          Column({ space: 9 }) {
-            ForEach(this.licenseEntries(), (entry: LicenseEntry) => {
-              Row() {
-                Text(entry.name)
-                  .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(entry.url !== undefined ? this.palette.control : this.palette.ink)
-                  .layoutWeight(1)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(entry.license)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink3);
-              }
-              .width('100%')
-              .onClick(() => {
-                if (entry.url !== undefined) {
-                  this.openExternal(entry.url);
-                }
-              });
-            }, (entry: LicenseEntry) => entry.name);
-            Text(yuyuUiCopy(this.strings.language).thirdPartyNotices)
-              .fontSize(scaledFont(YuyuType.facts.size, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .width('100%')
-              .onClick(() => {
-                this.showingNotices = true;
-              })
-              .bindSheet($$this.showingNotices, this.NoticesSheet, {
-                height: SheetSize.LARGE,
-                dragBar: true,
-                showClose: false,
-                backgroundColor: this.palette.desk,
-              });
-          }
-          .width('100%');
+          this.LicenseList();
         }
         .width('100%')
         .constraintSize({ maxHeight: '50%' });
-        Text(this.strings.aboutTrademarkNote)
-          .fontSize(scaledFont(YuyuType.tag.size, this.store.textSizeIndex))
-          .fontColor(this.palette.faint)
-          .width('100%')
-          .margin({ top: 4 });
+        this.TrademarkNote();
         Row() {
           Blank();
           Text(this.strings.actionDone)
@@ -2611,6 +2641,13 @@ export struct SettingsPage {
     this.openSub('themeLibrary');
   }
 
+  private activeThemePreview(dark: boolean): ThemePreviewColors {
+    const useOptions = IOS_PARITY_UI && this.themeRev >= 0;
+    const theme = themeStore.activeTheme();
+    if (!theme) return kettuThemePreview(dark);
+    return resolveInstalledThemePreview(theme, dark, useOptions ? themeStore.optionValuesFor(theme.id) : undefined);
+  }
+
   private async reinstallBrokenActiveTheme(): Promise<void> {
     const notice = themeStore.brokenActiveTheme;
     if (notice === null || notice.marketplace === undefined || this.reinstallingBrokenTheme) return;
@@ -2649,8 +2686,7 @@ export struct SettingsPage {
       });
     }
 
-    // 1. Single streamlined Theme row navigating straight to Marketplace > Installed > Themes
-    //    (falling back to offline local installed themes when unpaired).
+    // Keep the picker and the current theme's adjustments in the same card.
     Column() {
       SettingsGroupHeader({
         text: providersThemesStrings(this.strings.language).themesSectionTitle,
@@ -2660,12 +2696,8 @@ export struct SettingsPage {
       Column() {
         Row({ space: 12 }) {
           ThemeSwatchPreview({
-            light: themeStore.activeTheme() !== null
-              ? resolveInstalledThemePreview(themeStore.activeTheme() as InstalledTheme, false)
-              : kettuThemePreview(false),
-            dark: themeStore.activeTheme() !== null
-              ? resolveInstalledThemePreview(themeStore.activeTheme() as InstalledTheme, true)
-              : kettuThemePreview(true),
+            light: this.activeThemePreview(false),
+            dark: this.activeThemePreview(true),
             pinnedMode: this.themePinnedMode,
             swatchWidth: 44,
             swatchHeight: 34,
@@ -2702,6 +2734,12 @@ export struct SettingsPage {
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .alignItems(VerticalAlign.Center)
         .onClick((): void => this.openThemesPicker());
+        if (IOS_PARITY_UI && !this.security.locked) {
+          YuyuThemeAdjustment({
+            language: this.strings.language, palette: this.livePalette(), textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark, guard: () => settingsGuard(this.store, ''),
+          })
+        }
       }
       .groupCard();
     }
@@ -2812,6 +2850,13 @@ export struct SettingsPage {
     }
     .width('100%');
 
+    if (IOS_PARITY_UI === true) {
+      YuyuHomeCountSettings({
+        palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        isDark: this.isDark, reduceMotion: this.store.reduceMotion,
+      });
+    }
+
     Column() {
       Column() {
         this.PlanLimitDisplayRow();
@@ -2830,6 +2875,12 @@ export struct SettingsPage {
   // Notifications hub (per-computer notification choices + visible Unmute inside each computer)
   @Builder
   private NotificationsContent() {
+    if (IOS_PARITY_UI && !this.security.locked) {
+      YuyuNotificationAccess({
+        palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        push: this.instanceState.policy.allowVendorPush, guard: () => settingsGuard(this.store),
+      })
+    }
     Column() {
       SettingsGroupHeader({
         text: providersThemesStrings(this.strings.language).youNotificationsComputersSection,
@@ -2847,24 +2898,30 @@ export struct SettingsPage {
       }
       .groupCard();
 
-      SettingsGroupHeader({
-        text: soundSectionTitle(this.strings.language),
-        palette: this.livePalette(),
-        textSizeIndex: this.store.textSizeIndex,
-      });
-      Column() {
-        NotificationSoundRows({
-          palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
-        });
-      }
-      .groupCard();
-      SettingsGroupFooter({
-        text: soundSectionNote(this.strings.language),
-        palette: this.livePalette(),
-        textSizeIndex: this.store.textSizeIndex,
-      });
+      this.SoundPreferences();
     }
     .width('100%');
+  }
+
+  @Builder
+  private SoundPreferences() {
+    SettingsGroupHeader({
+      text: soundSectionTitle(this.strings.language),
+      palette: this.livePalette(),
+      textSizeIndex: this.store.textSizeIndex,
+    });
+    Column() {
+      NotificationSoundRows({
+        allowReset: IOS_PARITY_UI && !this.security.locked, guard: () => settingsGuard(this.store, ''),
+        palette: this.livePalette(), language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+      });
+    }
+    .groupCard();
+    SettingsGroupFooter({
+      text: soundSectionNote(this.strings.language),
+      palette: this.livePalette(),
+      textSizeIndex: this.store.textSizeIndex,
+    });
   }
 
   // 15-icon App Icon Catalog (Classic 6 + Origami 9)
@@ -3116,10 +3173,10 @@ export struct SettingsPage {
             Text(this.strings.whatsNewThisVersion)
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(6)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
           }
           Blank();
           Text(release.date)

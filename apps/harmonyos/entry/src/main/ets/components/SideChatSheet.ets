@@ -211,7 +211,7 @@ export struct SideChatSheet {
       Column({ space: 0 }) {
       // Header
       Row({ space: 10 }) {
-        YuyuIcon({ icon: 'side-chat', iconSize: 20, tint: this.palette.control });
+        YuyuIcon({ icon: 'side-chat', iconSize: 20, tint: this.palette.iconInk });
         Column({ space: 1 }) {
           Text(sessionStrings(this.strings.language).sideChat)
             .fontSize(scaledFont(16, this.store.textSizeIndex))

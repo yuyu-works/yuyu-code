@@ -96,7 +96,7 @@ test('project counts exclude children, scratch, archived and hidden Bot work and
 async function checkProjectWidget(source, primary, reversed) {
   const kit = await import('@yuyu/kit');
   const { openApp } = await import('./app-store.mjs');
-  const { ProjectPage } = load('pages/ProjectPage.ets', kit);
+  const { ProjectPage } = load('pages/ProjectPage.ets', { ...kit, IOS_PARITY_UI: false });
   const { api, data } = launcher();
   const { store } = openApp();
   const link = '/private/web';

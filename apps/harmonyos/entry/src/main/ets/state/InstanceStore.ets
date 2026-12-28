@@ -496,6 +496,11 @@ export class InstanceStore {
     return this.registry.listInstances();
   }
 
+  canSelectInstance(id: string): boolean {
+    return !this.managedCorrupted && this.registry.canSelect(id) &&
+      (id !== OFFICIAL_INSTANCE_ID || this.isPersonalAllowed());
+  }
+
   isManagedLocked(): boolean {
     return this.managedCorrupted || this.registry.isManagedLocked();
   }

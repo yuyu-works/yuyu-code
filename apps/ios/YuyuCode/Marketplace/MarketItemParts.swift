@@ -238,7 +238,7 @@ extension MarketplaceModel {
   func state(of server: MarketServer) -> Text {
     if !server.on { return Text("Off") }
     switch McpLibrary.of(host).state(of: server, connection: connections[server.id]) {
-    case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.att)
+    case .needsSignIn?: return Text("Needs sign-in").foregroundStyle(Palette.warning)
     case .error?:
       return Text(verbatim: McpWords.state(McpLibrary.of(host).checks[server.id], spec: server.spec))
         .foregroundStyle(Palette.danger)

@@ -196,7 +196,7 @@ struct WorktreeDrawer: View {
     let template = choice.template(host: place.host, project: place.project)
     let frame: (before: String, after: String) = template.map(BranchName.frame) ?? ("", "")
     if slug.isEmpty {
-      Image(icon: .sparkles).font(Typography.icon(14)).foregroundStyle(Palette.attDot)
+      Image(icon: .sparkles).font(Typography.icon(14)).foregroundStyle(Palette.violet)
       Text("Auto").font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
       if !frame.before.isEmpty {
         Text(verbatim: frame.before + "…").font(Typography.mono(13, relativeTo: .footnote))

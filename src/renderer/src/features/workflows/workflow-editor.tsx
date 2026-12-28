@@ -1058,7 +1058,7 @@ export default function WorkflowEditorPage({
           >
             <Glyph icon={ArrowLeft02Icon} size={15} />
           </Button>
-          <Glyph icon={FlowIcon} size={15} className="shrink-0 text-(--control-on)" />
+          <Glyph icon={FlowIcon} size={15} className="shrink-0 text-secondary" />
           {editorReady && editingTitle ? (
             <input
               ref={titleInputRef}

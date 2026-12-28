@@ -161,7 +161,7 @@ fun SessionWorkbenchArtifactsPane(
         when {
             loading -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             errorText != null -> {
@@ -322,7 +322,7 @@ private fun WorkbenchArtifactCard(
                     Text(
                         text = YuyuStrings.t("This session"),
                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                        color = colors.ink2,
                     )
                 }
             }

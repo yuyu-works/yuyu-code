@@ -369,7 +369,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
       end={
         <>
           {!officialDisabled && officialNeedsSignIn && (
-            <Pill tone="attention">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
+            <Pill tone="warning">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
           )}
           <SettingSwitch
             label={officialTitle}

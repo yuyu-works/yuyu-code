@@ -91,6 +91,12 @@ export struct TaskScreen {
   @ObjectLink @Watch('follow') store: AppStore;
   @Prop hostId: string = '';
   @Prop taskId: string = '';
+  @Prop @Watch('showInitialActions') initialActions: number = 0;
+  takeActions: (host: string, task: string, request: number) => boolean = () => false;
+  private showInitialActions(): void {
+    if (!this.initialActions || !this.summary() || this.showsLost()) return;
+    if (this.takeActions(this.hostId, this.taskId, this.initialActions)) this.openMenu(MORE);
+  }
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -175,6 +181,7 @@ export struct TaskScreen {
   /** What was read before its computer went away may be old, and what was not can be read now. */
   follow(): void {
     this.syncDockPlace();
+    this.showInitialActions();
     this.watchFolder();
     this.tellLost();
     const online = this.hostOnline();
@@ -802,7 +809,7 @@ export struct TaskScreen {
   @Builder
   private Waiting(tall: number) {
     Column() {
-      TurnDots({ phase: 'think', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.quiet() });
+      TurnDots({ phase: 'think', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.quiet() });
     }
     .width('100%')
     .height(tall > 0 ? tall : '100%')
@@ -1152,7 +1159,7 @@ export struct TaskScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(this.showsLost() ? this.palette.app : this.palette.desk)
-    .onSizeChange((): void => { if (this.menuOpen) this.openMenu(this.menuAt); });
+    .onSizeChange((): void => { if (this.menuOpen) this.openMenu(this.menuAt); else this.showInitialActions(); });
   }
 
   @Builder
@@ -1185,7 +1192,7 @@ export struct TaskScreen {
                     Column() {
                       if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
                       Row({ space: 10 }) {
-                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.control });
+                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.iconInk });
                         Column({ space: 2 }) {
                           Text(doc.title)
                             .fontSize(14)

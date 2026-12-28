@@ -739,7 +739,7 @@ internal fun NewSessionAgentSheet(
                         }
 
                         when {
-                            isBusy -> DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                            isBusy -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                             needsSignIn -> {
                                 YuyuButton(
                                     text = YuyuStrings.t("Sign in"),
@@ -976,7 +976,7 @@ internal fun NewSessionMentionPopup(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                 Text(
                     text = YuyuStrings.t("Searching…"),
                     style = YuyuType.facts,
@@ -1057,7 +1057,7 @@ internal fun NewSessionMentionPopup(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        YuyuIconView(icon = YuyuIcon.At, size = 14.dp, tint = colors.control)
+                        YuyuIconView(icon = YuyuIcon.At, size = 14.dp, tint = colors.iconInk)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title,
@@ -1271,7 +1271,7 @@ internal fun NewSessionWorktreeSheetContent(
                         .height(84.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                 }
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {

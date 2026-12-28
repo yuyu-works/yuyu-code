@@ -127,8 +127,8 @@ struct EditFromHereSheet: View {
   }
 
   private func fact(_ icon: ImageResource, warn: Bool, _ text: Text) -> some View {
-    let iconColor = warn ? Palette.att : Palette.ink3
-    let textColor = warn ? Palette.att : Palette.ink2
+    let iconColor = warn ? Palette.warning : Palette.ink3
+    let textColor = warn ? Palette.warning : Palette.ink2
     return HStack(alignment: .firstTextBaseline, spacing: 10) {
       Image(icon: icon)
         .font(Typography.icon(16))

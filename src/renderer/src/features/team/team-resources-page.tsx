@@ -601,7 +601,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                         </Pill>
                       )}
                       {res.withdrawn ? (
-                        <Pill tone="attention">
+                        <Pill tone="warning">
                           {res.withdrawn.mode === 'security-stop'
                             ? t('teamWorkspace.resources.badgeSecurityStop')
                             : t('teamWorkspace.resources.badgeWithdrawn')}

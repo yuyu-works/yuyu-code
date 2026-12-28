@@ -236,9 +236,9 @@ export struct SwarmMemberDMPage {
           if (this.briefPost() !== null || (this.member.summary ?? '').length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.control });
+                YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.iconInk });
                 Text(this.copy().swarmDmBriefHeader)
-                  .fontSize(12).fontWeight(600).fontColor(this.palette.control);
+                  .fontSize(12).fontWeight(600).fontColor(this.palette.ink2);
                 if (this.briefPost() !== null) {
                   Text(`#${this.briefPost()!.seq}`)
                     .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
@@ -267,7 +267,7 @@ export struct SwarmMemberDMPage {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
                 Text(`#${post.seq}`)
-                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.control);
+                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink3);
                 Text(`@${post.agent}`)
                   .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink);
                 if (post.kind === 'done') {

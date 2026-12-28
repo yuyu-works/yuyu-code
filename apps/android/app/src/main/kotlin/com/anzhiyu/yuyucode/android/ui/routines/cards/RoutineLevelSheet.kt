@@ -98,7 +98,7 @@ internal fun RoutineLevelSheet(
                         if (grant) {
                             Text(fullAccessDetail(zh), style = YuyuType.facts, color = colors.ink2)
                             if (!commandsSaved) Text(t("Save “Edit and run commands” first to enable Full access."),
-                                style = YuyuType.facts, color = colors.att)
+                                style = YuyuType.facts, color = colors.warning)
                         }
                     }
                     if (active) YuyuIconView(YuyuIcon.Check, size = 18.dp, tint = colors.control)

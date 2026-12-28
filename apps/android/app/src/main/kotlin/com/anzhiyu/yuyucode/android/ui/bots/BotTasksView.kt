@@ -349,7 +349,7 @@ fun BotTasksView(
                     BotTaskSectionHeader(
                         title = YuyuStrings.t("Running"),
                         count = sections.running.size + handedOff.running.size,
-                        tint = colors.fox,
+                        tint = colors.att,
                     )
                 }
                 items(LazyListKeyUtils.deduplicateByKey(sections.running) { it.id }, key = { "run_${it.id}" }) { req ->
@@ -621,7 +621,7 @@ private fun BotQuotaMeterCard(
                     // A job handed on takes a slot of the Bot doing it.
                     text = if (maxSlots != null) "$activeCount / $maxSlots" else "${activeCount + handedOffCount}",
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (maxSlots != null && activeCount >= maxSlots) colors.att else colors.ink,
+                    color = if (maxSlots != null && activeCount >= maxSlots) colors.warning else colors.ink,
                 )
             }
             Box(
@@ -940,7 +940,7 @@ private fun BotTaskRequestRow(
                             style = YuyuType.tag,
                             color = when {
                                 req.interruptedRoutineId != null -> colors.ink2
-                                interrupted -> colors.att
+                                interrupted -> colors.warning
                                 !req.failureLine.isNullOrBlank() -> colors.dangerStrong
                                 else -> colors.ink2
                             },
@@ -1289,7 +1289,7 @@ fun BotMoveRequestSheet(
                                 )
                             }
                             if (moving) {
-                                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             } else {
                                 YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                             }
@@ -1564,14 +1564,14 @@ fun BotTaskDetailScreen(
                                 text = BotV2Labels.requestStatusLabel(req.status, req),
                                 fg = if (req.interruptedRoutineId != null) colors.ink2 else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.att
-                                    BotRequestStatus.Running -> colors.fox
+                                    BotRequestStatus.Running -> colors.att
                                     BotRequestStatus.Delivered -> colors.success
                                     BotRequestStatus.Failed, BotRequestStatus.ApprovalTimeout -> colors.dangerStrong
                                     else -> colors.ink2
                                 },
                                 bg = if (req.interruptedRoutineId != null) colors.subtle else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.attTint
-                                    BotRequestStatus.Running -> colors.controlTint
+                                    BotRequestStatus.Running -> colors.attTint
                                     BotRequestStatus.Delivered -> colors.successTint
                                     BotRequestStatus.Failed, BotRequestStatus.ApprovalTimeout -> colors.dangerTint
                                     else -> colors.subtle

@@ -457,8 +457,8 @@ fun BotPageScreen(
                                 } else {
                                     YuyuStrings.t("Scheduled triggers and incoming channel replies are paused.")
                                 },
-                                toneColor = colors.att,
-                                bgColor = colors.attTint,
+                                toneColor = colors.warning,
+                                bgColor = colors.warningTint,
                                 actionLabel = if (isOnline) YuyuStrings.t("Resume") else null,
                                 onAction = { host.setBotPaused(bot.id, false) },
                                 secondaryLabel = if (heldCalls.isNotEmpty()) YuyuStrings.t("Review") else null,
@@ -773,7 +773,7 @@ fun BotPageScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (creatingChat) {
-                                DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                             } else {
                                 YuyuIconView(icon = YuyuIcon.NewSession, size = 19.dp, tint = colors.ink2)
                             }

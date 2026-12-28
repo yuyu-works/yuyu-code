@@ -575,7 +575,7 @@ struct BackgroundTaskPage: View {
     let took = task.took(now: now)
     let (text, tone): (Text, Tone) =
       switch task.status {
-      case .running: (Text("Running \(took)"), .ok)
+      case .running: (Text("Running \(took)"), .fox)
       case .failed: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Failed")) \u{00B7} \(took)"), .bad)
       case .completed:
         (Text(verbatim: [task.note(agent: nil), took].compactMap(\.self).joined(separator: " \u{00B7} ")), .ok)

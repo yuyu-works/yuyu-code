@@ -26,7 +26,7 @@
   color: var(--text-secondary);
 }
 
-.mk5-status[data-tone='warn'] {
+.mk5-status[data-tone='ask'] {
   color: var(--attention);
 }
 .mk5-status[data-tone='update'] {

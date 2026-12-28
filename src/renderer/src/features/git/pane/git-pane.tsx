@@ -19,7 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/u
 import { toast } from '@renderer/components/ui/toast'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -791,7 +791,7 @@ export default function GitPane({
             (isDeepScanning ? (
               <div className="mt-3 flex flex-col items-center gap-2">
                 <div className="flex items-center gap-2 text-small text-secondary tabular">
-                  <TurnDots phase="working" className="size-3.5" />
+                  <WaitDots className="size-3.5" />
                   <span>{emptyProgressText}</span>
                 </div>
                 <Button
@@ -828,7 +828,7 @@ export default function GitPane({
                   className="gap-1.5"
                 >
                   {pickingFolder ? (
-                    <TurnDots phase="working" className="size-3.5" />
+                    <WaitDots className="size-3.5 text-current" />
                   ) : (
                     <Glyph icon={FolderAddIcon} size={13} />
                   )}
@@ -843,7 +843,7 @@ export default function GitPane({
                   className="gap-1.5"
                 >
                   {rescanning ? (
-                    <TurnDots phase="working" className="size-3.5" />
+                    <WaitDots className="size-3.5 text-current" />
                   ) : (
                     <Glyph icon={RefreshIcon} size={13} />
                   )}

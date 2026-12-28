@@ -22,6 +22,8 @@ export struct RecentlyDeletedArtifactsPage {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop scopeHostId: string | null = '';
+  @Prop scopeProject: string | undefined = undefined;
   @State private selected: ArtifactSummary | null = null;
   @State private viewerOpen: boolean = false;
   @State private permanentTarget: ArtifactSummary | null = null;
@@ -37,8 +39,9 @@ export struct RecentlyDeletedArtifactsPage {
   }
 
   private items(): ArtifactSummary[] {
-    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean =>
-      this.store.selectedHostId === null || this.store.selectedHostId === a.hostId);
+    const scope = this.scopeHostId === '' ? this.store.selectedHostId : this.scopeHostId;
+    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean => (scope === null || scope === a.hostId) &&
+      (this.scopeProject === undefined || (!a.scratch && a.project === this.scopeProject)));
   }
 
   private kindColor(kind: string): string {

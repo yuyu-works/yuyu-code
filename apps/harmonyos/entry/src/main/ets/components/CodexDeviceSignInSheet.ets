@@ -379,7 +379,7 @@ export struct CodexDeviceSignInSheet {
             .width('100%');
           } else {
             Column({ space: 12 }) {
-              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 22 });
+              TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 22 });
               Text(this.copy().starting.replace('{host}', this.displayHost()))
                 .fontSize(scaledFont(14, this.textSizeIndex))
                 .fontColor(this.palette.ink2)

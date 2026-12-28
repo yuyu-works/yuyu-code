@@ -355,7 +355,7 @@ fun ImportSessionsSheet(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    DotMatrix(size = 16.dp, color = colors.fox)
+                                    DotMatrix(size = 16.dp, color = colors.ink3)
                                 }
                             }
                         }
@@ -474,7 +474,7 @@ fun ImportSessionsSheet(
                                         horizontalArrangement = Arrangement.Center,
                                     ) {
                                         if (st.loading) {
-                                            DotMatrix(size = 14.dp, color = colors.fox)
+                                            DotMatrix(size = 14.dp, color = colors.ink3)
                                         } else {
                                             YuyuButton(
                                                 text = YuyuStrings.t("Show older sessions"),

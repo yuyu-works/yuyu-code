@@ -5,7 +5,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import { readiness, type AgentReadiness } from './readiness'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 
 /**
@@ -47,7 +47,7 @@ export function AgentStateLine({
     case 'starting':
       return (
         <span className={base}>
-          <TurnDots phase="working" className="size-3" />
+          <WaitDots className="size-3" />
           {t(`state.${r.kind}`)}
         </span>
       )

@@ -187,20 +187,20 @@ export function prBlockerOf(pr: PullRequest, merge: MergeState): PrBlocker | nul
   const mr = isMergeRequest(pr)
   if (pr.state === 'draft') return { kind: mr ? 'draftMr' : 'draft', tone: 'muted' }
   if (pr.mergeable === 'conflicting' || merge.blocker === 'conflicts') {
-    return { kind: 'conflicts', tone: 'danger' }
+    return { kind: 'conflicts', tone: 'warn' }
   }
   const hasReviewers = (pr.reviewers?.length ?? 0) > 0
   if (merge.blocker === 'behind') return { kind: 'behind', tone: 'warn' }
   if (merge.blocker === 'discussions') return { kind: 'discussions', tone: 'warn' }
   if (merge.blocker === 'permission') return { kind: 'permission', tone: 'muted' }
-  if (merge.blocker === 'queued') return { kind: 'queued', tone: 'warn' }
+  if (merge.blocker === 'queued') return { kind: 'queued', tone: 'muted' }
   if (merge.blocker === 'queue') return { kind: 'queue', tone: 'muted' }
   if (merge.blocker === 'methods') return { kind: 'methods', tone: 'muted' }
   if (merge.blocker === 'checksUnknown') return { kind: 'checksUnknown', tone: 'muted' }
   if (merge.blocker === 'blocked') return { kind: 'blocked', tone: 'warn' }
   if (pr.checks.state === 'failing' || pr.checks.state === 'pending') return null
   if (pr.review === 'changes_requested' || merge.blocker === 'changesRequested') {
-    return hasReviewers ? null : { kind: 'changesRequested', tone: 'danger' }
+    return hasReviewers ? null : { kind: 'changesRequested', tone: 'warn' }
   }
   if (pr.review === 'review_required' || merge.blocker === 'reviewRequired') {
     return hasReviewers ? null : { kind: 'reviewRequired', tone: 'muted' }

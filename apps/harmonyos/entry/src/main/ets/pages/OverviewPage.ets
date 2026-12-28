@@ -90,6 +90,9 @@ export struct OverviewPage {
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
   @Prop @Watch('selectFirstWhenWide') isWide: boolean = false;
+  initialTab: OverviewTab | '' = '';
+  initialPanel: '' | 'sources' | 'runs' = '';
+  onInitialConsumed?: () => void;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   /** Back to the conversation a workflow came from. */
@@ -119,6 +122,7 @@ export struct OverviewPage {
   @State runningCount: number = 0;
   @State activeTab: OverviewTab = 'review';
   @State userPickedTab: boolean = false;
+  @State private showSources: boolean = false;
   @State reviewFilter: OverviewReviewFilter = 'all';
   @State selectedKey: string = '';
   @State selecting: boolean = false;
@@ -139,6 +143,22 @@ export struct OverviewPage {
 
     this.refreshReview();
     this.activeTab = resolveDefaultOverviewTab(this.waitingCount());
+    const tab = this.initialTab;
+    const panel = this.initialPanel;
+    if (tab || panel) {
+      this.initialTab = '';
+      this.initialPanel = '';
+      const current = this.store.pageEntryGuard();
+      this.onInitialConsumed?.();
+      if (current()) {
+        // The running jobs button on this page opens the live work list in Panorama.
+        if (panel === 'runs') this.switchTab('panorama');
+        else if (panel === 'sources') {
+          this.switchTab('review');
+          this.showSources = true;
+        } else if (tab) this.switchTab(tab);
+      }
+    }
 
     // Refresh recent session outputs for scoped hosts
     const scope = this.store.selectedHostId;
@@ -153,6 +173,7 @@ export struct OverviewPage {
   }
 
   aboutToDisappear(): void {
+    this.showSources = false;
     this.batchVisit++;
     this.exitSelection();
     clearTimeout(this.refreshTimer);
@@ -176,6 +197,7 @@ export struct OverviewPage {
     if (running !== this.runningCount) this.runningCount = running;
     if (hostId !== this.shownScope) {
       // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
+      this.showSources = false;
       this.shownScope = hostId;
       if (!this.visibleReview().some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
         this.selectedKey = '';
@@ -197,9 +219,9 @@ export struct OverviewPage {
     return this.review.length + this.teamRows().length;
   }
 
-  /** Compact filter capsules appear only when enough items wait */
+  /** A direct visit to the filters also works with a short queue. */
   private hasFilterBar(): boolean {
-    return this.waitingCount() >= REVIEW_FILTER_MIN_ITEMS;
+    return this.showSources || this.waitingCount() >= REVIEW_FILTER_MIN_ITEMS;
   }
 
   /** The filter that is on. Without its bar there is none, so that it cannot hide the last few. */
@@ -267,6 +289,7 @@ export struct OverviewPage {
   }
 
   private switchTab(tab: OverviewTab): void {
+    if (tab !== 'review') this.showSources = false;
     this.activeTab = tab;
     this.userPickedTab = true;
     if (tab !== 'review' && this.selecting) {

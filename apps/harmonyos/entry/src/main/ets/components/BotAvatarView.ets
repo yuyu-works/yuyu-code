@@ -1624,7 +1624,7 @@ export struct BotAvatarView {
       return '';
     }
     if (this.status === 'needs_you') return this.palette.attDot;
-    if (this.status === 'running') return this.palette.online;
+    if (this.status === 'running') return this.palette.fox;
     if (this.status === 'paused') return this.palette.disabled;
     if (this.status === 'idle' && this.showReadyDot) return this.palette.online;
     return '';

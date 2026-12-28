@@ -179,7 +179,7 @@ export function SshAccessCard({
                   })}
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
                 {t('status.needsApproval')}
               </span>
             </div>

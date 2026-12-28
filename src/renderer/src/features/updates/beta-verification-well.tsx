@@ -28,7 +28,7 @@ import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 /** Subtle channel micro-pill for Settings > Updates computer rows. */
 export function BetaChannelPill() {
   const { t } = useTranslation('updates')
-  return <Pill tone="primary">{t('beta.badge')}</Pill>
+  return <Pill>{t('beta.badge')}</Pill>
 }
 
 /** Compact channel micro-pill for sidebar update cards (no colored outer border). */

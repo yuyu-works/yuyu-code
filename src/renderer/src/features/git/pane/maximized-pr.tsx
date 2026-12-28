@@ -484,7 +484,7 @@ function MaximizedPrSplit({
                       <Glyph
                         icon={RefreshIcon}
                         size={15}
-                        className="shrink-0 animate-spin text-warning motion-reduce:animate-none"
+                        className="shrink-0 animate-spin text-tertiary motion-reduce:animate-none"
                       />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-ui text-primary">{run.name}</span>

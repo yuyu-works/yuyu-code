@@ -51,7 +51,7 @@ struct ReconnectButton: View {
     } label: {
       if host.signal.isBusy {
         HStack(spacing: 7) {
-          DotMatrix(size: 14)
+          DotMatrix(size: 14, tint: Palette.ink3)
           Text("Connecting (bar)", tableName: "Yuyu")
         }
       } else {

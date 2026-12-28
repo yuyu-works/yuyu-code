@@ -388,7 +388,7 @@ struct MarketToolsSection: View {
 
   @ViewBuilder private func pill(_ tool: McpToolInfo) -> some View {
     if tool.tags.contains("read-only") {
-      Pill("Reads", tone: .ok)
+      Pill("Reads")
     } else if tool.tags.contains("deletes") {
       Pill("Can delete", tone: .bad)
     } else if changes(tool) {

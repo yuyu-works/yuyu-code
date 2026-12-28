@@ -396,7 +396,7 @@ private struct VoiceSettingsForm: View {
             } icon: {
               Image(icon: .checkCircle)
             }
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.success)
 
           }
         case .failure(let error):

@@ -1624,7 +1624,7 @@
   background: var(--bg-hover);
 }
 .kp-review-dock__toggle > svg:first-child {
-  color: var(--control-on);
+  color: var(--text-secondary);
 }
 .kp-review-dock__summary {
   overflow: hidden;

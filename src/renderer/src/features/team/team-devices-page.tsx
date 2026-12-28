@@ -655,9 +655,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                       : deviceKindText(t, dev.kind)
                   }
                   badge={
-                    dev.isCurrentDevice && (
-                      <Pill tone="primary">{t('teamWorkspace.devices.thisDeviceTag')}</Pill>
-                    )
+                    dev.isCurrentDevice && <Pill>{t('teamWorkspace.devices.thisDeviceTag')}</Pill>
                   }
                   lines={dev.fingerprint && <TeamMono>{dev.fingerprint}</TeamMono>}
                 >

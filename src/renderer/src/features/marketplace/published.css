@@ -21,7 +21,7 @@
   background: var(--danger-tint);
   color: var(--danger);
 }
-.k-pub-state[data-tone='attention'] {
+.k-pub-state[data-tone='warning'] {
   background: var(--warning-tint);
   color: var(--warning);
 }

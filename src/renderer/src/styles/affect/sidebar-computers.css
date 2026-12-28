@@ -175,13 +175,10 @@
   background: var(--bg-subtle);
 }
 .kettu-host-card__state[data-tone='wait'],
-.kettu-host-menu__act[data-tone='wait'] {
-  background: var(--warning-tint);
-  color: var(--warning);
-}
+.kettu-host-menu__act[data-tone='wait'],
 .kettu-host-card__state[data-tone='run'] {
-  color: var(--success);
-  background: var(--success-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
+  color: var(--attention);
 }
 .kettu-host-card__rows {
   display: grid;

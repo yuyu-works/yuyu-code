@@ -460,7 +460,7 @@
 .ui-as-corner__tools > [data-debug-marker]:hover {
   width: 24px;
   margin-left: 2px;
-  color: var(--attention);
+  color: var(--warning);
 }
 .ui-as-corner[data-lights='window'] .ui-as-lights {
   width: var(--traffic-lights);
@@ -537,7 +537,7 @@
   --sheet-head-fill: var(--bg-app);
   --head-height: var(--top-bar);
 }
-/* The account row's Settings button marks what needs you there with a fox dot. */
+/* The account row's Settings button marks what is new or left to do there with a blue dot. */
 .ui-as-user-action {
   position: relative;
 }
@@ -548,7 +548,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--attention-dot);
+  background: var(--status-dot-unread);
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 

@@ -809,6 +809,7 @@ export interface AgentCliInfo {
   version?: string;
   /** The version its update on offer brings. */
   latest?: string;
+  updateCommand?: string;
 }
 
 export interface AgentPackageInfo {
@@ -930,6 +931,10 @@ export interface RichAgentStatus {
   takesProgram: boolean;
   updateOnOwnPage: boolean;
   updateRoute?: 'cli' | 'package';
+  /** Installed version of the program or package named by latestVersion. */
+  updateFromVersion?: string;
+  /** A package can carry a program whose version differs from the package. */
+  programVersion?: string;
   id: string;
   state?: string;
   configDir?: string;

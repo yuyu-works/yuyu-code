@@ -14,7 +14,7 @@ import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const strings = { language: 'en' };
-const parts = { ...kit, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
+const parts = { ...kit, IOS_PARITY_UI: false, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
   animateTo: (_, fn) => fn(), ...load('theme/SessionStrings.ets') };
 function pageWithMethods(path, names, deps = {}) {
   const source = readFileSync(new URL('../main/ets/pages/' + path + '.ets', import.meta.url), 'utf8');
@@ -69,7 +69,7 @@ test('hardware shortcuts open the attachment rows and use the same guarded file 
   store.pickFiles = async (...args) => { picks.push(args.slice(0, 3)); throw new Error('denied'); };
   const page = detail(store);
   const index = Object.assign(pageWithMethods('Index', ['triggerSessionAction', 'handleHardwareKeyEvent'], {
-    dispatchHardwareKeyShortcut: (action, handlers) => handlers[action](),
+    IOS_PARITY_UI: false, dispatchHardwareKeyShortcut: (action, handlers) => handlers[action](),
   }), { security: {}, store, sessionActionSeq: 0 });
   const press = action => {
     index.handleHardwareKeyEvent(action);
@@ -419,7 +419,9 @@ test('ordinary new-session drafts restore per server and account, including pend
   const box = store.attachmentBox(first, 'h1');
   box.putBack([{ key: 'photo', record: attachment, name: attachment.name }]);
   assert.equal(store.newTiles[0].record, attachment);
-  const index = Object.assign(pageWithMethods('Index', ['syncHostAccount'], { accountSession }), {
+  const index = Object.assign(pageWithMethods('Index', ['syncHostAccount', 'syncShellOwner'], {
+    accountSession, IOS_PARITY_UI: false,
+  }), {
     store, navStack: [{ kind: 'create', initialPrompt: 'draft' }, { kind: 'settings' }],
     consumeSystemShare() {}, teamFlowAccountId: '',
   });
@@ -2081,7 +2083,7 @@ test('a folder session keeps its project and the computer browser on a split scr
   assert.equal(page.prompt, '');
   const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
   const index = Object.assign(pageWithMethods('Index', [
-    'sessionCreated', 'openSessionInStack', 'pushRoute', 'topRoute', 'popRoute',
+    'sessionCreated', 'openSessionInStack', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'replaceRoutes',
   ]), {
     navStack: [folder, route], store: { openSession() {}, closeSession() {} },
     isSplitLayout: () => true, nextRouteId: () => 2, showBesideList() { this.navStack = []; },

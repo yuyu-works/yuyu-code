@@ -130,7 +130,7 @@ import { LimitsPart } from '@renderer/features/usage/limits-part'
 import { agentName } from '@renderer/stores/agents'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
@@ -930,7 +930,7 @@ function McpServerRow({
           </span>
         ) : (
           <span className="kettu-ctx__mcp-facts" data-tone={tone} title={facts}>
-            {starting && <TurnDots phase="working" className="size-2.5" />}
+            {starting && <WaitDots className="size-2.5" />}
             <span className="kettu-ctx__mcp-facts-text">{facts}</span>
           </span>
         )}
@@ -954,13 +954,7 @@ function McpServerRow({
           {t('usage.mcp.turnOn')}
         </button>
       ) : held ? (
-        <button
-          type="button"
-          className="kettu-ctx__mcp-act"
-          data-tone="warn"
-          disabled={disabled}
-          onClick={review}
-        >
+        <button type="button" className="kettu-ctx__mcp-act" disabled={disabled} onClick={review}>
           {t('usage.mcp.review')}
         </button>
       ) : needsUser(state) && !server.project ? (

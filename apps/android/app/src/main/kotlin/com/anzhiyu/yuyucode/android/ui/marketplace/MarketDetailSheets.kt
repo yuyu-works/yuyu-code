@@ -477,11 +477,7 @@ internal fun MarketDetailSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             tags.forEach { t ->
-                                YuyuTag(
-                                    text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}",
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = if (t.name != null) t.name!! else "${t.count} ${t.kind.rawValue}")
                             }
                         }
                     }
@@ -717,13 +713,13 @@ private fun CommunityWorkflowPreviewCard(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(if (node.by == StepBy.YOU) colors.warningTint else colors.primaryBg),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "${idx + 1}",
                             style = YuyuType.tag.copy(fontWeight = FontWeight.Bold),
-                            color = if (node.by == StepBy.YOU) colors.warning else colors.primaryInk,
+                            color = colors.ink2,
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -735,8 +731,8 @@ private fun CommunityWorkflowPreviewCard(
                             if (node.by == StepBy.YOU || node.youReview) {
                                 YuyuTag(
                                     text = if (node.by == StepBy.YOU) YuyuStrings.t("You") else YuyuStrings.t("Review (step)"),
-                                    color = colors.warning,
-                                    background = colors.warningTint,
+                                    color = colors.ink2,
+                                    background = colors.subtle,
                                 )
                             }
                         }
@@ -965,7 +961,7 @@ internal fun PluginInstallPlanSheet(
 
                 if (!plan.blocked.isNullOrBlank()) MarketBanner(text = visibleRequestText(plan.blocked!!), tone = "danger")
                 if (plan.contents.hooks) {
-                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "info")
+                    MarketBanner(text = YuyuStrings.t("This plugin's portable hooks do not run in Kettu."), tone = "neutral")
                 }
                 if (!plan.skipped.isNullOrEmpty()) {
                     MarketBanner(

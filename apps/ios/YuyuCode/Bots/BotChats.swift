@@ -41,7 +41,7 @@ private struct BotChatDot: View {
     let waits = hidden.contains(where: OverviewRunningNowLogic.sessionWaits)
     let drawer = PopItem.row(
       name, icon: archived ? .archiveBox : .more,
-      value: waits ? String(localized: "Needs you") : nil, warm: waits
+      value: waits ? String(localized: "Needs you") : nil, tone: waits ? Palette.att : Palette.ink3
     ) {
       show(archived ? .archived : .chats)
     }
@@ -75,7 +75,7 @@ private struct BotChatDot: View {
       ? nil : RelativeTime.brief(host.clock.local(at))
     let item = PopItem.row(
       name, icon: isMain ? .home : chat.icon, value: warm ? String(localized: "Needs you") : time,
-      warm: warm, on: on
+      tone: warm ? Palette.att : Palette.ink3, on: on
     ) {
       if !on { pick(id) }
     }

@@ -153,12 +153,12 @@ export struct InstanceServerPage {
   private OfficialCard() {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon: 'globe', iconSize: 19, tint: this.palette().control });
+        YuyuIcon({ icon: 'globe', iconSize: 19, tint: this.palette().iconInk });
       }
       .width(40)
       .height(40)
       .borderRadius(11)
-      .backgroundColor(this.palette().controlTint)
+      .backgroundColor(this.palette().subtle)
       .accessibilityLevel('no');
 
       Column({ space: 2 }) {
@@ -337,7 +337,7 @@ export struct InstanceServerPage {
       Column({ space: 16 }) {
         if (this.instanceState.managedLocked) {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: 'lock', iconSize: 16, tint: this.palette().control });
+            YuyuIcon({ icon: 'lock', iconSize: 16, tint: this.palette().iconInk });
             Text(this.copy().errorManagedLock)
               .fontSize(this.ts(13))
               .lineHeight(this.ts(18.5))
@@ -347,8 +347,8 @@ export struct InstanceServerPage {
           .width('100%')
           .padding(12)
           .borderRadius(12)
-          .backgroundColor(this.palette().controlTint)
-          .border({ width: 0.5, color: this.palette().control });
+          .backgroundColor(this.palette().subtle)
+          .border({ width: 0.5, color: this.palette().line });
         }
 
         this.OfficialCard();

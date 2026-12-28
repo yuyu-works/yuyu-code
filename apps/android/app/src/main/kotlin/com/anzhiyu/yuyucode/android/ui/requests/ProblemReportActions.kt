@@ -678,7 +678,7 @@ fun EditProblemReportSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Bug, size = 18.dp, tint = colors.attDot)
+                    YuyuIconView(icon = YuyuIcon.Bug, size = 18.dp, tint = colors.iconInk)
                     Text(
                         text = YuyuStrings.t("Report a problem"),
                         style = YuyuType.navTitle,

@@ -1129,6 +1129,7 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
   const { SwarmLanesView } = load('components/SwarmLanesView.ets', {
     ...parts,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
     CanvasRenderingContext2D: class { resetTransform() {} clearRect() {} beginPath() {} moveTo() {} lineTo() {} stroke() {} setLineDash() {} bezierCurveTo() {} },
@@ -1190,6 +1191,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: both actions pause fo
     ...parts,
     ...realTimers,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     ExpandableCode: TrackedExpandableCode,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
@@ -1338,4 +1340,50 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: both actions pause fo
     lanesView?.aboutToDisappear?.();
     page?.aboutToDisappear?.();
   }
+});
+
+test('an inline request can only answer the exact row from its still active run', async () => {
+  const store = waiting();
+  const item = store.globalNeedItems()[1];
+  let active = true;
+  const reads = [];
+  store.protectNeedAnswer = () => () => {};
+  store.refreshPendingAsks = ids => reads.push(ids);
+  const sheet = open(RequestSheet, {
+    store, palette: {}, lang: 'en', initialItemId: item.id, scopeHostId: item.hostId,
+    inlineCurrent: () => active,
+  });
+  assert.equal(shows(sheet, ['Choose', 'Publish', 'Tidy']), 'Publish');
+  assert.deepEqual(reads, []);
+  assert.equal(all(sheet, 'Scrim').length, 0);
+  assert.equal(card.requests[0].entry.permission.requestId, 'r2');
+  const check = card.check;
+  active = false;
+  assert.throws(() => check('r2'), kit.AnswerNotShown);
+  assert.deepEqual(store.allowed, []);
+  active = true;
+  await store.resolvePermissionWithReason(item.sessionId, 'r2', 'ok', '', check);
+  assert.deepEqual(store.allowed, ['r2']);
+  card.onAnswered();
+  assert.equal(shows(sheet, ['Choose', 'Publish', 'Tidy']), '');
+  assert.deepEqual(reads, []);
+  assert.throws(() => check('r2'), kit.AnswerNotShown);
+});
+
+test('a question in a routine stays in place and cannot submit after its page has closed', async () => {
+  const store = waiting();
+  store.protectNeedAnswer = () => () => {};
+  const submitted = [];
+  store.submitQuestion = (sid, rid, values, check) =>
+    kit.sendAnswer(rid, check, async () => { submitted.push([sid, rid, values]); return {}; });
+  const item = store.globalNeedItems()[0];
+  const sheet = open(RequestSheet, { store, palette: {}, lang: 'en', initialItemId: item.id,
+    scopeHostId: item.hostId, inlineCurrent: () => true });
+  assert.equal(shows(sheet, ['Choose', 'Publish']), 'Choose');
+  const question = card;
+  await question.onSubmit('r1', []);
+  assert.deepEqual(submitted, [['mac/Choose', 'r1', []]]);
+  sheet.aboutToDisappear();
+  await question.onSubmit('r1', []);
+  assert.equal(submitted.length, 1);
 });

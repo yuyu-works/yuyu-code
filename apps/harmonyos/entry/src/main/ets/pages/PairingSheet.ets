@@ -564,7 +564,7 @@ export struct PairingSheet {
               this.Review(preview);
             }, (preview: PairingPreview): string => String(preview.id));
           } else if (this.store.pairing.step === 'resolving' || this.store.pairing.step === 'preparing') {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
             if (this.store.pairing.step === 'resolving') {
               Text(pairingText(this.strings.language).resolving)
                 .fontSize(this.ts(17))
@@ -584,7 +584,7 @@ export struct PairingSheet {
           } else if (this.store.pairing.step === 'daemonAdd') {
             this.DaemonAdd(this.store.pairing.decisionId ?? 0);
           } else if (this.store.pairing.step === 'adding') {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18, reduceMotion: this.store.reduceMotion });
             Text(this.isZh() ? '正在检查电脑登录状态…' : 'Checking computer sign-in…')
               .fontSize(this.ts(14))
               .fontColor(this.palette.ink2);
@@ -611,7 +611,7 @@ export struct PairingSheet {
               Row({ space: 8 }) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -675,7 +675,7 @@ export struct PairingSheet {
               Row({ space: 8 }) {
                 TurnDots({
                   phase: 'think',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 15,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -714,7 +714,7 @@ export struct PairingSheet {
                   Row() {
                     TurnDots({
                       phase: 'chase',
-                      color: this.palette.control,
+                      color: this.palette.ink3,
                       dotGridSize: 18,
                       reduceMotion: this.store.reduceMotion,
                     });

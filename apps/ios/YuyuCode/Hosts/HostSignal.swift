@@ -15,19 +15,19 @@ enum HostSignal: Hashable {
   var color: Color {
     switch self {
     case .online: Palette.online
-    case .connecting: Palette.control
+    case .connecting: Palette.ink3
     case .reconnecting: Palette.limitWarn
     case .offline: Palette.faint
     case .failed: Palette.limitBad
     }
   }
 
-  /// The status pill tone matching this connection state: green online, blue connecting, amber
+  /// The status pill tone matching this connection state: green online, gray connecting, yellow
   /// reconnecting, gray offline, red failed.
   var tone: Tone {
     switch self {
     case .online: .ok
-    case .connecting: .blue
+    case .connecting: .neutral
     case .reconnecting: .warn
     case .offline: .neutral
     case .failed: .bad

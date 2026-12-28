@@ -147,7 +147,7 @@ export function ExternalAnswerThere({
 }) {
   const { t } = useTranslation('session')
   return (
-    <Alert variant="warning" className={cn('ks-notice', className)}>
+    <Alert variant="attention" className={cn('ks-notice', className)}>
       <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} aria-hidden />
       <AlertTitle>{title || t('external.asks', { name: EXTERNAL_NAMES[provider] })}</AlertTitle>
       <AlertAction>

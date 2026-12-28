@@ -670,14 +670,14 @@ private fun BotDirectoryCard(
                         role = Role.Button
                     }
                     .clip(CircleShape)
-                    .background(if (item.isPinned) colors.usageOrange.copy(alpha = 0.14f) else colors.subtle)
+                    .background(if (item.isPinned) colors.controlTint else colors.subtle)
                     .clickable(onClick = onTogglePin),
                 contentAlignment = Alignment.Center,
             ) {
                 YuyuIconView(
                     icon = YuyuIcon.Pin,
                     size = 15.dp,
-                    tint = if (item.isPinned) colors.usageOrange else colors.ink3,
+                    tint = if (item.isPinned) colors.control else colors.ink3,
                 )
             }
             YuyuSwitch(
@@ -718,8 +718,8 @@ private fun BotDirectoryCard(
                 if (bot.activeCount > 0) {
                     BotMetricPill(
                         text = YuyuStrings.tf("%lld active", bot.activeCount),
-                        bg = colors.primaryBg,
-                        fg = colors.primaryInk,
+                        bg = colors.attTint,
+                        fg = colors.att,
                     )
                 }
                 if (bot.pendingHostCount > 0) {

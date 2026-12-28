@@ -768,7 +768,7 @@ private fun BotPluginChannelCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     ) {
                         if (testing) {
-                            DotMatrix(size = 13.dp, color = colors.control, animated = true)
+                            DotMatrix(size = 13.dp, color = colors.ink, animated = true)
                         } else {
                             YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.ink)
                         }

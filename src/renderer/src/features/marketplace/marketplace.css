@@ -228,11 +228,11 @@
   height: calc(17px * var(--ui-scale));
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--tone-amber-fill);
+  background: var(--chip);
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   line-height: 1;
-  color: var(--tone-amber);
+  color: var(--muted);
   white-space: nowrap;
 }
 
@@ -752,12 +752,6 @@
   background: var(--card);
   box-shadow: var(--card-shadow);
 }
-/* A step that is the person's: the amber edge that marks what waits for you */
-.k-flow__step[data-you] {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--tone-amber) 45%, transparent),
-    var(--card-shadow);
-}
 .k-flow__who {
   display: grid;
   flex: none;
@@ -765,12 +759,11 @@
   width: calc(28px * var(--ui-scale));
   height: calc(28px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
-  background: color-mix(in srgb, var(--agent-violet) 12%, transparent);
-  color: var(--agent-violet);
+  background: var(--chip);
+  color: var(--muted);
 }
 .k-flow__who[data-you] {
-  background: var(--tone-amber-fill);
-  color: var(--tone-amber);
+  color: var(--ink);
 }
 .k-flow__text {
   display: grid;
@@ -944,11 +937,8 @@
   font-size: var(--text-small);
   color: var(--muted);
 }
-.k-flow-steps__who > svg {
-  color: var(--agent-violet);
-}
-.k-flow-steps__who[data-you] > svg {
-  color: var(--tone-amber);
+.k-flow-steps__who[data-you] {
+  color: var(--ink);
 }
 .k-flow-steps__text > small {
   display: -webkit-box;

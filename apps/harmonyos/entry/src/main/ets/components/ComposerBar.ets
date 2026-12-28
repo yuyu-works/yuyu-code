@@ -89,6 +89,7 @@ import type { CacheExpiryPhase, PromptCacheSnapshot } from '../state/PromptCache
 import { formattedPlanPercent } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -1268,7 +1269,7 @@ export struct ComposerBar {
   @Builder
   private LimitSwitchTab() {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.att });
+      YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
       Text(sessionStrings(this.strings.language).limitTabPrompt)
         .fontSize(scaledFont(12.5, this.textSizeIndex))
         .fontColor(this.palette.ink2)
@@ -1285,8 +1286,8 @@ export struct ComposerBar {
     .width('100%')
     .padding({ left: 12, right: 10, top: 7, bottom: 7 })
     .borderRadius({ topLeft: 16, topRight: 16 })
-    .backgroundColor(this.palette.attTint)
-    .border({ width: { top: 0.5, left: 0.5, right: 0.5 }, color: this.palette.attRing });
+    .backgroundColor(this.palette.warningTint)
+    .border({ width: { top: 0.5, left: 0.5, right: 0.5 }, color: withAlpha(this.palette.warning, 0.3) });
   }
 
   build() {
@@ -1414,7 +1415,7 @@ export struct ComposerBar {
           // Rewound undo header (`Rewound N turns` + `Put back`)
           if (this.thread.rewound !== undefined) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'undo', iconSize: 13, tint: this.palette.att });
+              YuyuIcon({ icon: 'undo', iconSize: 13, tint: this.palette.ink2 });
               Text(this.thread.rewound.turns === 1
                 ? sessionStrings(this.strings.language).rewoundBannerOne
                 : sessionStrings(this.strings.language).rewoundBannerMany.replace('{count}', String(this.thread.rewound.turns)))
@@ -1435,7 +1436,7 @@ export struct ComposerBar {
             }
             .width('100%')
             .padding({ left: 14, right: 12, top: 6, bottom: 7 })
-            .backgroundColor(this.palette.attTint);
+            .backgroundColor(this.palette.subtle);
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
           }
 
@@ -1743,8 +1744,8 @@ export struct ComposerBar {
                       tint: this.currentCachePhase() === 'warm'
                         ? this.palette.ok
                         : this.currentCachePhase() === 'ending'
-                          ? this.palette.att
-                          : this.palette.warning,
+                          ? this.palette.warning
+                          : this.palette.ink3,
                     });
                     if (this.currentCachePhase() !== 'expired') {
                       Text(this.cacheCountdownText())

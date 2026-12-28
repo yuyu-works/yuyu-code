@@ -108,7 +108,7 @@ import { TerminalPanel } from './terminal-panel'
 
 const SLOW_START_MS = 400
 
-type Tone = 'fox' | 'live'
+type Tone = 'new' | 'fox' | 'live'
 
 interface TerminalTabItem {
   id: string
@@ -377,7 +377,7 @@ function useTerminalTabItems(panel: string, projectPath: string): TerminalTabIte
         terminal.waiting === 'password' && !terminal.stale
           ? { tone: 'fox', label: t('terminal:tab.password') }
           : terminal.activity && !selected
-            ? { tone: 'fox', label: t('terminal:tab.newOutput') }
+            ? { tone: 'new', label: t('terminal:tab.newOutput') }
             : terminal.busy && !exited
               ? { tone: 'live', label: t('terminal:tab.running') }
               : null
@@ -738,7 +738,7 @@ function BottomTerminalTab({
           role="img"
           aria-label={item.dot.label}
           data-kettu-slot="status-dot"
-          data-status={item.dot.tone === 'live' ? 'live' : 'active'}
+          data-status={{ new: 'unread', fox: 'waiting', live: 'running' }[item.dot.tone]}
           className="kp-stab__dot"
           data-tone={item.dot.tone}
         />

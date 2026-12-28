@@ -83,9 +83,9 @@ struct SubscriptionBadge: View {
 
   var body: some View {
     Text(verbatim: text).font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-      .foregroundStyle(stopped ? Palette.danger : Palette.att)
+      .foregroundStyle(stopped ? Palette.danger : Palette.warning)
       .padding(.horizontal, 8).frame(minHeight: 22)
-      .background(stopped ? Palette.dangerTint : Palette.attTint, in: Capsule())
+      .background(stopped ? Palette.dangerTint : Palette.warningTint, in: Capsule())
   }
 }
 
@@ -281,7 +281,7 @@ struct SubscriptionSection: View {
   private var header: some View {
     VStack(alignment: .leading, spacing: 3) {
       Text(verbatim: words.title).font(Typography.scaled(20, .semibold, relativeTo: .title3)).tracking(-0.4)
-        .foregroundStyle(stopped ? Palette.danger : soon ? Palette.att : Palette.ink)
+        .foregroundStyle(stopped ? Palette.danger : soon ? Palette.warning : Palette.ink)
       Text(verbatim: explanation).font(Typography.scaled(13, relativeTo: .footnote)).lineSpacing(2)
         .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
       if stopped {
@@ -337,7 +337,7 @@ struct SubscriptionSection: View {
           Text("Choose the day shown on the website. Saves only on \(names(editable)).", tableName: "Yuyu")
             .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
           if SubscriptionDay.string(selection) < words.today {
-            Text("This date has already passed.", tableName: "Yuyu").foregroundStyle(Palette.att)
+            Text("This date has already passed.", tableName: "Yuyu").foregroundStyle(Palette.warning)
           }
           feedback
           Button {

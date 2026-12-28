@@ -6,8 +6,6 @@ import SwiftUI
 // menu that chooses one.
 
 enum WorkflowInk {
-  /// What waits for the person: You review, Needs approval.
-  static let amber = TaskInk.amberText
   static let tile = Palette.violet
 }
 
@@ -143,7 +141,7 @@ struct StepRows: View {
           .frame(width: 16)
         HStack(spacing: 6) {
           Text(verbatim: name).fontWeight(.medium).lineLimit(1)
-          if step.youReview && step.by == .agent { TaskChip(text: Text("You review"), tone: .amber) }
+          if step.youReview && step.by == .agent { TaskChip(text: Text("You review")) }
         }
         .layoutPriority(1)
         Spacer(minLength: 6)

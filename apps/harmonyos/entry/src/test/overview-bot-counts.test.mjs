@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { usageLimitsClosest } from '../main/ets/state/UsageLimitsModel.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -309,6 +309,35 @@ test('Overview Panorama running count counts only jobs actually running (#1250)'
   assert.equal(stuckJobs.find((j) => j.taskId === 't-stuck')?.stepText, 'Merge');
   assert.equal(stuckJobs.find((j) => j.routineId === 'rt-q')?.state, 'queued');
   assert.equal(parts.runningPanoramaLiveJobs(stuckJobs).length, 0);
+});
+
+test('Bot work rows separate only the project, computer and time that are present', t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const bot = makeBot();
+  const { BotWorkRecordPage } = load('pages/BotWorkRecordPage.ets', parts);
+  const now = NOW - 60_000;
+  for (const [projectName, targetHostName, place] of [
+    ['', '', ''], ['  ', 'Mac', 'Mac'], ['repo', '', 'repo'], ['repo', 'Mac', 'repo · Mac'],
+  ]) {
+    const req = makeRequest({ projectName, targetHostName, status: 'running', updatedAt: now, endedAt: now });
+    const store = makeStore({ bots: [bot], botRequests: [req] });
+    const props = { store, hostId: bot.hostId, botId: bot.id, bot, palette, lang: 'en' };
+    const tasks = open(parts.BotTasksView, props);
+    const preview = open(parts.BotAVSegmentPreview, props);
+    const history = open(parts.BotDoneIssuesSheet, props);
+    const record = open(BotWorkRecordPage, { store, hostId: bot.hostId, botId: bot.id, palette, strings: { language: 'en' } });
+    history.build = () => history.HistoryRow(req);
+    record.build = () => record.WorkRowCard(req);
+    const labels = page => textNodes(page).map(node => node.text);
+    const timed = place ? place + ' · 1m ago' : '1m ago';
+    for (const page of [tasks, record]) assert.ok(labels(page).includes(timed), textOn(page));
+    const projectTime = projectName.trim() ? 'repo · 1m ago' : '1m ago';
+    assert.ok(labels(history).includes(projectTime), textOn(history));
+    if (place) assert.ok(labels(preview).includes(place), textOn(preview));
+    assert.ok(!labels(preview).some(label => /^\s*·|·\s*$/.test(label)));
+    store.botRequests = [{ ...req, status: 'waiting_user' }];
+    assert.ok(labels(preview).includes(projectTime), textOn(preview));
+  }
 });
 
 test('Bot Tasks updates the dock as failures arrive and the language changes on the same page', () => {

@@ -1881,7 +1881,7 @@ internal fun UnsentMessagesStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                DotMatrix(size = 14.dp, color = colors.warning)
+                DotMatrix(size = 14.dp, color = colors.ink3)
                 Column(
                     modifier = Modifier.weight(1f).padding(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -2819,7 +2819,7 @@ private fun PastedBlockChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.File, size = 13.dp, tint = colors.control)
+        YuyuIconView(icon = YuyuIcon.File, size = 13.dp, tint = colors.iconInk)
         Text(
             text = YuyuStrings.tf("Pasted text · %@ chars", sizeLabel),
             style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -3423,7 +3423,7 @@ internal fun ComposerActionControls(
                                         Text(
                                             text = YuyuStrings.t("Send now"),
                                             style = YuyuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                            color = colors.fox,
+                                            color = colors.control,
                                         )
                                         Text(
                                             text = YuyuStrings.t("Sends it into this turn straight away"),
@@ -3432,7 +3432,7 @@ internal fun ComposerActionControls(
                                         )
                                     }
                                 },
-                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.fox) },
+                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.control) },
                                 onClick = {
                                     showRunningMenu = false
                                     onSendExplicit(true)
@@ -3984,7 +3984,7 @@ internal fun TraySignalDot(
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
         when (state) {
             HostLinkVisual.Online -> drawCircle(color = colors.online, radius = r, center = center)
-            HostLinkVisual.Connecting -> drawCircle(color = colors.control, radius = r, center = center)
+            HostLinkVisual.Connecting -> drawCircle(color = colors.ink3, radius = r, center = center)
             HostLinkVisual.Reconnecting -> drawCircle(color = colors.warning, radius = r, center = center)
             HostLinkVisual.Failed -> drawCircle(color = colors.dangerStrong, radius = r, center = center)
             HostLinkVisual.Offline -> {
@@ -4046,14 +4046,14 @@ internal fun TrayConnectionBadge(
         HostLinkVisual.Online -> YuyuStrings.t("Online")
     }
     val fg = when (signal) {
-        HostLinkVisual.Connecting -> colors.primaryInk
+        HostLinkVisual.Connecting -> colors.ink3
         HostLinkVisual.Reconnecting -> colors.warning
         HostLinkVisual.Offline -> colors.ink3
         HostLinkVisual.Failed -> colors.danger
         HostLinkVisual.Online -> colors.online
     }
     val bg = when (signal) {
-        HostLinkVisual.Connecting -> colors.primaryBg
+        HostLinkVisual.Connecting -> colors.subtle
         HostLinkVisual.Reconnecting -> colors.warningTint
         HostLinkVisual.Offline -> colors.selected
         HostLinkVisual.Failed -> colors.dangerTint

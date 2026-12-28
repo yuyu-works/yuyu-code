@@ -146,7 +146,7 @@ export struct YuyuPairedDeviceSheet {
             if (this.loading) {
               Row() {
                 TurnDots({
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });

@@ -164,7 +164,7 @@ export function SurfacePill({
               <button
                 type="button"
                 data-slot="button"
-                className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--asks`}
+                className={`${CONTROL_ACTION_BASE} ctl-action ctl-action--primary`}
                 data-control-action=""
                 onClick={onDone}
               >

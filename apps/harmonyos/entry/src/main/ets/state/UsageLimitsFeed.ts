@@ -1,5 +1,5 @@
 import { UsageFormat } from '../components/UsageFormat';
-import { ExternalQuotaAccounts, localLimitsKey, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
+import { ExternalQuotaAccounts, localLimitsKey, planFailure, usageLimitsAccountKey, usageLimitsCards } from './UsageLimitsModel';
 import type { ExternalQuotaState, ExternalQuotaFailure, ExternalReading, UsageExternalCard } from './UsageLimitsModel';
 import type { UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCards, UsageLimitsCredit, UsageLimitsHost,
   UsageLimitsProvider, UsageLimitsReadState, UsageLimitsWindow } from './UsageLimitsModel';
@@ -108,7 +108,7 @@ function readSubscriptionFields(row: WireObject, agent: LimitsAgent): void {
   agent.subscription = plan;
 }
 
-function agentStatus(value: Object | null | undefined, subscriptions: boolean): LimitsAgent {
+function agentStatus(value: Object | null | undefined, subscriptions: boolean, planActions: boolean = false): LimitsAgent {
   const row = object(value);
   const agent: LimitsAgent = { id: text(row.id), name: text(row.name), state: text(row.state),
     limits: windows(row.limits ?? []), balances: balances(row.balances ?? []),
@@ -124,6 +124,15 @@ function agentStatus(value: Object | null | undefined, subscriptions: boolean): 
     agent.account.id = optionalText(account.id) ?? undefined;
   }
   if (row.capabilities != null) agent.capabilities = { reports: optionalBoolean(object(row.capabilities).reports) };
+  if (planActions && agent.account?.kind !== 'api_key' && agent.account?.kind !== 'gateway') {
+    if (row.credentialExpired === true || row.signIn === 'expired' || row.signIn === 'required') {
+      agent.planAccess = 'signIn';
+    } else if (typeof row.limitsError === 'string' && row.limitsError.trim()) {
+      agent.planAccess = planFailure(row.limitsError);
+    } else if (agent.capabilities?.reports && usageLimitsAccountKey(agent) !== null) {
+      agent.planAccess = 'signedIn';
+    }
+  }
   if (row.providers != null) {
     agent.providers = list(row.providers).map((value: Object | null | undefined): UsageLimitsProvider => {
       const raw = object(value);
@@ -246,12 +255,14 @@ export class UsageLimitsFeed {
   private readonly publish: (state: UsageLimitsFeedState) => void;
   private readonly now: () => number;
   private readonly subscriptions: boolean;
+  private readonly planActions: boolean;
   private saving: Set<string> = new Set();
 
   constructor(call: (hostId: string, method: string, params: Object | null) => Promise<Object | null>,
     publish: (state: UsageLimitsFeedState) => void, now: () => number = Date.now,
-    subscriptions: boolean = SUBSCRIPTION_DATES) {
+    subscriptions: boolean = SUBSCRIPTION_DATES, planActions: boolean = false) {
     this.subscriptions = subscriptions;
+    this.planActions = planActions;
     this.call = call;
     this.publish = publish;
     this.now = now;
@@ -335,7 +346,7 @@ export class UsageLimitsFeed {
     if (!saved) return true;
     try {
       if (this.subscriptions && !saved.host.online) return true;
-      const agent = agentStatus(event['status'], this.subscriptions);
+      const agent = agentStatus(event['status'], this.subscriptions, this.planActions);
       saved.agents = saved.agents.filter(item => item.id !== agent.id).concat([agent]);
       if (saved.listing) saved.events.set(agent.id, agent);
       this.reads.delete(this.key(hostId, agent));
@@ -549,7 +560,7 @@ export class UsageLimitsFeed {
           timer = setTimeout(saved.cancelList, 30000);
         })]);
       if (!this.validRead(saved, generation)) return;
-      const agents = list(reply).map(value => agentStatus(value, this.subscriptions));
+      const agents = list(reply).map(value => agentStatus(value, this.subscriptions, this.planActions));
       if (this.subscriptions) {
         saved.listFailed = false;
         for (const agent of agents) {

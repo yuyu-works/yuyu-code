@@ -12,6 +12,7 @@ import {
   AccountViewState,
   COMPACT_HEIGHT_MAX_VP,
   initialAccountState,
+  IOS_PARITY_UI,
   OFFICIAL_INSTANCE_ID,
   TEAM_INSTANCES,
   yuyuSiteUrl,
@@ -26,6 +27,7 @@ import {
   signInAccount,
 } from '../state/AccountState';
 import { instanceStore } from '../state/InstanceStore';
+import { securityLock } from '../state/SecurityLockStore';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   emptyNotificationSnapshot,
@@ -53,24 +55,15 @@ import { OnboardingSnowStage } from '../components/OnboardingSnowStage';
 import { OwnRelayDiscoveryCard } from '../components/OwnRelayDiscoveryCard';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
+import { YuyuWelcomePage } from '../yuyu/parity/YuyuWelcomePage';
+import { welcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
+import type { WelcomeStageStep, WelcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
 
 interface AgentTileSpec {
   media: Resource;
   mediaDark: Resource;
   angle: number;
 }
-
-type WelcomeWay = 'account' | 'local';
-type WelcomeStageStep =
-  | 'welcome'
-  | 'choose'
-  | 'signIn'
-  | 'deviceLimit'
-  | 'computers'
-  | 'install'
-  | 'localNetwork'
-  | 'scan'
-  | 'notifications';
 
 interface FeaturePoint {
   icon: string;
@@ -104,12 +97,40 @@ export struct WelcomeView {
   @State pairingError: string = '';
   @State scanBannerError: string = '';
   @State copiedDownload: boolean = false;
+  private visible: boolean = false;
+  private systemRequest: number = 0;
 
   aboutToAppear(): void {
+    this.visible = true;
     this.accountChanged();
     this.applyInitialStep();
     void this.store.refreshOwnRelayDevices();
     void notificationController.refreshPermission();
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.systemRequest++;
+  }
+
+  private currentRequest(step: WelcomeStageStep): () => boolean {
+    if (!IOS_PARITY_UI) return (): boolean => true;
+    const request = ++this.systemRequest;
+    // Every step transition replaces the stack, including Back followed by another visit to Scan.
+    const path = this.stepStack;
+    // A link can open and close another pairing sheet without leaving the scan step.
+    const pairing = this.store.pairingRevision;
+    const generation = accountSession.sessionGeneration;
+    const status = this.account.status;
+    const account = this.account.reading?.account.id;
+    const server = instanceStore.activeScopeKey();
+    const locks = securityLock.lockCount;
+    return (): boolean => this.visible && request === this.systemRequest && this.store.showsOnboarding &&
+      (step !== 'scan' || pairing === this.store.pairingRevision) &&
+      this.stepStack === path && this.currentStep() === step && accountSession.sessionGeneration === generation &&
+      this.account.status === status && this.account.reading?.account.id === account &&
+      accountSession.state.status === status && accountSession.state.reading?.account.id === account &&
+      instanceStore.activeScopeKey() === server && !securityLock.isLocked && securityLock.lockCount === locks;
   }
 
   private applyInitialStep(): void {
@@ -265,8 +286,11 @@ export struct WelcomeView {
   }
 
   private async scan(): Promise<void> {
+    const current = this.currentRequest('scan');
+    if (!current()) return;
     this.scanBannerError = '';
     const outcome = await scanPairingQrDetailed(this.getUIContext().getHostContext());
+    if (!current()) return;
     if (outcome.status === 'ok') {
       this.pairingInput = outcome.rawValue;
       this.submitPairing(outcome.rawValue);
@@ -341,12 +365,85 @@ export struct WelcomeView {
   }
 
   private async enableNotificationsAndFinish(): Promise<void> {
+    const current = this.currentRequest('notifications');
+    if (!current()) return;
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     await notificationController.requestPermission(ctx);
-    this.store.finishOnboarding();
+    if (current()) this.store.finishOnboarding();
+  }
+
+  private manageDevices(): void {
+    void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch((): void => {});
+  }
+
+  private useLocal(): void {
+    this.chosenWay = 'local';
+    this.stepStack = ['welcome', 'choose', 'localNetwork'];
+  }
+
+  private resumeSteps(steps: WelcomeStageStep[]): void {
+    this.chosenWay = welcomeWay(steps);
+    this.stepStack = steps;
+    this.store.onboardingStep = steps.length > 1 ? 'pair' : 'welcome';
+    this.pairingInput = '';
+    this.pairingError = '';
+    this.scanBannerError = '';
+  }
+
+  @Builder
+  private WelcomePicture() {
+    Column() {
+      this.WelcomeStage();
+    }.width('100%').onAreaChange((_old: Area, area: Area): void => { this.stageWidth = Number(area.width); });
+  }
+
+  @Builder
+  private WelcomeFields() {
+    if (this.currentStep() === 'signIn') {
+      this.SignInStatus();
+    } else if (this.currentStep() === 'deviceLimit') {
+      this.DeviceLimitInfo();
+    } else if (this.currentStep() === 'computers') {
+      this.AccountComputers();
+    } else if (this.currentStep() === 'install') {
+      this.InstallSteps();
+    } else if (this.currentStep() === 'localNetwork') {
+      this.NetworkFacts();
+    } else if (this.currentStep() === 'scan') {
+      this.ScanFields();
+    } else if (this.currentStep() === 'notifications') {
+      this.NotificationChoices();
+    }
   }
 
   build() {
+    if (IOS_PARITY_UI) {
+      YuyuWelcomePage({
+        store: this.store, palette: this.palette, strings: this.strings, isDark: this.isDark,
+        topInset: this.topInset, bottomInset: this.bottomInset, initialStep: this.initialStep,
+        account: this.account, steps: this.stepStack, choice: this.chosenWay, copied: this.copiedDownload,
+        permissionGranted: this.notifState.enabled, permissionRequested: this.notifState.permissionRequested,
+        languageButton: (): void => { this.LanguagePill(); },
+        welcomeArt: (): void => { this.WelcomePicture(); },
+        fields: (): void => { this.WelcomeFields(); },
+        onResume: (steps: WelcomeStageStep[]): void => this.resumeSteps(steps), onBack: (): void => this.goBack(),
+        onNext: (step: WelcomeStageStep): void => this.pushStep(step),
+        onPick: (way: WelcomeWay): void => { this.chosenWay = way; },
+        onContinue: (): void => this.handleChooseContinue(), onSignIn: (): void => this.triggerSignIn(),
+        onClearSignIn: (): void => { void accountSession.signOut(); },
+        onManageDevices: (): void => this.manageDevices(), onUseLocal: (): void => this.useLocal(),
+        onCopy: (): void => this.copyDownloadLink(),
+        onEnable: (): void => { void this.enableNotificationsAndFinish(); },
+        onAddServer: this.onOpenAddCompanyServer, onTeamInvite: this.onTeamInvite,
+        heightVp: this.viewportHeight,
+      }).onAreaChange((_old: Area, area: Area): void => { this.viewportHeight = Number(area.height); });
+    } else {
+      this.OriginalWelcome();
+    }
+  }
+
+  @Builder
+  private OriginalWelcome() {
     Stack({ alignContent: Alignment.TopStart }) {
       Column() {
         if (this.currentStep() === 'welcome') {
@@ -521,6 +618,16 @@ export struct WelcomeView {
 
   // ---------- Step 0: Welcome ----------
 
+  private greetingLeft(): number {
+    const center = this.stageWidth / 2 + (this.isCompactHeight() ? 58 : 76);
+    const width = Math.min(this.bubbleWidth, this.greetingMaxWidth());
+    return Math.max(10, Math.min(center - width / 2, this.stageWidth - width - 10));
+  }
+
+  private greetingMaxWidth(): number {
+    return Math.max(0, this.stageWidth - 20);
+  }
+
   @Builder
   private WelcomeStage() {
     Column() {
@@ -549,6 +656,7 @@ export struct WelcomeView {
           });
 
         Text(this.strings.onbGreeting)
+          .constraintSize({ maxWidth: this.greetingMaxWidth() })
           .fontSize(this.ts(YuyuType.buttonSmall.size))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
@@ -561,7 +669,7 @@ export struct WelcomeView {
             this.bubbleWidth = Number(n.width);
           })
           .position({
-            x: this.stageWidth / 2 + (this.isCompactHeight() ? 58 : 76) - this.bubbleWidth / 2,
+            x: this.greetingLeft(),
             y: this.welcomeStageHeight() / 2 - (this.isCompactHeight() ? 38 : 45),
           });
       }
@@ -684,13 +792,13 @@ export struct WelcomeView {
           YuyuIcon({
             icon,
             iconSize: 20,
-            tint: way === 'account' ? this.palette.fox : this.palette.control,
+            tint: this.palette.ink2,
           });
         }
         .width(40)
         .height(40)
         .borderRadius(11)
-        .backgroundColor(way === 'account' ? this.palette.attTint : this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Row({ space: 7 }) {
@@ -702,9 +810,9 @@ export struct WelcomeView {
               Text(badge)
                 .fontSize(this.ts(11.5))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.primaryBg)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             }
           }
@@ -905,6 +1013,31 @@ export struct WelcomeView {
   // ---------- Step 2 (Account): Sign in & Device limit ----------
 
   @Builder
+  private SignInStatus() {
+    if (accountMessage(this.account, this.isZh()).length > 0) {
+      Text(accountMessage(this.account, this.isZh()))
+        .fontSize(this.ts(YuyuType.facts.size))
+        .fontColor(this.account.error.length > 0 ? this.palette.dangerStrong : this.palette.ink2)
+        .width('100%');
+    }
+
+    if (this.account.status === 'signingIn') {
+      Row({ space: 10 }) {
+        TurnDots({
+          phase: 'chase',
+          color: this.palette.ink3,
+          dotGridSize: 16,
+          reduceMotion: this.store.reduceMotion,
+        });
+        Text(this.strings.connecting)
+          .fontSize(this.ts(14))
+          .fontColor(this.palette.ink2);
+      }
+      .margin({ top: 8 });
+    }
+  }
+
+  @Builder
   private SignInContent() {
     Column() {
       Scroll() {
@@ -922,27 +1055,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          if (accountMessage(this.account, this.isZh()).length > 0) {
-            Text(accountMessage(this.account, this.isZh()))
-              .fontSize(this.ts(YuyuType.facts.size))
-              .fontColor(this.account.error.length > 0 ? this.palette.dangerStrong : this.palette.ink2)
-              .width('100%');
-          }
-
-          if (this.account.status === 'signingIn') {
-            Row({ space: 10 }) {
-              TurnDots({
-                phase: 'chase',
-                color: this.palette.control,
-                dotGridSize: 16,
-                reduceMotion: this.store.reduceMotion,
-              });
-              Text(this.strings.connecting)
-                .fontSize(this.ts(14))
-                .fontColor(this.palette.ink2);
-            }
-            .margin({ top: 8 });
-          }
+          this.SignInStatus();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -988,6 +1101,24 @@ export struct WelcomeView {
   }
 
   @Builder
+  private DeviceLimitInfo() {
+    Row({ space: 10 }) {
+      YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.warning });
+      Text(this.st().onbDeviceLimitInfo)
+        .fontSize(this.ts(13.5))
+        .lineHeight(this.ts(20))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.palette.warningTint)
+    .borderRadius(14)
+    .alignItems(VerticalAlign.Top)
+    .margin({ top: 6 });
+  }
+
+  @Builder
   private DeviceLimitContent() {
     Column() {
       Scroll() {
@@ -1005,20 +1136,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          Row({ space: 10 }) {
-            YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.warning });
-            Text(this.st().onbDeviceLimitInfo)
-              .fontSize(this.ts(13.5))
-              .lineHeight(this.ts(20))
-              .fontColor(this.palette.ink)
-              .layoutWeight(1);
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(this.palette.warningTint)
-          .borderRadius(14)
-          .alignItems(VerticalAlign.Top)
-          .margin({ top: 6 });
+          this.DeviceLimitInfo();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -1035,7 +1153,7 @@ export struct WelcomeView {
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onTap: (): void => {
-            void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch((): void => {});
+            this.manageDevices();
           },
         });
         YuyuButton({
@@ -1051,8 +1169,7 @@ export struct WelcomeView {
           palette: this.palette,
           textSizeIndex: this.store.textSizeIndex,
           onTap: (): void => {
-            this.chosenWay = 'local';
-            this.stepStack = ['welcome', 'choose', 'localNetwork'];
+            this.useLocal();
           },
         });
       }
@@ -1066,6 +1183,60 @@ export struct WelcomeView {
   }
 
   // ---------- Step 3 (Account): Add your computers ----------
+
+  @Builder
+  private AccountComputers() {
+    AccountComputersSection({
+      store: this.store,
+      palette: this.palette,
+      strings: this.strings,
+    });
+
+    // Extra rows: Scan a pairing code + Get Kettu on another computer
+    Column({ space: 0 }) {
+      this.ActionListRow(
+        'scan',
+        this.st().onbScanCodeRowTitle,
+        this.st().onbScanCodeRowNote,
+        (): void => this.pushStep('scan'),
+      );
+      Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 52 });
+      this.ActionListRow(
+        'download',
+        this.st().onbInstallRowTitle,
+        this.st().onbInstallRowNote,
+        (): void => this.pushStep('install'),
+      );
+    }
+    .width('100%')
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line });
+
+    if (this.account.status === 'signedIn') {
+      Row() {
+        YuyuButton({
+          text: this.isZh() ? '退出账号' : 'Sign out',
+          buttonStyle: 'ghost',
+          compact: true,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          onTap: (): void => {
+            void confirmAccountSignOut(this.getUIContext(), this.isZh()).catch((): void => {
+              try {
+                this.getUIContext().getPromptAction().showToast({
+                  message: this.isZh() ? '无法弹出退出确认框，请重试' : 'Could not open sign-out confirmation',
+                });
+              } catch {
+                // Ignore prompt toast errors.
+              }
+            });
+          },
+        });
+      }
+      .width('100%');
+    }
+  }
 
   @Builder
   private ComputersContent() {
@@ -1089,56 +1260,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          AccountComputersSection({
-            store: this.store,
-            palette: this.palette,
-            strings: this.strings,
-          });
-
-          // Extra rows: Scan a pairing code + Get Kettu on another computer
-          Column({ space: 0 }) {
-            this.ActionListRow(
-              'scan',
-              this.st().onbScanCodeRowTitle,
-              this.st().onbScanCodeRowNote,
-              (): void => this.pushStep('scan'),
-            );
-            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 52 });
-            this.ActionListRow(
-              'download',
-              this.st().onbInstallRowTitle,
-              this.st().onbInstallRowNote,
-              (): void => this.pushStep('install'),
-            );
-          }
-          .width('100%')
-          .backgroundColor(this.palette.card)
-          .borderRadius(16)
-          .border({ width: 0.5, color: this.palette.line });
-
-          if (this.account.status === 'signedIn') {
-            Row() {
-              YuyuButton({
-                text: this.isZh() ? '退出账号' : 'Sign out',
-                buttonStyle: 'ghost',
-                compact: true,
-                palette: this.palette,
-                textSizeIndex: this.store.textSizeIndex,
-                onTap: (): void => {
-                  void confirmAccountSignOut(this.getUIContext(), this.isZh()).catch((): void => {
-                    try {
-                      this.getUIContext().getPromptAction().showToast({
-                        message: this.isZh() ? '无法弹出退出确认框，请重试' : 'Could not open sign-out confirmation',
-                      });
-                    } catch {
-                      // Ignore prompt toast errors.
-                    }
-                  });
-                },
-              });
-            }
-            .width('100%');
-          }
+          this.AccountComputers();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -1257,7 +1379,7 @@ export struct WelcomeView {
       } else if (showWaiting) {
         TurnDots({
           phase: 'think',
-          color: this.palette.control,
+          color: this.palette.ink3,
           dotGridSize: 14,
           reduceMotion: this.store.reduceMotion,
         });
@@ -1265,6 +1387,31 @@ export struct WelcomeView {
     }
     .width('100%')
     .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private InstallSteps() {
+    Column({ space: 14 }) {
+      this.NumberedRow(1, this.st().onbInstallStep1Prefix, true, false);
+      if (this.chosenWay === 'local') {
+        this.NumberedRow(2, this.st().onbInstallStep2Local);
+        this.NumberedRow(3, this.st().onbInstallStep3Local);
+      } else {
+        this.NumberedRow(
+          2,
+          (this.account.reading?.account.email ?? '').length > 0
+            ? this.st().onbInstallStep2AccountEmail.replace('{email}', this.account.reading!.account.email)
+            : this.st().onbInstallStep2Account,
+        );
+        this.NumberedRow(3, this.st().onbInstallStep3Account, false, true);
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line })
+    .margin({ top: 4 });
   }
 
   @Builder
@@ -1285,27 +1432,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          Column({ space: 14 }) {
-            this.NumberedRow(1, this.st().onbInstallStep1Prefix, true, false);
-            if (this.chosenWay === 'local') {
-              this.NumberedRow(2, this.st().onbInstallStep2Local);
-              this.NumberedRow(3, this.st().onbInstallStep3Local);
-            } else {
-              this.NumberedRow(
-                2,
-                (this.account.reading?.account.email ?? '').length > 0
-                  ? this.st().onbInstallStep2AccountEmail.replace('{email}', this.account.reading!.account.email)
-                  : this.st().onbInstallStep2Account,
-              );
-              this.NumberedRow(3, this.st().onbInstallStep3Account, false, true);
-            }
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(this.palette.card)
-          .borderRadius(16)
-          .border({ width: 0.5, color: this.palette.line })
-          .margin({ top: 4 });
+          this.InstallSteps();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -1349,6 +1476,19 @@ export struct WelcomeView {
   // ---------- Local Step 2: Local network note ----------
 
   @Builder
+  private NetworkFacts() {
+    Column({ space: 12 }) {
+      this.FactRow('relay', this.st().onbLocalNetFact1);
+      this.FactRow('bell-off', this.st().onbLocalNetFact2);
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line });
+  }
+
+  @Builder
   private LocalNetworkContent() {
     Column() {
       Scroll() {
@@ -1366,15 +1506,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          Column({ space: 12 }) {
-            this.FactRow('relay', this.st().onbLocalNetFact1);
-            this.FactRow('bell-off', this.st().onbLocalNetFact2);
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(this.palette.card)
-          .borderRadius(16)
-          .border({ width: 0.5, color: this.palette.line });
+          this.NetworkFacts();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -1405,12 +1537,12 @@ export struct WelcomeView {
   private FactRow(icon: string, text: string) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon, iconSize: 16, tint: this.palette.control });
+        YuyuIcon({ icon, iconSize: 16, tint: this.palette.ink2 });
       }
       .width(28)
       .height(28)
       .borderRadius(8)
-      .backgroundColor(this.palette.controlTint);
+      .backgroundColor(this.palette.subtle);
 
       Text(text)
         .fontSize(this.ts(14))
@@ -1471,6 +1603,56 @@ export struct WelcomeView {
   }
 
   @Builder
+  private ScanFields() {
+    Column({ space: 10 }) {
+      this.NumberedRow(1, this.st().onbScanStep1);
+      this.NumberedRow(2, this.st().onbScanStep2);
+      this.NumberedRow(3, this.st().onbScanStep3);
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(this.palette.card)
+    .borderRadius(14)
+    .border({ width: 0.5, color: this.palette.line });
+
+    YuyuButton({
+      text: this.st().onbScanCodeAction,
+      icon: 'scan',
+      palette: this.palette,
+      textSizeIndex: this.store.textSizeIndex,
+      onTap: (): void => {
+        void this.scan();
+      },
+    });
+
+    if (this.scanBannerError.length > 0) {
+      Row({ space: 8 }) {
+        YuyuIcon({ icon: 'camera', iconSize: 16, tint: this.palette.dangerStrong });
+        Text(this.scanBannerError)
+          .fontSize(this.ts(13))
+          .lineHeight(this.ts(19))
+          .fontColor(this.palette.dangerStrong)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(this.palette.dangerTint)
+      .borderRadius(12)
+      .border({ width: 0.5, color: this.palette.dangerBorder })
+      .alignItems(VerticalAlign.Top);
+    }
+
+    this.PasteCard();
+
+    OwnRelayDiscoveryCard({
+      store: this.store,
+      palette: this.palette,
+      strings: this.strings,
+      compact: true,
+    });
+  }
+
+  @Builder
   private ScanAndPasteContent() {
     Column() {
       Scroll() {
@@ -1483,52 +1665,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink)
             .width('100%');
 
-          Column({ space: 10 }) {
-            this.NumberedRow(1, this.st().onbScanStep1);
-            this.NumberedRow(2, this.st().onbScanStep2);
-            this.NumberedRow(3, this.st().onbScanStep3);
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor(this.palette.card)
-          .borderRadius(14)
-          .border({ width: 0.5, color: this.palette.line });
-
-          YuyuButton({
-            text: this.st().onbScanCodeAction,
-            icon: 'scan',
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-            onTap: (): void => {
-              void this.scan();
-            },
-          });
-
-          if (this.scanBannerError.length > 0) {
-            Row({ space: 8 }) {
-              YuyuIcon({ icon: 'camera', iconSize: 16, tint: this.palette.dangerStrong });
-              Text(this.scanBannerError)
-                .fontSize(this.ts(13))
-                .lineHeight(this.ts(19))
-                .fontColor(this.palette.dangerStrong)
-                .layoutWeight(1);
-            }
-            .width('100%')
-            .padding(12)
-            .backgroundColor(this.palette.dangerTint)
-            .borderRadius(12)
-            .border({ width: 0.5, color: this.palette.dangerBorder })
-            .alignItems(VerticalAlign.Top);
-          }
-
-          this.PasteCard();
-
-          OwnRelayDiscoveryCard({
-            store: this.store,
-            palette: this.palette,
-            strings: this.strings,
-            compact: true,
-          });
+          this.ScanFields();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -1778,6 +1915,96 @@ export struct WelcomeView {
   }
 
   @Builder
+  private NotificationChoices() {
+    Column({ space: 0 }) {
+      this.NotificationToggleRow(
+        'hand',
+        this.st().onbNotifRowRequestsTitle,
+        this.st().onbNotifRowRequestsSub,
+        this.notifState.prefs.requests,
+        (on: boolean): void => notificationController.setRequestsEnabled(on),
+      );
+      Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
+      this.NotificationToggleRow(
+        'check-circle',
+        this.st().onbNotifRowFinishedTitle,
+        this.st().onbNotifRowFinishedSub,
+        this.notifState.prefs.turnEnded,
+        (on: boolean): void => notificationController.setTurnEndedEnabled(on),
+      );
+      Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
+      this.NotificationToggleRow(
+        'alert',
+        this.st().onbNotifRowErrorsTitle,
+        this.st().onbNotifRowErrorsSub,
+        this.notifState.prefs.errors,
+        (on: boolean): void => notificationController.setErrorsEnabled(on),
+      );
+      Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
+      this.NotificationToggleRow(
+        'phone',
+        this.st().onbNotifRowLiveTitle,
+        this.st().onbNotifRowLiveSub,
+        this.notifState.prefs.liveUpdates,
+        (on: boolean): void => notificationController.setLiveUpdatesEnabled(on),
+      );
+    }
+    .width('100%')
+    .backgroundColor(this.palette.card)
+    .borderRadius(16)
+    .border({ width: 0.5, color: this.palette.line });
+
+    Text(this.st().onbNotifFooterNote)
+      .fontSize(this.ts(12.5))
+      .lineHeight(this.ts(18))
+      .fontColor(this.palette.ink3)
+      .width('100%');
+
+    // GitHub Star callout matching g13-system/notify.html
+    Row({ space: 10 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({ icon: 'github', iconSize: 17, tint: this.palette.ink });
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(9)
+      .backgroundColor(this.palette.subtle);
+
+      Column({ space: 1 }) {
+        Text(this.st().onbStarTitle)
+          .fontSize(this.ts(13.5))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(this.st().onbStarSub)
+          .fontSize(this.ts(12))
+          .fontColor(this.palette.ink3);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+
+      Row({ space: 4 }) {
+        YuyuIcon({ icon: 'star', iconSize: 13, tint: this.palette.warning });
+        Text(this.st().onbStarButton)
+          .fontSize(this.ts(12.5))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+      }
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .backgroundColor(this.palette.subtle)
+      .borderRadius(9)
+      .onClick((): void => {
+        askLinkConfirmation(GITHUB_URL);
+      });
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor(this.palette.card)
+    .borderRadius(14)
+    .border({ width: 0.5, color: this.palette.line })
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
   private NotificationsContent() {
     Column() {
       Scroll() {
@@ -1795,92 +2022,7 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%');
 
-          Column({ space: 0 }) {
-            this.NotificationToggleRow(
-              'hand',
-              this.st().onbNotifRowRequestsTitle,
-              this.st().onbNotifRowRequestsSub,
-              this.notifState.prefs.requests,
-              (on: boolean): void => notificationController.setRequestsEnabled(on),
-            );
-            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
-            this.NotificationToggleRow(
-              'check-circle',
-              this.st().onbNotifRowFinishedTitle,
-              this.st().onbNotifRowFinishedSub,
-              this.notifState.prefs.turnEnded,
-              (on: boolean): void => notificationController.setTurnEndedEnabled(on),
-            );
-            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
-            this.NotificationToggleRow(
-              'alert',
-              this.st().onbNotifRowErrorsTitle,
-              this.st().onbNotifRowErrorsSub,
-              this.notifState.prefs.errors,
-              (on: boolean): void => notificationController.setErrorsEnabled(on),
-            );
-            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 56 });
-            this.NotificationToggleRow(
-              'phone',
-              this.st().onbNotifRowLiveTitle,
-              this.st().onbNotifRowLiveSub,
-              this.notifState.prefs.liveUpdates,
-              (on: boolean): void => notificationController.setLiveUpdatesEnabled(on),
-            );
-          }
-          .width('100%')
-          .backgroundColor(this.palette.card)
-          .borderRadius(16)
-          .border({ width: 0.5, color: this.palette.line });
-
-          Text(this.st().onbNotifFooterNote)
-            .fontSize(this.ts(12.5))
-            .lineHeight(this.ts(18))
-            .fontColor(this.palette.ink3)
-            .width('100%');
-
-          // GitHub Star callout matching g13-system/notify.html
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'github', iconSize: 17, tint: this.palette.ink });
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(9)
-            .backgroundColor(this.palette.subtle);
-
-            Column({ space: 1 }) {
-              Text(this.st().onbStarTitle)
-                .fontSize(this.ts(13.5))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
-              Text(this.st().onbStarSub)
-                .fontSize(this.ts(12))
-                .fontColor(this.palette.ink3);
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1);
-
-            Row({ space: 4 }) {
-              YuyuIcon({ icon: 'star', iconSize: 13, tint: this.palette.warning });
-              Text(this.st().onbStarButton)
-                .fontSize(this.ts(12.5))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
-            }
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(9)
-            .onClick((): void => {
-              askLinkConfirmation(GITHUB_URL);
-            });
-          }
-          .width('100%')
-          .padding(12)
-          .backgroundColor(this.palette.card)
-          .borderRadius(14)
-          .border({ width: 0.5, color: this.palette.line })
-          .alignItems(VerticalAlign.Center);
+          this.NotificationChoices();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

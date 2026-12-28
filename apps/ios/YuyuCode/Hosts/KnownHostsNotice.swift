@@ -16,7 +16,7 @@ struct KnownHostsNotice: View {
 
   var body: some View {
     NoticeFrame {
-      Image(icon: .alert).font(Typography.icon(18)).foregroundStyle(Palette.att).accessibilityHidden(true)
+      Image(icon: .alert).font(Typography.icon(18)).foregroundStyle(Palette.warning).accessibilityHidden(true)
     } content: {
       title.font(Typography.scaled(15, .semibold, relativeTo: .subheadline)).foregroundStyle(Palette.ink)
       detail.font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3).padding(.top, 2)

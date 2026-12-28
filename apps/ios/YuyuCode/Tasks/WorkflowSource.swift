@@ -205,7 +205,7 @@ private struct WorkflowRemedyButton: View {
     Button(action: act) {
       if busy, remedy == .reconnect {
         HStack(spacing: 7) {
-          DotMatrix(size: 14)
+          DotMatrix(size: 14, tint: Palette.ink3)
           Text("Connecting (bar)", tableName: "Yuyu")
         }
       } else {

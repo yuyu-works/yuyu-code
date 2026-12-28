@@ -634,13 +634,13 @@ test('RemoteAccessPage dual-relay layout labels relay pills with connection stat
     ownState: 'connected',
     language: 'en',
   });
-  const warnPills = textNodes(mixedPage)
-    .filter((t) => t.set.backgroundColor?.[0] === palette.warningTint)
+  const waitPills = textNodes(mixedPage)
+    .filter((t) => t.set.backgroundColor?.[0] === palette.subtle)
     .map((t) => t.text);
   const okPills = textNodes(mixedPage)
     .filter((t) => t.set.backgroundColor?.[0] === palette.successTint)
     .map((t) => t.text);
-  assert.ok(warnPills.includes('Connecting…'), `expected Connecting… warning pill, got: ${JSON.stringify(warnPills)}`);
+  assert.ok(waitPills.includes('Connecting…'), `expected gray Connecting… pill, got: ${JSON.stringify(waitPills)}`);
   assert.ok(okPills.includes('Connected'), `expected Connected success pill, got: ${JSON.stringify(okPills)}`);
   mixedPage.aboutToDisappear?.();
 });

@@ -365,7 +365,7 @@ function ProviderRow({
                   <span className="k-muted">{t(METHOD_KEY[typed.method])}</span>
                   {isActive && <Pill tone="success">{t('agents.providers.active')}</Pill>}
                   {typed.needsAuth && (
-                    <Pill tone="attention">{t('agents.providers.needsSignIn')}</Pill>
+                    <Pill tone="warning">{t('agents.providers.needsSignIn')}</Pill>
                   )}
                   <span className="k-end k-push">
                     {!isActive && canPick && (

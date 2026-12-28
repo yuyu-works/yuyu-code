@@ -377,8 +377,8 @@ export class HostSessions {
     tell();
   }
 
-  receive(raw: unknown): void {
-    const update = this.wire.receive(raw);
+  receive(raw: unknown, forwardAgentStatus: boolean = false): void {
+    const update = this.wire.receive(raw, forwardAgentStatus);
     if (update === null) return;
     if (update.removedSessionIds !== undefined) this.pictures?.forget(update.removedSessionIds);
     const id = update.ack?.requestId ?? update.error?.requestId;

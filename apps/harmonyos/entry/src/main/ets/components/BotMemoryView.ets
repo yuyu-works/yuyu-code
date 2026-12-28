@@ -610,15 +610,15 @@ export struct BotMemoryView {
           .onClick((): void => { this.readingEntry = null; });
 
           Row({ space: 5 }) {
-            YuyuIcon({ icon: 'bot', iconSize: 12, tint: this.palette.control });
+            YuyuIcon({ icon: 'bot', iconSize: 12, tint: this.palette.ink2 });
             Text(this.bot.name)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .maxLines(1);
           }
           .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.subtle)
           .borderRadius(999);
 
           if (!this.canEditEntry(this.readingEntry)) {
@@ -1175,7 +1175,7 @@ export struct BotMemoryView {
               Row({ space: 8 }) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });

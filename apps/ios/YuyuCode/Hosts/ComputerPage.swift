@@ -431,7 +431,7 @@ struct ComputerSections: View {
   @ViewBuilder private var live: some View {
     if !online && host.isRestartingForUpdate {
       Section {
-        Banner(tone: .blue, icon: .refresh) {
+        Banner(tone: .neutral, icon: .refresh) {
           Text(
             "\(Text("\(host.displayName) is restarting to install an update.").fontWeight(.medium).foregroundStyle(Palette.ink)) This \(model) will reconnect automatically once it finishes."
           )
@@ -487,7 +487,7 @@ struct ComputerSections: View {
             Text("Off")
           } else {
             HStack(spacing: 6) {
-              if !admin.sshLeases.isEmpty { Pill(Text("\(admin.sshLeases.count) in use"), tone: .blue) }
+              if !admin.sshLeases.isEmpty { Pill(Text("\(admin.sshLeases.count) in use"), tone: .ok) }
               count(vault.activeServers.count)
             }
           }
@@ -541,7 +541,7 @@ struct ComputerSections: View {
         case .notSynced:
           Text("Not synced", tableName: "Yuyu")
         case .waiting:
-          Pill(Text("Waiting for you", tableName: "Yuyu"), tone: .warn)
+          Pill(Text("Waiting for you", tableName: "Yuyu"), tone: .fox)
         case .off:
           Text("Off")
         case .noKey:

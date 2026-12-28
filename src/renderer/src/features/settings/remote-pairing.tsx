@@ -34,7 +34,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
@@ -349,7 +349,7 @@ export function CodeBody({
           )}
           {!link && !end && (
             <div className="kettu-sd__qr-end">
-              <TurnDots phase="working" className="size-3.5" />
+              <WaitDots className="size-3.5" />
             </div>
           )}
         </div>
@@ -420,7 +420,7 @@ export function CodeBody({
       {waiting && activeTarget === 'app' && <LinkFingerprint link={appLink} />}
       {waiting && (
         <div className="kettu-sd__waiting">
-          <TurnDots phase="working" className="size-3" />
+          <WaitDots className="size-3" />
           <span role="status" className="kettu-sd__waiting-text">
             {t('remote.pair.waiting')}
           </span>

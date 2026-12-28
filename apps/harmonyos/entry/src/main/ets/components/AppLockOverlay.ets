@@ -159,7 +159,7 @@ export struct AppLockOverlay {
     Column() {
       Blank().constraintSize({ minHeight: this.isCompactHeight() ? 24 : 56 });
 
-      // App icon with warm fox shadow + "Kettu is locked" title (g13-system/applock.html)
+      // App icon with its shadow + "Kettu is locked" title (g13-system/applock.html)
       Column({ space: 14 }) {
         Stack({ alignContent: Alignment.BottomEnd }) {
           FoxBadge({ badgeSize: this.isCompactHeight() ? 68 : 80, palette: this.palette });
@@ -173,7 +173,7 @@ export struct AppLockOverlay {
           .border({ width: 2.5, color: this.palette.app })
           .translate({ x: 5, y: 5 });
         }
-        .shadow({ radius: 22, color: '#45B43C0A', offsetY: 12 })
+        .shadow({ radius: 22, color: '#451E325A', offsetY: 12 })
         .margin({ bottom: 6 });
 
         Text(this.strings.secLockedTitle)
@@ -221,7 +221,7 @@ export struct AppLockOverlay {
           if (this.security.authenticating) {
             TurnDots({
               phase: 'chase',
-              color: this.palette.control,
+              color: this.palette.ink3,
               dotGridSize: 22,
               reduceMotion: this.reduceMotion,
             });
@@ -296,7 +296,7 @@ export struct PrivacyBlurVeil {
 
         Column({ space: 12 }) {
           FoxBadge({ badgeSize: 68, palette: this.palette })
-            .shadow({ radius: 20, color: '#45B43C0A', offsetY: 10 });
+            .shadow({ radius: 20, color: '#451E325A', offsetY: 10 });
           Text(systemTabletStrings(this.lang).lockPrivacyProtected)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink3)

@@ -172,6 +172,7 @@ button.ks-botrow:focus-visible {
 .ks-botst[data-tone='fail'] {
   color: var(--danger);
 }
+/* color-role: it waits for a computer that is offline, not for the user */
 .ks-botst[data-tone='wait'] {
   color: var(--warning);
 }

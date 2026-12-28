@@ -654,13 +654,11 @@ function StepDetailBody({
   const variant =
     summary.state === 'done'
       ? 'success'
-      : summary.state === 'running'
-        ? 'info'
+      : summary.state === 'running' || summary.state === 'needs_you'
+        ? 'attention'
         : summary.state === 'error'
           ? 'error'
-          : summary.state === 'needs_you'
-            ? 'warning'
-            : 'neutral'
+          : 'neutral'
 
   return (
     <div className="flex flex-col gap-3">
@@ -681,7 +679,7 @@ function StepDetailBody({
             {summary.state === 'running' ? (
               <TurnDots phase="working" className="shrink-0" />
             ) : step.by === 'you' ? (
-              <Glyph icon={UserIcon} size={15} className="shrink-0 text-(--attention)" />
+              <Glyph icon={UserIcon} size={15} className="shrink-0 text-icon" />
             ) : (
               <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-icon" />
             )}
@@ -700,7 +698,7 @@ function StepDetailBody({
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-meta font-medium text-primary">
               {step.by === 'you' ? (
                 <>
-                  <Glyph icon={UserIcon} size={12} className="text-(--attention)" />
+                  <Glyph icon={UserIcon} size={12} className="text-icon" />
                   <span>{t('flow.you')}</span>
                 </>
               ) : pick ? (
@@ -737,11 +735,7 @@ function StepDetailBody({
               {t('inspector.host')}
             </div>
             <div className="mt-0.5 flex items-center gap-1 truncate text-meta font-medium text-primary">
-              <Glyph
-                icon={ComputerIcon}
-                size={12}
-                className={cn('shrink-0', remoteHost ? 'text-(--control-on)' : 'text-icon')}
-              />
+              <Glyph icon={ComputerIcon} size={12} className="shrink-0 text-icon" />
               <span className="truncate">{remoteHost ?? homeLabel}</span>
             </div>
           </div>
@@ -852,7 +846,7 @@ function StepDetailBody({
         </div>
 
         {remoteHost && (
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-(--control-on-tint) px-2.5 py-2 text-small text-(--control-on)">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-subtle px-2.5 py-2 text-small text-secondary">
             <span className="min-w-0 truncate">
               {t('inspector.remoteBanner', { host: remoteHost })}
             </span>
@@ -864,7 +858,7 @@ function StepDetailBody({
           </div>
         )}
         {round?.missingTools && round.missingTools.length > 0 && (
-          <div className="rounded-lg bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-2.5 py-2 text-small text-(--attention)">
+          <div className="rounded-lg bg-warning-tint px-2.5 py-2 text-small text-warning">
             {t('inspector.toolsNotCarried', {
               host: round.hostName ?? remoteHost ?? round.hostId ?? '',
               names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
@@ -878,9 +872,7 @@ function StepDetailBody({
           <div
             className={cn(
               'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-small',
-              cb?.tripped
-                ? 'bg-[color-mix(in_srgb,var(--attention)_12%,transparent)] text-(--attention)'
-                : 'bg-subtle text-secondary',
+              cb?.tripped ? 'bg-warning-tint text-warning' : 'bg-subtle text-secondary',
             )}
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">

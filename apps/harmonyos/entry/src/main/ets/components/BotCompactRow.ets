@@ -177,9 +177,9 @@ export struct BotCompactRow {
             Text(personalAgentCopy(this.strings.language).assistantBadge)
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(999);
           }
 
@@ -232,7 +232,7 @@ export struct BotCompactRow {
               .padding({ left: 6, right: 6 })
               .constraintSize({ minWidth: 20, minHeight: 20 })
               .textAlign(TextAlign.Center)
-              .backgroundColor(this.palette.dangerStrong)
+              .backgroundColor(this.palette.attDot)
               .borderRadius(999);
           } else if (this.bot.activeCount > 0 || this.bot.status === 'running') {
             TurnDots({

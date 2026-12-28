@@ -285,7 +285,7 @@ private struct SuggestionPending: View {
             : "\(chosen?.shownName ?? "") can't start a task now. Choose another workflow or do it without one."
         )
         .font(.footnote)
-        .foregroundStyle(WorkflowInk.amber)
+        .foregroundStyle(Palette.warning)
       } else {
         HStack(spacing: 4) {
           Image(icon: .branch).font(Typography.icon(13))
@@ -555,9 +555,9 @@ struct WorkflowCreatedCard: View {
             WrapLayout(spacing: 5, lineSpacing: 4) {
               Text(verbatim: workflow.shownName(step.id)).fontWeight(.medium).foregroundStyle(Palette.ink)
               if step.by == .you {
-                TaskChip(text: Text("You"), icon: .user, tone: .amber)
+                TaskChip(text: Text("You"), icon: .user)
               } else if step.youReview {
-                TaskChip(text: Text("You review"), tone: .amber)
+                TaskChip(text: Text("You review"))
               }
               ForEach(step.tools.mcp, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .server) }
               ForEach(step.tools.skills, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .book) }
