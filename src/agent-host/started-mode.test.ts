@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isFullAccessMode } from '@shared/agents'
+import { askingModeForScope } from '@shared/routines'
 import {
   defaultMode,
   FULL_ACCESS_RANK,
@@ -537,5 +538,19 @@ describe('localizeModeChoices', () => {
     } finally {
       setLocale('en')
     }
+  })
+})
+
+describe.each(['qoder', 'qoder-cn'] as const)('Qoder start modes for %s', (id) => {
+  it('offers the four selectable modes and ranks denial and unknown modes as asking', () => {
+    expect(defaultMode(id)).toBe('default')
+    expect(startableModes(id, 4)).toEqual(['default', 'acceptEdits', 'auto', 'yolo'])
+    expect(starterRank(id, 'dontAsk', false)).toBe(1)
+    expect(starterRank(id, 'unknown', false)).toBe(1)
+    expect(modeLabel(id, 'yolo').description).not.toBe('')
+  })
+  it('uses default for each restricted scope', () => {
+    for (const level of ['read', 'edit', 'commands'] as const)
+      expect(askingModeForScope(id, level)).toBe('default')
   })
 })

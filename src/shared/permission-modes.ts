@@ -6,6 +6,8 @@ import {
   ANTIGRAVITY_FULL_ACCESS,
   harnessOf,
   isAgentId,
+  isQoder,
+  QODER_MODES,
   isFullAccessMode,
   isUnrestrictedSandboxMode,
   type HarnessId,
@@ -67,12 +69,23 @@ export const FULL_ACCESS_RANK: ModeRank = 4
 
 /** Harnesses whose permission modes Kettu ranks on a shared 1..4 scale. */
 export type RankedHarness =
-  'claude-code' | 'codex' | 'deepseek' | 'codebuddy' | 'antigravity' | 'grok' | 'pi' | 'omp'
+  | 'claude-code'
+  | 'codex'
+  | 'deepseek'
+  | 'codebuddy'
+  | 'qoder'
+  | 'qoder-cn'
+  | 'antigravity'
+  | 'grok'
+  | 'pi'
+  | 'omp'
 
 /** Collaboration option id used by Codex for plan mode alongside its permission mode. */
 export const CODEX_COLLABORATION_OPTION_ID = 'collaboration_mode'
 
 const PLAN_MODE = 'plan'
+
+const QODER_RANKS = { default: 1, dontAsk: 1, acceptEdits: 2, auto: 3, yolo: 4 } as const
 
 const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
   'claude-code': {
@@ -96,6 +109,8 @@ const MODE_RANKS: Record<RankedHarness, Readonly<Record<string, ModeRank>>> = {
     'workspace-write': 2,
     'danger-full-access': 4,
   },
+  qoder: QODER_RANKS,
+  'qoder-cn': QODER_RANKS,
   codebuddy: {
     plan: 1,
     default: 1,
@@ -138,6 +153,8 @@ const RANKED_MODES: Record<RankedHarness, readonly string[]> = {
   'claude-code': ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   codex: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
   deepseek: ['plan', 'read-only', 'workspace-write', 'danger-full-access'],
+  qoder: QODER_MODES,
+  'qoder-cn': QODER_MODES,
   codebuddy: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
   grok: ['default', 'auto', 'plan', 'bypassPermissions'],
@@ -162,6 +179,9 @@ export function fullAccessModeId(harness: RankedHarness): string {
       return 'agent-full-access'
     case 'deepseek':
       return 'danger-full-access'
+    case 'qoder':
+    case 'qoder-cn':
+      return 'yolo'
     case 'codebuddy':
       return 'bypassPermissions'
     case 'antigravity':
@@ -254,7 +274,11 @@ export function rankedModesOf(harness: RankedHarness): readonly string[] {
 }
 
 /** The canonical permission mode option id of a ranked agent, or null for unranked harnesses. */
-export function modeOptionIdFor(agentId: AgentId): string | null {
+export function modeOptionIdFor(agentId: AgentId, config?: readonly ConfigOption[]): string | null {
+  // ACP exposes legacy modes under __mode unless a real mode select supersedes them.
+  if (isQoder(harnessOf(agentId))) {
+    return config?.find((o) => o.category === 'mode' && o.type === 'select')?.id ?? '__mode'
+  }
   return isRankedHarness(harnessOf(agentId)) ? 'mode' : null
 }
 
@@ -271,7 +295,7 @@ export function effectiveModeOf(
   config: readonly ConfigOption[],
 ): EffectiveMode | null {
   const harness = harnessOf(agentId)
-  const knownId = modeOptionIdFor(agentId)
+  const knownId = modeOptionIdFor(agentId, config)
   const option = config.find((candidate) =>
     knownId === null
       ? candidate.category === 'mode' && candidate.type === 'select'
@@ -303,7 +327,7 @@ function targetModeOptionOf(
   preferredId?: string,
 ): ConfigOption | null {
   if (!targetConfig) return null
-  const knownId = modeOptionIdFor(targetAgentId)
+  const knownId = modeOptionIdFor(targetAgentId, targetConfig)
   if (knownId !== null) {
     return targetConfig.find((o) => o.id === knownId && o.type === 'select') ?? null
   }
@@ -710,7 +734,7 @@ export function resolveSessionAlwaysAllowAction(input: {
 
   if (!isRankedHarness(harness)) return null
 
-  const modeId = modeOptionIdFor(agentId)
+  const modeId = modeOptionIdFor(agentId, config)
   const option = config.find((o) => o.id === modeId && o.type === 'select')
   if (!option) {
     // Kettu-gated Pi sessions without a live mode config option (workflow steps, or delegated

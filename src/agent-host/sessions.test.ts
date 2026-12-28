@@ -1,3 +1,4 @@
+import { mapConfig, mapSessionUpdate } from './acp/mapper'
 import { execFileSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -58401,4 +58402,83 @@ describe('role start options', () => {
     }
     await options.flush()
   })
+})
+
+describe('Qoder ACP start modes', () => {
+  it.each(['accepted', 'refused', 'downgraded', 'refused on a workflow step'])(
+    'uses the reported mode when auto is %s',
+    async (result) => {
+      let target: SessionTarget
+      const config = mapConfig(null, {
+        currentModeId: 'default',
+        availableModes: ['default', 'acceptEdits', 'auto', 'yolo', 'dontAsk'].map((id) => ({
+          id,
+          name: id,
+        })),
+      })
+      const setMode = vi.fn(async () => {
+        if (result.startsWith('refused')) throw new Error('No classifier')
+        if (result === 'downgraded')
+          target.apply(
+            mapSessionUpdate(
+              { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+              target.context(),
+            ),
+          )
+      })
+      const connection = {
+        newSession: async () => ({ sessionId: 'qoder-session', config }),
+        register: (_id: string, value: SessionTarget) => {
+          target = value
+        },
+        unregister: () => {},
+        closeSession: async () => {},
+        isClosed: false,
+        prompt: () => new Promise(() => {}),
+        setMode,
+      }
+      const agents = {
+        name: () => 'Qoder',
+        status: () => ({ capabilities: null, limits: [] }),
+        runtime: () => ({ init: { capabilities: {} }, connection }),
+        signedIn: () => {},
+        ensureReady: async () => ({ init: { capabilities: {} }, connection }),
+      }
+      const { sessions } = manager({}, { agents, settings: { startModes: { qoder: 'auto' } } })
+      await sessions.load()
+      if (result === 'refused on a workflow step') {
+        const { id } = await sessions.createStep({
+          agentId: 'qoder-cn',
+          projectPath: '/repo',
+          worktree: null,
+          prepare: false,
+          options: {},
+          prompt: 'Read files',
+          title: 'Review',
+          task: { taskId: 'task', stepId: 'review', roundId: 'r1' },
+          permission: { source: 'explicit', level: 'auto' },
+        })
+        expect(setMode).toHaveBeenCalledWith('qoder-session', 'auto')
+        const snapshot = await sessions.open(id)
+        expect(snapshot.session.config[0]?.value).toBe('default')
+        expect(snapshot.session.queuePaused).toBe(false)
+        expect(
+          snapshot.entries.some(
+            (entry) => entry.kind === 'notice' && entry.description?.includes('default'),
+          ),
+        ).toBe(true)
+        return
+      }
+      const { id } = await sessions.prepare({ agentId: 'qoder', projectPath: '/repo' }, 'win')
+      const summary = sessions.summary(id)
+      expect(setMode).toHaveBeenCalledWith('qoder-session', 'auto')
+      expect(summary.status).toBe('ready')
+      expect(summary.prepared?.config[0]?.value).toBe(result === 'accepted' ? 'auto' : 'default')
+      if (result !== 'accepted')
+        expect(summary.prepared?.notices).toMatchObject([
+          { reason: 'refused', wanted: 'auto', actual: 'default' },
+        ])
+      await sessions.discard(id)
+    },
+  )
 })

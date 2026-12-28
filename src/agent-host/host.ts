@@ -80,6 +80,7 @@ import {
   MULTI_AGENT_HARNESSES,
   takesOptionalPermissionModes,
   takesStartMode,
+  isStartMode,
   type HarnessId,
 } from '@shared/agents'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
@@ -7935,10 +7936,12 @@ export class AgentHost {
           (o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length,
         )
         if (option?.choices) {
-          modes[status.id] = option.choices.map((choice) => ({
-            value: choice.value,
-            name: choice.name,
-          }))
+          modes[status.id] = option.choices
+            .filter((choice) => isStartMode(status.id, choice.value))
+            .map((choice) => ({
+              value: choice.value,
+              name: choice.name,
+            }))
         }
       }
     }

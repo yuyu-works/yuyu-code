@@ -1,10 +1,11 @@
 // A session's option values: what was chosen, what the agent reports and what it could not keep.
 
 import type { StartNotice } from '@shared/agent-host'
-import { canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { isQoder, canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import {
+  modeOptionIdFor,
   workflowPermissionForRank,
   workflowPermissionRank,
   type WorkflowPermissionMode,
@@ -33,6 +34,7 @@ import { isInactiveWhenMissing, lostValues, lostValuesMessage } from '../config-
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
+import type { AgentConnection } from '../connection'
 import type { LastRequest } from '../outside-sessions'
 import {
   FULL_ACCESS_RANK,
@@ -221,8 +223,26 @@ export function replacedNotice(
   }
 }
 
-/** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */
-export function modeOptionId(agentId: AgentId): string | null {
+// A current_mode_update during set_mode is authoritative even when the agent
+// reports the same value it started with (e.g. an untrusted project).
+export async function setSyntheticMode(
+  live: Live,
+  connection: AgentConnection,
+  value: string,
+  config?: ConfigOption[],
+): Promise<ConfigOption[]> {
+  const before = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
+  await connection.setMode(live.record.acpSessionId, value)
+  const current = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
+  const reported =
+    isQoder(harnessOf(live.record.agentId)) && current !== before ? current : undefined
+  return (config ?? live.thread.session.config).map((o) =>
+    o.id === SYNTHETIC_MODE_ID ? (reported ?? { ...o, value }) : o,
+  )
+}
+
+/** The permission mode option id, when known. */
+export function modeOptionId(agentId: AgentId, config?: readonly ConfigOption[]): string | null {
   switch (harnessOf(agentId)) {
     case 'claude-code':
       return CLAUDE_OPTION_IDS.mode
@@ -230,6 +250,9 @@ export function modeOptionId(agentId: AgentId): string | null {
       return CODEX_MODE_ID
     case 'deepseek':
       return DSH_CONFIG.mode
+    case 'qoder':
+    case 'qoder-cn':
+      return modeOptionIdFor(agentId, config)
     case 'codebuddy':
       return 'mode'
     case 'antigravity':

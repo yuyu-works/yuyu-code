@@ -1084,3 +1084,52 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     expect(resolveSessionAlwaysAllowAction({ ...plainTool, allowFullAccess: false })).toBeNull()
   })
 })
+
+describe.each(['qoder', 'qoder-cn'] as const)('Qoder permissions for %s', (targetAgentId) => {
+  const choices = ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo']
+  const targetConfig = [modeSelect('default', choices, '__mode')]
+  it.each([
+    ['full-access', 'yolo', true],
+    ['auto', 'auto', true],
+    ['accept-edits', 'acceptEdits', true],
+    ['ask', 'default', true],
+    ['full-access', 'auto', false],
+  ] as const)('maps %s to %s', (level, value, allowFullAccess) => {
+    expect(
+      resolveWorkflowStepPermission({
+        targetAgentId,
+        targetConfig,
+        allowFullAccess,
+        policy: { source: 'explicit', level },
+      }),
+    ).toEqual({ mode: { optionId: '__mode', value }, fullAccess: value === 'yolo' })
+  })
+
+  it('maps read-only to default before the agent connects', () => {
+    expect(
+      resolveWorkflowStepPermission({
+        targetAgentId,
+        policy: { source: 'explicit', level: 'full-access', readOnly: true },
+      }).mode,
+    ).toEqual({ optionId: '__mode', value: 'default' })
+  })
+
+  it.each(['yolo', 'auto', 'acceptEdits', 'dontAsk', 'unknown'])(
+    'inherits %s by rank across editions',
+    (mode) => {
+      const parentAgentId = targetAgentId === 'qoder' ? 'qoder-cn' : 'qoder'
+      const parentConfig = [modeSelect(mode, choices, '__mode')]
+      expect(
+        resolveInheritedParentMode({
+          parentAgentId,
+          parentConfig,
+          targetAgentId,
+          targetConfig: [modeSelect('default', choices)],
+        }),
+      ).toEqual({
+        optionId: 'mode',
+        value: ['dontAsk', 'unknown'].includes(mode) ? 'default' : mode,
+      })
+    },
+  )
+})
