@@ -388,12 +388,12 @@ export struct YuyuNewSessionPage {
       return { message: waitingOnBackgroundText(this.strings.language), color: this.palette.ink2 };
     }
     if (row.phase === 'running' || row.status === 'starting' || row.status === 'running') {
-      return { message: words.statusWorking, color: this.palette.fox };
+      return { message: words.statusWorking, color: this.palette.att };
     }
     if (row.phase === 'error' || row.status === 'failed' || row.attention === 'error') {
       return { message: words.statusError, color: this.palette.dangerStrong };
     }
-    if (row.status === 'auth_required') return { message: words.statusSignIn, color: this.palette.att };
+    if (row.status === 'auth_required') return { message: words.statusSignIn, color: this.palette.warning };
     const pr = row.pr ? '#' + row.pr.number : '';
     const unread = row.unread || row.attention === 'unread' ? homeWords(this.strings.language).unread : '';
     return { message: [pr, unread].filter(part => !!part).join(' · '), color: this.palette.ink2 };
@@ -581,9 +581,9 @@ export struct YuyuNewSessionPage {
       if (this.store.shouldShowStarPrompt() && this.empty) {
         Row({ space: 8 }) {
           if (this.store.starBusy) {
-            TurnDots({ color: this.palette.fox, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
+            TurnDots({ color: this.palette.ink3, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
           } else {
-            YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox })
+            YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.iconInk })
               .accessibilityLevel('no-hide-descendants');
           }
           Text(this.store.starBusy ? this.strings.starStarring : this.strings.starQuietPrompt)

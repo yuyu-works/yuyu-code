@@ -823,3 +823,15 @@ test('project drill-down keeps both rows together and counts only the request', 
   const filtered = project.projectListView(projectInput({ home }), 'Transfer', now);
   assert.deepEqual(filtered.groups.flatMap(group => group.rows.map(row => row.key)), ['a/task/export', 'a/other']);
 });
+
+test('swipe colors keep pin and archive neutral while delete remains destructive', () => {
+  const view = project.projectListView(projectInput({ home: snapshot([session('Work')]) }), '', now);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    for (const [action, color] of [['archive', palette.info], ['pin', palette.info], ['unpin', palette.info],
+      ['read', palette.control], ['confirmDelete', palette.danger]]) {
+      const list = open(scope.YuyuSessionList, { view, palette, nowMs: now, actions: () => [action] });
+      list.build = () => list.Swipe(rowsOf(view)[0], ['pin', 'unpin', 'read'].includes(action));
+      assert.equal(textNodes(list)[0].set.fontColor[0], color, action);
+    }
+  }
+});

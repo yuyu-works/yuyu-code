@@ -255,7 +255,7 @@ export struct HostUpdatesPage {
                       if (this.status()!.confirmation!.choices.includes('whenIdle')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                           .enabled(!this.store.hostUpdateBusy(this.hostId))
                           .onClick(this.update('whenIdle'));
                       }
@@ -283,7 +283,7 @@ export struct HostUpdatesPage {
                     Row({ space: 10 }) {
                       Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('restart'));
                       this.DismissOffer();
@@ -296,7 +296,7 @@ export struct HostUpdatesPage {
                     if ((this.status()!.availableMode ?? 'install') === 'install') {
                       Button(hostAdminStrings(this.strings.language).updateDownloadNow)
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('download'));
                     } else {

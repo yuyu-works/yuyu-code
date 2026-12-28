@@ -232,7 +232,7 @@ export struct YuyuWelcomePage {
   private Choice(way: WelcomeWay) {
     Column({ space: 7 }) {
       Row({ space: 10 }) {
-        YuyuIcon({ icon: way === 'account' ? 'globe' : 'relay', iconSize: 20, tint: this.palette.control });
+        YuyuIcon({ icon: way === 'account' ? 'globe' : 'relay', iconSize: 20, tint: this.palette.ink2 });
         Text(way === 'account' ? this.st().onbWayAccountTitle + ' · ' + this.st().onbFreeBadge :
           this.st().onbWayLocalTitle)
           .fontWeight(FontWeight.Medium).fontSize(this.font(TypeSize.title)).fontColor(this.palette.ink)

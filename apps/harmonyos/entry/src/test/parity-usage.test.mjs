@@ -397,9 +397,18 @@ test('the usage subtitle announces a pending read and clears it on completion', 
 test('a failed statistics page offers an inline retry for the displayed computer only', async () => {
   const ids = [];
   const store = storeFor([b], await reading([b], b.id, true));
-  const page = open(usagePage(), { store, palette: {}, initialHostId: 'b', onRefresh: id => ids.push(id) });
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  const page = open(usagePage(), { store, palette: LIGHT_PALETTE, initialHostId: 'b', onRefresh: id => ids.push(id) });
   page.stats = true;
   assert.equal(page.board.stats, 'failed');
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    page.palette = palette;
+    const labels = textNodes(page);
+    assert.ok(labels.some(node => node.text === "Couldn't read" && node.set.fontColor[0] === palette.dangerStrong));
+    const action = labels.find(node => node.text === 'Read again');
+    assert.equal(action.set.fontColor[0], palette.ink);
+    assert.equal(action.set.backgroundColor[0], palette.subtle);
+  }
   const retry = controls(page).find(button => button.label === 'Read again');
   assert.ok(retry);
   retry.press();

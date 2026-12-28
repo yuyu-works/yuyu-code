@@ -310,18 +310,25 @@ export struct YuyuSessionList {
       (action === 'pin' || action === 'unpin' || action === 'read' || action === 'unread') === start);
   }
 
+  private swipeTint(action: ListAction, background: boolean): string {
+    if (action === 'confirmDelete') return background ? this.palette.dangerTint : this.palette.danger;
+    if (action === 'archive' || action === 'pin' || action === 'unpin') {
+      return background ? this.palette.infoTint : this.palette.info;
+    }
+    return background ? this.palette.controlTint : this.palette.control;
+  }
+
   @Builder
   private Swipe(row: ListRow, start: boolean, current?: () => boolean) {
     Row({ space: 10 }) {
       ForEach(this.buttons(row, start), (action: ListAction) => {
         Column({ space: 2 }) {
           YuyuIcon({ icon: swipeIcon(action), iconSize: 18,
-            tint: action === 'confirmDelete' ? this.palette.danger : this.palette.control });
+            tint: this.swipeTint(action, false) });
           Text(listActionLabel(action, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(action === 'confirmDelete' ? this.palette.danger : this.palette.control);
+            .fontColor(this.swipeTint(action, false));
         }.justifyContent(FlexAlign.Center).constraintSize({ minWidth: 62, minHeight: 56 })
-          .padding({ left: 6, right: 6 }).backgroundColor(action === 'confirmDelete' ?
-            this.palette.dangerTint : this.palette.controlTint).borderRadius(28)
+          .padding({ left: 6, right: 6 }).backgroundColor(this.swipeTint(action, true)).borderRadius(28)
           .accessibilityText(listActionLabel(action, this.language)).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.perform(row, action, current));
       }, (action: ListAction): string => action)

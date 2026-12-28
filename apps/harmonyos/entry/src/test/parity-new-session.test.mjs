@@ -523,11 +523,14 @@ test('computer and agent searches survive closing their own drawer without shari
 
 test('recent sessions show a pull request and unread text only after active states clear', async () => {
   const { page, store, parts } = await route();
+  const { LIGHT_PALETTE } = load('theme/Palette.ets', kit);
+  page.palette = LIGHT_PALETTE;
   const base = { ...store.sessions[0], unread: true, pr: { number: 12 } };
   store.sessions = [base];
   assert.match(textOn(page), /#12 · Unread/);
   store.sessions = [{ ...base, pr: { number: 13 }, attention: 'error', status: 'running' }];
-  assert.ok(textOn(page).includes(parts.homeNewSessionStrings('en').statusWorking));
+  const running = textNodes(page).find(node => node.text === parts.homeNewSessionStrings('en').statusWorking);
+  assert.equal(running.set.fontColor[0], LIGHT_PALETTE.att);
   assert.doesNotMatch(textOn(page), /#12|#13|Unread/);
   store.sessions = [{ ...base, attention: 'error' }];
   assert.ok(textOn(page).includes(parts.homeNewSessionStrings('en').statusError));

@@ -65,7 +65,7 @@ struct AgentChoice {
       .constraintSize({ minHeight: 30 }).padding({ left: 12, right: 12, top: 4, bottom: 4 }).borderRadius(15)
       .margin({ right: 6, bottom: 6 })
       .fontSize(scaledFont(12.5, this.textStep))
-      .fontColor(this.chosen ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.chosen ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.chosen ? this.palette.control : this.palette.subtle)
       .enabled(this.usable)
       .onClick((): void => this.onChoose());
@@ -84,7 +84,7 @@ struct AgentSaveButton {
     Button(this.label)
       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
       .fontSize(scaledFont(13.5, this.textStep)).fontWeight(600)
-      .fontColor(this.usable ? '#FFFFFF' : this.palette.ink3)
+      .fontColor(this.usable ? this.palette.onFill : this.palette.ink3)
       .backgroundColor(this.usable ? this.palette.control : this.palette.subtle)
       .enabled(this.usable)
       .onClick((): void => this.onSave());
@@ -710,7 +710,7 @@ export struct HostAgentDetailPage {
             Button(codexSignInText(this.strings.language).buttonLabel)
               .width('100%').height(40).borderRadius(10)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-              .fontColor(this.online() && !this.busy ? '#FFFFFF' : this.palette.ink3)
+              .fontColor(this.online() && !this.busy ? this.palette.onFill : this.palette.ink3)
               .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
               .enabled(this.online() && !this.busy)
               .onClick((): void => { this.showCodexSignInSheet = true; });
@@ -818,7 +818,7 @@ export struct HostAgentDetailPage {
                     : hostAdminStrings(this.strings.language).save)
                     .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor(this.canSaveName() ? '#FFFFFF' : this.palette.ink3)
+                    .fontColor(this.canSaveName() ? this.palette.onFill : this.palette.ink3)
                     .backgroundColor(this.canSaveName() ? this.palette.control : this.palette.subtle)
                     .enabled(this.canSaveName())
                     .onClick((): void => { void this.submitRename(); });
@@ -933,7 +933,7 @@ export struct HostAgentDetailPage {
                   Button(hostAdminStrings(this.strings.language).agentSetApiKey)
                     .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => {
                       const agent = this.agent();
                       if (!agent) return;
@@ -1027,7 +1027,7 @@ export struct HostAgentDetailPage {
                     Button(this.promptCacheLabel(ttl))
                       .height(30).padding({ left: 12, right: 12 }).borderRadius(15)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                      .fontColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? '#FFFFFF' : this.palette.ink2)
+                      .fontColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? this.palette.onFill : this.palette.ink2)
                       .backgroundColor((this.claudeSettings?.promptCacheTtl ?? '') === ttl ? this.palette.control : this.palette.subtle)
                       .enabled(this.online() && !this.busy)
                       .onClick((): void => { void this.savePromptCache(ttl.length > 0 ? ttl : undefined); });
@@ -1063,14 +1063,14 @@ export struct HostAgentDetailPage {
                 Button(hostAdminStrings(this.strings.language).agentInstallAction)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .onClick((): void => { toastFailure(this.store.installHostAgentMethod(this.hostId, this.agentId), this.strings.language); });
               } else if (this.agent()?.updateOnOwnPage) {
                 Row({ space: 8 }) {
                   Button(this.updateLabel())
                     .height(40).borderRadius(12).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => { toastFailure(this.store.updateHostAgent(this.hostId, this.agentId), this.strings.language); });
                   if (this.agent()?.updateAvailable) {
                     Button(hostAdminStrings(this.strings.language).agentSkipUpdate)

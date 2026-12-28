@@ -194,9 +194,9 @@ export struct YuyuBotChatHeader {
               .constraintSize({ maxWidth: '100%' }).margin({ right: 4 });
             if (this.badge) {
               Text(this.badge)
-                .fontSize(scaledFont(TypeSize.small, this.store.textSizeIndex)).fontColor(this.palette.control)
+                .fontSize(scaledFont(TypeSize.small, this.store.textSizeIndex)).fontColor(this.palette.ink2)
                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                .backgroundColor(this.palette.controlTint).borderRadius(12);
+                .backgroundColor(this.palette.subtle).borderRadius(12);
             }
           }.constraintSize({ maxWidth: '100%' });
           Text(this.chatTitle + ' · ' + this.hostName)
@@ -251,8 +251,7 @@ export struct YuyuBotChatHeader {
           if (this.online && !this.bot?.paused && (this.waiting > 0 || this.active > 0)) {
             Text((this.waiting || this.active) > 99 ? '99+' : String(this.waiting || this.active))
               .fontSize(TypeSize.small).fontWeight(FontWeight.Bold)
-              .fontColor(this.waiting > 0 ? this.palette.att : this.palette.control)
-              .backgroundColor(this.waiting > 0 ? this.palette.attTint : this.palette.controlTint)
+              .fontColor(this.palette.att).backgroundColor(this.palette.attTint)
               .padding({ left: 4, right: 4 }).borderRadius(10).offset({ x: -4, y: 2 })
               .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
           }

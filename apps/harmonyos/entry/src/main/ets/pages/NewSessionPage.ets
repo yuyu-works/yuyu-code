@@ -2190,7 +2190,7 @@ export struct NewSessionPage {
               if (this.store.starBusy) {
                 TurnDots({ color: this.palette.ink3, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
               } else {
-                YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox });
+                YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.iconInk });
               }
               Text(this.store.starBusy ? this.strings.starStarring : this.strings.starQuietPrompt)
                 .fontSize(13)

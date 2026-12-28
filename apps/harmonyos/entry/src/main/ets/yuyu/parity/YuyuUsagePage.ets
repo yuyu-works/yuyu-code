@@ -573,11 +573,13 @@ export struct YuyuUsagePage {
       } else {
         Text(this.words().status(this.board.stats, projectStrings(this.language).readingDots,
           this.board.never ? this.words().empty : this.words().emptyRange))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
+          .fontColor(this.board.stats === 'failed' ? this.palette.dangerStrong : this.palette.ink2)
+          .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).padding(12);
       }
       if (this.board.stats === 'failed' && this.board.online && !this.reading()) {
-        Text(this.words().again).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.control)
-          .padding(10).constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+        Text(this.words().again).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink)
+          .padding(10).backgroundColor(this.palette.subtle).borderRadius(12)
+          .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.refresh());
       }
       if (this.metric === 'cost' && this.board.page?.summary.pricesAsOf) {

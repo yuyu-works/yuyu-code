@@ -52,7 +52,7 @@ export struct YuyuReportRange {
   private Choice(kind: ReportRangeKind) {
     Button(this.label(kind))
       .fontSize(scaledFont(13, this.textSizeIndex))
-      .fontColor(this.range.kind === kind ? '#FFFFFF' : this.palette.ink)
+      .fontColor(this.range.kind === kind ? this.palette.onFill : this.palette.ink)
       .backgroundColor(this.range.kind === kind ? this.palette.control : this.palette.subtle)
       .accessibilityText(this.title() + ' · ' + this.label(kind))
       .accessibilitySelected(this.range.kind === kind)

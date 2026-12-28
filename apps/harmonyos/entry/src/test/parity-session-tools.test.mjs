@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { botPauseActionKey, botActionFailedLead } from '../main/ets/state/BotActionFeedback.ts';
 import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -497,6 +497,20 @@ test('the Bot tools still expose dispatch, panels, terminal and settings, and cl
   tap(header(), 'more');
   tap(mountedComponent(page, parts.BotColumnSheet), parts.botStrings('en').quickDispatch);
   assert.equal(page.quickDispatchOpen, true);
+});
+
+test('Bot headers distinguish a plain label from active and waiting work in both themes', () => {
+  const { header } = botPage();
+  const bar = header();
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  for (const colors of [LIGHT_PALETTE, DARK_PALETTE]) {
+    Object.assign(bar, { palette: colors, badge: 'Assistant', online: true, active: 3, waiting: 0 });
+    const label = text => textNodes(bar).find(node => node.text === text).set;
+    assert.equal(label('Assistant').backgroundColor[0], colors.subtle);
+    assert.equal(label('3').fontColor[0], colors.att);
+    bar.waiting = 2;
+    assert.equal(label('2').fontColor[0], colors.att);
+  }
 });
 
 test('only other unarchived conversations contribute to the chat button count', () => {

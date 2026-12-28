@@ -41,7 +41,7 @@ test('stack counts color each phrase and announce the full summary without the a
   });
   assert.match(textOn(card), /Batch 3 running .*1 needs you .*25 sessions chevron-right/);
   const spans = all(card, 'Span');
-  assert.equal(spans[0].fontColor[0], 'ink');
+  assert.equal(spans[0].fontColor[0], 'att');
   assert.equal(spans[0].fontWeight[0], 'FontWeight.Medium');
   assert.ok(spans.some(span => span.fontColor[0] === 'att'));
   assert.equal(spans.at(-1).fontColor[0], 'ink3');
