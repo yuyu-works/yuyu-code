@@ -543,6 +543,16 @@ function answerAllowsRequest(answer: HostAnswer, pending: PendingRequest): boole
   return false
 }
 
+/** The entry key alone does not identify which permission a button answers. */
+export function matchesPendingRequest(answer: HostAnswer, pending: PendingRequest): boolean {
+  if (answer.method === 'permissions.respond') {
+    return pending.kind === 'tool' && pending.permission.requestId === answer.params.requestId
+  }
+  return answer.method === 'browser.answerOrigin'
+    ? pending.kind === 'origin'
+    : pending.kind === 'app'
+}
+
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
@@ -550,7 +560,9 @@ export function mayStillAnswer(
   seen?: string,
 ): boolean {
   const answer = sent.answers.get(optionId)
-  if (!answer || pending.entryId !== sent.entryId) return false
+  if (!answer || pending.entryId !== sent.entryId || !matchesPendingRequest(answer, pending)) {
+    return false
+  }
   // Only the card that was sent can say which button granted access.
   if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
   if (!answerAllowsRequest(answer, pending)) return false
@@ -600,7 +612,13 @@ function buildRequest(
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
-  const base = { key, row: rowKey, task: null, askedAt }
+  const base = {
+    key,
+    row: rowKey,
+    task: null,
+    askedAt,
+    ...(pending.kind === 'tool' ? { requestId: pending.permission.requestId } : {}),
+  }
   const make = (
     kind: IslandRequestKind,
     title: string,
@@ -615,6 +633,9 @@ function buildRequest(
     case 'tool': {
       const { tool, permission } = pending
       const { requestId } = permission
+      if (typeof requestId !== 'string' || !requestId) {
+        return make('kettu', islandT('request.other'), [], false)
+      }
       if (permission.elicitation) {
         const { server, kind } = permission.elicitation
         const message = kind === 'form' ? permission.elicitation.message : ''
@@ -625,6 +646,9 @@ function buildRequest(
           false,
         )
       }
+      // Older helpers echo only the entry key and option ID. Scope even identical buttons to
+      // their permission, keeping IDs short and stable across redraws and fresh reads.
+      const scope = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
       if (permission.questions) {
         const [first] = permission.questions
         if (!first || permission.questions.length > 1 || first.multiSelect || first.secret) {
@@ -637,11 +661,12 @@ function buildRequest(
           )
         }
         const options = first.options.map((option, i) => {
-          answers.set(`q${i}`, {
+          const id = `q${i}:${scope}`
+          answers.set(id, {
             method: 'permissions.respond',
             params: { sessionId, requestId, answers: [{ question: 0, choices: [i] }] },
           })
-          return { id: `q${i}`, label: clip(option.label), style: 'normal' as const }
+          return { id, label: clip(option.label), style: 'normal' as const }
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
@@ -680,10 +705,9 @@ function buildRequest(
               allowOnce: !isDestructive && !isFileChange,
               allowAlways: !isDestructive && !isFileChange && !isArgsOnly,
             })
-      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
-      // cross the helper boundary and always resolve back to the exact original optionId.
+      // Keep long provider-specific option IDs on this side of the helper boundary.
       const options = choices.map((option, i) => {
-        const optionKey = `p${i}`
+        const optionKey = `p${i}:${scope}`
         answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },
@@ -1462,6 +1486,7 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
   if (a === b) return true
   if (
     a.key !== b.key ||
+    a.requestId !== b.requestId ||
     a.row !== b.row ||
     a.kind !== b.kind ||
     a.title !== b.title ||
