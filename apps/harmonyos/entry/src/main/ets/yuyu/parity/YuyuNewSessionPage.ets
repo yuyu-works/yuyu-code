@@ -583,7 +583,7 @@ export struct YuyuNewSessionPage {
           if (this.store.starBusy) {
             TurnDots({ color: this.palette.ink3, dotGridSize: 14, phase: 'fetch', reduceMotion: this.store.reduceMotion });
           } else {
-            YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.iconInk })
+            YuyuIcon({ icon: 'star-filled', iconSize: 14, tint: this.palette.fox })
               .accessibilityLevel('no-hide-descendants');
           }
           Text(this.store.starBusy ? this.strings.starStarring : this.strings.starQuietPrompt)

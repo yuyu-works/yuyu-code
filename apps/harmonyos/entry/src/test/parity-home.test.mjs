@@ -41,7 +41,7 @@ test('stack counts color each phrase and announce the full summary without the a
   });
   assert.match(textOn(card), /Batch 3 running .*1 needs you .*25 sessions chevron-right/);
   const spans = all(card, 'Span');
-  assert.equal(spans[0].fontColor[0], 'att');
+  assert.equal(spans[0].fontColor[0], 'ink');
   assert.equal(spans[0].fontWeight[0], 'FontWeight.Medium');
   assert.ok(spans.some(span => span.fontColor[0] === 'att'));
   assert.equal(spans.at(-1).fontColor[0], 'ink3');
@@ -51,6 +51,17 @@ test('stack counts color each phrase and announce the full summary without the a
   card.data = { title: 'All 6 sessions', subtitle: '', stacked: true, counts: { rest: 'A · B · C' } };
   assert.match(textOn(card), /All 6 sessions A · B · C chevron-right/);
   assert.deepEqual(all(card, 'Span').map(span => span.fontColor[0]), ['ink3']);
+});
+
+test('what waits for the user is counted in white on orange, on a row and beside a heading', () => {
+  const colors = { ink: 'ink', att: 'att', attTint: 'attTint', attDot: 'attDot' };
+  for (const page of [
+    open(cards.YuyuHomeCard, { palette: colors, data: { title: 'Work', subtitle: 'Needs you', state: 'wait', waiting: 2 } }),
+    open(cards.YuyuHomeHeading, { palette: colors, data: { title: 'Code', waiting: 2 } }),
+  ]) {
+    const { set } = textNodes(page).find(node => node.text === '2');
+    assert.deepEqual([set.fontColor[0], set.backgroundColor[0]], ['Color.White', 'attDot']);
+  }
 });
 
 const now = 1732000000000;

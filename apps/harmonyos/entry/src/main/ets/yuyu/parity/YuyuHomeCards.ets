@@ -133,7 +133,7 @@ interface SplitCountArgs {
 function SplitCounts($$: SplitCountArgs) {
   Text() {
     if ($$.running) {
-      Span($$.running).fontColor($$.palette.att).fontWeight($$.batch ? FontWeight.Medium : FontWeight.Regular);
+      Span($$.running).fontColor($$.palette.ink).fontWeight($$.batch ? FontWeight.Medium : FontWeight.Regular);
     }
     if ($$.waiting) {
       if ($$.running) {
@@ -255,8 +255,8 @@ export struct YuyuHomeStatus {
     Stack() {
       if (this.state === 'wait' || this.waiting > 0) {
         Text(String(Math.max(1, this.waiting))).fontSize(12.5).fontWeight(600)
-          .fontColor(this.palette.att).textAlign(TextAlign.Center).padding({ left: 4, right: 4 })
-          .constraintSize({ minWidth: 20, minHeight: 20 }).borderRadius(10).backgroundColor(this.palette.attTint);
+          .fontColor(Color.White).textAlign(TextAlign.Center).padding({ left: 4, right: 4 })
+          .constraintSize({ minWidth: 20, minHeight: 20 }).borderRadius(10).backgroundColor(this.palette.attDot);
       } else if (this.state === 'run') {
         TurnDots({ color: this.palette.fox, dotGridSize: 16, reduceMotion: this.reduceMotion });
       } else if (this.state === 'new') {
@@ -363,7 +363,7 @@ export struct YuyuHomeCard {
           Text() {
             if (this.data.counts) {
               if (this.data.counts.running) {
-                Span(this.data.counts.running).fontColor(this.palette.att).fontWeight(FontWeight.Medium);
+                Span(this.data.counts.running).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
               }
               if (this.data.counts.waiting) {
                 if (this.data.counts.running) {
