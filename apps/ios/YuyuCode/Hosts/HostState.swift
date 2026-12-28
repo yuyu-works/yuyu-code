@@ -25,7 +25,7 @@ extension HostModel {
   var updateBadge: (title: LocalizedStringKey, tone: Tone)? {
     guard let admin = adminIfCreated else { return nil }
     if admin.isRestartingForUpdate {
-      return ("Restarting…", .blue)
+      return ("Restarting…", .neutral)
     }
     guard let updates = admin.updates else { return nil }
     switch updates.effectivePhase {
@@ -34,11 +34,11 @@ extension HostModel {
     case .awaitingConfirmation:
       return ("Confirm update", .fox)
     case .waitingForIdle:
-      return ("Waiting to restart", .blue)
+      return ("Waiting to restart", .neutral)
     case .downloading:
-      return ("Downloading", .blue)
+      return ("Downloading", .neutral)
     case .accepted, .moving:
-      return ("Updating…", .blue)
+      return ("Updating…", .neutral)
     case .ready:
       return updateReady ? ("Update ready", .blue) : nil
     default:

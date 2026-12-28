@@ -198,7 +198,7 @@ extension CompanyTrouble {
         text: yuyuText("To stay safe, nothing connects for now. Ask IT to check how this device is managed."))
     case .notAdded:
       CompanyWords(
-        icon: .serverStack, tone: .blue, title: yuyuText("Connect to your company server"),
+        icon: .serverStack, tone: .neutral, title: yuyuText("Connect to your company server"),
         text: yuyuText("Your company filled this in for you."))
     case .lost:
       CompanyWords(
@@ -323,7 +323,7 @@ extension CompanyTrouble {
         ))
     case .signedOut:
       CompanyWords(
-        icon: .shieldCheck, tone: .blue, title: yuyuText("Sign in to \(server)"),
+        icon: .shieldCheck, tone: .neutral, title: yuyuText("Sign in to \(server)"),
         text: yuyuText("Use your company account, in your browser."))
     }
   }

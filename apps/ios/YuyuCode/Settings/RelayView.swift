@@ -286,7 +286,7 @@ struct ConnectionView: View {
 
       if allowsOfficialRelay && signedIn && !app.account.relayOn {
         Section {
-          Banner(tone: .blue, icon: .shieldCheck) {
+          Banner(tone: .neutral, icon: .shieldCheck) {
             if !ownRelayHostNames.isEmpty {
               let names = ownRelayHostNames.formatted(.list(type: .and))
               Text(
@@ -449,18 +449,18 @@ struct ConnectionView: View {
           ? String(localized: "Backup · \(label)")
           : String(localized: "Own relay · \(label)")
         if let rtt = regions.ownRoundTrip(origin) {
-          return (detail, Text(verbatim: rtt), active.isFailover ? .warn : .blue)
+          return (detail, Text(verbatim: rtt), active.isFailover ? .warn : .ok)
         }
-        return (detail, Text("Own relay"), active.isFailover ? .warn : .blue)
+        return (detail, Text("Own relay"), active.isFailover ? .warn : .ok)
       case .officialRelay(let origin, let region, let regionNames):
         let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
         let base = label.map { String(localized: "Official relay · \($0)") } ?? String(localized: "Official relay")
         let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
         if let rtt = regions.roundTrip(origin) {
-          let tone: Tone = active.isFailover ? .warn : ((regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .fox)
+          let tone: Tone = active.isFailover ? .warn : ((regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .neutral)
           return (detail, Text(verbatim: rtt), tone)
         }
-        return (detail, Text("Pro"), active.isFailover ? .warn : .fox)
+        return (detail, Text("Pro"), active.isFailover ? .warn : .neutral)
       case .communityRelay(let origin, let region, let regionNames):
         let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
         let sponsor = regions.sponsorLabel(origin, main: main, region: region, names: regionNames)
@@ -483,8 +483,10 @@ struct ConnectionView: View {
       case .disconnected:
         return (nil, Text("Online"), .ok)
       }
-    case .connecting, .reconnecting:
-      return (host.statusLabel, Text("Connecting"), .blue)
+    case .connecting:
+      return (host.statusLabel, Text("Connecting"), .neutral)
+    case .reconnecting:
+      return (host.statusLabel, Text("Connecting"), .warn)
     default:
       if officialPaused {
         return (String(localized: "Official relay off (direct only)"), Text("Paused"), .neutral)
@@ -568,7 +570,7 @@ private struct OfficialRelayRegionDrawer: View {
           Section {
             ForEach(grouped.official, id: \.self) { region($0, locked: !paid) }
           } header: {
-            SetHead(title: Text("Official relay"), count: nil) { Pill("Pro", tone: .fox) }
+            SetHead(title: Text("Official relay"), count: nil) { Pill("Pro") }
           } footer: {
             FormFootnoteMark {
               if paid {
@@ -583,7 +585,7 @@ private struct OfficialRelayRegionDrawer: View {
           Section {
             ForEach(grouped.community, id: \.self) { region($0, locked: false) }
           } header: {
-            SetHead(title: Text("Community pool"), count: nil) { Pill("Free", tone: .ok) }
+            SetHead(title: Text("Community pool"), count: nil) { Pill("Free") }
           }
         }
 
@@ -621,7 +623,7 @@ private struct OfficialRelayRegionDrawer: View {
               .foregroundStyle(locked ? Palette.ink3 : Palette.ink)
               .lineLimit(1)
             if app.account.showsSponsorNodes { OperatorPill(sponsor: regions.isSponsor(origin)) }
-            if inUse { KindTag(Text("In use")) }
+            if inUse { Pill(Text("In use"), tone: .ok) }
           }
           if videoNode {
             Text("Supports Remote Desktop", tableName: "Yuyu")

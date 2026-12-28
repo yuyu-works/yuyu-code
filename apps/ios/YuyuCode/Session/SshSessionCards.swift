@@ -260,19 +260,19 @@ private struct SshTargetExpandedRow: View {
   }
 }
 
-/// 权限级别胶囊（仅只读绿色 / 只读 + 执行琥珀色）。
+/// What the agent may do on the server: reading is a plain fact, running commands a warning.
 private struct SshAccessLevelPill: View {
   let level: SshAccessLevel
 
   var body: some View {
-    Pill(Text(verbatim: SshSessionCopy.levelLabel(level)), tone: level == .exec ? .warn : .ok)
+    Pill(Text(verbatim: SshSessionCopy.levelLabel(level)), tone: level == .exec ? .warn : .neutral)
   }
 }
 
 /// 等待审批状态小徽章。
 private struct SshWaitingPill: View {
   var body: some View {
-    Pill("Needs approval", tone: .warn)
+    Pill("Needs approval", tone: .fox)
   }
 }
 
@@ -985,7 +985,7 @@ private struct SshExecHeaderView: View {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             if entry.isHighRisk { Pill("High risk", tone: .bad) }
             if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
-            if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
+            if entry.fullAccessOverride { Pill("Full Access guard") }
           }
         }
         Text("Requested by \(agentName) via \(hostName)")
@@ -1648,7 +1648,7 @@ struct SshExecDock<Trail: View>: View {
             WrapLayout(spacing: 5, lineSpacing: 5) {
               if entry.isHighRisk { Pill("High risk", tone: .bad) }
               if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
-              if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
+              if entry.fullAccessOverride { Pill("Full Access guard") }
             }
           }
 

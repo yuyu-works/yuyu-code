@@ -401,11 +401,11 @@ private struct MineRow: View {
       }
       .foregroundStyle(Palette.dangerStrong)
     } else if refused || listing.reviewVersions.first?.status == .refused {
-      Text("Not approved").foregroundStyle(Palette.dangerStrong)
+      Text("Not approved").foregroundStyle(Palette.warning)
     } else if listing.reviewVersions.first?.status == .held
       || (listing.current == nil && listing.versions.contains(where: { $0.status == .held }))
     {
-      Text("In review").foregroundStyle(Palette.warning)
+      Text("In review").foregroundStyle(Palette.ink3)
     } else if listing.isWithdrawn {
       Text("Withdrawn").foregroundStyle(Palette.ink3)
     } else if listing.visibility == .onlyMe {
@@ -474,9 +474,9 @@ private struct ReviewPill: View {
 
   var body: some View {
     if held {
-      Pill(Text("In review"), tone: .warn)
+      Pill(Text("In review"))
     } else {
-      Pill(Text("Not approved"), tone: .bad, icon: .alert)
+      Pill(Text("Not approved"), tone: .warn, icon: .alert)
     }
   }
 }
@@ -1226,15 +1226,15 @@ struct MineListingPage: View {
       if listing.takenDown != nil {
         (String(localized: "Taken down"), .bad)
       } else if listing.current == nil, listing.versions.contains(where: { $0.status == .held }) {
-        (String(localized: "In review"), .warn)
+        (String(localized: "In review"), .neutral)
       } else if listing.current == nil, listing.versions.contains(where: { $0.status == .refused }) {
-        (String(localized: "Not approved"), .bad)
+        (String(localized: "Not approved"), .warn)
       } else if listing.isWithdrawn {
         (String(localized: "Withdrawn"), .neutral)
       } else {
         switch listing.visibility {
         case .everyone: (listing.visibility.stateTitle, .ok)
-        case .onlyMe: (listing.visibility.stateTitle, .blue)
+        case .onlyMe: (listing.visibility.stateTitle, .neutral)
         case .unlisted: (listing.visibility.stateTitle, .neutral)
         }
       }

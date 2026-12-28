@@ -96,11 +96,11 @@ struct MarketSignInView: View {
   private var startingBrowserWaitingContent: some View {
     VStack(spacing: 16) {
       Circle()
-        .fill(Palette.primaryBg)
+        .fill(Palette.subtle)
         .frame(width: 72, height: 72)
         .overlay {
           HostIcon(host.info, size: 30, relativeTo: .title2)
-            .foregroundStyle(Palette.control)
+            .foregroundStyle(Palette.ink2)
         }
 
       VStack(spacing: 6) {
@@ -147,11 +147,11 @@ struct MarketSignInView: View {
 
     return VStack(spacing: 16) {
       Circle()
-        .fill(Palette.primaryBg)
+        .fill(Palette.subtle)
         .frame(width: 72, height: 72)
         .overlay {
           HostIcon(host.info, size: 30, relativeTo: .title2)
-            .foregroundStyle(Palette.control)
+            .foregroundStyle(Palette.ink2)
         }
 
       VStack(spacing: 6) {

@@ -660,7 +660,7 @@ private struct BranchPullRequest: View {
   private var checkBar: some View {
     let checks = pr.checks
     let parts: [(Color, Int)] = [
-      (Palette.ok, checks.passed), (Palette.dangerStrong, checks.failed), (Palette.limitWarn, checks.pending),
+      (Palette.ok, checks.passed), (Palette.dangerStrong, checks.failed), (Palette.lineStrong, checks.pending),
     ]
     return HStack(spacing: 3) {
       if checks.total <= 24 {
@@ -698,8 +698,8 @@ private struct BranchPullRequest: View {
   @ViewBuilder private var review: some View {
     switch pr.review {
     case .approved: Pill("Approved", tone: .ok)
-    case .changesRequested: Pill("Changes requested", tone: .bad)
-    case .reviewRequired: Pill("Review required", tone: .warn)
+    case .changesRequested: Pill("Changes requested", tone: .warn)
+    case .reviewRequired: Pill("Review required")
     case .other, nil: EmptyView()
     }
   }

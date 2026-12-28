@@ -411,7 +411,9 @@ private struct FleetHostRow: View {
       }
       .modifier(EndWords())
     case .waitingForIdle: Text("Waiting").modifier(EndWords())
-    case .awaitingConfirmation: Pill(item.unsavedFiles > 0 ? Text("Unsaved files") : Text("Needs you"), tone: .fox)
+    case .awaitingConfirmation where item.unsavedFiles > 0:
+      Pill(Text("Unsaved files"), tone: .warn)  // color-role: files that a restart would lose
+    case .awaitingConfirmation: Pill(Text("Needs you"), tone: .fox)
     case .awaitingHostConfirmation: Pill(Text("Confirm there"), tone: .fox)
     case .restarting:
       HStack(spacing: 6) {

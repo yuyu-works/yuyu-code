@@ -83,7 +83,7 @@ struct AccountView: View {
   @ViewBuilder private func pills(_ account: SignedInAccount) -> some View {
     Pill(Text("Internet off", tableName: "Yuyu"), tone: .neutral, icon: .lock)
     if account.isInstanceAdmin {
-      Pill(Text("Server admin", tableName: "Yuyu"), tone: .blue)
+      Pill(Text("Server admin", tableName: "Yuyu"))
     }
   }
 

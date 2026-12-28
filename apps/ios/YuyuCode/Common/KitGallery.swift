@@ -267,7 +267,7 @@
           Toggle(isOn: $off) { EmptyView() }.labelsHidden()
           Pill("Done", tone: .ok)
           Pill("Needs you", tone: .fox)
-          Pill("Your step", tone: .warn)
+          Pill("Your step", tone: .fox)
           Pill("Failed", tone: .bad)
           Pill("Auto", tone: .violet)
           Pill("Merged", tone: .merged)

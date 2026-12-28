@@ -590,7 +590,7 @@ private struct QuestionDock<Pager: View>: View {
                   font: Typography.scaled(15, relativeTo: .callout),
                   color: Palette.ink
                 ) {
-                  Pill(Text("Recommended"), tone: .fox)
+                  Pill(Text("Recommended"), tone: .blue)
                 }
                 if let description = choice.description, !description.isEmpty {
                   Text(verbatim: description)

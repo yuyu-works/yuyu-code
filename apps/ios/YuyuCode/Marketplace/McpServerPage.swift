@@ -589,9 +589,9 @@ private struct McpInstalledHero: View {
     }
     switch check {
     case .needsSignIn?:
-      return (String(localized: "Sign in expired"), .fox, .alert)
+      return (String(localized: "Sign in expired"), .warn, .alert)
     case .keysHeld?:
-      return (McpWords.keysHeld, .fox, .alert)
+      return (McpWords.keysHeld, .warn, .alert)
     case .error?:
       return (String(localized: "Error"), .bad, .alertCircle)
     case .checking?:

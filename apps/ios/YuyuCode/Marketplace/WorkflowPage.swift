@@ -316,7 +316,7 @@ struct WorkflowPage: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-      if step.youReview || step.by == .you { Pill(Text("You approve"), tone: .fox) }
+      if step.youReview || step.by == .you { Pill(Text("You approve")) }
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)

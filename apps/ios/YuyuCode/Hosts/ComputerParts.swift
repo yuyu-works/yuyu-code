@@ -150,7 +150,7 @@ struct AgentListRow: View {
       }
       if needsSignIn {
         Spacer(minLength: 8)
-        Pill("Sign in", tone: .fox)
+        Pill("Sign in", tone: .warn)
       } else {
         Spacer(minLength: 0)
       }

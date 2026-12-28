@@ -135,7 +135,7 @@ struct PairingRequestSheet: View {
   }
 
   private var oneWayNotice: some View {
-    Banner(tone: .blue, icon: .shieldCheck) {
+    Banner(tone: .neutral, icon: .shieldCheck) {
       if hosts.count == 1, let host = hosts.first {
         Text(
           "\(Text("One-way authorization:").fontWeight(.semibold)) Allowing only lets \(card.device.name) control \(host.displayName), never the reverse."

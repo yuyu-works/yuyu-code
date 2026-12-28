@@ -26,10 +26,10 @@ struct PersonalAgentBadgePill: View {
           relativeTo: compact ? .caption2 : .caption
         )
       )
-      .foregroundStyle(Palette.primaryInk)
+      .foregroundStyle(Palette.ink2)
       .padding(.horizontal, compact ? 6 : 7.5)
       .padding(.vertical, compact ? 1.5 : 2.5)
-      .background(Palette.primaryBg, in: Capsule())
+      .background(Palette.subtle, in: Capsule())
       .fixedSize()
       .accessibilityLabel(Text("Assistant", tableName: "Yuyu"))
   }
@@ -698,7 +698,7 @@ struct BotRoutingReceiptCard: View {
       case .waitingHost:
         pill(words, ink: Palette.warning, bg: Palette.warningTint)
       case .delivered:
-        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg)
+        pill(words, ink: Palette.success, bg: Palette.successTint)
       case .failed:
         pill(words, ink: Palette.danger, bg: Palette.dangerTint)
       case .queued, .expired, .cancelled, .other:
@@ -1366,9 +1366,9 @@ struct BotReassignSheet: View {
         } else {
           Image(icon: .sparkles)
             .font(Typography.icon(17))
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.ink2)
             .frame(width: 36, height: 36)
-            .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
