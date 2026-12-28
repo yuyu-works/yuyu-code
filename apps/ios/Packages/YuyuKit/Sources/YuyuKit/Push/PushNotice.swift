@@ -207,7 +207,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     let isDestructive = content.facts.risk == .destructive
     let bodyAllowsQuickApprove =
       !content.facts.redacted && !content.facts.requireFaceIDToAllow
-      && content.title != nil && content.body == content.shownText.body && Self.allowsRemoteQuickApproval(content.body)
+      && content.title != nil && content.allowsQuickApproval(showing: content.shownText.body)
     let allowId = (isDestructive || !bodyAllowsQuickApprove) ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
     if isDestructive {
@@ -621,5 +621,15 @@ public struct PushPresentation: Hashable, Sendable {
     case "gemini-cli": return "Gemini CLI"
     default: return nil
     }
+  }
+}
+
+extension PushContent {
+  /// A phone can translate the surrounding words even when the host omitted the template.
+  func allowsQuickApproval(showing shown: String?) -> Bool {
+    guard let body, PushNotice.allowsRemoteQuickApproval(body) else { return false }
+    if body == shown { return true }
+    guard case .run(let command?, 0, _) = parts, let shown else { return false }
+    return body.contains(command) && shown.contains(command) && PushNotice.allowsRemoteQuickApproval(shown)
   }
 }
