@@ -9,7 +9,12 @@ import { PluginBadgeBoard } from '../plugin-runtime/badges'
 import { PluginFrames } from '../plugin-runtime/frames'
 import { PATHS_PERMISSION } from '../plugin-runtime/session-info'
 import { PluginItemBoard } from '../plugin-runtime/slot-items'
-import { PluginSlots, slotArtifact, type PluginSlotClick } from '../plugin-runtime/slots'
+import {
+  canSeeDraftProject,
+  PluginSlots,
+  slotArtifact,
+  type PluginSlotClick,
+} from '../plugin-runtime/slots'
 import { UserActions } from '../plugin-runtime/user-actions'
 import type { PluginViews } from '../plugin-runtime/views'
 import type { Handlers } from '../rpc'
@@ -134,7 +139,7 @@ export class PluginInterface {
         const { projects, projectRefs, hub } = parts()
         if (
           draftPort !== undefined &&
-          (hub.windowOf(draftPort) === null || !permissions.includes('workspace.read'))
+          (hub.windowOf(draftPort) === null || !canSeeDraftProject(permissions))
         ) {
           return null
         }
@@ -154,7 +159,7 @@ export class PluginInterface {
           if (
             hub.windowOf(draftPort) === null ||
             projects.find(draftProject.selected)?.path !== draftProject.folder ||
-            !current.includes('workspace.read') ||
+            !canSeeDraftProject(current) ||
             (draftProject.paths && !current.includes(PATHS_PERMISSION))
           ) {
             return { ok: false, error: { code: 'not_found' } }

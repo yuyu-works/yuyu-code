@@ -1,6 +1,6 @@
 // What is missing from an export is a deletion only when the place it belongs to was read.
 
-import { access, readFile, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HostSyncBotPersonaSnapshot, HostSyncRoutineItem } from '@shared/config-sync-bridge'
@@ -231,24 +231,13 @@ describe('stores that are damaged or newer', () => {
     await writeFile(file, text)
     await a.restart()
     await rounds(gateway, a, b)
+    expect(deletions(gateway)).toBe(0)
     await a.restart()
     await rounds(gateway, a, b)
     expect(deletions(gateway)).toBe(0)
     expect(await listed(b)).toEqual([ROUTINE.id, PROVIDER.id])
     if (state === 'newer') await access(file)
-    else if (name === 'providers.json') {
-      await expect(listed(a)).rejects.toThrow(
-        state === 'damaged' ? 'providers.json: unreadable' : 'providers.json: incomplete',
-      )
-      if (state === 'damaged') expect(await readFile(file, 'utf8')).toBe(text)
-      else {
-        expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ partial: true })
-        const notice = a.providers().unreadable.notices()[0]!
-        expect(notice).toMatchObject({ kind: 'providers', entries: 1 })
-        expect(await readFile(notice.copy, 'utf8')).toContain('my-gateway')
-      }
-      expect((await a.routines().listRawForSync()).map((r) => r.id)).toEqual([ROUTINE.id])
-    } else expect(await listed(a)).toEqual([ROUTINE.id, PROVIDER.id])
+    else expect(await listed(a)).toEqual([ROUTINE.id, PROVIDER.id])
   })
 
   it('does not sync from settings a newer version wrote', async () => {

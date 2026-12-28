@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   catalogModels,
   claudeGoesTo,
+  codexSignInKey,
   configuredClaudeGateway,
   configuredCodexGateway,
 } from './config'
@@ -60,14 +61,17 @@ describe('configuredClaudeGateway', () => {
     expect(of({ ...token, ANTHROPIC_BASE_URL: 'file:///etc' })).toBeNull()
   })
 
-  it('rejects mixed credentials, subscription tokens and unsafe gateway addresses', () => {
+  it('uses the effective key for an HTTP gateway in the user settings', () => {
+    const env = { ANTHROPIC_BASE_URL: 'http://192.168.1.2:8080' }
     const key = { ANTHROPIC_API_KEY: 'secret' }
-    const env = { ANTHROPIC_BASE_URL: 'https://new.example' }
-    expect(claude({ env }, key)).toBeNull()
-    expect(claude({ env: key }, env)).toBeNull()
-    expect(claude({ env: { ...key, ...env } }, { CLAUDE_CODE_OAUTH_TOKEN: 't' })).toBeNull()
-    expect(configuredClaudeGateway({}, { env: key }, 'linux', FILE, { env })).toBeNull()
-    for (const url of ['http://remote.example', 'https://u:p@host', 'https://host/?token=k']) {
+    expect(claude({ env }, key)).toMatchObject({
+      baseUrl: env.ANTHROPIC_BASE_URL,
+      key: 'secret',
+      file: FILE,
+    })
+    expect(claude({ env: key }, env)).toMatchObject({ key: 'secret', file: null })
+    expect(claude({ env: { ...env, ANTHROPIC_API_KEY: '' } }, key)).toBeNull()
+    for (const url of ['https://u:p@host', 'https://host/?token=k']) {
       expect(claude({ env: { ...key, ANTHROPIC_BASE_URL: url } })).toBeNull()
     }
   })
@@ -80,16 +84,22 @@ describe('configuredClaudeGateway', () => {
 })
 
 describe('configuredCodexGateway', () => {
-  const codex = (entry: Record<string, unknown>, options: { id?: string } = {}) => {
+  const codex = (
+    entry: Record<string, unknown>,
+    options: { env?: Record<string, string>; signInKey?: string; id?: string } = {},
+  ) => {
     const id = options.id ?? 'gw'
     return configuredCodexGateway(
       { model_provider: id, model: 'kimi-k3', model_providers: { [id]: entry } },
+      options.env ?? {},
+      'linux',
       '/home/me/.codex/config.toml',
+      options.signInKey ?? null,
     )
   }
   const base_url = 'https://gateway.example/v1'
 
-  it('reads the key and headers only from the selected provider entry', () => {
+  it('reads the key from the file or the variable it names', () => {
     expect(codex({ base_url, experimental_bearer_token: 'a' })).toMatchObject({
       baseUrl: base_url,
       protocol: 'responses',
@@ -97,23 +107,31 @@ describe('configuredCodexGateway', () => {
       key: 'a',
       named: new Set(['kimi-k3']),
     })
-    expect(codex({ base_url, http_headers: { 'X-Team': 'core' } })?.headers).toEqual({
-      'X-Team': 'core',
+    const entry = {
+      base_url: 'http://office.lan/v1',
+      env_key: 'GW_KEY',
+      http_headers: { 'X-Org': 'company' },
+      env_http_headers: { 'X-Team': 'TEAM' },
+    }
+    expect(codex(entry, { env: { GW_KEY: 'b', TEAM: 'core' } })).toMatchObject({
+      key: 'b',
+      headers: { 'X-Org': 'company', 'X-Team': 'core' },
     })
   })
 
-  it('never borrows credentials from a sign-in or arbitrary environment names', () => {
-    expect(codex({ base_url, requires_openai_auth: true })).toBeNull()
-    expect(codex({ base_url, env_key: 'OPENAI_API_KEY' })).toBeNull()
-    expect(codex({ base_url, env_http_headers: { 'X-Team': 'TEAM' } })).toBeNull()
-    expect(codex({ base_url })?.key).toBeNull()
+  it('sends the key Codex is signed in with only where Codex sends it', () => {
+    const signInKey = 'sk-own'
+    const signsIn = { base_url, requires_openai_auth: true }
+    expect(codex(signsIn, { signInKey })).toMatchObject({ key: signInKey })
+    expect(codex({ base_url }, { signInKey })?.key).toBeNull()
+    expect(codex(signsIn)).toBeNull()
   })
 
-  it("is none for OpenAI and for a provider of Kettu's", () => {
+  it('skips OpenAI and providers managed by Yuyu Code', () => {
     const token = { experimental_bearer_token: 'a' }
     expect(codex({ ...token, base_url: 'https://api.openai.com/v1' })).toBeNull()
     expect(codex({ ...token, base_url }, { id: 'kettu_x' })).toBeNull()
-    expect(configuredCodexGateway({}, '')).toBeNull()
+    expect(configuredCodexGateway({}, {}, 'linux', '', null)).toBeNull()
   })
 
   it('takes the models a catalog shows', () => {
@@ -123,5 +141,13 @@ describe('configuredCodexGateway', () => {
     ]
     expect(catalogModels(JSON.stringify({ models }))).toEqual(['kimi-k3'])
     expect(catalogModels('{')).toEqual([])
+  })
+
+  it('takes no ChatGPT sign-in for a key', () => {
+    expect(codexSignInKey('{"auth_mode":"apikey","OPENAI_API_KEY":"k"}')).toBe('k')
+    expect(codexSignInKey('{"OPENAI_API_KEY":"k"}')).toBe('k')
+    expect(codexSignInKey('{"auth_mode":"chatgpt","OPENAI_API_KEY":"k"}')).toBeNull()
+    expect(codexSignInKey('{"OPENAI_API_KEY":"k","tokens":{"access_token":"t"}}')).toBeNull()
+    expect(codexSignInKey('')).toBeNull()
   })
 })

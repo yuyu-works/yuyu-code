@@ -2,6 +2,7 @@
 // stay on the computer it leaves, whatever cuts the move short, and are its own again once it is
 // back (#9642).
 
+import { execFileSync } from 'node:child_process'
 import {
   chmod,
   lstat,
@@ -919,13 +920,9 @@ describe('moving workspace entries, verification and pack avatars', () => {
     await chmod(path.join(srcSpace, 'note.txt'), 0o644)
     await mkdir(path.join(srcSpace, 'empty-dir', 'nested-empty'), { recursive: true })
     await symlink('./note.txt', path.join(srcSpace, 'inside-link'))
-    const escape = path.join(srcSpace, 'outside-link')
-    await symlink(outsideFile, escape)
-    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/symlink/i)
-    expect(await has(studio)).toBe(true)
-    expect(await has(laptop)).toBe(false)
-    expect(await readlink(escape)).toBe(outsideFile)
-    await rm(escape)
+    await symlink(outsideFile, path.join(srcSpace, 'outside-link'))
+    await symlink('../note.txt', path.join(srcSpace, 'empty-dir', 'inside'))
+    await symlink('../../../outside', path.join(srcSpace, 'empty-dir', 'nested-empty', 'link-out'))
 
     await studio.bots.moveHome(BOT, 'laptop')
 
@@ -938,6 +935,11 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect((await lstat(path.join(dstSpace, 'note.txt'))).mode & 0o111).toBe(0)
     expect((await lstat(path.join(dstSpace, 'empty-dir', 'nested-empty'))).isDirectory()).toBe(true)
     expect((await lstat(path.join(dstSpace, 'inside-link'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(dstSpace, 'empty-dir', 'inside'))).toBe('../note.txt')
+    expect(await readdir(path.join(dstSpace, 'empty-dir', 'nested-empty'))).toEqual([])
+    expect(
+      studio.logs.some(({ message }) => message.includes('empty-dir/nested-empty/link-out')),
+    ).toBe(true)
     expect(await readlink(path.join(dstSpace, 'inside-link'))).toBe('./note.txt')
     await expect(lstat(path.join(dstSpace, 'outside-link'))).rejects.toMatchObject({
       code: 'ENOENT',
@@ -1064,9 +1066,31 @@ describe('moving workspace entries, verification and pack avatars', () => {
     }
   })
 
-  it('skips executable bit checks when moving to a Windows host and cleans up on symlink permission failure', async () => {
+  it.skipIf(process.platform === 'win32')(
+    'skips special files and outside links in moves and exports',
+    async () => {
+      const space = path.join(studio.dir, 'bots', BOT, 'workspace')
+      await mkdir(path.join(space, 'pipes'))
+      execFileSync('mkfifo', [path.join(space, 'pipes', 'fifo')])
+      await writeFile(path.join(space, 'keep.txt'), 'data')
+      await symlink('../keep.txt', path.join(space, 'pipes', 'inside'))
+      await symlink('../outside', path.join(space, 'outside'))
+      const zip = await JSZip.loadAsync((await studio.bots.export(BOT)).bytes)
+      expect(zip.file('space/pipes/fifo')).toBeNull()
+      expect(zip.file('space/outside')).toBeNull()
+      expect(await zip.file('space/pipes/inside')?.async('string')).toBe('../keep.txt')
+      await studio.bots.moveHome(BOT, 'laptop')
+      expect(studio.logs.some(({ message }) => message.includes('pipes/fifo'))).toBe(true)
+      expect(await readdir(path.join(laptop.dir, 'bots', BOT, 'workspace', 'pipes'))).toEqual([
+        'inside',
+      ])
+    },
+  )
+
+  it('skips links and executable checks when moving to a Windows host', async () => {
+    await quit(studio)
     await quit(laptop)
-    await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+    studio = await start('studio', 'laptop', { otherPlatform: 'win32' })
     laptop = await start('laptop', 'studio', { platform: 'win32' })
 
     const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
@@ -1077,6 +1101,8 @@ describe('moving workspace entries, verification and pack avatars', () => {
     )
     await chmod(path.join(srcSpace, '.git', 'hooks', 'pre-commit.sample'), 0o755)
 
+    await mkdir(path.join(srcSpace, 'links'))
+    await symlink('../.git/hooks/pre-commit.sample', path.join(srcSpace, 'links', 'win-link'))
     let capturedVerification: unknown = null
     deliver = async (bundle) => {
       const view = await laptop.bots.moveIn(bundle, 'studio')
@@ -1095,8 +1121,10 @@ describe('moving workspace entries, verification and pack avatars', () => {
       ),
     ).toBe('#!/bin/sh\nexit 0\n')
 
-    // Now test moving a symlink to a Windows host where symlink creation fails with EPERM:
-    // partial files on destination must be cleaned up and a friendly error returned.
+    expect(await readdir(path.join(laptop.dir, 'bots', BOT, 'workspace', 'links'))).toEqual([])
+  })
+
+  it('cleans up on symlink permission failure from an older sender on a Windows host', async () => {
     await quit(studio)
     await quit(laptop)
     await rm(path.join(root, 'studio'), { recursive: true, force: true })
@@ -1125,6 +1153,22 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect(await has(laptop)).toBe(false)
     await expect(stat(path.join(laptop.dir, 'bots', BOT))).rejects.toThrow()
     expect(await readFile(path.join(srcSpace2, 'keep.txt'), 'utf8')).toBe('data')
+  })
+
+  it('checks relative link targets against the folder and destination platform', () => {
+    const check = (linkTarget: string, platform: Platform = 'linux') =>
+      validateMoveFiles([{ path: 'dir/link', kind: 'symlink', data: '', linkTarget }], {
+        allowSymlinks: true,
+        platform,
+      })
+    for (const target of ['/absolute', '../../outside', '../x/../../outside']) {
+      expect(() => check(target)).toThrow(/symlink target/i)
+    }
+    for (const target of ['../a:b', '../a\\b']) {
+      expect(() => check(target)).not.toThrow()
+      expect(() => check(target, 'win32')).toThrow(/symlink target/i)
+    }
+    expect(() => check('../inside', 'win32')).not.toThrow()
   })
 
   it('rejects symlink writes unless opted in and blocks symlink-prefix traversal in writeMoveFiles', async () => {
@@ -1171,6 +1215,9 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect(validated.workspace[1]?.mode).toBe(0o755)
     expect(validated.workspace[2]?.linkTarget).toBe('../outside')
     expect(validated.workspace[3]?.kind).toBe('dir')
+    expect(() => validateMoveFiles(validated.workspace, { allowSymlinks: true })).toThrow(
+      /symlink target/i,
+    )
   })
 
   it('moves and exports all files of a pack avatar including states, rig and rig assets', async () => {

@@ -26,20 +26,6 @@ export interface RemoteStopDeps {
   save(task: TaskRecord): void
   syncRemoteEvents(): void
   callRemote(call: HostBridgeCall, timeoutMs: number): Promise<HostBridgeAnswer>
-  /** Only a transport that atomically checks the remote owner and turn can retry a stop. */
-  stopIfCurrent?(
-    guard: {
-      hostId: string
-      sessionId: string
-      taskId: string
-      roundId: string
-      starterHostId: string
-      starterSessionId: string
-      turnStartedAt: number
-      userTurnAt: number | null
-    },
-    timeoutMs: number,
-  ): Promise<HostBridgeAnswer>
   timeoutMs(): number
   retryDelaysMs?: readonly number[]
   log(level: 'info' | 'warn' | 'error', message: string): void
@@ -169,7 +155,8 @@ export function verifyRemoteStopOwnership(
   if (inspect.summary?.id !== entry.sessionId) return false
   if (inspect.summary.bot !== null && inspect.summary.bot !== undefined) return false
   if (inspect.summary.routine !== null && inspect.summary.routine !== undefined) return false
-  if (!selfHostId || !inspect.remoteStartedBy) return false
+  if (inspect.remoteStartedBy === undefined) return true
+  if (inspect.remoteStartedBy === null) return false
   const expectedSessionId = task.from?.sessionId ?? task.id
   return (
     inspect.remoteStartedBy.hostId === selfHostId &&
@@ -183,7 +170,7 @@ export type RemoteStopInspectDecision =
 /**
  * Decides whether a deferred `stop_session` should still be sent after inspecting the remote
  * session. Compares only remote-clock values (`turnStartedAt` and `userTurnAt`), never local
- * `since` against remote timestamps, and refuses a retry if the original turn cannot be verified.
+ * `since` against remote timestamps, and keeps legacy behavior when older hosts omit turn fields.
  */
 export function verifyRemoteStopInspect(
   task: TaskRecord,
@@ -204,9 +191,8 @@ export function verifyRemoteStopInspect(
     return { action: 'drop', reason: 'idle' }
   }
   if (
-    typeof entry.turnStartedAt !== 'number' ||
-    !Number.isFinite(entry.turnStartedAt) ||
-    entry.turnStartedAt <= 0 ||
+    typeof entry.turnStartedAt === 'number' &&
+    typeof summary.turnStartedAt === 'number' &&
     summary.turnStartedAt !== entry.turnStartedAt
   ) {
     return { action: 'drop', reason: 'new_turn' }
@@ -468,48 +454,43 @@ export class RemoteStopManager {
           this.cancelRetryTimer(key)
           return
         }
-        if (inspect.remoteCode === 'unknown_method') {
+        if (inspect.remoteCode !== 'unknown_method') {
+          this.deps.log(
+            'warn',
+            `Could not inspect remote step session ${entry.sessionId} on ${entry.hostName ?? entry.hostId} before stopping: ${inspect.message}`,
+          )
+          const updated = await this.updateReason(taskId, entry, 'failed')
+          if (updated) this.scheduleRetry(taskId, updated)
+          return
+        }
+      } else if (inspect.data) {
+        const decision = await this.deps.locked((): RemoteStopInspectDecision => {
+          const task = this.deps.tasks.get(taskId)
+          if (!task || !isPendingRemoteStopStillValid(this.deps.tasks, taskId, entry)) {
+            return { action: 'drop', reason: 'ownership' }
+          }
+          return verifyRemoteStopInspect(
+            task,
+            entry,
+            this.deps.selfHostId(),
+            inspect.data as RemoteSessionInspect,
+          )
+        })
+        if (decision.action === 'drop') {
+          if (decision.reason === 'ownership') {
+            this.deps.log(
+              'warn',
+              `Skipped deferred stop for remote session ${entry.sessionId} on ${entry.hostName ?? entry.hostId}: session no longer belongs to task ${taskId}`,
+            )
+          } else if (decision.reason === 'new_turn') {
+            this.deps.log(
+              'info',
+              `Skipped deferred stop for remote session ${entry.sessionId} on ${entry.hostName ?? entry.hostId}: a newer turn is running there`,
+            )
+          }
           await this.dropPending(taskId, entry)
           return
         }
-        this.deps.log(
-          'warn',
-          `Could not inspect remote step session ${entry.sessionId} on ${entry.hostName ?? entry.hostId} before stopping: ${inspect.message}`,
-        )
-        const updated = await this.updateReason(taskId, entry, 'failed')
-        if (updated) this.scheduleRetry(taskId, updated)
-        return
-      }
-      if (!inspect.data) {
-        await this.dropPending(taskId, entry)
-        return
-      }
-      const decision = await this.deps.locked((): RemoteStopInspectDecision => {
-        const task = this.deps.tasks.get(taskId)
-        if (!task || !isPendingRemoteStopStillValid(this.deps.tasks, taskId, entry)) {
-          return { action: 'drop', reason: 'ownership' }
-        }
-        return verifyRemoteStopInspect(
-          task,
-          entry,
-          this.deps.selfHostId(),
-          inspect.data as RemoteSessionInspect,
-        )
-      })
-      if (decision.action === 'drop') {
-        if (decision.reason === 'ownership') {
-          this.deps.log(
-            'warn',
-            `Skipped deferred stop for remote session ${entry.sessionId} on ${entry.hostName ?? entry.hostId}: session no longer belongs to task ${taskId}`,
-          )
-        } else if (decision.reason === 'new_turn') {
-          this.deps.log(
-            'info',
-            `Skipped deferred stop for remote session ${entry.sessionId} on ${entry.hostName ?? entry.hostId}: the original turn could not be verified`,
-          )
-        }
-        await this.dropPending(taskId, entry)
-        return
       }
 
       const stillValidBeforeStop = await this.deps.locked(() => {
@@ -524,25 +505,8 @@ export class RemoteStopManager {
       })
       if (!stillValidBeforeStop) return
 
-      const task = this.deps.tasks.get(taskId)
-      if (!task || typeof entry.turnStartedAt !== 'number') return
-      // A plain stop_session can race a user taking over between inspection and execution.
-      if (!this.deps.stopIfCurrent) {
-        this.deps.log('warn', 'Deferred workflow stop needs a conditional stop on the paired host.')
-        await this.updateReason(taskId, entry, 'failed')
-        return
-      }
-      const answer = await this.deps.stopIfCurrent(
-        {
-          hostId: entry.hostId,
-          sessionId: entry.sessionId,
-          taskId,
-          roundId: entry.roundId,
-          starterHostId: this.deps.selfHostId(),
-          starterSessionId: task.from?.sessionId ?? taskId,
-          turnStartedAt: entry.turnStartedAt,
-          userTurnAt: entry.userTurnAt ?? null,
-        },
+      const answer = await this.deps.callRemote(
+        { kind: 'stop_session', hostId: entry.hostId, sessionId: entry.sessionId, cascade: true },
         this.deps.timeoutMs(),
       )
       if (answer.ok || answer.code === 'not_found') {
