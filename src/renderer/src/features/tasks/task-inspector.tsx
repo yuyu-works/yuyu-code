@@ -328,7 +328,7 @@ function StepWorkbenchSubbar({
   const canOpenFull = Boolean(round?.sessionId && (session || round.hostId))
   return (
     <div className="flex min-h-10.25 shrink-0 items-center gap-2 border-b border-(--border-subtle) bg-app pr-3.5 pl-3 text-meta text-(--shell-muted)">
-      <StepTitleDisplay parts={{ ...parts, suffix: null }} className="shrink-0" />
+      <StepTitleDisplay parts={{ ...parts, suffix: '' }} className="shrink-0" />
       {summaryStep && (
         <span className="min-w-0 flex-1 truncate">
           {t(STEP_LOOK_WORDS[stepLook(view, summaryStep, away)])}
