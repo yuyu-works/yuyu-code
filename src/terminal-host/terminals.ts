@@ -746,14 +746,30 @@ export class TerminalManager {
           }
           const data = call.enter ? `${call.text}\r` : call.text
           return await this.agentAct(call, async (terminal) => {
-            if (!terminal.pty) throw new TerminalError('internal', t('terminal.shellExited'))
-            await lineInput.prepareAgentBusyInput(
+            const verified = await lineInput.prepareAndVerifyAgentInput(
               terminal,
-              () => this.refreshInfo(terminal),
+              {
+                passwords: call.passwords,
+                refresh: () => this.refreshInfo(terminal),
+                isLive: () => this.terminals.get(call.terminalId) === terminal,
+                owned: () => this.owned(call.sessionId, call.terminalId, call.allowOnce),
+                controlKind: () => this.controls.state(call.terminalId).kind,
+              },
               this.options,
             )
-            if (!terminal.pty || terminal.info.exitCode !== null) {
-              throw new TerminalError('internal', t('terminal.shellExited'))
+            if (verified.kind === 'held' || verified.kind === 'password') return verified
+            if (verified.kind === 'stopped') throw new ControlWait('stopped')
+            if (verified.kind === 'gone') {
+              throw new TerminalError(
+                'not_found',
+                t('terminal.noSuchTerminal', { id: call.terminalId }),
+              )
+            }
+            if (verified.kind !== 'ok') {
+              throw new TerminalError(
+                'internal',
+                t(verified.kind === 'restarted' ? 'terminal.restarted' : 'terminal.shellExited'),
+              )
             }
             terminal.lastUsedAt = this.now()
             terminal.commandSource = 'agent'
@@ -767,7 +783,7 @@ export class TerminalManager {
             }
             this.noteWindowsInput(terminal, data)
             lineInput.recordAgentTerminalInput(terminal, call.text, call.enter)
-            terminal.pty.write(data)
+            verified.pty.write(data)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
         }
@@ -1437,9 +1453,10 @@ export class TerminalManager {
       await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
     }
     this.owned(sessionId, id, call.allowOnce)
-    let end: () => void
+    let end: (() => void) | undefined
     try {
       end = await this.controls.begin(id, { deadline })
+      return { result: await act(this.owned(sessionId, id, call.allowOnce)) }
     } catch (error) {
       if (!(error instanceof ControlWait)) throw error
       if (error.reason === 'held' || error.reason === 'asking') {
@@ -1453,11 +1470,8 @@ export class TerminalManager {
         }
       }
       return failure('stopped', 'The turn ended before the user handed the terminal back')
-    }
-    try {
-      return { result: await act(this.owned(sessionId, id, call.allowOnce)) }
     } finally {
-      end()
+      end?.()
     }
   }
 
