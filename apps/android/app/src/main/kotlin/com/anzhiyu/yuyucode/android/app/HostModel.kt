@@ -61,6 +61,7 @@ import com.anzhiyu.yuyucode.kit.client.RemoteDesktopClient
 import com.anzhiyu.yuyucode.kit.client.SessionListDelta
 import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
+import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
@@ -1302,6 +1303,7 @@ class HostModel(
     )
 
     private var savesDrafts = true
+    private val workflowNotes = HashMap<String, WorkflowNote>()
     private val pendingDeleteLock = Any()
     private var lastDeleteToken = 0.0
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
@@ -2456,6 +2458,8 @@ class HostModel(
                     readAhead?.update()
                     app?.requests?.evictTask(id, parsed.taskId)
                     app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
+                    workflowNotes.remove(parsed.taskId)
+                    saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val eventRev = parsed.rev
@@ -3725,6 +3729,10 @@ class HostModel(
     fun saveDraft(sessionId: String, draft: SessionDraft) {
         if (savesDrafts) drafts?.save(id, sessionId, draft)
     }
+
+    /** What is typed to a workflow's steps and has not gone, one for all its pages. */
+    fun workflowNote(taskId: String): WorkflowNote =
+        workflowNotes.getOrPut(taskId) { WorkflowNote(taskId, id) { drafts.takeIf { savesDrafts } } }
 
     /** Removes the pictures a deleted session's saved draft no longer owns. */
     private fun discardSessionDrafts(sessionIds: Set<String>) {

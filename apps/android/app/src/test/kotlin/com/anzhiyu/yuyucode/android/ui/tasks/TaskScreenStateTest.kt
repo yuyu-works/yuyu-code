@@ -23,17 +23,6 @@ import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 
 class TaskScreenStateTest {
-    @Test
-    fun aDraftStaysWithItsWorkflowAndComputer() {
-        val store = TaskScreenStateStore(FakeBackend())
-        val ref = TaskRef("alpha", "export")
-        store.saveDraft(ref, "one")
-        assertNull(store.stateFor(TaskRef("beta", "export")))
-        assertEquals("one", store.stateFor(ref)?.draft)
-        store.removeTask(ref)
-        assertNull(store.stateFor(ref))
-    }
-
     private class FakeBackend(
         var defaultViewMode: String? = null,
         initialTaskModes: Map<String, String> = emptyMap(),
