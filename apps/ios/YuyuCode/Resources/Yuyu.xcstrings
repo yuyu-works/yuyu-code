@@ -1,145 +1,112 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "Viewing settings": {
+    "1 background task": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在查看设置"
+            "value": "1 个后台任务"
           }
         }
       }
     },
-    "Account unavailable. Choose another account.": {
+    "%lld background tasks": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此账号不可用，请重新选择账号。"
+            "value": "%lld 个后台任务"
           }
         }
       }
     },
-    "New session default": {
+    "1 sub-agent": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新会话默认"
+            "value": "1 个子智能体"
           }
         }
       }
     },
-    "Set as default for new sessions": {
+    "Tasks %lld": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "设为新会话默认"
+            "value": "后台 %lld"
           }
         }
       }
     },
-    "Turn off all accounts…": {
+    "Agents %lld": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "停用全部账号…"
+            "value": "子智能体 %lld"
           }
         }
       }
     },
-    "Remove from this computer…": {
+    "Previously running": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从这台电脑移除…"
+            "value": "上次仍在运行"
           }
         }
       }
     },
-    "Settings for %@": {
+    "No details yet · %@": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下设置属于 %@"
+            "value": "暂无明细 · %@"
           }
         }
       }
     },
-    "Manage %@": {
+    "Last running: %lld": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "管理 %@"
+            "value": "上次有 %lld 项运行中"
           }
         }
       }
     },
-    "Running sessions on %@ for these accounts will stop. Sign-ins and settings stay.": {
+    "Connection lost": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这些账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+            "value": "连接中断"
           }
         }
       }
     },
-    "Running sessions on %@ for this account will stop. Sign-in and settings stay.": {
+    "Reconnect to update the board.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
-          }
-        }
-      }
-    },
-    "Remove %@ from %@?": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "从 %2$@ 移除 %1$@？"
-          }
-        }
-      }
-    },
-    "Running sessions will stop. History, files and the program stay. This does not sign you out.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。"
-          }
-        }
-      }
-    },
-    "Choose another account to continue": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此账号不可用，请重选"
+            "value": "重新连接后会自动刷新看板。"
           }
         }
       }
@@ -10719,6 +10686,116 @@
         }
       }
     },
+    "Checking PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查 PDF…"
+          }
+        }
+      }
+    },
+    "Export selected frame as PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将选中画板导出为 PDF…"
+          }
+        }
+      }
+    },
+    "Generating PDF…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成 PDF…"
+          }
+        }
+      }
+    },
+    "Generating page %lld of %lld…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成第 %lld 页，共 %lld 页…"
+          }
+        }
+      }
+    },
+    "Image only. You can also send the full PDF.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只分享预览图，也可以单独发送完整 PDF。"
+          }
+        }
+      }
+    },
+    "PDF preview · 1 page": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 预览 · 共 1 页"
+          }
+        }
+      }
+    },
+    "PDF preview · %lld pages": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PDF 预览 · 共 %lld 页"
+          }
+        }
+      }
+    },
+    "Preparing files…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备文件…"
+          }
+        }
+      }
+    },
+    "Share preview image": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享预览图"
+          }
+        }
+      }
+    },
+    "The receiving app couldn’t accept the file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接收应用未能接收文件。"
+          }
+        }
+      }
+    },
     "Send PDF only": {
       "extractionState": "manual",
       "localizations": {
@@ -12647,6 +12724,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "For anything else, the run asks you first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "除此之外的事，运行时都会先问你。"
+          }
+        }
+      }
+    },
+    "A run stops at its time limit, including time spent waiting for approval.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次运行到时限就会停止，等你批准的时间也算在内。"
+          }
+        }
+      }
+    },
+    "Waiting since %@ · Timer running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %@ 开始等你，仍在计时"
+          }
+        }
+      }
+    },
+    "Waiting for you · Timer still running": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等你确认，等待时间计入时限"
           }
         }
       }
@@ -17171,6 +17292,314 @@
         }
       }
     },
+    "Leave team": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出团队"
+          }
+        }
+      }
+    },
+    "Leave project": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出项目"
+          }
+        }
+      }
+    },
+    "Member": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员"
+          }
+        }
+      }
+    },
+    "You’re not in any projects in this team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你没有加入这个团队的任何项目。"
+          }
+        }
+      }
+    },
+    "These projects will still have members. Counts include you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下项目在你退出后仍有其他成员。当前人数包含你本人。"
+          }
+        }
+      }
+    },
+    "Membership changed or the preview expired. Tap Leave team to review the projects again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员已变化或预览已过期。请再点一次“退出团队”，重新核对项目。"
+          }
+        }
+      }
+    },
+    "The server can’t verify which projects you’d leave. You’re still in the team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器无法核实你将退出哪些项目。你仍在团队中。"
+          }
+        }
+      }
+    },
+    "Too many requests. Wait before reviewing the projects again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求过于频繁，请稍后重新核对项目。"
+          }
+        }
+      }
+    },
+    "Checking project members…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核对项目成员…"
+          }
+        }
+      }
+    },
+    "Leaving…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在退出…"
+          }
+        }
+      }
+    },
+    "Leave project “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出项目「%@」？"
+          }
+        }
+      }
+    },
+    "Leave team “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出团队「%@」？"
+          }
+        }
+      }
+    },
+    "Leave and keep code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出并保留代码"
+          }
+        }
+      }
+    },
+    "You’ve left. This device will retry local cleanup.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出。此设备会自动重试清理本地数据。"
+          }
+        }
+      }
+    },
+    "You left the team.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出团队。"
+          }
+        }
+      }
+    },
+    "You left the project.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已退出项目。"
+          }
+        }
+      }
+    },
+    "You’ll leave all its projects. This device will clear the team and project keys and saved content. You’ll need a new invitation to return.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你会同时退出团队里的所有项目。此设备会清除该团队和项目的密钥及缓存。想再加入，需要有人重新邀请你。"
+          }
+        }
+      }
+    },
+    "You’ll stay in the team and your other projects. This device will clear this project’s keys and saved content. A lead can add you back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你仍是团队成员，其他项目不受影响。此设备会清除该项目的密钥及缓存。想再加入，请让负责人把你加回来。"
+          }
+        }
+      }
+    },
+    "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
+          }
+        }
+      }
+    },
+    "You’re the only member of these projects. After you leave, only a project recovery code or company recovery key can reopen them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下项目里只剩你一人。退出后，只有用项目恢复码或公司的恢复密钥才能重新打开这些项目。"
+          }
+        }
+      }
+    },
+    "You own this team. Transfer ownership to another member or dissolve the team first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是团队所有者。请先把团队转让给另一位成员，或解散团队。"
+          }
+        }
+      }
+    },
+    "You’re the only member. Add someone and make them a lead before leaving this project.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目里只剩你一人。请先添加一位成员并将其设为负责人，再退出项目。"
+          }
+        }
+      }
+    },
+    "You’re the only lead. Make another member a lead before leaving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你是唯一的负责人。请先将另一位成员设为负责人，再退出。"
+          }
+        }
+      }
+    },
+    "Membership changed. Refresh and check who will be affected before leaving.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成员已变化。请刷新后重新确认退出会影响哪些项目。"
+          }
+        }
+      }
+    },
+    "Sign in again or use another approved device to leave.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新登录或换一台已核准的设备退出。"
+          }
+        }
+      }
+    },
+    "This device couldn’t save the request. Nothing was sent. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备无法保存退出请求，尚未发送。请重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t leave. Check your connection and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法退出。请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm whether you left. Saved content is hidden until membership is verified.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法确认是否已退出。已隐藏缓存内容，核实成员身份后再显示。"
+          }
+        }
+      }
+    },
     "team.revoke.title.computer": {
       "extractionState": "manual",
       "localizations": {
@@ -20725,6 +21154,149 @@
           "stringUnit": {
             "state": "translated",
             "value": "让 %@ 登录鱼鱼 Code 账号，或者连上你自己的 Cloudflare 账号，就能发布。"
+          }
+        }
+      }
+    },
+    "Viewing settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查看设置"
+          }
+        }
+      }
+    },
+    "Account unavailable. Choose another account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不可用，请重新选择账号。"
+          }
+        }
+      }
+    },
+    "New session default": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会话默认"
+          }
+        }
+      }
+    },
+    "Set as default for new sessions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设为新会话默认"
+          }
+        }
+      }
+    },
+    "Turn off all accounts…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用全部账号…"
+          }
+        }
+      }
+    },
+    "Remove from this computer…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这台电脑移除…"
+          }
+        }
+      }
+    },
+    "Settings for %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下设置属于 %@"
+          }
+        }
+      }
+    },
+    "Manage %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理 %@"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for these accounts will stop. Sign-ins and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Running sessions on %@ for this account will stop. Sign-in and settings stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个账号在 %@ 上运行的会话将停止。保留登录状态和设置。"
+          }
+        }
+      }
+    },
+    "Remove %@ from %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %2$@ 移除 %1$@？"
+          }
+        }
+      }
+    },
+    "Running sessions will stop. History, files and the program stay. This does not sign you out.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。"
+          }
+        }
+      }
+    },
+    "Choose another account to continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号不可用，请重选"
           }
         }
       }

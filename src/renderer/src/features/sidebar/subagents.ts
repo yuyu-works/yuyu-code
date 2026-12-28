@@ -1,5 +1,10 @@
 import type { SessionSummary } from '@shared/agent-host'
-import { subagentRunning } from '@renderer/features/session/subagent/progress'
+import { subagentRunning } from '@shared/session-groups'
+
+/** A non-blocking request can outlive the turn that asked it. */
+export function activeSubagent(child: SessionSummary): boolean {
+  return child.permissionCount > 0 || subagentRunning(child)
+}
 
 /**
  * The sub-agents a session's badge lists: those running, the ones that wait for an answer before
@@ -11,14 +16,14 @@ export function listedSubagents(
   showFinished: boolean,
 ): SessionSummary[] {
   const running = subagents
-    .filter(subagentRunning)
+    .filter(activeSubagent)
     .sort(
       (a, b) =>
         Number(b.permissionCount > 0) - Number(a.permissionCount > 0) || b.createdAt - a.createdAt,
     )
   if (!showFinished) return running
   const finished = subagents
-    .filter((subagent) => !subagentRunning(subagent))
+    .filter((subagent) => !activeSubagent(subagent))
     .sort((a, b) => b.updatedAt - a.updatedAt)
   return [...running, ...finished]
 }

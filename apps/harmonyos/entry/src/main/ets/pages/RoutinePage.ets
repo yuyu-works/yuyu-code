@@ -572,7 +572,7 @@ export struct RoutinePage {
 
   private runSummaryLine(run: RoutineRun): string {
     const c = routineCopy(this.lang);
-    if (run.status === 'waiting') return c.runStatusWaiting;
+    if (run.status === 'waiting') return yuyuRoutineText(this.lang).waitingRun;
     if (run.status === 'failed' || run.status === 'timed_out') {
       const why = run.error?.message ?? (run.status === 'timed_out' ? c.runTimedOutReason : '');
       return why.length > 0 ? `${c.runStatusFailed} · ${why}` : c.runStatusFailed;

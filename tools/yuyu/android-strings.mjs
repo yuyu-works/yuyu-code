@@ -16,10 +16,18 @@
 // sync and runs it again, so a change belongs in these rules, not in the files.
 //
 //   node tools/yuyu/android-strings.mjs           # write them
-//   node tools/yuyu/android-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/android-strings.mjs --check   # also reject retired routine keys in Kotlin
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -30,6 +38,7 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_ROUTINE_LIMIT_KEYS,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -40,6 +49,10 @@ const STALE_DEVICE_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
   'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
+const STALE_ROUTINE_KEYS = [
+  ...OLD_ROUTINE_LIMIT_KEYS,
+  'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
@@ -248,6 +261,11 @@ function brandTable(source) {
     ['Routines paused', '定时任务先停着'],
     ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
     ['Off (routine)', '关着'],
+    [
+      'A run stops at its time limit, including time spent waiting for approval.',
+      '每次运行到时限就会停止，等你批准的时间也算在内。',
+    ],
+    ['Waiting for you · Timer still running', '正在等你确认，等待时间计入时限'],
     ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
@@ -1268,8 +1286,8 @@ function brandTable(source) {
     ['What it can do', '允许做的事'],
     ['What %@ can do', '%@ 能做的事'],
     [
-      'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
-      '除此之外的事，运行时都会先问你。到时限就停止，等你的时间不算在内。',
+      'Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.',
+      '除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。',
     ],
     ['Routine no longer exists', '该定时任务已不存在'],
     ['Routine deleted', '已删除定时任务'],
@@ -1356,9 +1374,10 @@ function brandTable(source) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop old pairing prompts and dormant Pro relay entitlement copy.
+  // Drop superseded prompts and dormant Pro relay entitlement copy.
   for (const key of [
     ...STALE_DEVICE_KEYS,
+    ...STALE_ROUTINE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1553,15 +1572,29 @@ export function brandStrings({ check = false } = {}) {
   return changed
 }
 
+// A removed key still renders its English text when a screen keeps using it.
+function routineKeyErrors() {
+  const dir = join(ANDROID, 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/routines')
+  return readdirSync(dir, { recursive: true }).flatMap((path) => {
+    if (!path.endsWith('.kt')) return []
+    const source = readFileSync(join(dir, path), 'utf8')
+    return STALE_ROUTINE_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+      (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+    )
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandStrings({ check })
+  const errors = check ? routineKeyErrors() : []
   if (check && changed) {
     console.error(
-      `${changed} strings in the Android app still say Kettu: run node tools/yuyu/android-strings.mjs`,
+      `${changed} strings in the Android app are out of date: run node tools/yuyu/android-strings.mjs`,
     )
-    process.exit(1)
   }
+  if (errors.length) console.error(errors.join('\n'))
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The Android app says Yuyu Code.' : `Branded ${changed} strings in the Android app.`,
   )

@@ -265,6 +265,23 @@ private let session: JSONObject = [
     #expect(channel.requests[2].params == ["sessionId": "s1", "before": 100])
   }
 
+  @Test(arguments: [-1, 100, 101])
+  func rejectsInvalidHistoryCursors(_ next: Int) async {
+    let channel = CallRecorder(["sessions.page": ["entries": [], "older": .int(next)]])
+    await #expect(throws: HostRequestError.self) {
+      try await HostClient(channel: channel).page("s1", before: 100)
+    }
+  }
+
+  @Test func acceptsShortAndFinalHistoryPages() async throws {
+    for cursor: JSONValue in [.int(99), .null] {
+      let channel = CallRecorder(["sessions.page": ["entries": [["id": "e:99"]], "older": cursor]])
+      let page = try await HostClient(channel: channel).page("s1", before: 100, from: 0)
+      #expect(page.older == cursor.intValue)
+      #expect(page.entries.first?["id"] == "e:99")
+    }
+  }
+
   @Test func readsTheOutlineTitles() async throws {
     let channel = CallRecorder(["sessions.outlineTitles": ["titles": [["pos": 3, "title": "Set up the export"]]]])
     let titles = try await HostClient(channel: channel).outlineTitles("s1")

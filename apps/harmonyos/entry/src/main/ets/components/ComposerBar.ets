@@ -98,6 +98,7 @@ import { AttachmentTray } from './AttachmentTray';
 import type { ProjectIcon } from '@yuyu/kit';
 import { OnlineMark } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
+import type { SessionBoardWork } from '@yuyu/kit';
 import { ComposerQueue } from './ComposerQueue';
 import { ConnectionMark } from './ConnectionMark';
 import { ContextPie, LimitRing } from './ContextMarks';
@@ -202,6 +203,8 @@ export struct ComposerBar {
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
+  @Prop board: SessionBoardWork | undefined = undefined;
+  openBoard: () => void = (): void => {};
   @Prop commands: SessionCommand[] = [];
   @Prop @Watch('draftChanged') recalledText: string = '';
   onLeaveHistory: () => void = () => {};
@@ -1312,6 +1315,9 @@ export struct ComposerBar {
 
       // Desktop-aligned periscope message queue stack
       ComposerQueue({
+        board: this.board,
+        compact: this.editorFocused,
+        openBoard: this.openBoard,
         sessionId: this.session.id,
         queuedMessages: this.thread.queuedMessages,
         heldMessages: visibleHeldCards(this.draft.held),

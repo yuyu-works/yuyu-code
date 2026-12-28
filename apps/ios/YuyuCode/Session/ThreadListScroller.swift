@@ -1,10 +1,10 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
-/// Drives `SessionScreen`'s conversation `List` scroll position directly through the backing
-/// `UICollectionView` outside SwiftUI's `UpdateCycle`, guarding every scroll against detached
-/// windows, zero bounds, uncommitted batch updates, and stale out-of-bounds index paths.
+/// Schedules scroll requests on the conversation's backing `UICollectionView` outside
+/// SwiftUI's `UpdateCycle`. Only resize compensation adjusts the offset during layout.
+/// Neither path scrolls a detached list or an uncommitted batch.
 ///
 /// Replacing `ScrollViewReader` + `ScrollViewProxy.scrollTo(_:anchor:)` on `List` avoids
 /// `SwiftUI.UpdateCoalescingCollectionView.updateContent()` passing unvalidated index paths to
@@ -44,11 +44,12 @@ final class ThreadListScroller {
   private var requestGeneration: UInt64 = 0
   private var pendingRequest: Request?
   private var pendingTask: Task<Void, Never>?
-  /// Where the last animated scroll to the end goes, for as long as it can take.
-  private var sent: (to: CGFloat, until: CFTimeInterval)?
+  /// The upper edge of our last animation, before streaming may have resized the rows.
+  private var sent: (upper: CGFloat, height: CGFloat, until: CFTimeInterval)?
 
   isolated deinit {
     drag.follow(nil)
+    stopWatchingEnd()
     pendingTask?.cancel()
     pendingTask = nil
   }
@@ -80,18 +81,232 @@ final class ThreadListScroller {
     return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height * screens
   }
 
+  /// UIKit pins a bouncing list to its old top even when the first message moves down a page.
+  /// Let the bounce finish before inserting. Away from the edge UIKit preserves momentum.
+  var waitingAtTop: Bool {
+    guard let list = resolveLiveCollectionView() else { return false }
+    let top = list.contentOffset.y + list.adjustedContentInset.top
+    return top < -0.5
+      || (top < list.bounds.height
+        && (list.isTracking || list.isDragging || list.isDecelerating || list.hasUncommittedUpdates))
+  }
+
+  struct HistoryAnchor {
+    fileprivate weak var list: UICollectionView?
+    fileprivate let generation: UInt64
+    let id: String
+    fileprivate let y: CGFloat
+  }
+
+  /// The leading sentinel can stay at y = 0 across a prepend. Remember a message instead.
+  func historyAnchor(start: Int, hasStepSentBack: Bool, items: [ConversationItem]) -> HistoryAnchor? {
+    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.numberOfSections > 0 else {
+      return nil
+    }
+    let count = list.numberOfItems(inSection: 0)
+    let leading = ThreadListScrollPlan.leadingRowCount(hasEarlierSentinel: true, hasStepSentBack: hasStepSentBack)
+    for path in list.indexPathsForVisibleItems.sorted() where path.section == 0 {
+      let index = start + path.item - leading
+      guard path.item >= leading, path.item < count, items.indices.contains(index),
+        let frame = list.layoutAttributesForItem(at: path)?.frame,
+        frame.height > 0, frame.maxY > list.contentOffset.y + list.adjustedContentInset.top,
+        frame.minY < list.contentOffset.y + list.bounds.height - list.adjustedContentInset.bottom
+      else { continue }
+      return HistoryAnchor(
+        list: list, generation: requestGeneration, id: items[index].id, y: frame.minY - list.contentOffset.y)
+    }
+    return nil
+  }
+
+  /// Correct only the displacement of that same message, after the new rows commit. A new
+  /// gesture, jump, visit or list takes precedence over the correction.
+  func restore(_ anchor: HistoryAnchor, resolve: () -> ThreadListScrollPlan.Target?) async {
+    await Task.yield()
+    var settled = 0
+    for _ in 0..<Self.maxRetries {
+      guard !Task.isCancelled, requestGeneration == anchor.generation,
+        let list = anchor.list, list === resolveLiveCollectionView(),
+        !list.isTracking, !list.isDragging, !list.isDecelerating, !list.isScrollAnimating,
+        case .item(let row, let minimum) = resolve()
+      else { return }
+      if !list.hasUncommittedUpdates, list.bounds.height > 0, list.numberOfSections > 0,
+        list.numberOfItems(inSection: 0) >= minimum, row >= 0, row < minimum,
+        let frame = list.layoutAttributesForItem(at: IndexPath(item: row, section: 0))?.frame
+      {
+        let y = frame.minY - anchor.y
+        guard y.isFinite else { return }
+        if abs(y - list.contentOffset.y) > 0.5 {
+          settled = 0
+          list.setContentOffset(CGPoint(x: list.contentOffset.x, y: y), animated: false)
+        } else {
+          settled += 1
+          if settled >= Self.requiredSettledChecks { return }
+        }
+      }
+      try? await Task.sleep(for: Self.retryInterval)
+    }
+  }
+
+  /// Only a thread that still fits on screen needs another page without a new scroll.
+  var fitsViewport: Bool {
+    guard let list = resolveLiveCollectionView(), !list.hasUncommittedUpdates, list.contentSize.height > 0 else {
+      return false
+    }
+    let inset = list.adjustedContentInset
+    return list.contentSize.height + inset.top + inset.bottom <= list.bounds.height
+  }
+
+  /// A batch or the trailing sentinel can lag behind the last scroll event. Only wait at
+  /// the end itself: a later change in row heights must not turn a short drag into a return.
+  func confirmEnd(_ confirmed: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+    guard let list = resolveLiveCollectionView(), remainingToBottom(list) <= Self.settleTolerance else { return nil }
+    if showsEnd(list) {
+      confirmed()
+      return nil
+    }
+    return Task { @MainActor [weak self, weak list] in
+      for _ in 0..<Self.maxRetries {
+        try? await Task.sleep(for: Self.retryInterval)
+        guard !Task.isCancelled, let self, let list, list === self.resolveLiveCollectionView(),
+          !list.isTracking, !list.isDragging, !list.isDecelerating,
+          self.remainingToBottom(list) <= Self.settleTolerance
+        else { return }
+        if self.showsEnd(list) {
+          confirmed()
+          return
+        }
+      }
+    }
+  }
+
+  // Dragging can stay true throughout deceleration. Only discount it after
+  // tracking and the pan itself have both ended.
+  private func hasActiveTouch(_ list: UICollectionView) -> Bool {
+    if list.isTracking || (list.isDragging && !list.isDecelerating) { return true }
+    let pan = list.panGestureRecognizer.state
+    return pan == .began || pan == .changed
+  }
+
+  var coastingAtEnd: Bool {
+    guard let list = resolveLiveCollectionView(), list.isDecelerating, !hasActiveTouch(list),
+      remainingToBottom(list) <= Self.settleTolerance
+    else { return false }
+    return showsEnd(list)
+  }
+
+  private var endUpdates: UIUpdateLink?
+  private var endSize: NSKeyValueObservation?
+
+  var watchingEnd: Bool { endUpdates != nil }
+
+  private func stopWatchingEnd() {
+    endSize?.invalidate()
+    endSize = nil
+    endUpdates?.isEnabled = false
+    endUpdates = nil
+  }
+
+  /// A self-sizing row can grow after this frame's update link has fired. Preserve the
+  /// returned edge at the size change itself, without issuing a scroll request in layout.
+  func watchEndGrowth(while following: @escaping @MainActor () -> Bool) {
+    stopWatchingEnd()
+    guard let list = resolveLiveCollectionView() else { return }
+    var height = list.contentSize.height
+    var previousOffset = list.contentOffset.y
+    var adjusting = false
+    let correctGrowth: @MainActor () -> Void = { [weak self, weak list] in
+      guard let self, let list, list === self.collectionView, list.window != nil, following() else {
+        self?.stopWatchingEnd()
+        return
+      }
+      guard !adjusting else { return }
+      defer { previousOffset = list.contentOffset.y }
+      guard list.contentSize.height != height, !self.hasActiveTouch(list),
+        !list.isScrollAnimating, !list.hasUncommittedUpdates,
+        list.bounds.width > 0, list.bounds.height > 0, list.contentSize.height.isFinite, list.contentSize.height > 0
+      else { return }
+      let increase = list.contentSize.height - height
+      height = list.contentSize.height
+      guard increase > 0 else { return }
+      // Self-sizing can also move the viewport up in the same layout pass.
+      let growth = increase + max(0, previousOffset - list.contentOffset.y)
+      let gap = CGFloat(self.remainingToBottom(list))
+      // UIKit may already have compensated some or all of the growth. Never close
+      // a gap that was there before the resize.
+      // Match the scroll request threshold. Leaving even a point here can start
+      // an animation that prevents compensation for the next line.
+      guard gap > 0.5, gap <= growth + Self.settleTolerance else { return }
+      adjusting = true
+      defer { adjusting = false }
+      UIView.performWithoutAnimation { list.contentOffset.y += min(growth, gap) }
+    }
+    endSize = list.observe(\.contentSize, options: [.new]) { _, _ in
+      MainActor.assumeIsolated { correctGrowth() }
+    }
+    // A batch still in progress at notification time must wait for a safe update.
+    var rows = list.numberOfSections > 0 ? list.numberOfItems(inSection: 0) : 0
+    let updates = UIUpdateLink(view: list) { [weak self, weak list] link, _ in
+      correctGrowth()
+      guard let self, let list, self.endUpdates === link, !list.hasUncommittedUpdates,
+        !self.hasActiveTouch(list), !list.isScrollAnimating, list.numberOfSections > 0
+      else { return }
+      let count = list.numberOfItems(inSection: 0)
+      guard count != rows else { return }
+      rows = count
+      // UIKit still crossfades cells in a zero-duration SwiftUI insertion. The outgoing
+      // status is already absent from visibleCells. Finish the list bounds and cell
+      // transitions together: trimming history can move both by several screens.
+      list.layer.removeAllAnimations()
+      for view in list.subviews {
+        if view is UICollectionViewCell {
+          view.layer.removeAllAnimations()
+        } else {
+          // The scroll edge must move with the bounds or its blur sweeps across
+          // the reply. Leave indicator fades and message content alone.
+          view.layer.removeAnimation(forKey: "position")
+        }
+      }
+    }
+    endUpdates = updates
+    updates.isEnabled = true
+  }
+
+  private func showsEnd(_ list: UICollectionView) -> Bool {
+    guard !list.hasUncommittedUpdates, list.numberOfSections > 0 else { return false }
+    let last = list.numberOfItems(inSection: 0) - 1
+    return list.indexPathsForVisibleItems.contains { $0.section == 0 && $0.item == last }
+  }
+
+  private func remainingToBottom(_ list: UICollectionView) -> Double {
+    ThreadListScrollPlan.remainingToBottom(
+      currentOffsetY: Double(list.contentOffset.y),
+      contentHeight: Double(list.contentSize.height),
+      boundsHeight: Double(list.bounds.height),
+      topInset: Double(list.adjustedContentInset.top),
+      bottomInset: Double(list.adjustedContentInset.bottom)
+    )
+  }
+
   /// UIKit is taking the list somewhere this scroller did not send it, as after a tap on the status
   /// bar. Not so a list that SwiftUI lays out anew, which can stand at its top for a moment, or the
   /// way to an end that came closer, as when the phone turns.
   var isTakenElsewhere: Bool {
-    guard let collectionView, collectionView.isScrollAnimating else { return false }
+    guard let collectionView, collectionView.isScrollAnimating, !collectionView.hasUncommittedUpdates else {
+      return false
+    }
     guard let sent, CACurrentMediaTime() < sent.until else { return true }
-    return collectionView.contentOffset.y < sent.to - 2
+    // Being short of our target is normal during an animation. Only travel above
+    // its range on unchanged content indicates another scroll.
+    let y = collectionView.contentOffset.y
+    if y + collectionView.adjustedContentInset.top <= 2 { return true }
+    return y < sent.upper - 2 && abs(collectionView.contentSize.height - sent.height) <= 2
   }
 
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
   /// the window, or the displayed session changes.
   func cancel() {
+    stopWatchingEnd()
+    sent = nil
     requestGeneration &+= 1
     pendingRequest = nil
     pendingTask?.cancel()
@@ -313,7 +528,11 @@ final class ThreadListScroller {
       collectionView.setContentOffset(collectionView.contentOffset, animated: false)
     }
     guard abs(targetY - collectionView.contentOffset.y) > 0.5 else { return }
-    sent = animated ? (targetY, CACurrentMediaTime() + 0.6) : nil
+    if animated {
+      sent = (
+        min(targetY, collectionView.contentOffset.y), collectionView.contentSize.height, CACurrentMediaTime() + 0.6
+      )
+    }
     collectionView.setContentOffset(
       CGPoint(x: collectionView.contentOffset.x, y: targetY),
       animated: animated
@@ -356,14 +575,7 @@ final class ThreadListScroller {
       }
 
       if !collectionView.hasUncommittedUpdates {
-        let remaining = ThreadListScrollPlan.remainingToBottom(
-          currentOffsetY: Double(collectionView.contentOffset.y),
-          contentHeight: Double(collectionView.contentSize.height),
-          boundsHeight: Double(collectionView.bounds.height),
-          topInset: Double(collectionView.adjustedContentInset.top),
-          bottomInset: Double(collectionView.adjustedContentInset.bottom)
-        )
-        if remaining > Self.settleTolerance {
+        if remainingToBottom(collectionView) > Self.settleTolerance {
           settledChecks = 0
           scrollCollectionToBottom(collectionView, animated: false)
         } else {
@@ -449,6 +661,7 @@ final class ThreadListScroller {
 /// has it. That is the finger's way alone, whatever else moves the thread.
 final class ThreadDrag: NSObject {
   var moved: ((_ y: CGFloat, _ began: Bool) -> Void)?
+  var cancelled: (() -> Void)?
   private weak var pan: UIPanGestureRecognizer?
 
   fileprivate func follow(_ list: UICollectionView?) {
@@ -460,6 +673,10 @@ final class ThreadDrag: NSObject {
   }
 
   @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    if pan.state == .cancelled || pan.state == .failed {
+      cancelled?()
+      return
+    }
     guard pan.state == .began || pan.state == .changed else { return }
     moved?(pan.translation(in: pan.view?.window).y, pan.state == .began)
   }

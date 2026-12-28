@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { needsAgentSignInPrompt } from '@shared/agent-availability'
 import { isAgentAffectedByProxyOutage, type ProxyHealthStatus } from '@shared/proxy-health'
+import type { SubscriptionReminder } from '@shared/subscription-reminders'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { updateCardLabel, type UpdateCard } from '@renderer/features/updates/card-model'
 import { deriveFleetViewModel } from '@renderer/features/updates/fleet-view-model'
@@ -21,6 +22,7 @@ import { useKeyringNotice } from '@renderer/stores/keyring'
 import { proxyNoticeKey, useProxyHealthStore } from '@renderer/stores/proxy-health'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
+import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 
 /** What the footer's notices show, each empty while it has nothing to say. */
 export interface Notices {
@@ -30,6 +32,7 @@ export interface Notices {
   proxyUnreachable: ProxyHealthStatus | null
   /** The agents that need sign-in and have not been dismissed or suppressed by a proxy outage. */
   signIn: AgentStatus[]
+  subscriptions: SubscriptionReminder[]
   /** The one update card, for Kettu and the harnesses alike. */
   update: UpdateCard | null
   /** Active multi-host fleet update label when remote clients or harnesses participate. */
@@ -58,11 +61,22 @@ export function signInLabel(
   return i18n.t('sidebar:footer.signInMany', { count: agents.length })
 }
 
+export function subscriptionLabel(items: readonly SubscriptionReminder[]): string {
+  if (items.length > 1) return i18n.t('sidebar:subscription.many', { count: items.length })
+  const item = items[0]!
+  const name = item.name ?? i18n.t('sidebar:subscription.account')
+  if (item.kind === 'stopped') return i18n.t('sidebar:subscription.stopped', { name })
+  if (item.days === 0) return i18n.t('sidebar:subscription.today', { name })
+  if (item.days === 1) return i18n.t('sidebar:subscription.tomorrow', { name })
+  return i18n.t('sidebar:subscription.soon', { name, count: item.days })
+}
+
 /** The notices' words and their sentence; null while no notice shows. */
 export function noticeSummary({
   keyring,
   proxyUnreachable,
   signIn,
+  subscriptions,
   update,
   fleetLabel,
 }: Notices): NoticeSummary | null {
@@ -70,6 +84,7 @@ export function noticeSummary({
     keyring ? i18n.t('sidebar:keyring.title') : null,
     proxyUnreachable ? i18n.t('sidebar:footer.proxyUnreachableTitle') : null,
     signIn.length > 0 ? signInLabel(signIn) : null,
+    subscriptions.length > 0 ? subscriptionLabel(subscriptions) : null,
     fleetLabel ?? (update ? updateCardLabel(update) : null),
   ].filter((label) => label !== null)
   if (labels.length === 0) return null
@@ -136,6 +151,7 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
     keyring: useKeyringNotice(),
     proxyUnreachable,
     signIn,
+    subscriptions: useSubscriptionNotices(),
     update: useUpdates().card,
     fleetLabel: fleetNoticeLabel(fleet, now),
   }
