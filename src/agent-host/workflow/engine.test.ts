@@ -773,7 +773,7 @@ describe('the task engine', () => {
     expect(picked).toMatchObject({ accepted: true, next: { kind: 'start' } })
   })
 
-  it('refuses a pick without the tools the step explicitly needs', async () => {
+  it('accepts a pick and waits for the tools the step needs', async () => {
     const parallel = PARALLEL.replace(
       '    prompt: Front.',
       '    prompt: Front.\n    tools:\n      mcp: [docs]\n      skills: [review-kit]',
@@ -787,12 +787,14 @@ describe('the task engine', () => {
     await h.engine.report(session, done)
     const result = await h.engine.pick(session, [
       { step: 'front', agent: 'codex', model: 'gpt', effort: null, reason: 'UI' },
+      { step: 'back', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'API' },
     ])
-    expect(result.accepted).toBe(false)
-    expect(result.checks[0]?.lines).toContainEqual({
-      check: 'tools',
-      ok: false,
-      detail: expect.stringContaining('docs, review-kit'),
+    expect(result.accepted).toBe(true)
+    expect(result.checks[0]?.lines).toContainEqual({ check: 'tools', ok: true, detail: null })
+    await h.settle()
+    expect(h.engine.get(task.id).waiting.find((w) => w.stepId === 'front')?.blocked).toEqual({
+      kind: 'tools',
+      missing: ['docs', 'review-kit'],
     })
   })
 

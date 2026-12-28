@@ -791,9 +791,8 @@ export function checkPick(
       `The efforts offered here are: ${efforts.join(', ')}; or leave effort out.`,
     )
   }
-  // Text reporting can replace the reporting channel, never a tool the step requires.
-  const missing = missingTools(agent, step.tools)
-  line('tools', missing.length === 0, `Missing required tools: ${missing.join(', ')}.`)
+  // blockedFor holds the step for missing tools once the pick is accepted.
+  line('tools', true)
   const reached = task.ignorePlanLimits ? null : reachedLimit(agent.limits(resolved.model), now)
   line(
     'limit',
