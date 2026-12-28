@@ -181,9 +181,9 @@ enum LiveActivityPicker {
 
           if let ask = asks.ask(host, latest.id) {
             if case .permission(let tool) = ask {
-              asked = tool.askedLine(folder: latest.folder)
+              asked = tool.permission?.commandPreview ?? tool.askedLine(folder: latest.folder)
             } else if case .botWorkUnshownEdit(let e) = ask {
-              asked = e.syntheticToolEntry.askedLine(folder: latest.folder)
+              asked = e.permission?.commandPreview ?? e.syntheticToolEntry.askedLine(folder: latest.folder)
             }
             if let line = requestLine(ask, folder: latest.folder) {
               fields["body"] = .string(line)
@@ -615,6 +615,7 @@ enum LiveActivityPicker {
     default: return nil
     }
     let request = AskedSubject(tool, folder: folder)
+    if let preview = request.commandPreview { return "Run \(preview)" }
     if request.isMissing { return request.missingWords }
     let subject = request.line
     switch tool.toolKind {

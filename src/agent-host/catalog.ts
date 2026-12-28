@@ -64,6 +64,7 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { POOLSIDE } from './agents/poolside'
+import { PROFER } from './agents/profer'
 import { QODER } from './agents/qoder'
 import { QODER_CN } from './agents/qoder-cn'
 import { QWEN } from './agents/qwen'
@@ -428,6 +429,7 @@ export {
   OPENCODE,
   PI,
   POOLSIDE,
+  PROFER,
   QODER,
   QODER_CN,
   QWEN,
@@ -492,6 +494,7 @@ export function buildCatalog(
     JUNIE,
     MISTRAL_VIBE,
     POOLSIDE,
+    PROFER,
     STAKPAK,
     VTCODE,
     FAST_AGENT,
@@ -1026,6 +1029,13 @@ function cliProblem(
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
       }
     case 'failed':
+      if (def.id === 'profer') {
+        return {
+          detail: problem.reason,
+          detailTemplate: problem.reasonTemplate,
+          reason: { kind: 'cannot-run', why: problem.reason },
+        }
+      }
       if (problem.wrongProgram) {
         return {
           detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
@@ -1076,7 +1086,9 @@ async function findUserCli(
     return {
       missing: {
         state: 'not-installed',
-        detail: t('detect.cliMissing', { agent: def.name, command: cli.command }),
+        ...(def.id === 'profer'
+          ? { detail: tCatalog(def.install.hint), detailTemplate: template('detect.hint.profer') }
+          : { detail: t('detect.cliMissing', { agent: def.name, command: cli.command }) }),
         reason: { kind: 'not-installed' },
       },
     }
@@ -1635,7 +1647,8 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
     case 'binary': {
       const env = { ...def.env }
       // A harness that runs the user's CLI itself, such as Codex, finds it as the SDK would.
-      if (def.cli && !ctx.binaryOverride) {
+      // An explicit Profer path still has to support the ACP subcommand.
+      if (def.cli && (!ctx.binaryOverride || def.cli.versionProbe === 'profer')) {
         const result = await userCli(def, def.cli, ctx, def.cli.oldest ?? null)
         if ('missing' in result) return result.missing
         const { installed, env: cliEnv, runner, runnerArgs } = result.found

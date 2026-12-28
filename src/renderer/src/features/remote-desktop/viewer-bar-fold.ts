@@ -4,9 +4,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 
 /**
  * What the viewer's bar gives up as it narrows, in this order: the first three go into More, then
- * Back and the stream's status lose their words, then the remaining buttons do.
+ * Back and the stream's status lose their words. Privacy screen goes into More before the
+ * remaining buttons lose their words.
  */
-const FOLD_STEPS = ['quality', 'shortcuts', 'display', 'status', 'words'] as const
+const FOLD_STEPS = ['quality', 'shortcuts', 'display', 'status', 'privacy', 'words'] as const
+const WITHOUT_PRIVACY = FOLD_STEPS.filter((step) => step !== 'privacy')
 export type ViewerBarFoldStep = (typeof FOLD_STEPS)[number]
 
 /** The computer's name is cut before anything folds, but not below this width. */
@@ -44,10 +46,14 @@ function spareWidth(bar: HTMLElement): number {
  * Folds the viewer's bar to the width it really has. `content` names what changes the width of its
  * parts; the interface's language, fonts and text size are followed here.
  */
-export function useViewerBarFold(content: string): {
+export function useViewerBarFold(
+  content: string,
+  hasPrivacy: boolean,
+): {
   barRef: RefObject<HTMLElement | null>
   folded: readonly ViewerBarFoldStep[]
 } {
+  const steps = hasPrivacy ? FOLD_STEPS : WITHOUT_PRIVACY
   const barRef = useRef<HTMLElement>(null)
   const countRef = useRef(0)
   const [count, setCount] = useState(0)
@@ -64,11 +70,11 @@ export function useViewerBarFold(content: string): {
     const fit = (): void => {
       if (bar.clientWidth === 0) return
       let next = 0
-      for (; next <= FOLD_STEPS.length; next++) {
-        bar.dataset.fold = FOLD_STEPS.slice(0, next).join(' ')
+      for (; next <= steps.length; next++) {
+        bar.dataset.fold = steps.slice(0, next).join(' ')
         if (spareWidth(bar) >= (next < countRef.current ? UNFOLD_SLACK : 0)) break
       }
-      countRef.current = Math.min(next, FOLD_STEPS.length)
+      countRef.current = Math.min(next, steps.length)
       setCount(countRef.current)
     }
     fit()
@@ -90,7 +96,7 @@ export function useViewerBarFold(content: string): {
       cancelled = true
       observer.disconnect()
     }
-  }, [content, i18n.language, uiSize, textSize, uiFont, uiCjkFont, zoom])
+  }, [content, steps, i18n.language, uiSize, textSize, uiFont, uiCjkFont, zoom])
 
-  return { barRef, folded: FOLD_STEPS.slice(0, count) }
+  return { barRef, folded: steps.slice(0, count) }
 }

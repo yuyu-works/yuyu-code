@@ -16,6 +16,7 @@ import type {
   ImageBlobRef,
   MediaItem,
   NoticeCardActions,
+  RetryTarget,
   OpenRequest,
   OutlineEntry,
   QuestionAnswer,
@@ -148,6 +149,7 @@ import { PlanStrip, planStripVisible } from '../components/PlanStrip';
 import { askWorktreeRemoval } from '../components/WorktreeRemovalSheet';
 import { RequestDock } from '../components/RequestDock';
 import { RunStatusLine } from '../components/RunStatusLine';
+import { BoardWorkButton } from '../components/BoardWorkButton';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
@@ -295,6 +297,8 @@ export struct SessionDetailPage {
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
   @State switchAgentSource: 'notice_card' | 'limit_card' | 'startup_card' = 'limit_card';
+  private switchFailure?: RetryTarget;
+  private menuFailure?: RetryTarget;
   @State noticeActionBusy: boolean = false;
   @State private pendingRev: number = 0;
   @State threadRefTarget: ThreadRefTarget | null = null;
@@ -1067,7 +1071,12 @@ export struct SessionDetailPage {
     };
   }
 
-  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card'): void {
+  private currentFailure(): RetryTarget | undefined {
+    const actions = this.noticeActionsMap();
+    return actions[Object.keys(actions)[0]]?.failure;
+  }
+
+  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card', failure?: RetryTarget): void {
     const hId = this.resolvedHostId();
     if (hId.length > 0) {
       if ((this.store.allAgentsByHost[hId] ?? []).length === 0) {
@@ -1077,6 +1086,7 @@ export struct SessionDetailPage {
         void this.store.refreshAgentOptions(hId);
       }
     }
+    this.switchFailure = failure;
     this.switchAgentSource = source;
     this.openSheet('switchAgent');
   }
@@ -1104,7 +1114,7 @@ export struct SessionDetailPage {
     );
   }
 
-  private async handleRetryNotice(): Promise<void> {
+  private async handleRetryNotice(failure?: RetryTarget): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
     const decision = resolvePlainRetryExecution({
@@ -1118,7 +1128,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId);
+      await this.store.retrySessionTurn(this.sessionId, undefined, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1136,6 +1146,7 @@ export struct SessionDetailPage {
 
   private async handleRetryWithBackup(
     backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+    failure?: RetryTarget,
   ): Promise<void> {
     if (this.noticeActionBusy) return;
     const thread = this.store.activeThread;
@@ -1153,7 +1164,7 @@ export struct SessionDetailPage {
     }
     this.noticeActionBusy = true;
     try {
-      await this.store.retrySessionTurn(this.sessionId, decision.target);
+      await this.store.retrySessionTurn(this.sessionId, decision.target, failure);
     } finally {
       this.noticeActionBusy = false;
     }
@@ -1181,7 +1192,7 @@ export struct SessionDetailPage {
       if (this.noticeActionBusy) return;
       this.noticeActionBusy = true;
       try {
-        await this.store.retrySessionTurn(this.sessionId, execution.target);
+        await this.store.retrySessionTurn(this.sessionId, execution.target, this.switchFailure);
       } finally {
         this.noticeActionBusy = false;
       }
@@ -1462,6 +1473,7 @@ export struct SessionDetailPage {
     if (kind === 'panel' && hId.length > 0) {
       void this.store.refreshSurfaces(hId);
     }
+    if (kind === 'session') this.menuFailure = this.currentFailure();
     if (kind === 'session' && hId.length > 0) {
       if ((this.store.hostAgentsByHost[hId] ?? []).length === 0) {
         void this.store.refreshHostAgents(hId);
@@ -1531,6 +1543,15 @@ export struct SessionDetailPage {
     }
     this.activePanel = panel;
     this.openSheet('panel');
+  }
+
+  @Builder
+  private BoardButton() {
+    BoardWorkButton({
+      work: this.store.boardWork(this.sessionId), reduceMotion: this.store.reduceMotion,
+      language: this.strings.language, palette: this.palette,
+      textSizeIndex: this.store.textSizeIndex, onOpen: (): void => this.openPanel('board'),
+    });
   }
 
   private openSwarmPanel(): void {
@@ -2661,10 +2682,10 @@ export struct SessionDetailPage {
                     agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
                     providers: this.store.providersForHost(this.resolvedHostId()),
                     hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
-                    onRetryNotice: (): void => { void this.handleRetryNotice(); },
+                    onRetryNotice: (failure?: RetryTarget): void => { void this.handleRetryNotice(failure); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
-                    onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
-                    onRetryNoticeWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                    onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),
+                    onRetryNoticeWithBackup: (failure?: RetryTarget): void => { void this.handleRetryWithBackup(undefined, failure); },
                     onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
@@ -2961,6 +2982,7 @@ export struct SessionDetailPage {
             .backgroundColor(this.palette.card);
         } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
           Column() {
+            this.BoardButton();
             AwayBar({
               hostName: this.store.activeSummary.hostName,
               offlineSince: this.store.hostOfflineSince[this.resolvedHostId()] ?? 0,
@@ -2978,6 +3000,7 @@ export struct SessionDetailPage {
             .width('100%').padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset }).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
         } else if (this.shouldShowRequestDock()) {
           Column() {
+            this.BoardButton();
             RequestDock({
               store: this.store,
               sessionId: this.sessionId,
@@ -3007,6 +3030,7 @@ export struct SessionDetailPage {
           .padding({ left: 10, right: 10, top: 4, bottom: 10 + this.bottomInset });
         } else if (this.isBotWorkSession()) {
           Column({ space: 0 }) {
+            this.BoardButton();
             if (this.hasBotWorkRestrictedPending()) {
               Column() {
                 Row({ space: 9 }) {
@@ -3068,12 +3092,15 @@ export struct SessionDetailPage {
                 continuesAt: this.effectiveLimitContinuesAt(),
                 canSwitchAgent: this.switchAgentChoices().targets.length > 0,
                 backup: this.limitBackup(),
+                failure: this.currentFailure(),
                 retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
                 onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
-                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
+                onRetryWithBackup: (backup: LimitBackupAccount, failure?: RetryTarget): void => {
+                  void this.handleRetryWithBackup(backup, failure);
+                },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
               });
@@ -3111,6 +3138,8 @@ export struct SessionDetailPage {
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
           ComposerBar({
+            board: this.store.boardWork(this.sessionId),
+            openBoard: (): void => this.openPanel('board'),
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
@@ -3236,6 +3265,7 @@ export struct SessionDetailPage {
           thread: this.store.activeThread,
           host: this.store.activeHost,
           hostSessions: this.store.allHostSessions(this.resolvedHostId()),
+          board: this.store.boardWork(this.sessionId),
           parentSession: this.parentSessionSummary(),
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
@@ -3285,7 +3315,7 @@ export struct SessionDetailPage {
           },
           onOpenPullRequest: (url: string): void => this.openGitHub(url),
           onStop: (): void => this.runSessionAction('cancel'),
-          onRetry: (): void => { void this.handleRetryNotice(); },
+          onRetry: (): void => { void this.handleRetryNotice(this.menuFailure); },
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },

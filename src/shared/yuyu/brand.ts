@@ -133,3 +133,11 @@ export const SERVICE_DOMAINS: readonly string[] = [
  * only for the relays named after it, not for the rest of the domain (src/shared/yuyu/relays.ts).
  */
 export const SHARED_DOMAIN = 'anzhiyu.com'
+
+export const PRODUCT_NAME = 'Yuyu Code'
+export const PRODUCT_NAME_ZH = '鱼鱼 Code'
+
+/** Yuyu Code's name as text in `locale` writes it: 鱼鱼 Code in Chinese, Yuyu Code otherwise. */
+export function productName(locale = 'en'): string {
+  return locale.startsWith('zh') ? PRODUCT_NAME_ZH : PRODUCT_NAME
+}

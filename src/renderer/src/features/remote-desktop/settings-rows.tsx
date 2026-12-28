@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import type { GroupDef, RowDef } from '@renderer/features/settings/model'
 import { GroupNote } from '@renderer/features/settings/rows'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
 import { isMac } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
@@ -82,12 +83,26 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
   const permissions: RowDef[] = [
     {
       id: 'remote-desktop-screen-recording',
+      ...(isMac && {
+        description: permissionDescription(
+          t('remote.remoteDesktop.screenRecording.description'),
+          'screen-recording',
+          status?.permissions.screenRecording === true,
+        ),
+      }),
       setting: 'remote.remote-desktop-screen-recording',
       group,
       render: () => <Permission kind="screenRecording" status={status} onStatus={setStatus} />,
     },
     {
       id: 'remote-desktop-accessibility',
+      ...(isMac && {
+        description: permissionDescription(
+          t('remote.remoteDesktop.accessibility.description'),
+          'accessibility',
+          status?.permissions.accessibility === true,
+        ),
+      }),
       setting: 'remote.remote-desktop-accessibility',
       group,
       render: () => <Permission kind="accessibility" status={status} onStatus={setStatus} />,

@@ -39,6 +39,171 @@ struct AskedSubjectTests {
       fallbackTitle: "Approval", folder: folder)
   }
 
+  @Test func commandPrivacy() throws {
+    struct Fixture: Decodable {
+      var visible: [String: String]
+      var hidden: [String: String]
+      var command: String
+      var preview: String
+    }
+    let fixture = try JSONDecoder().decode(Fixture.self, from: resource("command-privacy"))
+    for (values, visible) in [(fixture.visible, true), (fixture.hidden, false)] {
+      let env = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+      var entry = json(raw: "pwd")
+      entry["commandInput"] = .string(#"{"command":"pwd","env":\#(env)}"#)
+      let tool = try tool(entry)
+      let review = try #require(AskedSubject(tool).reviewText)
+      for (name, value) in values {
+        #expect(review.contains("\"\(name)\""))
+        #expect(review.contains(value) == visible)
+      }
+      #expect(!review.contains("hidden"))
+      #expect(review.contains("<redacted>") != visible)
+    }
+    var entry = json(raw: fixture.command)
+    var permission = try #require(entry["permission"]?.objectValue)
+    permission["commandPreview"] = .string(fixture.preview)
+    entry["permission"] = .object(permission)
+    let request = try tool(entry)
+    #expect(AskedSubject(request).reviewText == fixture.command)
+    #expect(AskedSubject(request).externalLine == fixture.preview)
+    #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    entry["commandInput"] = #"{"command":"API_TOKEN=sample pwd","cwd":"/demo"}"#
+    entry.removeValue(forKey: "rawInput")
+    let standalone = try tool(entry)
+    #expect(AskedSubject(standalone).reviewText?.contains("API_TOKEN=sample pwd") == true)
+    #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+    #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+  }
+
+  @Test func commandContextRequiresReview() throws {
+    var entry = json(raw: "pwd")
+    let plain = try tool(entry)
+    #expect(plain.isBatchSafePermission)
+    for input in [
+      #"{"command":"pwd","cwd":"/demo/sub"}"#,
+      #"{"command":"pwd","env":{"NODE_ENV":"demo","API_TOKEN":"sample"}}"#,
+      #"{"command":"pwd","remote":{"host":"demo"}}"#, "{",
+    ] {
+      entry["commandInput"] = .string(input)
+      let request = try tool(entry)
+      #expect(!request.isBatchSafePermission)
+      #expect(!AskedSubject(request).isWholeInLine)
+      #expect(approval(entry)?.approveOptionId == nil)
+      #expect(request.permissionReviewKey != plain.permissionReviewKey)
+      #expect(!AskedSubject(request).allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+      #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+      #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+      if input != "{" {
+        let shown = try #require(AskedSubject(request).reviewText)
+        #expect(shown.contains("demo"))
+        #expect(!shown.contains("command: null"))
+        #expect(!shown.contains("sample"))
+        #expect(!AskedSubject(request).line.contains("demo"))
+      }
+    }
+  }
+
+  @Test func commandReviewKeepsTheCommandWhenPathsReplaceIt() throws {
+    for (kind, paths, target) in [
+      ("read", ["/demo/file"], "file"), ("read", [], "cat file"), ("search", ["/demo/file"], "cat file"),
+    ] {
+      var entry = json(kind: kind, raw: "cat file", paths: paths)
+      entry["commandInput"] = #"{"command":"cat file","cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#
+      let subject = AskedSubject(try tool(entry), folder: "/demo")
+      let review = try #require(subject.reviewText)
+      #expect(subject.text == target)
+      #expect(review.hasPrefix(target + "\n"))
+      #expect(review.ranges(of: "cat file").count == 1)
+      #expect(review.contains("/demo/sub"))
+      #expect(!review.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+    }
+  }
+
+  @Test func aSingleLineSearchSummaryDoesNotReplaceTheFullCommand() throws {
+    var entry = json(kind: "search", raw: "rg one\nrg two")
+    entry["commandInput"] = #"{"command":"rg one\nrg two","cwd":"/demo"}"#
+    let subject = AskedSubject(try tool(entry))
+    #expect(subject.text == "rg one rg two")
+    #expect(subject.reviewText?.contains(#"rg one\nrg two"#) == true)
+  }
+
+  @Test func selfContainedCommandsStillRequireFullReview() throws {
+    for (kind, command, paths) in [
+      ("read", #""cat file""#, ["/demo/file"]), ("search", #""rg word""#, []), ("read", #"["ls","a b"]"#, []),
+    ] {
+      var entry = json(kind: kind, raw: nil, paths: paths)
+      entry["commandInput"] = .string(
+        #"{"command":\#(command),"cwd":"/demo/sub","env":{"DEMO_TOKEN":"sample"}}"#)
+      let request = try tool(entry)
+      let subject = AskedSubject(request)
+      let shown = try #require(subject.reviewText)
+      #expect(shown.contains(command))
+      #expect(shown.contains("/demo/sub"))
+      #expect(!shown.contains("sample"))
+      #expect(!subject.isIncomplete)
+      #expect(subject.line != subject.missingWords)
+      #expect(!subject.line.contains("/demo/sub"))
+      #expect(!subject.allowsInOneStep(lineFits: true, cardShown: true))
+      #expect(!request.isBatchSafePermission)
+      #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    }
+  }
+
+  @Test func missingCommandFieldsAndReferencesCannotUseTheTitle() throws {
+    let full = #"{"command":"ls","cwd":"/demo"}"#
+    var entry = json(title: "ls", kind: "read", raw: nil)
+    for input in [
+      #"{"cwd":"/demo"}"#, #"{"command":"ls"}"#, #"{"command":[" "],"cwd":"/demo"}"#,
+      #"{"command":"ls","cwd":" "}"#, #"{"command":["ls",2],"cwd":"/demo"}"#,
+      #"{"command":"ls","cwd":"/token=sample"}"#,
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"#,
+      #"{"command":{"lengths":[2]},"cwd":"/demo"}"#, full + "\n{\"env\":\"sample\n…",
+    ] {
+      entry["commandInput"] = .string(input)
+      let subject = AskedSubject(try tool(entry))
+      #expect(subject.unreadableContext)
+      #expect(subject.reviewText?.contains("sample") != true)
+    }
+    let inconsistent = CommandContext(#"{"command":{"lengths":[1,1]},"cwd":"/demo"}"#, raw: "ls")
+    #expect(!inconsistent.complete)
+    entry["commandInput"] = .string(full)
+    entry["rawInputDigest"] = ["size": 100, "lines": 2]
+    let digested = AskedSubject(try tool(entry))
+    #expect(digested.unreadableContext)
+  }
+
+  @Test func maskedCommandChangesInvalidateTheSameApproval() throws {
+    var entry = json(raw: "pwd")
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"first"}}"#
+    let shown = try tool(entry)
+    entry["commandInput"] = #"{"command":"pwd","env":{"DEMO_TOKEN":"second"}}"#
+    let changed = try tool(entry)
+    #expect(AskedSubject(shown).reviewText == AskedSubject(changed).reviewText)
+    #expect(shown.permissionReviewKey != changed.permissionReviewKey)
+    #expect(AskedSubject(shown) != AskedSubject(changed))
+  }
+
+  @Test func commandReferencesAndClippedArguments() throws {
+    var entry = json(raw: "echo a b")
+    entry["commandInput"] = #"{"command":{"lengths":[4,3]},"cwd":"/demo"}"#
+    let args = AskedSubject(try tool(entry))
+    #expect(args.reviewText?.contains(#"["echo","a b"]"#) == true)
+    entry["commandInput"] = .string(
+      #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"# + "\n{\"env\":\"sample\n…")
+    entry["kind"] = "bot_work_request"
+    entry["workSessionId"] = "session"
+    guard case .botWorkRequest(let work) = ThreadEntry(json: entry) else { throw CancellationError() }
+    let subject = AskedSubject(work.syntheticToolEntry)
+    #expect(subject.unreadableContext)
+    #expect(subject.reviewText?.contains("sh -c echo a b") == true)
+    #expect(subject.reviewText?.contains("demo") == true)
+    #expect(subject.reviewText?.contains("sample") == false)
+  }
+
   @Test(
     arguments: [
       (nil, nil), ("Runs the login tests", nil), (nil, "It needs the network"),
