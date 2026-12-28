@@ -98,6 +98,7 @@ struct NewRoutinePage: View {
       } footer: {
         FormFootnoteMark {
           Text("What its runs may do without asking. Nothing runs until you create the routine.")
+          Text("A run stops at its time limit, including time spent waiting for approval.", tableName: "Yuyu")
         }
       }
     }
