@@ -126,7 +126,8 @@ struct TaskScreen: View {
     .drawer(item: $picking) { target in pickSheet(target) }
     .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
-    .task(id: "\(sourceId ?? "")/\(host.state.isConnected)") {
+    // Deleted while this is open, or only out of the lists: its computer knows which.
+    .task(id: "\(sourceId ?? "")/\(host.state.isConnected)/\(isSourceListed)") {
       if let sourceId { await host.askForSession(sourceId) }
     }
     .task(id: worktree) {
@@ -206,6 +207,8 @@ struct TaskScreen: View {
   // MARK: The conversation it came from
 
   private var sourceId: String? { model.summary?.from?.sessionId ?? model.view?.from?.sessionId }
+
+  private var isSourceListed: Bool { sourceId.flatMap { host.summary($0) } != nil }
 
   private var source: WorkflowSource {
     model.summary.map { host.workflowSource(of: $0, view: model.view) } ?? .checking
