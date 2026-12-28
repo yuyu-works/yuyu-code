@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
@@ -427,4 +427,23 @@ test('a late account read cannot change the restored local install instructions'
   tap(s.onbIveInstalledIt);
   assert.deepEqual(page.stepStack, [...local, 'scan']);
   assert.deepEqual(events, []);
+});
+
+test('the greeting fits the clipped picture on a 320 vp phone and keeps its wide position', () => {
+  const { page } = show({ lang: 'zh-CN' });
+  assert.match(page.strings.onbGreeting, /你好/);
+  for (const height of [600, 900]) {
+    page.viewportHeight = height;
+    page.stageWidth = 320 - 48;
+    for (const width of [155, 310]) {
+      page.bubbleWidth = width;
+      const bubble = textNodes(page).find(node => node.text === page.strings.onbGreeting).set;
+      const x = bubble.position[0].x;
+      assert.ok(x >= 10);
+      assert.ok(x + Math.min(width, bubble.constraintSize[0].maxWidth) <= page.stageWidth - 10);
+    }
+    page.stageWidth = 400;
+    page.bubbleWidth = 150;
+    assert.equal(page.greetingLeft(), 200 + (page.isCompactHeight() ? 58 : 76) - 75);
+  }
 });

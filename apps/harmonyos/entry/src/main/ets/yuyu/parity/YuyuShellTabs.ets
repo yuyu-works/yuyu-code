@@ -9,6 +9,7 @@ import { YuyuIcon } from '../../components/YuyuIcon';
 import { backSteps } from '../../state/BackSteps';
 import type { AppStore } from '../../state/AppStore';
 import type { ThemePalette } from '../../theme/Palette';
+import { withAlpha } from '../../theme/PullColors';
 import type { YuyuStrings } from '../../theme/Strings';
 import { libraryWords } from './YuyuLibraryText';
 import { shellMarks } from './YuyuShellModel';
@@ -177,6 +178,14 @@ export struct YuyuShellTabs {
         }
         .width('100%').height('100%').visibility(tab === this.currentTab ? Visibility.Visible : Visibility.None);
       }, (tab: number): string => this.owner + '/' + tab);
+      if (this.currentTab === 0) {
+        // Fade inside the list's end clearance. The last row stops above the transparent edge.
+        Column().width('100%').height(this.contentSpace())
+          .linearGradient({ angle: 180, colors: [
+            [withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 10 / this.contentSpace()], [this.palette.desk, 1],
+          ] })
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+      }
       if (this.requestBar) {
         Column() {
           this.requestBar();

@@ -26,7 +26,7 @@ const { LIGHT_PALETTE, DARK_PALETTE, resolveProtectedPalette } = load('theme/Pal
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
-const parts = { ...kit, supportedFleetStrategy, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, ...load('theme/PullColors.ets'), supportedFleetStrategy, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };

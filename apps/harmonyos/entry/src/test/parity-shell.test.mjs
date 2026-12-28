@@ -20,12 +20,12 @@ import * as model from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
 
 const { stringsFor } = load('theme/Strings.ets');
-const { LIGHT_PALETTE } = load('theme/Palette.ets', kit);
+const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
 const ui = { palette: LIGHT_PALETTE, strings: stringsFor('zh-CN'), topInset: 17, bottomInset: 28 };
-const parts = { ...kit, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, ...load('theme/PullColors.ets'), ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -731,4 +731,26 @@ test('an outside tap over the request bar or dock dismisses the anchored menu fi
   shield().onClick[0]();
   assert.equal(shield(), undefined);
   assert.equal(tabs.currentTab, 0);
+});
+
+test('Home fades only inside the dock and request clearance in both themes', () => {
+  const { YuyuShellTabs } = load(path + 'ShellTabs.ets', parts);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const data = store();
+    let clearance;
+    const tabs = open(YuyuShellTabs, { ...ui, palette, store: data,
+      home: space => { clearance = space; }, requestBar() {} });
+    for (const height of [0, 44, 72]) {
+      data.requestBarHeight = height;
+      const fade = all(tabs, 'Column').find(node => node.linearGradient);
+      assert.equal(fade.height[0], dock.computeDockContentClearance(ui.bottomInset, height));
+      assert.equal(clearance, fade.height[0]);
+      assert.equal(fade.hitTestBehavior[0], 'HitTestMode.None');
+      const [top, solid, bottom] = fade.linearGradient[0].colors;
+      assert.deepEqual(top, [parts.withAlpha(palette.desk, 0), 0]);
+      assert.equal(solid[0], palette.desk);
+      assert.ok(clearance * (1 - solid[1]) >= dock.computeRequestBarBottomOffset(ui.bottomInset) + height);
+      assert.deepEqual(bottom, [palette.desk, 1]);
+    }
+  }
 });

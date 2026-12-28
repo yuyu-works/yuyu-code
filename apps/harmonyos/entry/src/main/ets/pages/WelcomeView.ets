@@ -618,6 +618,16 @@ export struct WelcomeView {
 
   // ---------- Step 0: Welcome ----------
 
+  private greetingLeft(): number {
+    const center = this.stageWidth / 2 + (this.isCompactHeight() ? 58 : 76);
+    const width = Math.min(this.bubbleWidth, this.greetingMaxWidth());
+    return Math.max(10, Math.min(center - width / 2, this.stageWidth - width - 10));
+  }
+
+  private greetingMaxWidth(): number {
+    return Math.max(0, this.stageWidth - 20);
+  }
+
   @Builder
   private WelcomeStage() {
     Column() {
@@ -646,6 +656,7 @@ export struct WelcomeView {
           });
 
         Text(this.strings.onbGreeting)
+          .constraintSize({ maxWidth: this.greetingMaxWidth() })
           .fontSize(this.ts(YuyuType.buttonSmall.size))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
@@ -658,7 +669,7 @@ export struct WelcomeView {
             this.bubbleWidth = Number(n.width);
           })
           .position({
-            x: this.stageWidth / 2 + (this.isCompactHeight() ? 58 : 76) - this.bubbleWidth / 2,
+            x: this.greetingLeft(),
             y: this.welcomeStageHeight() / 2 - (this.isCompactHeight() ? 38 : 45),
           });
       }
