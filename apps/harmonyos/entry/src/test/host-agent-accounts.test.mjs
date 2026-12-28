@@ -360,6 +360,35 @@ for (const action of ['disable', 'remove']) {
   });
 }
 
+test('a removal on the computer invalidates a picked account before a pending list returns', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const page = composer(store);
+  await page.chooseAgent(B);
+  await turn();
+  assert.equal(page.preparedId, 'held-' + B);
+  const pending = Promise.withResolvers();
+  mac.waitList = pending.promise;
+  const stale = store.refreshHostAgents('h1');
+  await turn();
+  assert.equal(mac.waitList, undefined);
+  const client = store.clients.get('h1');
+  client.receive({ type: 'agent.removed', agentId: B });
+  assert.equal(page.accountUnavailable(), true);
+  client.receive({ type: 'agent.status', status: account(B) });
+  pending.resolve();
+  await stale;
+  page.syncAgentsFromStore();
+  const before = mac.calls.length;
+  await page.prepare();
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(page.preparedId, '');
+  assert.equal(page.prompt, 'Test');
+  assert.deepEqual(mac.calls.slice(before).filter(([m]) => ['sessions.prepare', 'sessions.create'].includes(m)), []);
+  assert.deepEqual(store.hostRichAgentsByHost.h1.map(a => a.id), [A, C]);
+});
+
 test('last removal with a failed list cannot reuse a prepared session', async () => {
   const mac = await paired();
   const { store } = mac;
@@ -404,6 +433,7 @@ test('account removal and sharing events invalidate only their own pending reads
   assert.equal(reply(removal, null).removedAgentId, B);
 
   const currentList = wire.listAgents();
+  wire.receive({ type: 'agent.removed', agentId: B });
   const replacement = account(A);
   replacement.account.id = 'replacement';
   wire.receive({ type: 'agent.status', status: replacement });

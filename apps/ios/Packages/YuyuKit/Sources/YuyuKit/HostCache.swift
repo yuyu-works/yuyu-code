@@ -182,8 +182,9 @@ public struct HostCache: Sendable {
 
   /// A status event can predate removal. Only a fresh list can confirm a new registration.
   public mutating func invalidateRegistration(_ id: String) {
+    // The event and the reply can both report the same removal. Keep a later confirmation read.
+    guard !id.isEmpty, removedRegistrations.insert(id).inserted else { return }
     advanceAgentList()
-    removedRegistrations.insert(id)
     agents.removeAll { $0.id == id }
     if prepared?.agentId == id { dropPrepared() }
   }
@@ -609,6 +610,8 @@ public struct HostCache: Sendable {
         bufferedSessionEvents.append(event)
       }
       applySessionRemovedEvent(id, rev: rev)
+    case .agentRemoved(let id):
+      invalidateRegistration(id)
     case .agentStatus(let status):
       guard !removedRegistrations.contains(status.id) else { return }
       accountRevision += 1

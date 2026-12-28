@@ -1110,6 +1110,7 @@ public enum HostEvent: Sendable {
   /// 会话删除事件；支持 `session-list-delta` 的主机可选携带列表修订号 `rev`。
   case sessionRemoved(sessionId: String, rev: Int? = nil)
   case agentStatus(AgentStatus)
+  case agentRemoved(String)
   case agentOptions(AgentOptions)
   /// 宿主机当前活跃的托管 SSH 会话租约列表变更（`ssh.leases`）。
   case sshLeases([SshAccessLease])
@@ -1153,6 +1154,7 @@ public enum HostEvent: Sendable {
     case "session.removed":
       self = .sessionRemoved(sessionId: json["sessionId"]?.stringValue ?? "", rev: json["rev"]?.intValue)
     case "agent.status": self = .agentStatus(try (json["status"] ?? .null).decode())
+    case "agent.removed": self = .agentRemoved(json["agentId"]?.stringValue ?? "")
     case "agent.options": self = .agentOptions(try (json["options"] ?? .null).decode())
     case "ssh.leases":
       let leases: [SshAccessLease] = (try? (json["leases"] ?? .array([])).decode()) ?? []

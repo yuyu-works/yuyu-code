@@ -1040,6 +1040,26 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(cache.agents.isEmpty)
   }
 
+  @Test func aRemovalOnTheComputerInvalidatesThePickedAccountBeforeAListReturns() throws {
+    let picked = try account("codex~work")
+    let other = try account("other")
+    var cache = HostCache()
+    cache.loadAgents([picked, other])
+    let askedAt = cache.accountRevision
+    let choice = NewSessionChoice(picked)
+    let event: JSONValue = ["type": "agent.removed", "agentId": .string(picked.id)]
+    cache.apply(try HostEvent(json: event))
+    #expect(cache.agents == [other])
+    cache.apply(.agentStatus(picked))
+    cache.loadAgents([picked, other], askedAt: askedAt)
+    #expect(cache.agents == [other])
+    #expect(NewSessionAccount(agents: cache.agents, settings: nil, last: other.id, explicit: choice) == nil)
+    let confirmation = cache.accountRevision
+    cache.invalidateRegistration(picked.id)
+    cache.loadAgents([picked, other], askedAt: confirmation)
+    #expect(cache.agents == [picked, other])
+  }
+
   @Test func loginPushWinsOverLateAgentListsForLiveAndRestoredChoices() throws {
     let original = try account("codex~work")
     let other = try account("other")

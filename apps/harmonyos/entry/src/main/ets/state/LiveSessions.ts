@@ -4900,6 +4900,15 @@ export class LiveSessions {
     this.buffered.delete(sessionId);
   }
 
+  private invalidateRegistration(id: string, update: LiveSessionUpdate): void {
+    // The event and the local acknowledgement can arrive in either order. Only the first
+    // invalidates outstanding lists, so a confirmation read started afterwards can finish.
+    if (!id || this.removedAgents.has(id)) return;
+    this.agentsThrough = this.nextId - 1;
+    this.removedAgents.add(id);
+    update.removedAgentId = id;
+  }
+
   // Accept decoded JSON or JSON text. null means the message belongs to another handler.
   receive(message: unknown): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
@@ -4944,11 +4953,7 @@ export class LiveSessions {
         const update = this.response(pending, raw.result);
         if (agentList && update.agents !== undefined) this.agentsThrough = id;
         if (request.method === 'settings.removeAgent') {
-          // All outstanding lists can predate this acknowledgement, including background reads.
-          this.agentsThrough = this.nextId - 1;
-          const removed = text(request.params?.agentId);
-          this.removedAgents.add(removed);
-          update.removedAgentId = removed;
+          this.invalidateRegistration(text(request.params?.agentId), update);
         }
         if (update.sharingStatus !== undefined) {
           // A later event must win in the viewer cache as well as in the drawer.
@@ -5017,6 +5022,11 @@ export class LiveSessions {
       if (event.type === 'agent.options') {
         const option = parseAgentStartOptions([event.options])[0];
         return option !== undefined ? { agentOptionChanged: option } : {};
+      }
+      if (event.type === 'agent.removed') {
+        const update: LiveSessionUpdate = {};
+        this.invalidateRegistration(text(event.agentId), update);
+        return update;
       }
       if (event.type === 'agent.status') {
         const raw = event.agent ?? event.status ?? event;
