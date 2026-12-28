@@ -6,7 +6,9 @@
 //   - the colors drawn for a state: one that a stylesheet names in a selector or a property, and one
 //     that TypeScript, Swift, Kotlin or ArkTS names in the condition, the case, the key or the name
 //     a color stands under, or in the words or the icon that the color is for. A tone of the
-//     desktop, such as `variant="success"` on a badge, counts as the color it is drawn in.
+//     desktop, such as `variant="success"` on a badge, counts as the color it is drawn in;
+//   - what fills a button, whatever state the button stands under: a stylesheet's background,
+//     SwiftUI's `tint` and ArkUI's `backgroundColor`.
 // A place with a reason to differ gives it in a comment on its line or the line above, or above the
 // rule in a stylesheet: `color-role: <reason>`. A comment that excuses nothing is refused as well.
 //
@@ -539,6 +541,11 @@ function labelsOf(text, shape, at) {
 
 /** @typedef {{ index: number, rule?: number, message: string }} Problem */
 
+/** What fills a button must fit, whatever state the button stands under. */
+const FILL = { states: ACTION, sure: true }
+/** A button, by its class or its element: `.mx-btn.is-on`, `.mx-tprev__button`. */
+const BUTTON_PART = /(?:^|[-_.])(?:btn|button)(?:--[\w-]+)?(?=[.:[]|$)/
+
 /** A color of a stylesheet: a token, or a literal. */
 const CSS_COLOR = /var\(\s*(--[\w-]+)|#[\da-f]{3,8}\b|rgba?\([^()]*\)/gi
 
@@ -552,12 +559,17 @@ function stylesheetProblems(css, hues) {
         if (APART.test(token) || prop.startsWith('outline')) continue
         const rgb = token === literal ? parseRgba(literal) : null
         const color = rgb ? new Set([hueOf([rgb[0], rgb[1], rgb[2]])]) : hues.get(token)
+        const fills = /^background(?:-color)?$/.test(prop)
         const wrong = selectors
-          .map((selector) => [
-            ...(prop.startsWith('--') ? [prop.slice(2)] : []),
-            ...compoundsOf(selector),
-          ])
-          .map((reasons) => mistake(reasons, color, statesOf))
+          .map((selector) => {
+            const parts = compoundsOf(selector)
+            if (fills && BUTTON_PART.test(parts[0])) return mistake([], color, statesOf, FILL)
+            return mistake(
+              [...(prop.startsWith('--') ? [prop.slice(2)] : []), ...parts],
+              color,
+              statesOf,
+            )
+          })
           .find(Boolean)
         if (wrong) {
           problems.push({
@@ -577,7 +589,7 @@ const DESKTOP_COLOR =
   /(?:var\(\s*|-\(\s*)(?<token>--[\w-]+)|(?<![\w-])(?:bg|text|border(?:-[xytrblse])?|ring|outline|fill|stroke|from|via|to|shadow|decoration|accent|caret)-(?<named>[a-z][\w-]*)/g
 /** A color of the phones' code: a token of the palette, or a literal. */
 const PHONE_COLOR =
-  /\b(?:[Pp]alette|colors)(?:\(\))?\.(?<token>\w+)|(?:\b0x|'#)(?<hex>(?:[\dA-Fa-f]{2})?[\dA-Fa-f]{6})\b/g
+  /\b\w*(?:[Pp]alette|[Cc]olors)(?:\([\w.]*\))?\.(?<token>\w+)|(?:\b0x|'#)(?<hex>(?:[\dA-Fa-f]{2})?[\dA-Fa-f]{6})\b/g
 
 /** The code with its strings blanked. @param {string} text */
 const shapeOf = (text) =>
@@ -621,6 +633,29 @@ function codeProblems(text, colors, hues) {
   return problems
 }
 
+/**
+ * A button filled with the color of a state. It may stand in the orange card of an answer that an
+ * agent waits for: the button that gives the answer is still blue.
+ *
+ * @param {string} text without comments
+ * @param {RegExp} colors
+ * @param {Hues} hues
+ * @returns {Problem[]}
+ */
+function fillProblems(text, colors, hues) {
+  const shape = shapeOf(text)
+  return [...text.matchAll(/\.(?:backgroundColor|tint)\(/g)].flatMap(({ index, 0: call }) => {
+    if (!/^\s*\w*Button\b/.test(text.slice(startOf(shape, index), index))) return []
+    const open = index + call.length
+    const value = text.slice(open, closing(shape, open - 1))
+    return [...value.matchAll(colors)].flatMap((match) => {
+      const { token = '' } = match.groups ?? {}
+      const wrong = mistake([], hues.get(token), statesIn, FILL)
+      return wrong ? [{ index: open + match.index, message: `${token} marks ${wrong}` }] : []
+    })
+  })
+}
+
 /** What `on ? a : b` can be, each with its condition; another value has none. @param {string} value */
 function choicesOf(value) {
   const [, when, yes, no] = /^([^?]+)\s\?\s([^?:]+)\s:\s([^?:]+)$/.exec(value.trim()) ?? []
@@ -644,7 +679,7 @@ function inkProblems(text) {
   return [...text.matchAll(/\.(?:fontColor|foregroundStyle)\(/g)].flatMap(({ index, 0: call }) => {
     const open = index + call.length - 1
     const inks = choicesOf(text.slice(open + 1, closing(shape, open))).filter(([, ink]) =>
-      /^\s*(?:this\.)?[Pp]alette\.primaryInk\s*$/.test(ink),
+      /^\s*(?:this\.)?\w*[Pp]alette(?:\(\))?\.primaryInk\s*$/.test(ink),
     )
     if (inks.length === 0) return []
     let end = open
@@ -660,7 +695,8 @@ function inkProblems(text) {
     return inks.some(([when]) =>
       grounds.some(
         ([on, ground]) =>
-          /[Pp]alette\.control\b(?!\.opacity)/.test(ground) && (!on || !when || on === when),
+          /[Pp]alette(?:\(\))?\.control\b(?!\.opacity)/.test(ground) &&
+          (!on || !when || on === when),
       ),
     )
       ? [{ index: index + 1, message: 'primaryInk is for the light tint: on control take onFill' }]
@@ -873,7 +909,7 @@ export function checkColorRoles(root) {
         ...report(
           path,
           text,
-          [codeProblems, inkProblems].flatMap((problemsOf) =>
+          [codeProblems, inkProblems, fillProblems].flatMap((problemsOf) =>
             problemsOf(uncomment(text, CODE_COMMENT), PHONE_COLOR, hues[client]),
           ),
         ),
