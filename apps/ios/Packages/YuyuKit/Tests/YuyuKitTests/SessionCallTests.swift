@@ -438,9 +438,16 @@ private let session: JSONObject = [
     ]
     let push: JSONObject = ["kind": "git", "id": "g", "event": "push", "upstream": "origin/a", "count": 1]
     let reply: JSONObject = ["kind": "agent", "id": "m", "markdown": "Hi", "attachments": [], "streaming": false]
+    // A workflow's result comes from beside the conversation, whatever that is doing.
+    let result: JSONObject = [
+      "kind": "task_delivery", "id": "d", "taskId": "t", "title": "Export", "status": "done", "steps": 1,
+      "durationMs": 5, "deliverables": [], "written": nil, "after": nil,
+    ]
     var dismissed = error
     dismissed["dismissed"] = true
     #expect(try workThread("ready", [error, push]).endsOnRetryableFailure)
+    #expect(try workThread("ready", [error, result]).endsOnRetryableFailure)
+    #expect(try !workThread("ready", [error, result, reply]).endsOnRetryableFailure)
     #expect(try !workThread("ready", [error, reply]).endsOnRetryableFailure)
     #expect(try !workThread("ready", [reply, dismissed]).endsOnRetryableFailure)
   }
