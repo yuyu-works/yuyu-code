@@ -69,9 +69,7 @@ public struct LiveActivityShown: Hashable, Sendable {
       facts = content.facts
       title = facts.redacted ? nil : shown.title
       text = facts.redacted ? nil : shown.body.map(YuyuBrand.permissionBody)
-      showsOriginalCommand =
-        shown.title != nil && shown.body == content.body
-        && PushNotice.allowsRemoteQuickApproval(content.body)
+      showsOriginalCommand = shown.title != nil && content.allowsQuickApproval(showing: shown.body)
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {
         let requestText = (title != nil && !facts.redacted) ? LiveActivityFeedback.normalizeText(text) : nil

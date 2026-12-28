@@ -558,10 +558,10 @@ struct InlineAnswers: View {
   var gap: CGFloat = 8
   var font: CGFloat = 15
 
-  private func matches(_ notice: PushNotice, text: String?) -> Bool {
-    guard let text, !text.isEmpty, !row.itemId.isEmpty, !row.hostId.isEmpty else { return false }
+  private func matches(_ notice: PushNotice) -> Bool {
+    guard !row.itemId.isEmpty, !row.hostId.isEmpty else { return false }
     return notice.host == row.signingHostId && notice.sessionId == row.itemId
-      && notice.requestId == row.requestId && notice.requestText == text && row.line == text
+      && notice.requestId == row.requestId
   }
 
   var body: some View {
@@ -570,7 +570,7 @@ struct InlineAnswers: View {
 
   @ViewBuilder private var actions: some View {
     if allowsInline, row.isCodeRequest, row.isQuestion != true,
-      let notice = row.inlineNotice, matches(notice, text: row.command),
+      let notice = row.inlineNotice, matches(notice),
       PushNotice.allowsRemoteQuickApproval(row.command)
     {
       HStack(spacing: gap) {
@@ -585,7 +585,7 @@ struct InlineAnswers: View {
       }
       .buttonStyle(.plain)
     } else if allowsInline, row.destructive != true, let notice = row.questionNotice,
-      matches(notice, text: row.heading), let options = row.options
+      matches(notice), let options = row.options
     {
       OptionButtons(
         options: options, more: max(0, (row.optionsCount ?? 0) - options.count), notice: notice, url: row.url)

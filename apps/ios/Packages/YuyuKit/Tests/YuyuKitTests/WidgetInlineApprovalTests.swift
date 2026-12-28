@@ -187,6 +187,7 @@ struct WidgetInlineApprovalTests {
     #expect(answersSource.contains("AppLockState.blocksExternalPermissionAnswer("))
     #expect(answersSource.contains("AppLockState.blocksExternalQuestionOption("))
     #expect(answersSource.contains("SessionsSnapshot.Row.revalidateWidgetAllow("))
+    #expect(!answersSource.contains("InlineRequest.checkAllow("))
 
     let threadEntrySource = try read("Packages/YuyuKit/Sources/YuyuKit/ThreadEntry.swift")
     #expect(!threadEntrySource.contains("fitsInlineApproval"))

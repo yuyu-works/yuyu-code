@@ -35,9 +35,6 @@ extension HostModel {
       guard !Task.isCancelled, state.isConnected, let app, app.host(id) === self,
         !app.lock.locked, !app.lock.unlocking, current.id == taskId
       else { return .ignored }
-      guard current.unreadableRecordCount == 0 else {
-        return .failed(String(localized: "Continue it on your computer."))
-      }
       let matches = TaskDock.needs(current).filter { stepKey(taskId, $0) == key }
       guard matches.count == 1, let need = matches.first else { return .handled(current) }
       if let expected {

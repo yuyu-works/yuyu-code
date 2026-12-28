@@ -340,6 +340,22 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     #expect(task.needsYou)
   }
 
+  @Test func answersAReadableStepAlongsideAnUnreadableRecord() throws {
+    guard case .object(var fields) = taskView() else { return }
+    fields["notes"] = [["at": 3000]]
+    fields["needs"] = [["kind": "person", "stepId": "build", "roundId": "r2"]]
+    let task: TaskView = try JSONValue.object(fields).decode()
+    #expect(task.unreadableRecordCount == 1)
+    #expect(task.needs == [.person(stepId: "build", roundId: "r2")])
+
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let send = try String(contentsOf: root.appendingPathComponent("YuyuCode/Tasks/TaskAnswers.swift"), encoding: .utf8)
+    #expect(!send.contains("current.unreadableRecordCount"))
+    #expect(send.contains("matches.count == 1"))
+  }
+
   @Test func unreadableNeedDoesNotClearTheHostsWaitingState() throws {
     guard case .object(var fields) = taskView() else { return }
     fields["needsYou"] = true
