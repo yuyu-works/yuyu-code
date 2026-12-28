@@ -182,7 +182,7 @@ class RemoteChannelReconnectTest {
         )
         suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
             while (true) {
-                val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value ?: continue
+                val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value as? JsonObject ?: continue
                 if (frame.str("type") == "request") return frame
                 if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
             }
