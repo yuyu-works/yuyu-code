@@ -17,6 +17,7 @@
 @import './asking.css'; /* yuyu */
 @import './control.css';
 @import './composer-tray.css';
+@import './git.css';
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
@@ -111,6 +112,11 @@
   }
   :root::highlight(reply-comment-hover) {
     background-color: var(--comment-mark-hover);
+  }
+  /* The passages of the main conversation that side chats were asked about. */
+  :root::highlight(side-passage) {
+    text-decoration: underline 1.5px color-mix(in srgb, var(--control-on) 50%, transparent);
+    text-underline-offset: 5px;
   }
   :root::highlight(file-note) {
     background-color: var(--comment-mark);
@@ -1370,9 +1376,13 @@ span[data-slot='spinner'] {
   }
 
   /* A file reference is drawn like a link: its icon and name over the link's line, the path in
-     its tooltip. It opens the file in the Files pane. */
+     its tooltip. It opens the file in the Files pane. Short names stay on one line as an inline
+     button; names wider than the container wrap inside it instead of overflowing. */
   & [data-file-ref] {
-    white-space: nowrap;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
     cursor: pointer;
     outline: none;
     &:focus-visible {
@@ -1587,6 +1597,12 @@ span[data-slot='spinner'] {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A picture as wide as its column leaves no room for the gap to the next one. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    > [data-local-image]:last-child {
+    margin-right: 0;
   }
   /* A session's live title is cut to its column, which was measured from the id it stands for. */
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
@@ -2740,13 +2756,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
-/* Compact line height for inline working-tree previews inside the Git changes list. */
-.git-inline-diff {
-  --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: var(--code-ligatures);
-}
-
-/* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
+/* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
   --diffs-dark-bg: var(--diff-bg);
@@ -2766,14 +2776,16 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-selection-number-override: var(--diff-selection-bg);
   --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
-  --diffs-line-height: calc(21px + var(--code-line-height-offset));
+  --diffs-line-height: var(--code-line-height);
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);
 }
-.files-diff-hunk {
-  font-size: var(--code-size);
-  line-height: calc(21px + var(--code-line-height-offset));
+/* A deleted file is gray as a whole. */
+.files-diff--deleted {
+  --diffs-deletion-color-override: var(--syntax-comment);
+  --diffs-bg-deletion-override: var(--diff-gone);
+  --diffs-bg-deletion-number-override: var(--diff-gone);
 }
 
 /* Restrained plain-Markdown fallback typography inside the in-app Release Notes modal. */

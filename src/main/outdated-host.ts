@@ -1,5 +1,6 @@
 // What Kettu says when a paired computer's version cannot take a message as it is meant.
 
+import { hostSupportsVerifiedBotMove } from '@shared/bot-move'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from './i18n'
@@ -25,6 +26,18 @@ export function messageNeedsUpdate(hosts: readonly HostStatus[], hostId: string)
 /** The same for what a Bot sends one of the user's own sessions. */
 export function botMessageNeedsUpdate(hosts: readonly HostStatus[], hostId: string): string {
   return needsUpdate(hosts, hostId, BOT_MESSAGE_VERSION)
+}
+
+/** Whether the computer supports verified Bot moves (preserves links, permissions, pack avatars). */
+export function supportsVerifiedBotMove(hosts: readonly HostStatus[], hostId: string): boolean {
+  return hostSupportsVerifiedBotMove(hosts.find((item) => item.id === hostId)?.version)
+}
+
+/** Names the computer to update before moving a Bot to it. */
+export function moveNeedsUpdate(hosts: readonly HostStatus[], hostId: string): string {
+  const host = hosts.find((item) => item.id === hostId)
+  const name = host ? hostDisplayName(host) : hostId
+  return t('remoteHost.moveNeedsUpdate', { name })
 }
 
 /** Whether the computer knows the ids of messages, and so a message that is sent to it again. */

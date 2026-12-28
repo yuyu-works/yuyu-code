@@ -5,12 +5,12 @@ import {
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
-  PinIcon,
-  PinOffIcon,
   SidebarRightIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { sessionPinScope } from '@shared/session-pin'
+import { planPinMenu } from '@shared/sidebar-pin-model'
 import type { TaskSummary } from '@shared/workflow'
 import {
   DropdownMenuGroup,
@@ -18,10 +18,16 @@ import {
   DropdownMenuSeparator,
 } from '@renderer/components/ui/dropdown-menu'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { runPinTask, useHasHostLayer } from '@renderer/features/sidebar/pin-actions'
+import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, taskHost } from '@renderer/lib/host'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
 
@@ -49,6 +55,19 @@ export function TaskMenuItems({
   onDelete: () => void
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
+  const hostId = taskHost(task.id)
+  const hostLabel = useHostLabel(hostId)
+  const away = isAway(useOtherHost(hostId)?.connection ?? null)
+  const hasHostLayer = useHasHostLayer()
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const pinPlan = planPinMenu({
+    kind: 'task',
+    scope: sessionPinScope(task),
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    canProjectPin: true,
+    away,
+  })
   const inFront = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
@@ -62,12 +81,11 @@ export function TaskMenuItems({
             {t('sidebar:row.open')}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem
-          onClick={() => void updateTask(task.id, { pinned: !task.pinnedAt }).catch(() => {})}
-        >
-          <MenuGlyph icon={task.pinnedAt ? PinOffIcon : PinIcon} />
-          {task.pinnedAt ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-        </DropdownMenuItem>
+        <PinMenuEntry
+          plan={pinPlan}
+          hostName={hostLabel}
+          onChoose={(nextPlace) => void runPinTask(task, nextPlace, hasHostLayer)}
+        />
         <UnreadMenuItem
           targets={[{ hostId: taskHost(task.id), shown: inFront }]}
           unread={!task.unread}
@@ -137,6 +155,7 @@ export function TaskTitleField({
   style?: CSSProperties
 }) {
   const { t } = useTranslation('tasks')
+  const [openedWith] = useState(task.title)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
@@ -145,10 +164,15 @@ export function TaskTitleField({
   const finish = async (value: string | null, restoreFocus: boolean) => {
     if (settled.current) return
     settled.current = true
-    const title = value?.trim() ?? ''
-    if (!title || title === task.title) return onDone(restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current: task.title,
+      allowEmpty: false,
+    })
+    if (!resolved.commit) return onDone(restoreFocus)
     try {
-      await updateTask(task.id, { title })
+      await updateTask(task.id, { title: resolved.value })
       onDone(restoreFocus)
     } catch (err) {
       settled.current = false
@@ -163,7 +187,7 @@ export function TaskTitleField({
       aria-label={t('menu.renameTitle')}
       aria-invalid={error !== null}
       title={error ?? undefined}
-      defaultValue={task.title}
+      defaultValue={openedWith}
       maxLength={120}
       autoComplete="off"
       spellCheck={false}

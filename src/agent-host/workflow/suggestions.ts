@@ -504,6 +504,8 @@ export class WorkflowSuggestions {
   private data: SuggestionsFile = emptySuggestionsFile()
   /** Cards whose Start or Save is under way. */
   private readonly running = new Set<string>()
+  /** Hashes written during this host run, protected from concurrent post-ready sweep. */
+  private readonly keptHashes = new Set<string>()
   private readonly now: () => number
   private readonly random: () => string
 
@@ -679,7 +681,7 @@ export class WorkflowSuggestions {
       }
       const text = await this.text(draft.hash)
       if (text === null) throw new SuggestionRefused('not_found', `${workflowId} is gone.`)
-      const name = parseWorkflow(text).workflow?.name ?? workflowId
+      const name = parseWorkflow(text, this.deps.log).workflow?.name ?? workflowId
       return { source: { kind: 'draft', draftId: workflowId }, text, name, libraryId: null }
     }
     const library = await this.deps.library.list()
@@ -751,7 +753,7 @@ export class WorkflowSuggestions {
   ): Promise<
     { workflow: Workflow; hash: string; tools: SuggestedTool[] } | { problems: WorkflowProblem[] }
   > {
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const kept = this.deps.tools.kept()
     const known = {
@@ -912,7 +914,7 @@ export class WorkflowSuggestions {
 
   private async workflowOf(record: SuggestionRecord): Promise<Workflow> {
     const text = await this.text(record.hash)
-    const workflow = text === null ? null : parseWorkflow(text).workflow
+    const workflow = text === null ? null : parseWorkflow(text, this.deps.log).workflow
     if (!workflow) throw notFound(t('workflow.cardNotFound'))
     return workflow
   }
@@ -1368,7 +1370,7 @@ export class WorkflowSuggestions {
     if (!options?.allowAnySession && draft.sessionId !== sessionId) return null
     const text = await this.text(draft.hash)
     if (text === null) return null
-    const parsed = parseWorkflow(text)
+    const parsed = parseWorkflow(text, this.deps.log)
     if (!parsed.workflow) return null
     return {
       id: draftId,
@@ -1403,6 +1405,7 @@ export class WorkflowSuggestions {
   }
 
   private async keepText(hash: string, text: string): Promise<void> {
+    this.keptHashes.add(hash)
     await mkdir(this.deps.dir, { recursive: true })
     await writeFileAtomic(this.textFile(hash), text)
   }
@@ -1455,6 +1458,7 @@ export class WorkflowSuggestions {
     const used = new Set([
       ...Object.values(this.data.suggestions).map((s) => s.hash),
       ...Object.values(this.data.drafts).map((d) => d.hash),
+      ...this.keptHashes,
     ])
     await Promise.all(
       names

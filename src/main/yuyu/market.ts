@@ -33,6 +33,13 @@ export async function guardedMarketCall(
   call: MarketCall,
   deps: MarketCallsDeps & { account(): MarketAccount | null; revokePublishing(): void },
 ): Promise<MarketCallAnswer> {
+  if (
+    call.kind === 'people' ||
+    (call.kind === 'directory' && (call.listingKind === 'card' || call.sort === 'tips')) ||
+    ('manifest' in call && call.manifest.kind === 'card')
+  ) {
+    return { error: refusal() }
+  }
   if (!PUBLISHING_CALLS.has(call.kind)) return runMarketCall(call, deps)
   const account = deps.account()
   if (!account || !canPublish(account)) {

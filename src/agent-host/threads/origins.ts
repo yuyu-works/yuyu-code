@@ -3,6 +3,7 @@
 // that history gets it back.
 
 import { isDeepStrictEqual } from 'node:util'
+import { parseCommentBatchMessage } from '@shared/artifact-comments'
 import {
   parseFromChannel,
   parseFromSession,
@@ -20,7 +21,7 @@ type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
  */
 export type MessageOrigin = Pick<
   UserEntry,
-  'from' | 'device' | 'approval' | 'kettu' | 'channel' | 'rewritten'
+  'from' | 'device' | 'approval' | 'kettu' | 'channel' | 'rewritten' | 'commentBatch'
 >
 
 /** A message Kettu marked, as its store keeps it: the text it was sent with and its origin. */
@@ -34,6 +35,7 @@ export function originOf(entry: ThreadEntry | undefined): MessageOrigin | null {
   if (entry?.kind !== 'user') return null
   const from = entry.from ? parseFromSession(entry.from) : undefined
   const channel = entry.channel ? parseFromChannel(entry.channel) : undefined
+  const commentBatch = entry.commentBatch ? parseCommentBatchMessage(entry.commentBatch) : undefined
   const origin: MessageOrigin = {
     ...(from ? { from } : {}),
     ...(entry.device ? { device: entry.device } : {}),
@@ -41,6 +43,7 @@ export function originOf(entry: ThreadEntry | undefined): MessageOrigin | null {
     ...(entry.kettu ? { kettu: entry.kettu } : {}),
     ...(channel ? { channel } : {}),
     ...(isPluginRewritten(entry.rewritten) ? { rewritten: entry.rewritten } : {}),
+    ...(commentBatch ? { commentBatch } : {}),
   }
   return Object.keys(origin).length > 0 ? origin : null
 }

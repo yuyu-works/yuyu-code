@@ -46,6 +46,7 @@
   // has the part this code uses.
   "exclude": [
     "src/shared/artifact-runtime/runtime.ts",
+    "src/shared/artifact-runtime/follow-track.ts",
     "src/shared/artifact-runtime/runtime.test.ts",
     "src/shared/i18next.d.ts",
     "src/shared/runtime.d.ts",

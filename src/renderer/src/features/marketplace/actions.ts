@@ -18,6 +18,7 @@ import {
   ADD_CANCELLED,
   skillTitle,
   githubSkillUpdateUrl,
+  servedAs,
   serverName,
   type CatalogServer,
   type ConnectStart,
@@ -30,6 +31,8 @@ import {
   type McpSpec,
   type SkillSource,
 } from '@shared/marketplace'
+import { withProjects } from '@shared/project-scope'
+import { toggleSkillForProject } from '@shared/project-skill-view'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
@@ -169,7 +172,6 @@ export async function installServer(
   agents: AgentChoice,
   values: Record<string, string>,
   options?: {
-    changeAgents?: () => void
     silentToast?: boolean
     silentError?: boolean
     /** Says why the install failed, whether or not a toast does. */
@@ -221,6 +223,8 @@ export async function installServer(
         serverTitle(scope, entry),
         agents,
         () => void uninstallServer(scope, server.id, { quiet: true }).catch(() => {}),
+        // Nothing of a remote one was installed here.
+        server.spec.type === 'http',
       )
     }
     void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
@@ -314,14 +318,17 @@ export async function uninstallServer(
   if (options?.quiet) return
   const name = () => serverTitle(scope, server)
   toast(
-    t('get.uninstall.done', { name: name() }),
+    // Nothing of a remote one was ever installed.
+    t(server.spec.type === 'http' ? 'market.get.removed' : 'market.get.gone', {
+      name: name(),
+    }),
     {
       label: t('get.ready.undo'),
       onClick: () =>
         void editServers(scope, { put: [server] })
           .then(giveBack)
           .then(() =>
-            toast(t('get.uninstall.restored', { name: name() }), undefined, {
+            toast(t('market.get.back', { name: name() }), undefined, {
               tone: 'success',
             }),
           )
@@ -359,7 +366,6 @@ export async function installSkill(
   agents: AgentChoice,
   busyId: string,
   options?: {
-    changeAgents?: (installedId: string) => void
     silentToast?: boolean
     silentError?: boolean
     /** Says why the install failed, whether or not a toast does. */
@@ -374,7 +380,7 @@ export async function installSkill(
     const skill = await scope.request('market.addSkill', { source })
     const had = scope.forBot ? keptSkills(scope).find((s) => s.id === skill.id) : undefined
     const entry: MarketSkill = had
-      ? { ...skill, agents: had.agents, on: had.on }
+      ? servedAs(skill, had)
       : { ...skill, agents: scope.forBot ? [] : agents, on: true }
     await editSkills(scope, { put: [entry] })
     if (scope.forBot) {
@@ -514,6 +520,51 @@ export function setSkillAgents(
   return changeSkill(scope, id, (skill) => ({ ...skill, agents }))
 }
 
+/** The projects a skill goes to, null for all of them. */
+export function setSkillProjects(
+  scope: HostScope,
+  id: string,
+  projects: McpProjects | null,
+): Promise<boolean> {
+  return changeSkill(scope, id, (skill) => withProjects(skill, projects))
+}
+
+/** Turns a skill on or off for one project, by its path on the skill's computer. */
+export function setSkillInProject(
+  scope: HostScope,
+  id: string,
+  projectPath: string,
+  enabled: boolean,
+): Promise<boolean> {
+  return changeSkill(scope, id, (skill) => toggleSkillForProject(skill, projectPath, enabled))
+}
+
+/** The same for several skills in one save, as "Turn all off" does. */
+export async function setSkillsInProject(
+  scope: HostScope,
+  ids: readonly string[],
+  projectPath: string,
+  enabled: boolean,
+): Promise<boolean> {
+  const chosen = new Set(ids)
+  const changed = keptSkills(scope)
+    .filter((skill) => chosen.has(skill.id))
+    .map((skill) => toggleSkillForProject(skill, projectPath, enabled))
+  if (changed.length === 0) return true
+  try {
+    await editSkills(scope, { put: changed })
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: t('installedView.tabs.skills'),
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  }
+}
+
 /** Removes the unpacked copies of .zip archives whose skills are not being installed. */
 export function releaseLocalItems(scope: HostScope, items: readonly MarketInspectItem[]): void {
   // One request removes the whole copy; one that fails leaves it to the host's own time limit.
@@ -557,7 +608,7 @@ export async function removeSkill(
   if (options?.quiet) return
   const name = skillName(scope, skill)
   toast(
-    t('get.uninstall.done', { name }),
+    t('market.get.gone', { name }),
     { label: t('get.ready.undo'), onClick: () => void restoreSkill(scope, skill, giveBack) },
     { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
@@ -572,7 +623,7 @@ async function restoreSkill(
     await bringBackSkill(scope, skill)
     await giveBack()
     const name = skillName(scope, skill)
-    toast(t('get.uninstall.restored', { name }), undefined, { tone: 'success' })
+    toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     const name = skillName(scope, skill)
     warn(t('get.uninstall.restoreFailed', { name, error: errorMessage(e) }))
@@ -589,7 +640,7 @@ export async function bringBackSkill(scope: HostScope, skill: MarketSkill): Prom
     const source = sourceOfKeptSkill(skill)
     if (!source || source.kind === 'local') throw e
     const added = await scope.request('market.addSkill', { source })
-    await editSkills(scope, { put: [{ ...added, agents: skill.agents, on: skill.on }] })
+    await editSkills(scope, { put: [servedAs(added, skill)] })
   }
 }
 
@@ -740,7 +791,7 @@ export async function importExternalSkillAction(
       const had = before.find((s) => s.id === res.skill.id)
       // One it replaces stays with everyone who had it.
       if (had) {
-        await editSkills(scope, { put: [{ ...res.skill, agents: had.agents, on: had.on }] })
+        await editSkills(scope, { put: [servedAs(res.skill, had)] })
       }
       const own = botToolOf('skill', res.skill, options?.via)
       await giveToBot(scope, [own])
@@ -798,7 +849,7 @@ export async function updateManagedSkill(
       clearSkillUpdate(market, kept.id)
       return 'skipped'
     }
-    await editSkills(scope, { put: [{ ...fresh, agents: current.agents, on: current.on }] })
+    await editSkills(scope, { put: [servedAs(fresh, current)] })
     clearSkillUpdate(market, kept.id)
     void market.getState().loadSkillUsage()
     if (!options?.silentSuccess) {
@@ -851,6 +902,7 @@ function failConnect(scope: HostScope, flow: ConnectFlow, error: string): void {
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
     fresh: false,
+    agents: flow.agents,
     phase: 'failed',
     start: null,
     error,
@@ -883,7 +935,8 @@ export async function connectServer(
   scope: HostScope,
   server: CatalogServer | MarketServer,
   agents: AgentChoice,
-  options: { silentToast?: boolean } = {},
+  /** `silentToast` may be asked at the end, for a dialog that shows the end itself while it is open. */
+  options: { silentToast?: boolean | (() => boolean) } = {},
 ): Promise<boolean> {
   const serverId = server.id
   const current = flowOf(scope, serverId)
@@ -892,6 +945,7 @@ export async function connectServer(
   const kept = keptServers(scope)
   let starting: ConnectFlow = {
     serverId,
+    agents,
     fresh: !kept.some((s) => s.id === serverId) && 'publisher' in server,
     phase: 'starting',
     start: null,
@@ -920,6 +974,7 @@ export async function connectServer(
       setConnectFlow(scope.useMarketplaceStore, serverId, {
         serverId,
         fresh: false,
+        agents,
         phase: 'failed',
         start: null,
         error: errorMessage(e),
@@ -928,12 +983,12 @@ export async function connectServer(
     }
     const onSignInIncomplete = (name = server.title) => {
       if (
-        options.silentToast ||
+        (typeof options.silentToast === 'function' ? options.silentToast() : options.silentToast) ||
         scope.useMarketplaceStore.getState().connections?.[serverId]?.state === 'connected'
       )
         return
       toast(t('toast.addedNotSignedIn', { name }), {
-        label: t('connection.remove'),
+        label: t('market.do.remove'),
         onClick: () =>
           void uninstallServer(scope, serverId).catch((e: unknown) => warn(errorMessage(e))),
       })
@@ -998,10 +1053,12 @@ export async function connectServer(
     })
   }
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  if (!scope.forBot && !options.silentToast) {
+  const silent =
+    typeof options.silentToast === 'function' ? options.silentToast() : options.silentToast
+  if (!scope.forBot && !silent) {
     readyToast(
-      t('get.ready.connected', { name: saved ? serverTitle(scope, saved) : server.title }),
-      `${readyWho(scope.hostId, agents)} · ${t('get.ready.whenNewSession')}`,
+      t('market.get.connected', { name: saved ? serverTitle(scope, saved) : server.title }),
+      readyWho(scope.hostId, agents),
       tryAction(scope.hostId),
     )
   }
@@ -1113,7 +1170,7 @@ export async function updateCommunitySkill(
       communityChanged(scope)
       return 'skipped'
     }
-    await editSkills(scope, { put: [{ ...skill, agents: current.agents, on: current.on }] })
+    await editSkills(scope, { put: [servedAs(skill, current)] })
     clearSkillUpdate(market, kept.id)
     communityChanged(scope)
     void market.getState().loadSkillUsage()

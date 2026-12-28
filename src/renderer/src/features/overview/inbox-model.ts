@@ -27,6 +27,7 @@ import {
 import { modelWaitKind } from '@shared/turn-phase'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
+import { hostOfSessionKey } from '@shared/session-keys'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
@@ -337,7 +338,7 @@ export function entryToInboxItem(
   workSummary?: SessionSummary,
 ): InboxEntryItem | null {
   if (!isEntryWaiting(entry)) return null
-  const hostId = hostOfPath(summary.projectPath)
+  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
   const waitAt = askedAt ?? summary.updatedAt
   const sessionName = plainSessionName(summary)
 
@@ -760,7 +761,7 @@ export function suggestionToInboxItem(
   language?: string,
 ): InboxSuggestionItem | null {
   if (suggestion.answer.kind !== 'waiting') return null
-  const hostId = hostOfPath(summary.projectPath)
+  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
   const title =
     (language ? suggestion.workflow.locales[language]?.name : undefined) ?? suggestion.workflow.name
   return {

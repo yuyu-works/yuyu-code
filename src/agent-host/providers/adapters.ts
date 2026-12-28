@@ -38,6 +38,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { claudeProviderAutoCompactWindow } from '../claude/compact-window'
 import { hasCustomClaudeBaseUrl, mergeClaudeSettings } from '../claude/reports'
 import {
   CODEX_CLI_ORIGINATOR,
@@ -865,6 +866,7 @@ export function buildSessionProviderLaunch(
   switch (input.harnessId) {
     case 'claude-code': {
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
+      const autoCompactWindow = claudeProviderAutoCompactWindow(model, contextWindow)
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...claudeCredentials(input.provider, token, customHeaders),
@@ -879,13 +881,10 @@ export function buildSessionProviderLaunch(
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        ...(contextWindow
-          ? {
-              CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
-              CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
-            }
-          : // One in the user's own settings was written for another model.
-            { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '' }),
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: contextWindow ? String(contextWindow) : '',
+        ...(autoCompactWindow !== null
+          ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(autoCompactWindow) }
+          : {}),
       }
       return {
         env: claudeEnv,
@@ -1400,6 +1399,43 @@ export function buildOfficialClaudeIsolationEnv(
   return clear
 }
 
+function hasNonEmptyClaudeEnvVar(
+  settingsEnv: Record<string, unknown>,
+  shellEnv: Readonly<Env>,
+  key: string,
+  platform: Platform,
+): boolean {
+  const fromShell = getEnv(shellEnv, key, platform)
+  if (fromShell !== undefined && fromShell.trim() !== '') return true
+  if (platform !== 'win32') {
+    const value = settingsEnv[key]
+    return typeof value === 'string' && value.trim() !== ''
+  }
+  const upper = key.toUpperCase()
+  return Object.entries(settingsEnv).some(
+    ([name, value]) =>
+      name.toUpperCase() === upper && typeof value === 'string' && value.trim() !== '',
+  )
+}
+
+/**
+ * Clears a stale `CLAUDE_CODE_AUTO_COMPACT_WINDOW` left beside a non-official `ANTHROPIC_BASE_URL`
+ * in `~/.claude/settings.json` or the shell so another provider's cap cannot leak into a Kettu
+ * custom-provider session or block `/autocompact`. Leaves explicit user settings untouched when
+ * no foreign gateway base URL is present.
+ */
+export function buildForeignClaudeCompactWindowClear(
+  userSettings: Record<string, unknown>,
+  shellEnv: Readonly<Env>,
+  platform: Platform,
+): Record<string, string> {
+  if (!hasCustomClaudeBaseUrl(shellEnv, userSettings, platform)) return {}
+  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
+  return hasNonEmptyClaudeEnvVar(settingsEnv, shellEnv, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', platform)
+    ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '' }
+    : {}
+}
+
 /** 将 Kettu 托管的 OpenCode provider 条目无损合并进 `OPENCODE_CONFIG_CONTENT`（保留 skills 等其它键）。 */
 export function mergeOpenCodeConfigContent(
   existingContent: string | undefined,
@@ -1495,6 +1531,7 @@ export async function writeTerminalProviderConfig(
         case 'claude-code': {
           const settings = parseJsoncObject(file, text)
           const window = contextWindow ? String(contextWindow) : undefined
+          const autoCompactWindow = claudeProviderAutoCompactWindow(model, contextWindow)
           const wrote = {
             apiKeyHelper: nonEmpty(settings.apiKeyHelper) ? '' : settings.apiKeyHelper,
             ANTHROPIC_BASE_URL: baseUrl,
@@ -1504,7 +1541,8 @@ export async function writeTerminalProviderConfig(
             ANTHROPIC_SMALL_FAST_MODEL: fastModel,
             CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
             CLAUDE_CODE_MAX_CONTEXT_TOKENS: window,
-            CLAUDE_CODE_AUTO_COMPACT_WINDOW: window,
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW:
+              autoCompactWindow !== null ? String(autoCompactWindow) : undefined,
           }
           const { changes, takeover } = claudeTerminalEdit(settings, previous, wrote)
           return { text: changes.length ? applyJsoncChanges(text, changes) : null, takeover }

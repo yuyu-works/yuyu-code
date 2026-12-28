@@ -1,7 +1,6 @@
 // The confirmation a native plugin's Install opens: where it goes, who signed it, what it can do
 // and what the system asks for besides.
 
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { Alert02Icon, ComputerIcon, Shield01Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -21,7 +20,8 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { currentLocale } from '@renderer/lib/i18n'
 import { platform } from '@renderer/lib/platform'
-import { Group, Line } from './plugin-install'
+import { nativeMaker } from './makers'
+import { Group, Line } from './plugin-consent'
 import { RecallWarning } from './plugin-recall'
 
 export function NativeInstallDialog({
@@ -64,7 +64,7 @@ export function NativeInstallDialog({
       <SettingsDialogContent className="mx-sheet-dialog mx-plugin-consent">
         <SettingsDialogHeader title={t('get.nativeSheet.title', { name: texts.title })}>
           {t('get.nativeSheet.byline', {
-            publisher: manifest.official ? PRODUCT_NAME : manifest.publisher,
+            publisher: nativeMaker(manifest)?.name ?? '',
             version: manifest.version,
           })}
         </SettingsDialogHeader>

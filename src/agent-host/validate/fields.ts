@@ -3,6 +3,7 @@
 import { isHarnessId, type HarnessId } from '@shared/agents'
 import { SESSION_ID_CHARS } from '@shared/front-sessions'
 import type { Platform } from '@shared/platform'
+import { isExternalAgent } from '@shared/agents'
 import { isAgentId, type AgentId } from '@shared/thread'
 import {
   isShownPart,
@@ -26,7 +27,9 @@ export function harnessIdField(o: Record<string, unknown>, key: string): Harness
 
 export function agentIdField(o: Record<string, unknown>, key: string): AgentId {
   const value = o[key]
-  if (!isAgentId(value)) throw invalidParams(`${key} must be a valid agent id`)
+  if (!isAgentId(value) || isExternalAgent(value)) {
+    throw invalidParams(`${key} must be a valid agent id`)
+  }
   return value
 }
 
@@ -89,7 +92,10 @@ export function optionalRequestId(o: Fields): { requestId?: string } {
 
 export function agentId(o: Fields, key = 'agentId'): AgentId {
   const value = string(o, key, ID_CHARS)
-  if (!isAgentId(value)) throw invalidParams(t('agent.unknown', { agent: value }))
+  // An external account is only ever reached through its own Bot.
+  if (!isAgentId(value) || isExternalAgent(value)) {
+    throw invalidParams(t('agent.unknown', { agent: value }))
+  }
   return value
 }
 

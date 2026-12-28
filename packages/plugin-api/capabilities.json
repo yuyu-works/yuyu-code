@@ -597,8 +597,8 @@
         "zh-CN": "接入 Kettu Cloud Connector"
       },
       "description": {
-        "en": "Connect to Kettu Cloud Connectors (connectors.kettu.sh) using your signed-in Kettu account to receive and reply to webhook mentions.",
-        "zh-CN": "使用当前 Kettu 账号连接官方云中继（connectors.kettu.sh），接收并回复外部 Webhook 提及。"
+        "en": "Receive and reply to webhook mentions through your configured connector.",
+        "zh-CN": "通过已配置的连接器接收并回复外部 Webhook 提及。"
       }
     },
     {

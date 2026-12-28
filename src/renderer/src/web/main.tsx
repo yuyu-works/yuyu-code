@@ -49,7 +49,7 @@ followKeyboard()
 const pluginShell = hasPluginShell()
 const settings = new WebSettings(storage('localStorage'))
 const lockManager = new WebLockManager()
-const browser = browserDevice(navigator.userAgent)
+const browser = browserDevice(navigator.userAgent, navigator.maxTouchPoints)
 const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.platform }
 const root = document.getElementById('root')!
 

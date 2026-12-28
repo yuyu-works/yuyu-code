@@ -145,7 +145,7 @@ export const PLUGIN_TOOL_GROUPS = {
       'read_skill',
     ]),
   },
-  genui: { all: IN_SESSION },
+  genui: { all: IN_SESSION, except: { save_card: AGENT } },
   plan: { all: AGENT },
   reports: { all: { closed: 'name' } },
   plugins: { all: { closed: 'plugins', instead: 'plugins.call' } },

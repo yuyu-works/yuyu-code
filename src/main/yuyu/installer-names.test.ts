@@ -167,9 +167,18 @@ describe("the Mac app's name", () => {
       CFBundleAlternateNames: [PRODUCT_NAME_ZH],
     })
     const strings = config.mac.extraResources.filter(({ to }) => to.endsWith('/InfoPlist.strings'))
-    expect(strings.map(({ to }) => to.split('/')[0])).toEqual(['zh_CN.lproj', 'zh_TW.lproj'])
-    for (const { from } of strings) {
-      expect(read(from)).toContain(`CFBundleDisplayName = "${PRODUCT_NAME_ZH}";`)
+    expect(strings.map(({ to }) => to.split('/')[0])).toEqual([
+      'en.lproj',
+      'zh-Hans.lproj',
+      'zh_CN.lproj',
+      'zh_TW.lproj',
+    ])
+    for (const { from, to } of strings) {
+      if (to.startsWith('en.')) {
+        expect(read(from)).not.toContain(PRODUCT_NAME_ZH)
+        continue
+      }
+      expect(read(from)).toMatch(new RegExp(`"?CFBundleDisplayName"? = "${PRODUCT_NAME_ZH}";`))
     }
   })
 })

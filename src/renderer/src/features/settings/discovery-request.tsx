@@ -37,7 +37,7 @@ import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/l
 import { currentLocale } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { isWeb } from '@renderer/lib/platform'
-import { subscribeSeconds } from '@renderer/lib/use-now'
+import { secondsMonotonic, secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -691,7 +691,8 @@ function useGroupCode(group: PairGroup | null, entries: DiscoveryEntry[]): strin
 function ExpiresIn({ deadline, wallClock = false }: { deadline: number; wallClock?: boolean }) {
   const { t } = useTranslation('settings')
   const read = useCallback(
-    () => Math.max(0, Math.ceil((deadline - (wallClock ? Date.now() : performance.now())) / 1000)),
+    () =>
+      Math.max(0, Math.ceil((deadline - (wallClock ? secondsTime() : secondsMonotonic())) / 1000)),
     [deadline, wallClock],
   )
   const seconds = useSyncExternalStore(subscribeSeconds, read, read)
