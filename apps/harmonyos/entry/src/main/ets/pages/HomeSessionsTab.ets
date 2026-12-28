@@ -2050,7 +2050,7 @@ export struct HomeSessionsTab {
                 bubbleColor: this.palette.subtle,
                 okColor: this.palette.ok,
                 foxColor: this.palette.fox,
-                amberColor: this.palette.attDot,
+                waitsColor: this.palette.attDot,
                 dangerColor: this.palette.dangerStrong,
                 trackColor: this.palette.ringTrack,
                 offColor: this.palette.ringTrack,
