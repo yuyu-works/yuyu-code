@@ -27,7 +27,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { shortDuration } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -646,7 +646,7 @@ export function CommandLogsDialog({
                           onClick={stop}
                         >
                           {stopping ? (
-                            <TurnDots phase="working" className="kl-inline-dots" />
+                            <WaitDots className="kl-inline-dots" />
                           ) : (
                             <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
                           )}
@@ -932,7 +932,7 @@ export function CommandLogsDialog({
                           {canStopSelected && (
                             <Button variant="outline" size="sm" disabled={stopping} onClick={stop}>
                               {stopping ? (
-                                <TurnDots phase="working" className="kl-inline-dots" />
+                                <WaitDots className="kl-inline-dots" />
                               ) : (
                                 <PaneIcon icon={Message01Icon} size={13} />
                               )}
@@ -955,7 +955,7 @@ export function CommandLogsDialog({
                       </div>
                     ) : log.loading || readingFull ? (
                       <div className="kl-empty">
-                        <TurnDots phase="working" />
+                        <WaitDots />
                         <p className="kl-empty-desc">
                           {t(readingFull ? 'logs.loadingOutput' : 'detail.refreshed')}
                         </p>
@@ -1021,7 +1021,7 @@ export function CommandLogsDialog({
                                 onClick={log.loadEarlier}
                               >
                                 {earlierBar.loading ? (
-                                  <TurnDots phase="working" className="kl-inline-dots" />
+                                  <WaitDots className="kl-inline-dots" />
                                 ) : (
                                   <PaneIcon icon={RefreshIcon} size={11} />
                                 )}

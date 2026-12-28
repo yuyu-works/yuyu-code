@@ -354,7 +354,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const memberStatusPill = (status: string) => {
     if (status === 'suspended') {
-      return <Pill tone="attention">{t('teamWorkspace.common.statusSuspended')}</Pill>
+      return <Pill tone="warning">{t('teamWorkspace.common.statusSuspended')}</Pill>
     }
     if (status === 'waiting-key' || status === 'pending-confirm') {
       return <Pill tone="neutral">{t('teamWorkspace.common.statusPending')}</Pill>

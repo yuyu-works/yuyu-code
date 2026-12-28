@@ -25,7 +25,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { SetButton } from '@renderer/features/settings/controls'
 import {
   SettingsDialogBody,
@@ -230,7 +230,7 @@ function LocalSkillPreviewBody({
       <SettingsDialogBody>
         {!preview && !error && (
           <p className="k-pub-checking" role="status">
-            <TurnDots phase="working" />
+            <WaitDots />
             {t('skills.localPreview.checking')}
           </p>
         )}
@@ -545,7 +545,7 @@ function LocalSkillBatchPreviewBody({
       <SettingsDialogBody>
         {!summary && (
           <p className="k-pub-checking" role="status">
-            <TurnDots phase="working" />
+            <WaitDots />
             {t('skills.localPreview.checkingBatch', {
               done: checkProgress.done,
               total: checkProgress.total,
@@ -595,7 +595,7 @@ function LocalSkillBatchPreviewBody({
                       </span>
                       <span className="k-v2-batch-skills__tags">
                         {isInstalling && (
-                          <span className="mx-tag" data-tone="blue">
+                          <span className="mx-tag">
                             {t('skills.localPreview.statusInstalling')}
                           </span>
                         )}
@@ -728,7 +728,7 @@ function LocalSkillBatchPreviewBody({
         start={
           installProgress ? (
             <span className="k-v2-batch-progress" role="status">
-              <TurnDots phase="working" />
+              <WaitDots />
               <span>
                 {t('skills.localPreview.installingBatch', {
                   current: installProgress.current,

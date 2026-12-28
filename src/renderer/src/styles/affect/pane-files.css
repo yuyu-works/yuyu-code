@@ -550,7 +550,7 @@
   animation: kp-rise var(--duration-base) var(--ease-out-quint);
 }
 .kp-lines > svg {
-  color: var(--pane-fox);
+  color: var(--control-on);
 }
 .kp-lines kbd {
   font: inherit;
@@ -1378,7 +1378,7 @@
   background: var(--bg-hover);
 }
 .kp-review-dock__toggle > svg:first-child {
-  color: var(--control-on);
+  color: var(--text-secondary);
 }
 .kp-review-dock__summary {
   overflow: hidden;

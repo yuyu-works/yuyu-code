@@ -19,7 +19,7 @@ import { pairFailure, type PairFailure } from '@shared/yuyu/pair-link'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog } from '@renderer/components/ui/dialog'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { mediumAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { signIn } from '@renderer/stores/account'
@@ -172,7 +172,7 @@ export function AccountHostsState({ discovered }: { discovered: DiscoveredHosts 
           disabled={refresh.phase === 'turning'}
           icon={
             refresh.phase === 'turning' ? (
-              <TurnDots phase="working" className="size-3" />
+              <WaitDots className="size-3 text-current" />
             ) : (
               <Icon icon={RefreshIcon} size={14} />
             )
@@ -212,7 +212,7 @@ export function AccountHostsActions({ signedOut }: { signedOut: boolean }) {
           disabled={refreshing}
           icon={
             refreshing ? (
-              <TurnDots phase="working" className="size-3" />
+              <WaitDots className="size-3 text-current" />
             ) : (
               <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
             )
@@ -484,7 +484,7 @@ export function AccountPairFlow({
         start={
           status && (
             <span role="status" className="kettu-sd__status">
-              <TurnDots phase="working" className="size-3" />
+              <WaitDots className="size-3" />
               {status}
             </span>
           )
@@ -746,7 +746,7 @@ export function AccountPairAllFlow({
         start={
           status && (
             <span role="status" className="kettu-sd__status">
-              <TurnDots phase="working" className="size-3" />
+              <WaitDots className="size-3" />
               {status}
             </span>
           )
@@ -853,7 +853,7 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
       ) : step.kind === 'failed' ? (
         <Pill tone="warning">{t('hosts.account.pairAll.state.failed')}</Pill>
       ) : (
-        <TurnDots phase="working" className="size-3" />
+        <WaitDots className="size-3" />
       )}
     </li>
   )
@@ -865,7 +865,7 @@ export function PairCode({ code }: { code: string | null }) {
   if (code === null) {
     return (
       <div className="kettu-sd__code" data-pending="">
-        <TurnDots phase="working" className="size-3.5" />
+        <WaitDots className="size-3.5" />
       </div>
     )
   }

@@ -796,7 +796,7 @@ export function WorkflowBlueprint({
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-meta font-medium text-primary">{title}</span>
                         {step.reviewOf.length > 0 && (
-                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
+                          <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                             {t('newSession.workflow.freshReviewShort')}
                           </span>
                         )}
@@ -1236,14 +1236,6 @@ function DagViewport({
           const remoteHost = hostLabelFor(spec.hostSpec)
           const stepMode: StepMode = stepModeOf(step)
           const selected = selectedStepId === step.id
-          const modeTone =
-            stepMode === 'input'
-              ? 'bg-warning-tint text-warning'
-              : stepMode === 'collab'
-                ? 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-                : stepMode === 'review'
-                  ? 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-                  : 'bg-subtle text-tertiary'
 
           // H1 墨黑素雅 + 细虚线暂停框用户输入节点
           if (spec.kind === 'human') {
@@ -1260,12 +1252,7 @@ function DagViewport({
                     <Glyph icon={UserIcon} size={11} />
                   </span>
                   <span className="kettu-wf-node__title">{title}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                      modeTone,
-                    )}
-                  >
+                  <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                 </div>
@@ -1297,12 +1284,7 @@ function DagViewport({
                 <span className="kettu-wf-disc">{String(index + 1).padStart(2, '0')}</span>
                 <span className="kettu-wf-node__title">{title}</span>
                 <span className="flex shrink-0 items-center gap-1">
-                  <span
-                    className={cn(
-                      'rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                      modeTone,
-                    )}
-                  >
+                  <span className="rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                   {remoteHost && (

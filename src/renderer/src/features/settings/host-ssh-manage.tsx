@@ -44,7 +44,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { dismissSshUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -235,7 +235,7 @@ export function YuyuRow({
       }
     >
       {updating ? (
-        <TurnDots phase="working" />
+        <WaitDots />
       ) : waitingIdle ? (
         <span className="inline-flex items-center gap-2">
           <BackgroundDots />

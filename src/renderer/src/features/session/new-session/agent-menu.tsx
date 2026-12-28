@@ -1360,7 +1360,7 @@ function RailRow({
           title={nonLimitTag.title ?? undefined}
           className={cn(
             'shrink-0 pl-2 text-xs',
-            nonLimitTag.tone === 'attention'
+            nonLimitTag.tone === 'warning'
               ? 'text-warning'
               : nonLimitTag.tone === 'danger'
                 ? 'text-danger'

@@ -156,7 +156,7 @@
   background: var(--success);
 }
 .kettu-host-mark__dot[data-state='connecting'] {
-  background: var(--limit-warn);
+  background: var(--text-tertiary);
   contain: strict;
   will-change: opacity;
   /* 限制主机重连状态点以 15fps 步进闪烁，降低高刷屏合成频率。 */

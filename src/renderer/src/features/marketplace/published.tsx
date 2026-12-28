@@ -183,7 +183,8 @@ export function SessionLink({
 export function ReviewPill({ held }: { held: boolean }) {
   const { t } = useTranslation('marketplace')
   return held ? (
-    <StatePill tone="attention">{t('published.review.waiting')}</StatePill>
+    // color-role: it waits for the Marketplace's review, not for the user
+    <StatePill tone="warning">{t('published.review.waiting')}</StatePill>
   ) : (
     <StatePill tone="danger">
       <Icon icon={Alert02Icon} size={12} />
@@ -240,7 +241,7 @@ export function StatePill({
   tone,
   children,
 }: {
-  tone?: 'success' | 'danger' | 'attention'
+  tone?: 'success' | 'danger' | 'warning'
   children: ReactNode
 }) {
   return (

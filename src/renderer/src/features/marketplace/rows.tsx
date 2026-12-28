@@ -19,7 +19,7 @@ import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { installServer } from './actions'
 import { ErrorDetailsDisclosure } from './catalog-failure'
 import { ConnectButton } from './connect'
@@ -351,7 +351,7 @@ export function MoreButton({
         </span>
       )}
       <MoreLabel names={items.map((item) => item.title)} open={open} />
-      {loading ? <TurnDots phase="working" /> : <Icon icon={ArrowRight01Icon} size={14} />}
+      {loading ? <WaitDots /> : <Icon icon={ArrowRight01Icon} size={14} />}
     </button>
   )
 }

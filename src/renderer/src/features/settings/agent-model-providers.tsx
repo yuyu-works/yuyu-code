@@ -372,7 +372,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         </span>
         <span className="kmp-arow__end" onClick={(e) => e.stopPropagation()}>
           {!officialDisabled && officialNeedsSignIn && (
-            <Pill tone="attention">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
+            <Pill tone="warning">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
           )}
           <SettingSwitch
             label={officialTitle}

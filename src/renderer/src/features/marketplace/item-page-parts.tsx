@@ -56,7 +56,7 @@ export function InstalledStatePill({
   tone = 'ok',
 }: {
   label: string
-  tone?: 'ok' | 'warn' | 'bad' | 'off'
+  tone?: 'ok' | 'ask' | 'warn' | 'bad' | 'off'
 }) {
   return (
     <span className="mx-state-pill" data-tone={tone}>

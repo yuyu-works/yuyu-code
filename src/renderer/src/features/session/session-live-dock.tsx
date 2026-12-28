@@ -340,7 +340,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalPassword(entry.id)}
         >
@@ -374,7 +374,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--asks"
+            className="ks-tray-btn ks-tray-btn--primary"
             aria-describedby={textId}
             onClick={handlers.onBrowserDone}
           >
@@ -391,7 +391,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -407,7 +407,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -442,7 +442,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--asks"
+            className="ks-tray-btn ks-tray-btn--primary"
             aria-describedby={textId}
             onClick={handlers.onComputerHandBack}
           >

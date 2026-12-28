@@ -1011,7 +1011,7 @@
   width: var(--status-dot-size);
   height: var(--status-dot-size);
   border-radius: var(--status-dot-radius);
-  background: var(--attention-dot);
+  background: var(--status-dot-unread);
   box-shadow: 0 0 0 1.5px var(--bg-app);
 }
 .kbw-bar-sep {
@@ -1834,7 +1834,7 @@
   background: var(--danger);
 }
 .kbp-sdot--warn {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 .kbp-sdot--muted {
   background: var(--text-tertiary);
@@ -3290,7 +3290,7 @@ button.kbs-crumb:hover {
   font-variant-numeric: tabular-nums;
 }
 .kbmd-meta__count[data-warn] {
-  color: var(--attention);
+  color: var(--warning);
 }
 .kbmd-editor-head {
   display: flex;
@@ -4317,7 +4317,7 @@ button.kbs-crumb:hover {
   color: var(--success);
 }
 .kbp-status-tag[data-tone='attention'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 .kbp-bar-status {
@@ -4785,7 +4785,7 @@ button.kbs-crumb:hover {
   color: var(--danger);
 }
 .kbr-run-mark[data-tone='wait'] {
-  color: var(--warning);
+  color: var(--attention-dot);
 }
 .kbr-run-mark[data-tone='busy'] {
   color: var(--attention-dot);

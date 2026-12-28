@@ -119,7 +119,7 @@ import {
   setArtifactsView,
   useViewStore,
 } from '@renderer/stores/view'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { artifactSharing, isArtifactPublishedNow } from './artifact-host'
 import { ArtifactCard, CardSkeleton, type SelectEvent } from './artifact-card'
 import type { OpenAt } from './artifact-tile'
@@ -1325,7 +1325,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                     }
                   >
                     {batchBusy ? (
-                      <TurnDots phase="working" />
+                      <WaitDots className="text-current" />
                     ) : (
                       <Icon icon={DeletePutBackIcon} size={13} />
                     )}
@@ -1417,7 +1417,11 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                 disabled={batchBusy}
                 onClick={() => void handleBatchSoftDelete()}
               >
-                {batchBusy ? <TurnDots phase="working" /> : <Icon icon={Delete02Icon} size={13} />}
+                {batchBusy ? (
+                  <WaitDots className="text-current" />
+                ) : (
+                  <Icon icon={Delete02Icon} size={13} />
+                )}
                 <span>
                   {batchBusy
                     ? t('batch.moving')
@@ -1462,7 +1466,7 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
                 onClick={() => void handleBatchRestore(selectedTrashArtifacts)}
               >
                 {batchBusy ? (
-                  <TurnDots phase="working" />
+                  <WaitDots className="text-current" />
                 ) : (
                   <Icon icon={DeletePutBackIcon} size={13} />
                 )}

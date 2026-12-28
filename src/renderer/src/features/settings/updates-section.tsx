@@ -40,7 +40,7 @@ import { CommandLine } from '@renderer/components/command-line'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Bar } from '@renderer/components/ui/bar'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   deriveFleetViewModel,
@@ -941,7 +941,7 @@ export function UpdatesOverview() {
                   )}
                   {item.phase === 'installing' && (
                     <>
-                      <TurnDots phase="working" className="size-3" />
+                      <WaitDots className="size-3" />
                       <SetButton
                         variant="ghost"
                         size="sm"
@@ -1404,7 +1404,7 @@ export function UpdatesOverview() {
                           {t('common:actions.cancel')}
                         </SetButton>
                       )}
-                      {node.phase === 'checking' && <TurnDots phase="working" className="size-3" />}
+                      {node.phase === 'checking' && <WaitDots className="size-3" />}
                       {node.phase === 'waiting_idle' && (
                         <>
                           <SetButton
@@ -1438,7 +1438,7 @@ export function UpdatesOverview() {
                             {t('updates:fleet.reconnect')}
                           </SetButton>
                         ) : (
-                          <TurnDots phase="working" className="size-3" />
+                          <WaitDots className="size-3" />
                         ))}
                       {node.phase === 'awaiting_confirmation' &&
                         (confirmTask ? (

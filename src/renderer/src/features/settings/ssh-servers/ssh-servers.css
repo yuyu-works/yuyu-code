@@ -139,7 +139,7 @@
 
 .ss-status[data-kind='checking'] {
   margin: 0 2px;
-  color: var(--thread-fox);
+  color: var(--text-tertiary);
 }
 
 .ss-status[data-kind='down'],

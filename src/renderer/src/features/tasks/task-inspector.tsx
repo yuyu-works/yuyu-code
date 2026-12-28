@@ -617,13 +617,11 @@ function StepDetailBody({
   const variant =
     summary.state === 'done'
       ? 'success'
-      : summary.state === 'running'
-        ? 'info'
+      : summary.state === 'running' || summary.state === 'needs_you'
+        ? 'attention'
         : summary.state === 'error'
           ? 'error'
-          : summary.state === 'needs_you'
-            ? 'warning'
-            : 'neutral'
+          : 'neutral'
 
   return (
     <div className="flex flex-col gap-3">
@@ -644,7 +642,7 @@ function StepDetailBody({
             {summary.state === 'running' ? (
               <TurnDots phase="working" className="shrink-0" />
             ) : step.by === 'you' ? (
-              <Glyph icon={UserIcon} size={15} className="shrink-0 text-(--attention)" />
+              <Glyph icon={UserIcon} size={15} className="shrink-0 text-icon" />
             ) : (
               <Glyph icon={CheckmarkCircle02Icon} size={15} className="shrink-0 text-icon" />
             )}
@@ -663,7 +661,7 @@ function StepDetailBody({
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-meta font-medium text-primary">
               {step.by === 'you' ? (
                 <>
-                  <Glyph icon={UserIcon} size={12} className="text-(--attention)" />
+                  <Glyph icon={UserIcon} size={12} className="text-icon" />
                   <span>{t('flow.you')}</span>
                 </>
               ) : pick ? (
@@ -828,9 +826,7 @@ function StepDetailBody({
           <div
             className={cn(
               'flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-small',
-              cb?.tripped
-                ? 'bg-[color-mix(in_srgb,var(--attention)_12%,transparent)] text-(--attention)'
-                : 'bg-subtle text-secondary',
+              cb?.tripped ? 'bg-warning-tint text-warning' : 'bg-subtle text-secondary',
             )}
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">

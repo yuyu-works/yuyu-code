@@ -756,7 +756,7 @@ export function StepInspector({
                                         className={cn(
                                           'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[calc(11px*var(--ui-scale))] transition-colors',
                                           active
-                                            ? 'bg-(--warning-tint) font-medium text-warning ring-[0.5px] ring-[color-mix(in_srgb,var(--warning)_24%,transparent)]'
+                                            ? 'bg-(--control-on-tint) font-medium text-(--control-on) ring-[0.5px] ring-[color-mix(in_srgb,var(--control-on)_24%,transparent)]'
                                             : 'bg-subtle text-secondary hover:text-primary',
                                         )}
                                       >
@@ -824,7 +824,7 @@ export function StepInspector({
                     <span>{t('editor.advancedSectionTitle')}</span>
                     <span className="inline-flex items-center gap-1.5 text-[calc(11px*var(--ui-scale))] font-normal text-tertiary">
                       {advancedCount > 0 ? (
-                        <span className="rounded-md bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] px-1.5 py-0.5 font-medium text-(--agent-violet)">
+                        <span className="rounded-md bg-subtle px-1.5 py-0.5 font-medium text-secondary">
                           {t('editor.advancedConfiguredCount', { count: advancedCount })}
                         </span>
                       ) : (

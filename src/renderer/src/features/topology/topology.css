@@ -335,7 +335,7 @@
 }
 
 .topo-node[data-account='remote_off'] .topo-status {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 
 .topo-node[data-state='offline'] .topo-status {

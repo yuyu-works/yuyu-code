@@ -40,7 +40,7 @@ import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Markdown } from '@renderer/features/session/markdown'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import {
   useCloudOffHere,
@@ -189,7 +189,7 @@ function SkillFilesPreview({ id, kind }: { id: string; kind: 'installed' | 'buil
       <section className="k-v2-skill-section">
         <h3>{t('skills.files.heading')}</h3>
         <p className="k-pub-checking" role="status">
-          <TurnDots phase="working" />
+          <WaitDots />
           {t('skills.files.loading')}
         </p>
       </section>

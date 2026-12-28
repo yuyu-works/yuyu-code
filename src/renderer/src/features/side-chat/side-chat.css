@@ -191,9 +191,6 @@
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--text-tertiary);
 }
-.kc-dots {
-  color: var(--control-on);
-}
 .kc-stop {
   height: calc(24px * var(--ui-scale));
   margin-left: auto;

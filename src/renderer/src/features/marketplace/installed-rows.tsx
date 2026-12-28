@@ -36,15 +36,15 @@ export function InstalledTable({ middle, children }: { middle: string; children:
 }
 
 interface RowStatusProps {
-  tone: 'ok' | 'off' | 'update' | 'warn' | 'info'
+  tone: 'ok' | 'off' | 'update' | 'ask' | 'warn' | 'info'
   children: string
 }
 
-/** A row's state: a tinted text tag, an update arrow, or a warning. */
+/** A row's state: a tinted text tag, an update arrow, what waits for the user, or a warning. */
 export function RowStatus({ tone, children }: RowStatusProps) {
   return (
     <span className="mk5-status" data-tone={tone}>
-      {tone === 'warn' ? (
+      {tone === 'warn' || tone === 'ask' ? (
         <Icon icon={Alert02Icon} size={14} />
       ) : tone === 'update' ? (
         <Icon icon={ArrowUp02Icon} size={14} />
@@ -107,7 +107,7 @@ export function InstalledRow({
       kindName={t(`kind.${item.kind}`)}
       on={!off}
       status={status.props.children}
-      tone={status.props.tone}
+      tone={status.props.tone === 'ask' ? 'warn' : status.props.tone}
       parts={{ icon: tile, about: middle, status, step, switch: end }}
       onOpen={onOpen}
     >

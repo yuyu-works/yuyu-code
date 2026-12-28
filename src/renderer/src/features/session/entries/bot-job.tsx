@@ -31,9 +31,8 @@ function requestStatusBadgeVariant(
 ): 'attention' | 'info' | 'warning' | 'success' | 'error' | 'neutral' {
   switch (status) {
     case 'waiting_user':
-      return 'attention'
     case 'running':
-      return 'info'
+      return 'attention'
     case 'waiting_host':
     case 'approval_timeout':
       return 'warning'

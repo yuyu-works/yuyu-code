@@ -3231,7 +3231,7 @@ function WorkflowDetail({
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 
   const state = running ? (
-    <Badge variant={task.needsYou ? 'warning' : 'info'}>
+    <Badge variant="attention">
       {current
         ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
         : t('tasks.groups.queued')}

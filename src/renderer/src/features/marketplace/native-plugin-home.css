@@ -46,11 +46,9 @@
   font-weight: var(--weight-medium);
   color: var(--muted);
 }
+/* color-role: its program is up, no agent works */
 .k-native-run[data-state='running'] {
   color: var(--success);
-}
-.k-native-run[data-state='starting'] {
-  color: var(--tone-amber);
 }
 .k-native-run[data-state='failed'] {
   color: var(--danger);

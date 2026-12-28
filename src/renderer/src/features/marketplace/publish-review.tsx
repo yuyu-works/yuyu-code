@@ -78,7 +78,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { Markdown } from '@renderer/features/session/markdown'
 import { PublishDetails } from '@renderer/features/session/entries/market-publish-entry'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { bytes, monthDay } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
@@ -2616,7 +2616,7 @@ function NoReview({
   if (checking || !plan) {
     return (
       <p className="pf-checking" role="status">
-        <TurnDots phase="working" />
+        <WaitDots />
         {t('marketplace:published.dialogs.folder.checking', { folder: source })}
       </p>
     )

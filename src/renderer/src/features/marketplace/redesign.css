@@ -458,7 +458,7 @@
   background: var(--warning-tint);
 }
 .mx-note[data-tone='warn'] > svg {
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-note--findings {
   align-items: flex-start;
@@ -502,8 +502,8 @@
 .mx-finding__rule {
   padding: 1px 6px;
   border-radius: calc(var(--radius) * 5 / 6);
-  background: color-mix(in srgb, var(--attention) 14%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   font-family: var(--font-mono);
@@ -598,7 +598,7 @@
   align-items: center;
   gap: var(--space-1);
   font-weight: var(--weight-medium);
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-warn svg {
   width: 13px;
@@ -694,7 +694,7 @@
 }
 .mx-pill[data-tone='warn'] {
   background: var(--warning-tint);
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-pill[data-tone='info'] {
   background: var(--info-tint);
@@ -937,7 +937,7 @@
   color: var(--success);
 }
 .mx-need[data-tone='warn'] > svg {
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-need b {
   display: block;
@@ -1769,7 +1769,7 @@
   color: var(--success);
 }
 .mx-check[data-tone='warn'] > svg {
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-check small {
   display: block;
@@ -2106,7 +2106,7 @@
   width: calc(22px * var(--ui-scale));
   height: calc(22px * var(--ui-scale));
   border-radius: 50%;
-  background: var(--send);
+  background: var(--composer-send-bg);
 }
 .mx-mock__topbar {
   display: flex;
@@ -2945,13 +2945,13 @@
   flex: none;
 }
 .mx-tweak-mock__dot--running {
-  background: var(--status-dot-running, var(--control-on));
+  background: var(--status-dot-running, var(--send));
 }
 .mx-tweak-mock__dot--done {
   background: var(--status-dot-done, var(--success));
 }
 .mx-tweak-mock__dot--waiting {
-  background: var(--status-dot-waiting, var(--warning));
+  background: var(--status-dot-waiting, var(--attention-dot));
 }
 .mx-tweak-mock__main {
   position: relative;
@@ -4135,8 +4135,8 @@
 }
 .mx-tag[data-tone='warn'] {
   border-color: transparent;
-  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
-  color: var(--attention-dot);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
 }
 .mx-row__text b .mx-tag,
 .mk5-row__id b .mx-tag {
@@ -4337,7 +4337,7 @@
   color: var(--muted);
 }
 .mx-conn-stage__icon[data-tone='warn'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 .mx-conn-stage__icon[data-tone='danger'] {
   color: var(--danger);
@@ -4430,7 +4430,7 @@
   font-weight: var(--weight-medium);
 }
 .mx-conn-step[data-state='warn'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .mx-conn-step__badge {
@@ -4452,8 +4452,8 @@
   color: var(--mx-link);
 }
 .mx-conn-step[data-state='warn'] .mx-conn-step__badge {
-  background: color-mix(in srgb, var(--attention) 14%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
 }
 .mx-conn-step[data-state='pending'] .mx-conn-step__badge {
   box-shadow: inset 0 0 0 1px var(--border-strong);

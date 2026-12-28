@@ -47,7 +47,7 @@ import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspa
 import { SUBAGENT_ICON } from './subagent/icon'
 import { normalizeSubagentModel, subagentModelName } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
-import { TurnDots } from './turn-dots'
+import { WaitDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
@@ -704,7 +704,7 @@ function TitleButton({
       className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
       onClick={regenerating ? undefined : onRename}
     >
-      {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
+      {regenerating && <WaitDots className="size-3 shrink-0 text-current" />}
       <span className="truncate">{label}</span>
     </Button>
   )

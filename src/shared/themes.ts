@@ -416,7 +416,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['subagent-stopped-border', 'border-subtle'],
   ['subagent-failed', 'danger'],
   ['subagent-failed-border', 'border-subtle'],
-  ['status-dot-running', 'control-on'],
+  ['status-dot-running', 'send'],
   ['status-dot-active', 'send'],
   ['status-dot-waiting', 'attention-dot'],
   ['status-dot-done', 'success'],
@@ -493,7 +493,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['project-folder-tab', 'ansi-blue'],
   // Panes, composer effort and semantic fills.
   ['pane-agent', 'send'],
-  ['pane-asks', 'merged'],
+  ['pane-asks', 'attention-dot'],
   ['pane-you', 'info'],
   ['composer-ultra-text', 'ansi-magenta'],
   ['destructive-foreground', 'bg-surface'],

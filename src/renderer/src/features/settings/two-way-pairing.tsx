@@ -5,7 +5,7 @@ import { markHidden } from '@shared/hidden-text'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { SetButton } from './controls'
@@ -73,7 +73,7 @@ export function HostAccessChoice({
   if (result === 'waiting') {
     return (
       <p role="status" className="kettu-sd__status">
-        <TurnDots phase="working" className="size-3" />
+        <WaitDots className="size-3" />
         {t('hosts.twoWay.result.waiting', { name: target })}
       </p>
     )

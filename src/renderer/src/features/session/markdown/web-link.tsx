@@ -131,7 +131,7 @@ function SiteTile({ url, inline = true }: { url: string; inline?: boolean }) {
         data-local=""
         className={cn(
           tile,
-          'bg-[color-mix(in_srgb,var(--thread-fox)_14%,transparent)] text-(--thread-fox)',
+          'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)',
         )}
       >
         <HugeiconsIcon icon={Globe02Icon} strokeWidth={1.9} aria-hidden className="size-2.5" />

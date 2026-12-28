@@ -65,8 +65,8 @@
 }
 
 .pp-state[data-k='held'] {
-  color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
 }
 
 .pp-state[data-k='listed'] {
@@ -98,8 +98,8 @@
 }
 
 .pp-left {
-  color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
 }
 
 .pp-left[data-ok] {
@@ -188,7 +188,7 @@ button.pp-pop__r {
 }
 
 .pp-pop__ic[data-k='w'] {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .pp-pop__ic[data-k='y'] {
@@ -244,8 +244,8 @@ button.pp-pop__r {
 }
 
 .pp-src[data-k='machine'] {
-  color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
 }
 
 .pp-src[data-k='agent'] {
@@ -339,7 +339,7 @@ button.pp-pop__r {
 }
 
 .pp-cat[data-warn] {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .pp-factbtn {

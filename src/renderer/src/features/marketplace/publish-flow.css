@@ -437,7 +437,7 @@
 }
 
 .pf-status[data-tone='bad'] {
-  color: var(--attention);
+  color: var(--danger);
   font-weight: 500;
 }
 
@@ -1216,8 +1216,8 @@
 }
 
 .pf-chk__ic[data-state='info'] {
-  background: color-mix(in srgb, var(--attention) 14%, transparent);
-  color: var(--attention);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
 }
 
 .pf-who__ic {
@@ -1449,7 +1449,7 @@
 }
 
 .pf-live__badge[data-held] {
-  background: var(--attention);
+  background: var(--warning);
 }
 
 .pf-live__body > h2 {

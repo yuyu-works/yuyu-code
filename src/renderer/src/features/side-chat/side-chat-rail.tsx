@@ -1334,7 +1334,7 @@ const SideEntry = memo(function SideEntry({
         <div className="kc-wait">
           {entry.answer === '' && (
             <>
-              <TurnDots phase="thinking" className="kc-dots" />
+              <TurnDots phase="thinking" />
               <span>{t('sideChat.answering')}</span>
             </>
           )}

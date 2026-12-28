@@ -83,7 +83,7 @@ import { useConnection } from '@renderer/features/marketplace/hooks'
 import { InstallButton } from '@renderer/features/marketplace/install'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { TurnDots } from '../turn-dots'
+import { TurnDots, WaitDots } from '../turn-dots'
 import { usePane } from '@renderer/features/split/pane-context'
 import { chartShown } from '@renderer/features/tasks/chart-morph'
 import { runningFor } from '@renderer/lib/format'
@@ -204,7 +204,7 @@ export function SuggestionCard({
           </span>
           <span className="ml-auto flex shrink-0 items-center">
             {status === 'loading' ? (
-              <TurnDots phase="working" />
+              <WaitDots />
             ) : (
               cardId && (
                 <Button size="xs" variant="outline" onClick={retry}>

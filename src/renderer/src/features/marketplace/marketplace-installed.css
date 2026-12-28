@@ -290,7 +290,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--attention);
+  color: var(--warning);
   font-weight: 500;
 }
 
@@ -1389,8 +1389,12 @@
   color: var(--text-secondary);
 }
 
-.mk5-status[data-tone='warn'] {
+.mk5-status[data-tone='ask'] {
   color: var(--attention);
+}
+
+.mk5-status[data-tone='warn'] {
+  color: var(--warning);
 }
 
 .mk5-status[data-tone='update'] {

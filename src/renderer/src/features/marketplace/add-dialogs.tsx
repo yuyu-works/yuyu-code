@@ -19,7 +19,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { SetButton } from '@renderer/features/settings/controls'
 import {
   SettingsDialogBody,
@@ -445,7 +445,7 @@ function SmartAddBody({
 
             {githubScanning && (
               <p className="mx-scanning-row" role="status">
-                <TurnDots phase="working" />
+                <WaitDots />
                 <span>{t('marketplace:redesign.smartAdd.scanning')}</span>
               </p>
             )}
@@ -574,7 +574,7 @@ function SmartAddBody({
 
             {localScanning && (
               <p className="mx-scanning-row" role="status">
-                <TurnDots phase="working" />
+                <WaitDots />
                 <span>{t('marketplace:redesign.smartAdd.scanningLocal')}</span>
               </p>
             )}

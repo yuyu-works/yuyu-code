@@ -466,7 +466,7 @@ function EditProjectForm({
                         <span className="truncate text-control font-medium text-primary">
                           {repo.name}
                         </span>
-                        <span className="shrink-0 rounded-full bg-control-on-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-control-on">
+                        <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-secondary">
                           {t('project.edit.discovered')}
                         </span>
                       </div>

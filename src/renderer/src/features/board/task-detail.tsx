@@ -12,7 +12,7 @@ import { backgroundTaskStopCapability, type BackgroundTaskView } from '@shared/t
 import { Button } from '@renderer/components/ui/button'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { Printed } from '@renderer/features/session/entries/shell-block'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import type { TaskOutput } from './use-task-output'
 
@@ -226,7 +226,7 @@ export function TaskDetail({
               onClick={onStop}
             >
               {stopping ? (
-                <TurnDots phase="working" className="kb-stop-dots" />
+                <WaitDots className="kb-stop-dots" />
               ) : (
                 <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
               )}

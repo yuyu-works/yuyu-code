@@ -17,7 +17,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Bar } from '@renderer/components/ui/bar'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
 import {
@@ -167,7 +167,7 @@ export function McpConnectionStage({
       <div className="mx-conn-stage" role="status">
         <div className="mx-conn-stage__top">
           <div className="mx-conn-stage__lead">
-            <TurnDots phase="working" />
+            <WaitDots />
             <div className="mx-conn-stage__copy">
               <b>
                 {!isWaitingBrowser
@@ -322,7 +322,7 @@ export function McpConnectionStage({
 
         <div className="mx-conn-stage__bar">
           <span className="mx-conn-stage__wait">
-            <TurnDots phase="working" />
+            <WaitDots />
             <span>{t('connect.deviceWaiting', { service: server.title })}</span>
           </span>
           <Button size="sm" variant="ghost" onClick={handleCancel}>

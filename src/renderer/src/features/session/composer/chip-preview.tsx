@@ -70,9 +70,9 @@ function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }>
   ) : offline ? (
     <span className="text-tertiary">{t('mentions.sessionsOffline')}</span>
   ) : needsApproval ? (
-    <Badge variant="warning">{t('mentions.sessionNeedsApproval')}</Badge>
+    <Badge variant="attention">{t('mentions.sessionNeedsApproval')}</Badge>
   ) : running ? (
-    <Badge variant="success">{t('mentions.sessionRunning')}</Badge>
+    <Badge variant="attention">{t('mentions.sessionRunning')}</Badge>
   ) : archived ? (
     <span className="text-tertiary">{t('mentions.sessionsArchived')}</span>
   ) : summary ? (

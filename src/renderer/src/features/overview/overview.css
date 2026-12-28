@@ -76,7 +76,7 @@
 }
 
 .k-ov-dot[data-tone='running'] {
-  background: var(--info);
+  background: var(--thread-fox);
   animation: k-ov-pulse 1.8s ease-in-out infinite;
 }
 
@@ -282,6 +282,10 @@
 
 .k-ov-alert[data-tone='danger'] .k-ov-alert__icon {
   color: var(--danger);
+}
+
+.k-ov-alert[data-tone='new'] .k-ov-alert__icon {
+  color: var(--control-on);
 }
 
 .k-ov-alert__text {
@@ -583,7 +587,7 @@
 }
 
 .k-ov-q-row__kind[data-tone='waiting'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 
@@ -2737,7 +2741,7 @@
 }
 
 .k-ov-bot-card__status[data-tone='waiting'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 

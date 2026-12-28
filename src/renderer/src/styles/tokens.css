@@ -63,12 +63,10 @@
   --thread-fox: var(--send);
   --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 18%, transparent);
   /* The timeline under a run's line: its rail and the dots of finished steps. */
-  --thread-rail: color-mix(in srgb, var(--control-on) 50%, var(--bg-app));
+  --thread-rail: color-mix(in srgb, var(--text-tertiary) 42%, var(--bg-app));
   --thread-add: var(--ansi-green);
   --thread-del: var(--button-destructive-bg);
   --thread-done: var(--status-dot-live);
-  /* The plan popover's Agent Trail blue, which the plan chip's ring shares. */
-  --thread-trail: var(--diff-modified);
   --thread-card-shadow: var(--shell-card-shadow);
   --thread-float-shadow:
     0 0 0 0.5px var(--border-default), 0 6px 16px -6px rgb(from var(--canvas-ink) r g b / 20%);
@@ -242,10 +240,11 @@
   --focus: #0060e2;
   /* A focused field's halo: a little fainter than the focus ring on the light page. */
   --focus-halo-strength: 35%;
-  --selection: rgb(242 88 27 / 18%);
+  /* Selected text, in the blue of a choice. */
+  --selection: rgb(0 96 226 / 18%);
   /* An edit in place, such as renaming a session. */
-  --edit-ring: #f2581b;
-  --edit-selection: rgb(242 88 27 / 18%);
+  --edit-ring: #0060e2;
+  --edit-selection: rgb(0 96 226 / 18%);
 
   /* A turn that ended abnormally, and other failure notices. */
   --danger-tint: #faf3f2;
@@ -322,7 +321,7 @@
   /* A deep ink that stays dark in both themes, for avatars, bots, media controls and the drawn
      menu bars, and the warning on a dark tooltip. */
   --night: color-mix(in srgb, var(--kettu-tile) 97.4%, var(--canvas));
-  --night-warning: color-mix(in srgb, var(--attention-dot) 55%, var(--canvas));
+  --night-warning: color-mix(in srgb, var(--limit-warn) 70%, var(--canvas));
   /* 悬停提示与划词悬浮条语义色：浅色保持黑底白字，暗色使用深灰浮层、柔和微亮描边与白字。 */
   --tooltip-bg: #1f1f1f;
   --tooltip-fg: #ffffff;
@@ -401,8 +400,7 @@
   --comment-num: color-mix(in srgb, var(--control-on) 10%, var(--bg-app));
   --comment-num-hover: color-mix(in srgb, var(--control-on) 14%, var(--bg-app));
   --switch-on: #3c85e9;
-  /* The send button once there is something to send: the same fox in both themes, since the
-     lighter dark-theme fox leaves its white arrow under 3:1. */
+  /* The fox orange of an agent at work, the same in both themes (docs/colors.md). */
   --send: #f2581b;
   /* The thumb is white on and off, in both themes. */
   --switch-thumb: #ffffff;
@@ -745,7 +743,7 @@
 
   /* panes: the side panel's terminal, browser, devices and files. The terminal's prompt colors
      above, the fox that marks an agent at work there, the running and changed marks. */
-  --terminal-selection: rgb(242 88 27 / 22%);
+  --terminal-selection: rgb(0 96 226 / 22%);
   --terminal-selection-tint: var(--terminal-selection);
   --terminal-selection-inactive: rgb(0 0 0 / 10%);
   --terminal-scrollbar: var(--scrollbar-thumb);
@@ -753,7 +751,7 @@
   --terminal-scrollbar-active: var(--scrollbar-thumb-active);
   --terminal-match: #fde68a;
   --terminal-match-fg: #1c1917;
-  --terminal-match-active: #f2581b;
+  --terminal-match-active: #0060e2;
   --terminal-match-active-fg: #ffffff;
   --pane-fox: var(--send);
   /* An icon at rest in a pane's head and the session's pane buttons, as affectUI's shell draws it. */
@@ -764,12 +762,11 @@
   --pane-phone: color-mix(in srgb, var(--canvas-ink) 95%, var(--canvas));
   --pane-phone-edge: color-mix(in srgb, var(--canvas-ink) 83%, var(--canvas));
   /* Who uses a tab of the side panel: the agent, a step it asks of the user, the user who took it
-     over. Hues are picked so every pair stays apart on the tab's tint. */
+     over. The first two share the orange of docs/colors.md; dots that move tell work from a wait. */
   --pane-agent: #f2581b;
   --pane-agent-ink: color-mix(in srgb, var(--pane-agent) 74%, var(--canvas-ink));
-  --pane-asks: #a855f7;
+  --pane-asks: #fa5615;
   --pane-asks-ink: color-mix(in srgb, var(--pane-asks) 75%, var(--canvas-ink));
-  --pane-asks-on: var(--canvas);
   --pane-you: #0ea5e9;
   --pane-you-ink: color-mix(in srgb, var(--pane-you) 68%, var(--canvas-ink));
   /* How strongly a control row in the composer tray tints its surface and hairline. */
@@ -1044,13 +1041,13 @@
   --sticky-paper: color-mix(in srgb, var(--limit-warn) 28%, var(--canvas));
   --sticky-ink: color-mix(in srgb, var(--limit-warn) 35%, var(--canvas-ink));
   --canvas-guide: var(--edit-ring);
-  --canvas-guide-label: var(--attention);
+  --canvas-guide-label: var(--control-on);
   --agent-ink: var(--fill-ink);
   --agent-flag: var(--night);
   --agent-flag-ink: var(--bg-app);
   /* The light along a surface an agent uses: luminance-balanced fox, honey amber, coral rose and
      warm tangerine, turning smoothly. Dark adds the light to the surface under it. */
-  --control-light-1: var(--edit-ring);
+  --control-light-1: var(--pane-agent);
   --control-light-2: color-mix(in srgb, var(--limit-warn) 70%, var(--send));
   --control-light-3: var(--ansi-bright-red);
   --control-light-4: color-mix(in srgb, var(--control-light-1) 60%, var(--control-light-2));
@@ -1086,7 +1083,7 @@
   --scrollbar-thumb-active: rgb(0 0 0 / 46%);
   --subagent-bg: #ffffff;
   --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
-  --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
+  --swarm-member-purple: rgb(from var(--agent-violet) r g b / 85%);
   --swarm-member-green: rgb(from var(--ansi-green) r g b / 85%);
   --swarm-member-cyan: rgb(from var(--pane-you) r g b / 85%);
   --swarm-member-pink: rgb(from var(--project-icon-pink) r g b / 78%);
@@ -1221,11 +1218,10 @@
     --thread-card: color-mix(in srgb, var(--bg-surface) 57.5%, var(--bg-app));
     --thread-fox: var(--send);
     --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 24%, transparent);
-    --thread-rail: color-mix(in srgb, var(--control-on) 70%, var(--bg-app));
+    --thread-rail: color-mix(in srgb, var(--text-tertiary) 42%, var(--bg-app));
     --thread-add: var(--ansi-green);
     --thread-del: color-mix(in srgb, var(--ansi-red) 95%, var(--canvas));
     --thread-done: var(--tray-pos);
-    --thread-trail: var(--diff-modified);
     --thread-card-shadow: var(--shell-card-shadow);
     --thread-float-shadow:
       0 0 0 0.5px var(--shell-line-strong), 0 6px 16px -6px rgb(from var(--canvas-ink) r g b / 60%);
@@ -1330,9 +1326,9 @@
     --link-hover: #e8ecf1;
     --focus: #5b9aff;
     --focus-halo-strength: 50%;
-    --selection: rgb(255 106 43 / 24%);
-    --edit-ring: #ff6a2b;
-    --edit-selection: rgb(255 106 43 / 24%);
+    --selection: rgb(91 154 255 / 30%);
+    --edit-ring: #5b9aff;
+    --edit-selection: rgb(91 154 255 / 30%);
 
     --danger-tint: #28282f;
     --danger-border: #413539;
@@ -1591,7 +1587,7 @@
     --elevation-page-lift: 0 0 0 1px var(--border-strong);
 
     /* panes */
-    --terminal-selection: rgb(242 88 27 / 22%);
+    --terminal-selection: rgb(91 154 255 / 34%);
     --terminal-selection-tint: var(--terminal-selection);
     --terminal-selection-inactive: rgb(255 255 255 / 12%);
     --terminal-scrollbar: var(--scrollbar-thumb);
@@ -1599,7 +1595,7 @@
     --terminal-scrollbar-active: var(--scrollbar-thumb-active);
     --terminal-match: #5c4814;
     --terminal-match-fg: #fef3c7;
-    --terminal-match-active: #ff6a2b;
+    --terminal-match-active: #5b9aff;
     --terminal-match-active-fg: #111113;
     --pane-fox: var(--send);
     --pane-muted: var(--shell-muted);
@@ -1610,9 +1606,8 @@
     --pane-phone-edge: color-mix(in srgb, var(--canvas-ink) 83%, var(--canvas));
     --pane-agent: #ff6a2b;
     --pane-agent-ink: color-mix(in srgb, var(--pane-agent) 66%, var(--canvas));
-    --pane-asks: #c084fc;
+    --pane-asks: #fa6e28;
     --pane-asks-ink: color-mix(in srgb, var(--pane-asks) 60%, var(--canvas));
-    --pane-asks-on: color-mix(in srgb, var(--pane-asks) 18%, var(--canvas-ink));
     --pane-you: #38bdf8;
     --pane-you-ink: color-mix(in srgb, var(--pane-you) 56%, var(--canvas));
     --pane-row-tint: 11%;
@@ -1842,11 +1837,11 @@
     --sticky-paper: color-mix(in srgb, var(--limit-warn) 34%, var(--bg-app));
     --sticky-ink: color-mix(in srgb, var(--limit-warn) 25%, var(--canvas));
     --canvas-guide: var(--edit-ring);
-    --canvas-guide-label: var(--attention);
+    --canvas-guide-label: var(--control-on);
     --agent-ink: var(--fill-ink);
     --agent-flag: var(--shell-button);
     --agent-flag-ink: var(--bg-app);
-    --control-light-1: var(--edit-ring);
+    --control-light-1: var(--pane-agent);
     --control-light-2: color-mix(in srgb, var(--limit-warn) 70%, var(--send));
     --control-light-3: var(--ansi-bright-red);
     --control-light-4: color-mix(in srgb, var(--control-light-1) 60%, var(--control-light-2));
@@ -1885,7 +1880,7 @@
     --scrollbar-thumb-active: rgb(255 255 255 / 50%);
     --subagent-bg: #1b1b1e;
     --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
-    --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
+    --swarm-member-purple: rgb(from var(--agent-violet) r g b / 85%);
     --swarm-member-green: rgb(from var(--ansi-green) r g b / 85%);
     --swarm-member-cyan: rgb(from var(--pane-you) r g b / 85%);
     --swarm-member-pink: rgb(from var(--project-icon-pink) r g b / 78%);
@@ -1971,11 +1966,10 @@
   --thread-card: color-mix(in srgb, var(--bg-surface) 57.5%, var(--bg-app));
   --thread-fox: var(--send);
   --thread-fox-halo: color-mix(in srgb, var(--thread-fox) 24%, transparent);
-  --thread-rail: color-mix(in srgb, var(--control-on) 70%, var(--bg-app));
+  --thread-rail: color-mix(in srgb, var(--text-tertiary) 42%, var(--bg-app));
   --thread-add: var(--ansi-green);
   --thread-del: color-mix(in srgb, var(--ansi-red) 95%, var(--canvas));
   --thread-done: var(--tray-pos);
-  --thread-trail: var(--diff-modified);
   --thread-card-shadow: var(--shell-card-shadow);
   --thread-float-shadow:
     0 0 0 0.5px var(--shell-line-strong), 0 6px 16px -6px rgb(from var(--canvas-ink) r g b / 60%);
@@ -2080,9 +2074,9 @@
   --link-hover: #e8ecf1;
   --focus: #5b9aff;
   --focus-halo-strength: 50%;
-  --selection: rgb(255 106 43 / 24%);
-  --edit-ring: #ff6a2b;
-  --edit-selection: rgb(255 106 43 / 24%);
+  --selection: rgb(91 154 255 / 30%);
+  --edit-ring: #5b9aff;
+  --edit-selection: rgb(91 154 255 / 30%);
 
   --danger-tint: #28282f;
   --danger-border: #413539;
@@ -2341,7 +2335,7 @@
   --elevation-page-lift: 0 0 0 1px var(--border-strong);
 
   /* panes */
-  --terminal-selection: rgb(242 88 27 / 22%);
+  --terminal-selection: rgb(91 154 255 / 34%);
   --terminal-selection-tint: var(--terminal-selection);
   --terminal-selection-inactive: rgb(255 255 255 / 12%);
   --terminal-scrollbar: var(--scrollbar-thumb);
@@ -2349,7 +2343,7 @@
   --terminal-scrollbar-active: var(--scrollbar-thumb-active);
   --terminal-match: #5c4814;
   --terminal-match-fg: #fef3c7;
-  --terminal-match-active: #ff6a2b;
+  --terminal-match-active: #5b9aff;
   --terminal-match-active-fg: #111113;
   --pane-fox: var(--send);
   --pane-muted: var(--shell-muted);
@@ -2360,9 +2354,8 @@
   --pane-phone-edge: color-mix(in srgb, var(--canvas-ink) 83%, var(--canvas));
   --pane-agent: #ff6a2b;
   --pane-agent-ink: color-mix(in srgb, var(--pane-agent) 66%, var(--canvas));
-  --pane-asks: #c084fc;
+  --pane-asks: #fa6e28;
   --pane-asks-ink: color-mix(in srgb, var(--pane-asks) 60%, var(--canvas));
-  --pane-asks-on: color-mix(in srgb, var(--pane-asks) 18%, var(--canvas-ink));
   --pane-you: #38bdf8;
   --pane-you-ink: color-mix(in srgb, var(--pane-you) 56%, var(--canvas));
   --pane-row-tint: 11%;
@@ -2590,11 +2583,11 @@
   --sticky-paper: color-mix(in srgb, var(--limit-warn) 34%, var(--bg-app));
   --sticky-ink: color-mix(in srgb, var(--limit-warn) 25%, var(--canvas));
   --canvas-guide: var(--edit-ring);
-  --canvas-guide-label: var(--attention);
+  --canvas-guide-label: var(--control-on);
   --agent-ink: var(--fill-ink);
   --agent-flag: var(--shell-button);
   --agent-flag-ink: var(--bg-app);
-  --control-light-1: var(--edit-ring);
+  --control-light-1: var(--pane-agent);
   --control-light-2: color-mix(in srgb, var(--limit-warn) 70%, var(--send));
   --control-light-3: var(--ansi-bright-red);
   --control-light-4: color-mix(in srgb, var(--control-light-1) 60%, var(--control-light-2));
@@ -2630,7 +2623,7 @@
   --scrollbar-thumb-active: rgb(255 255 255 / 50%);
   --subagent-bg: #1b1b1e;
   --swarm-member-blue: rgb(from var(--control-on) r g b / 78%);
-  --swarm-member-purple: rgb(from var(--pane-asks) r g b / 85%);
+  --swarm-member-purple: rgb(from var(--agent-violet) r g b / 85%);
   --swarm-member-green: rgb(from var(--ansi-green) r g b / 85%);
   --swarm-member-cyan: rgb(from var(--pane-you) r g b / 85%);
   --swarm-member-pink: rgb(from var(--project-icon-pink) r g b / 78%);
@@ -2946,8 +2939,7 @@
   --canvas-frame-shadow: 0 0 0 1px var(--border-default), var(--elevation-card);
   --agent-flag: var(--text-primary);
   --pane-agent-ink: var(--attention);
-  --pane-asks-ink: var(--merged);
-  --pane-asks-on: var(--bg-surface);
+  --pane-asks-ink: var(--attention);
   --pane-you-ink: var(--info);
   --settings-term-bg: var(--terminal-background);
   --settings-term-ink: var(--terminal-foreground);
@@ -3027,12 +3019,12 @@
   --subagent-failed: var(--danger);
   --subagent-failed-bg: transparent;
   --subagent-failed-border: var(--border-subtle);
-  --status-dot-running: var(--control-on);
+  --status-dot-running: var(--send);
   --status-dot-active: var(--send);
   --status-dot-waiting: var(--attention-dot);
   --status-dot-done: var(--success);
   --status-dot-error: var(--danger);
-  --status-dot-warning: var(--warning);
+  --status-dot-warning: var(--limit-warn);
   --status-dot-idle: var(--border-strong);
 
   --status-dot-unread: var(--shell-accent);
@@ -3117,7 +3109,7 @@
   /* Sidebar rows picked together with Mod-click or Shift-click, for a menu that acts on all. */
   --row-picked: color-mix(in srgb, var(--control-on) 12%, transparent);
 
-  /* Keyboard focus: the fox at half strength, 2 px clear of the control. A field takes a 1 px
+  /* Keyboard focus: the blue of controls at half strength, 2 px clear of the control. A field takes a 1 px
      line and a halo instead. */
   --focus-ring-color: color-mix(in srgb, var(--focus) 50%, transparent);
   --focus-halo: 0 0 0 3px color-mix(in srgb, var(--focus) var(--focus-halo-strength), transparent);
@@ -3140,8 +3132,8 @@
   --git-graph-lane-5: var(--project-icon-yellow);
   --git-graph-lane-6: var(--project-icon-red);
   --git-graph-lane-7: var(--project-icon-slate);
-  /* What a typed filter matched in a menu's rows: the fox, faint. */
-  --match: color-mix(in srgb, var(--attention-dot) 16%, transparent);
+  /* What a typed filter matched in a menu's rows: the marker of a search. */
+  --match: var(--mark);
 
   /* A chart's series: the brand colors, a shade toward the card they are drawn on. */
   --agent-claude-code: color-mix(in oklch, var(--brand-claude) 86%, var(--bg-surface));
@@ -3196,11 +3188,11 @@
   /* The tile after the themes in Settings › Appearance, which offers more: faint diagonal lines. */
   --tile-hatch: repeating-linear-gradient(135deg, transparent 0 6px, var(--bg-hover) 6px 7px);
 
-  /* panes: the terminal's screen, on the pane's sheet, in the primary ink with the fox's cursor
-     and selection. */
+  /* panes: the terminal's screen, on the pane's sheet, in the primary ink with the blue cursor and
+     selection of every text. */
   --terminal-background: var(--bg-app);
   --terminal-foreground: var(--text-primary);
-  --terminal-cursor: var(--pane-fox);
+  --terminal-cursor: var(--control-on);
 
   /* The primary button's gradients, from their stops, so a theme sets them as colors. */
   --primary-gradient: linear-gradient(180deg, var(--primary-from), var(--primary-to));

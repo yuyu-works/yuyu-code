@@ -286,7 +286,7 @@
 }
 
 .kb-proj__diff-mod {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .kb-project-detail {
@@ -517,7 +517,7 @@
 
 .kb-rollup--warn {
   font-weight: var(--weight-medium);
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .kb-sec[data-open='true'] .kb-rollup {
@@ -1051,7 +1051,7 @@
 }
 
 .kb-git-repo-sync--behind {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .kb-git-repo-row__chev {
@@ -1165,6 +1165,12 @@
 }
 
 .kb-mark--reject {
+  background: color-mix(in srgb, var(--warning) 6.5%, transparent);
+  color: var(--warning);
+}
+
+.kb-mark--live,
+.kb-mark--wait {
   background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
   color: var(--attention);
 }
@@ -1392,6 +1398,12 @@
 }
 
 .kb-st-label--reject {
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+  color: var(--warning);
+}
+
+.kb-st-label--live,
+.kb-st-label--wait {
   background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
   color: var(--attention);
 }
@@ -1646,6 +1658,7 @@
   color: var(--text-secondary);
 }
 
+/* color-role: it asks the agent to stop, as red as the other stop buttons */
 .kb-stop-btn--ask:hover:not(:disabled) {
   border-color: var(--danger-border);
   background: var(--danger-tint);

@@ -174,10 +174,10 @@ button.k-ro__run {
 }
 .k-ro__run[data-live] {
   margin-bottom: 4px;
-  background: color-mix(in srgb, var(--shell-accent) 6%, transparent);
+  background: color-mix(in srgb, var(--attention-dot) 6%, transparent);
 }
 .k-ro__run[data-live='ask'] {
-  background: color-mix(in srgb, var(--attention-dot) 8%, transparent);
+  background: color-mix(in srgb, var(--attention-dot) 10%, transparent);
 }
 .k-ro__run > b {
   font-size: 13px;

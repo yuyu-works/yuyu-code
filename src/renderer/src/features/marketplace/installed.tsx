@@ -140,6 +140,11 @@ interface AttentionMeta {
   searchFields: readonly (string | null | undefined)[]
 }
 
+/** The state of an item that needs the user: a review waits for them, the rest is a warning. */
+const attentionStatus = ({ shortKind, marker }: AttentionMeta) => (
+  <RowStatus tone={shortKind === 'review' ? 'ask' : 'warn'}>{marker}</RowStatus>
+)
+
 /** Shared agent switch row reused by BuiltinServerPage. */
 export function AgentSwitchRow({
   agentId,
@@ -1342,7 +1347,7 @@ function HostInstalledView({
                     tile={entry.meta.tile}
                     name={entry.meta.title}
                     middle={null}
-                    status={<RowStatus tone="warn">{entry.meta.marker}</RowStatus>}
+                    status={attentionStatus(entry.meta)}
                     step={entry.meta.action}
                   />
                 ))}
@@ -1540,7 +1545,7 @@ function InstalledPluginRow({
   const publisher = pluginPublisher(plugin)
 
   const status = attention ? (
-    <RowStatus tone="warn">{attention.meta.marker}</RowStatus>
+    attentionStatus(attention.meta)
   ) : !plugin.enabled ? (
     <RowStatus tone="off">{t('installedView.off')}</RowStatus>
   ) : plugin.availableUpdate && !plugin.held ? (
@@ -1650,7 +1655,7 @@ function InstalledNativePluginRow({
   }
 
   const status = attention ? (
-    <RowStatus tone="warn">{attention.meta.marker}</RowStatus>
+    attentionStatus(attention.meta)
   ) : installing ? (
     <RowStatus tone="info">
       {plugin.installProgress?.stage === 'verifying'
@@ -1784,8 +1789,9 @@ function InstalledMcpRow({
   const account = conn?.state === 'connected' ? conn.account : null
 
   const status = attention ? (
-    <RowStatus tone="warn">{attention.meta.marker}</RowStatus>
+    attentionStatus(attention.meta)
   ) : waiting ? (
+    // color-role: settings that are missing, nothing stands still for them
     <RowStatus tone="warn">
       {t('redesign.installed.waitingFor', { what: missingWords(waiting.settings) })}
     </RowStatus>
@@ -1885,7 +1891,7 @@ function InstalledWorkflowRow({
       : t('skill.source.local')
 
   const status = attention ? (
-    <RowStatus tone="warn">{attention.meta.marker}</RowStatus>
+    attentionStatus(attention.meta)
   ) : isOff ? (
     <RowStatus tone="off">{t('installedView.off')}</RowStatus>
   ) : state === 'ready' && next ? (

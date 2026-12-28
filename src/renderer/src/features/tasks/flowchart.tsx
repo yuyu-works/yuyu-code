@@ -523,29 +523,27 @@ const LINE = 'stroke-[color-mix(in_srgb,var(--thread-ink)_24%,var(--thread-card)
 const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { view, edge } = data as EdgeData
   const { t } = useTranslation('tasks')
-  const on = taken(view, edge)
+  const arrow = arrowsOf(view, edge)[0]
+  const limit = arrow?.limit ?? view.workflow.sendBackLimit
   // An arrow to the early end runs above the steps like one back, so it is dashed as they are.
   const dashed = edge.back || edge.to === 'end:dropped'
-  // Which way it went is told by the steps; only work that was sent back stands out.
-  const tone = on && edge.back ? 'stroke-warning!' : LINE
+  // Which way it went is told by the steps; a way back stands out once it is used up.
+  const spent = edge.back && !!arrow && arrow.taken >= limit
+  const tone = spent ? 'stroke-warning!' : LINE
   // Its head stays clear of the ring around a step that is picked.
   const { points, dot } = edge.join
     ? intoJoin(edge.points)
     : { points: stopShort(edge.points, 2), dot: null }
   // Only the lanes are named; a forward arrow's gap is too short for words.
   const lane = edge.back || (edge.to === 'end:dropped' && edge.points.length > 4)
-  const arrow = arrowsOf(view, edge)[0]
   const name = edge.outcomes.map((o) => outcomeTitle(view.workflow, edge.from, o)).join(t('or'))
   const text = !lane
     ? null
     : edge.back
       ? `${name}${t('separator')}${
           arrow && arrow.taken > 0
-            ? t('flow.taken', {
-                taken: arrow.taken,
-                limit: arrow.limit ?? view.workflow.sendBackLimit,
-              })
-            : t('flow.upTo', { limit: arrow?.limit ?? view.workflow.sendBackLimit })
+            ? t('flow.taken', { taken: arrow.taken, limit })
+            : t('flow.upTo', { limit })
         }`
       : name
   const [x, y] = laneMiddle(edge.points)
@@ -582,9 +580,7 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
           <span
             className={cn(
               'pointer-events-none absolute max-w-60 truncate rounded-[5px] px-1.5 text-[calc(11px*var(--ui-scale))] leading-4 whitespace-nowrap',
-              on && edge.back
-                ? 'bg-warning-tint text-warning'
-                : 'bg-(--thread-card) text-(--thread-muted)',
+              spent ? 'bg-warning-tint text-warning' : 'bg-(--thread-card) text-(--thread-muted)',
             )}
             style={{ transform: `translate(${x}px, ${y}px) translate(-50%, -50%)` }}
           >
@@ -721,8 +717,7 @@ function WhoMark({ facts, hostId }: { facts: StepFacts; hostId: string | null })
   return (
     <span
       className={cn(
-        'grid size-6 shrink-0 place-items-center rounded-[7px]',
-        facts.by === 'you' ? 'bg-warning-tint text-warning' : 'bg-(--thread-chip)',
+        'grid size-6 shrink-0 place-items-center rounded-[7px] bg-(--thread-chip)',
         facts.look === 'ahead' && 'text-(--thread-muted) *:opacity-45 *:grayscale',
       )}
     >
@@ -828,14 +823,7 @@ function StepCard({
             {facts.prefix || facts.name}
           </span>
           {facts.mode !== 'auto' && (
-            <span
-              className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                facts.mode === 'input' || facts.mode === 'review'
-                  ? 'bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] text-(--attention)'
-                  : 'bg-(--control-on-tint) text-(--control-on)',
-              )}
-            >
+            <span className="shrink-0 rounded-full bg-(--thread-chip) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--thread-muted)">
               {t(
                 facts.mode === 'input'
                   ? 'editor.modeInput'
@@ -852,19 +840,14 @@ function StepCard({
             </span>
           )}
         </span>
-        <span
-          className={cn(
-            'truncate text-small leading-[calc(18px*var(--ui-scale))]',
-            facts.by === 'you' ? 'text-warning' : 'text-(--thread-muted)',
-          )}
-        >
+        <span className="truncate text-small leading-[calc(18px*var(--ui-scale))] text-(--thread-muted)">
           {who}
         </span>
         <span className="mt-1 flex h-5 min-w-0 items-center gap-1.5">
           <StateChip facts={facts} />
           {(see || again) && (
             <span className="min-w-0 truncate text-caption text-(--thread-muted)">
-              {see && <span className="text-warning">{see}</span>}
+              {see}
               {see && again && t('separator')}
               {again}
             </span>
@@ -958,7 +941,7 @@ function StateChip({ facts }: { facts: StepFacts }) {
         look === 'done'
           ? 'bg-success-tint text-success'
           : look === 'wait'
-            ? 'bg-warning-tint text-warning'
+            ? 'bg-[color-mix(in_srgb,var(--attention-dot)_12%,transparent)] text-attention'
             : look === 'stuck'
               ? 'bg-danger-tint text-danger'
               : 'bg-(--bg-subtle) text-(--thread-quiet)',

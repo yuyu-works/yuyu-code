@@ -21,7 +21,7 @@ import { TaskRing } from './task-ring'
 const DOT: Record<StepState, string> = {
   done: 'bg-(--thread-done)',
   running: 'bg-(--thread-fox)',
-  needs_you: 'bg-warning',
+  needs_you: 'bg-(--attention-dot)',
   error: 'bg-danger',
   waiting: 'border-[1.5px] border-(--shell-line-strong)',
   not_reached: 'border-[1.5px] border-(--shell-line-strong)',
@@ -143,7 +143,7 @@ export function StepWord({
     <span
       className={cn(
         'shrink-0',
-        step.state === 'needs_you' && 'text-warning',
+        step.state === 'needs_you' && 'text-attention',
         step.state === 'error' && 'text-danger',
         className,
       )}

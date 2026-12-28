@@ -1649,7 +1649,7 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
               <span>
                 <b>
                   {toolName}
-                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
+                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'warning'}>
                     {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
                   </span>
                 </b>
@@ -1674,7 +1674,7 @@ function Needs({ workflow, pending }: { workflow: Workflow; pending: boolean }) 
               <span>
                 <b>
                   {builtin ?? skillName}
-                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'attention'}>
+                  <span className="k-v2-tag" data-tone={hasIt ? 'success' : 'warning'}>
                     {hasIt ? t('listing.installed') : t('workflow.needs.missingBadge')}
                   </span>
                 </b>

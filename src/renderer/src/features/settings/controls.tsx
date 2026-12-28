@@ -244,7 +244,10 @@ export function DangerButton({
   )
 }
 
-/** A state as a quiet badge: gray, green when fine, blue for primary/recommended, amber for warning. */
+/**
+ * A state as a quiet badge: gray, green when fine, blue for primary/recommended, yellow for a warning,
+ * orange for what is at work or waits for the user.
+ */
 export function Pill({
   tone = 'neutral',
   className,
@@ -260,8 +263,8 @@ export function Pill({
   const dataTone =
     tone === 'success'
       ? 'ok'
-      : tone === 'primary'
-        ? 'primary'
+      : tone === 'primary' || tone === 'attention'
+        ? tone
         : tone === 'neutral' || tone === 'error'
           ? undefined
           : 'warn'

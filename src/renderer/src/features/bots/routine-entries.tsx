@@ -252,24 +252,24 @@ function useRoutineAgentSummary(routine: RoutineView, home: string | null): stri
 }
 
 function RoutineStatePill({ routine }: { routine: RoutineView }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'routines'])
   const state = routineState(routine)
   switch (state.kind) {
     case 'running':
       return (
-        <Pill tone="primary">
+        <Pill tone="attention">
           <TurnDots phase="working" className="size-2.5 shrink-0" />
           {t('manage.routineStateRunning')}
         </Pill>
       )
     case 'waiting':
-      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
+      return <Pill tone="attention">{t('manage.routineStateWaiting')}</Pill>
     case 'queued':
       return <Pill tone="neutral">{t('manage.routineStateQueued')}</Pill>
     case 'paused':
       return <Pill tone="warning">{t('manage.routineStatePaused')}</Pill>
     case 'owed':
-      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
+      return <Pill tone="warning">{t(`routines:owed.${state.for}.title`)}</Pill>
     case 'done':
       return <Fact>{t('manage.routineStateDone')}</Fact>
     case 'off':

@@ -19,7 +19,7 @@ import type { PairQuestion } from '@shared/yuyu/pair-approvals'
 import type { LinkTarget } from '@shared/yuyu/pair-link'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Trans } from '@renderer/components/trans'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { countdown } from '@renderer/lib/format'
 import { useSeconds } from '@renderer/lib/use-now'
 import { useAccountStore } from '@renderer/stores/account'
@@ -634,7 +634,7 @@ export function LinkAddingStep({
   )
   const waiting = (text: string): ReactNode => (
     <span role="status" className="kettu-sd__status">
-      <TurnDots phase="working" className="size-3" />
+      <WaitDots className="size-3" />
       {text}
     </span>
   )

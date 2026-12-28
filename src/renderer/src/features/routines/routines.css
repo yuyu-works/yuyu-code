@@ -25,8 +25,8 @@
   width: calc(var(--status-dot-size) + 1px);
   height: calc(var(--status-dot-size) + 1px);
   border-radius: var(--status-dot-radius);
-  background: var(--tone-amber-dot);
-  box-shadow: 0 0 0 var(--status-dot-halo) var(--tone-amber-halo);
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 var(--status-dot-halo) color-mix(in srgb, var(--attention-dot) 18%, transparent);
 }
 
 /* Loading: the shapes of what is read, quiet. */
@@ -709,7 +709,7 @@ button.k-run:focus-visible {
   outline-offset: -2px;
 }
 .k-run[data-active] {
-  background: var(--tone-amber-fill);
+  background: color-mix(in srgb, var(--attention-dot) 8%, transparent);
 }
 .k-run:nth-last-child(1 of :not(.kettu-glide-fill)) {
   border-radius: 0 0 var(--radius-card) var(--radius-card);
@@ -729,7 +729,7 @@ button.k-run:focus-visible {
   color: var(--tone-red);
 }
 .k-run[data-tone='wait'] .k-run__mark {
-  color: var(--tone-amber);
+  color: var(--attention);
 }
 .k-run[data-tone='quiet'] .k-run__mark {
   color: var(--faint);
@@ -816,7 +816,7 @@ button.k-run:focus-visible {
   -webkit-box-orient: vertical;
 }
 .k-run[data-tone='wait'] .k-run__line {
-  color: var(--tone-amber);
+  color: var(--attention);
 }
 .k-run[data-tone='fail'] .k-run__line {
   color: var(--tone-red);

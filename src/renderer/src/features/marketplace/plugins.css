@@ -34,7 +34,7 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* An update that asks for more, after a plugin's name */
+/* An update that asks for more, after a plugin's name. color-role: a warning, nothing waits */
 .k-plug-asks {
   display: inline-flex;
   flex: none;

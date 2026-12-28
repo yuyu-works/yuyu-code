@@ -608,16 +608,16 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       case 'bound':
         return { tone: 'success' as const, text: t('teamWorkspace.project.bindStatusMatched') }
       case 'fork-mismatch':
-        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusFork') }
+        return { tone: 'warning' as const, text: t('teamWorkspace.project.bindStatusFork') }
       case 'host-disallowed':
         return {
-          tone: 'attention' as const,
+          tone: 'warning' as const,
           text: t('teamWorkspace.project.bindStatusHostDisallowed'),
         }
       case 'needs-sync':
         return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindStatusNeedsFetch') }
       case 'needs-rebind':
-        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusMissing') }
+        return { tone: 'warning' as const, text: t('teamWorkspace.project.bindStatusMissing') }
       default:
         return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindNotBound') }
     }

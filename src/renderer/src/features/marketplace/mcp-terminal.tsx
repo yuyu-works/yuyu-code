@@ -33,7 +33,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { SiteIconImage } from '@renderer/components/site-icon-image'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { toast } from '@renderer/components/ui/toast'
 import { Diff } from '@renderer/features/session/markdown'
 import { SetButton, SettingSwitch } from '@renderer/features/settings/controls'
@@ -496,7 +496,7 @@ function TurnOnDialog({ target, close }: { target: McpTerminalTarget; close(): v
       title={say('onTitle', target, { agent: name })}
     >
       <SettingsDialogBody className="k-mcp-terminal-dialog">
-        {!plan && !error && <TurnDots phase="working" />}
+        {!plan && !error && <WaitDots />}
         {error && <p className="k-mcp-terminal-error">{error}</p>}
         {plan && (
           <>
@@ -659,7 +659,7 @@ function TurnOffDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
         <p className="k-mcp-terminal-sub">
           {t('mcpTerminal.offSub', { agent: name, file: homeShort(row.file) })}
         </p>
-        {!plan && !error && <TurnDots phase="working" />}
+        {!plan && !error && <WaitDots />}
         {error && <p className="k-mcp-terminal-error">{error}</p>}
         {plan && plan.back.length > 0 && (
           <Group title={t('mcpTerminal.comeBack', { agent: name })} count={plan.back.length}>
@@ -758,7 +758,7 @@ export function DriftDialog({ row, close }: { row: McpTerminalRow; close(): void
         <p className="k-mcp-terminal-sub">
           {t('mcpTerminal.driftSub', { file: homeShort(row.file), count: row.changed })}
         </p>
-        {!drifts && !error && <TurnDots phase="working" />}
+        {!drifts && !error && <WaitDots />}
         {error && <p className="k-mcp-terminal-error">{error}</p>}
         {drifts?.map((item) => (
           <section className="k-mcp-terminal-drift" key={item.name}>
@@ -885,7 +885,7 @@ function BackupsDialog({ row, close }: { row: McpTerminalRow; close(): void }) {
     >
       <SettingsDialogBody className="k-mcp-terminal-dialog">
         <p className="k-mcp-terminal-sub">{t('mcpTerminal.restoreSub')}</p>
-        {!backups && !error && <TurnDots phase="working" />}
+        {!backups && !error && <WaitDots />}
         {error && <p className="k-mcp-terminal-error">{error}</p>}
         {backups && (
           <div className="k-mcp-terminal-box">

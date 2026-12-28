@@ -219,7 +219,7 @@ export function McpInstalledPage({
   const hasError = server.on && !waiting && check?.state === 'error' && !keysHeld
   const changeCount = changedCount(changes)
 
-  const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
+  const statePill: { label: string; tone?: 'ok' | 'ask' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
     if (keysHeld) return { label: t('marketplace:mcp.heldKeys.pill'), tone: 'warn' }
     if (lacksKey || unset === 'key')
@@ -230,6 +230,7 @@ export function McpInstalledPage({
         label: t('marketplace:redesign.installed.waitingFor', {
           what: missingWords(waiting.settings),
         }),
+        // color-role: settings that are missing, nothing stands still for them
         tone: 'warn',
       }
     }
@@ -249,7 +250,7 @@ export function McpInstalledPage({
         label: t('marketplace:redesign.installed.toolsChanged', {
           count: Math.max(changeCount, 1),
         }),
-        tone: 'warn',
+        tone: 'ask',
       }
     }
     if (check?.state === 'checking') {
@@ -502,13 +503,11 @@ export function McpInstalledPage({
     !unset
       ? t('marketplace:itemPage.state.signedInAs', { account: connection.account })
       : statePill.label
-  const heroPillTone: 'ok' | 'warn' | 'bad' | 'off' = !server.on
+  const heroPillTone = !server.on
     ? 'off'
-    : statePill.tone === 'bad'
-      ? 'bad'
-      : statePill.tone === 'warn'
-        ? 'warn'
-        : 'ok'
+    : statePill.tone === undefined || statePill.tone === 'info'
+      ? 'ok'
+      : statePill.tone
   const cleanDesc = cleanItemCopy(listing.description)
   const links =
     communityListingPage?.state === 'listed'
@@ -588,7 +587,7 @@ export function McpInstalledPage({
         }
         on={server.on}
         status={heroPillLabel}
-        tone={heroPillTone === 'bad' ? 'warn' : heroPillTone}
+        tone={heroPillTone === 'bad' || heroPillTone === 'ask' ? 'warn' : heroPillTone}
         parts={{ icon, about: fromPlugin && <FromPlugin itemId={server.id} />, actions }}
       >
         <header className="mx-hero">

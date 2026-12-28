@@ -43,7 +43,16 @@ export function clampBoardStatusLimit(limit?: number): number {
 
 /** Semantic tone for a status row's icon tile and right-aligned label. */
 export type BoardStatusTone =
-  'info' | 'success' | 'warn' | 'danger' | 'reject' | 'verify' | 'draft' | 'merged'
+  | 'info'
+  | 'success'
+  | 'warn'
+  | 'danger'
+  | 'reject'
+  | 'live'
+  | 'wait'
+  | 'verify'
+  | 'draft'
+  | 'merged'
 
 /** Icon-only quick trigger placed in Row 2's `trailing` slot (AutoFix or plugin actions). */
 export interface BoardStatusTrailingAction {

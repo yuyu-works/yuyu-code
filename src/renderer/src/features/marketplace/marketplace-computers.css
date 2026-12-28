@@ -201,7 +201,7 @@
 
 .mx-pcard[data-step='skipped'] .mx-pcard__s,
 .mx-pcard[data-step='failed'] .mx-pcard__s {
-  color: var(--attention);
+  color: var(--warning);
 }
 
 .mx-pcard[data-static] {
@@ -758,7 +758,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--attention);
+  color: var(--warning);
   font: inherit;
   font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;

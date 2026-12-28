@@ -283,7 +283,7 @@
 .k-mkt-stale__failure {
   display: block;
   margin-top: 2px;
-  color: var(--attention);
+  color: var(--warning);
 }
 .k-mkt-details {
   display: flex;
@@ -352,7 +352,7 @@
   font-size: var(--text-small);
   line-height: calc(16px * var(--ui-scale));
   font-style: normal;
-  color: var(--attention);
+  color: var(--warning);
 }
 .k-mkt-warn > svg {
   flex: none;
@@ -609,7 +609,7 @@
   color: var(--danger);
 }
 .ui-buttonc.k-mkt-attention {
-  color: var(--attention);
+  color: var(--control-on);
 }
 
 /* A listing */
@@ -1128,11 +1128,11 @@
   height: calc(24px * var(--ui-scale));
   padding: 0 9px;
   border-radius: 999px;
-  background: var(--tone-amber-fill);
-  box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
+  background: color-mix(in srgb, var(--attention-dot) 8%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--attention-dot) 35%, transparent);
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
-  color: var(--tone-amber);
+  color: var(--attention);
   white-space: nowrap;
 }
 .k-workflow-state[data-tone='bad'] {
@@ -1172,11 +1172,11 @@
   height: calc(17px * var(--ui-scale));
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--tone-amber-fill);
+  background: var(--chip);
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
   font-weight: var(--weight-medium);
   line-height: 1;
-  color: var(--tone-amber);
+  color: var(--muted);
   white-space: nowrap;
 }
 
@@ -1814,9 +1814,6 @@
   margin: 0 4px;
   color: var(--faint);
 }
-.k-mkt-steps__step[data-you] > span {
-  color: var(--tone-amber);
-}
 
 /* A section's title, how many it holds and what else is said of it */
 .k-mkt-section-title {
@@ -1916,12 +1913,6 @@
   background: var(--card);
   box-shadow: var(--card-shadow);
 }
-/* A step that is the person's: the amber edge that marks what waits for you */
-.k-flow__step[data-you] {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--tone-amber) 45%, transparent),
-    var(--card-shadow);
-}
 .k-flow__who {
   display: grid;
   flex: none;
@@ -1929,12 +1920,11 @@
   width: calc(28px * var(--ui-scale));
   height: calc(28px * var(--ui-scale));
   border-radius: calc(var(--radius) * 4 / 3);
-  background: color-mix(in srgb, var(--agent-violet) 12%, transparent);
-  color: var(--agent-violet);
+  background: var(--chip);
+  color: var(--muted);
 }
 .k-flow__who[data-you] {
-  background: var(--tone-amber-fill);
-  color: var(--tone-amber);
+  color: var(--ink);
 }
 .k-flow__text {
   display: grid;
@@ -2113,11 +2103,8 @@
   font-size: var(--text-small);
   color: var(--muted);
 }
-.k-flow-steps__who > svg {
-  color: var(--agent-violet);
-}
-.k-flow-steps__who[data-you] > svg {
-  color: var(--tone-amber);
+.k-flow-steps__who[data-you] {
+  color: var(--ink);
 }
 .k-flow-steps__text > small {
   display: -webkit-box;
@@ -3273,9 +3260,9 @@
   color: var(--info);
 }
 
-.k-v2-tag[data-tone='attention'] {
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
-  color: var(--attention);
+.k-v2-tag[data-tone='warning'] {
+  background: var(--warning-tint);
+  color: var(--warning);
 }
 
 .k-v2-tag[data-tone='success'] {

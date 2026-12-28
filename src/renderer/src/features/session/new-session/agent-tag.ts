@@ -131,7 +131,7 @@ export function agentTag(
   if (warning) {
     return tag(
       i18n.t('session:newSession.picker.tag.unsupported'),
-      'attention',
+      'warning',
       i18n.t(
         warning.broken || !warning.supported
           ? 'session:newSession.picker.versionBroken'
@@ -147,7 +147,7 @@ export function agentTag(
     const failed = task?.state === 'failed' && task.error ? task.error : null
     return tag(
       i18n.t('session:newSession.picker.tag.update'),
-      failed ? 'danger' : 'attention',
+      failed ? 'danger' : 'warning',
       failed ??
         i18n.t('session:newSession.picker.needsUpdate', {
           problem: i18n.t('agents:problem.tooOld'),
@@ -182,7 +182,7 @@ export function agentTag(
     if (!hasBoundProvider) {
       return tag(
         i18n.t('session:newSession.picker.tag.noModelSources'),
-        'attention',
+        'warning',
         i18n.t('session:newSession.picker.noModelSources'),
       )
     }
@@ -197,7 +197,7 @@ export function agentTag(
           ? 'session:newSession.picker.tag.addProvider'
           : 'session:newSession.picker.tag.signIn',
       ),
-      'attention',
+      'warning',
       i18n.t(
         modelProviders
           ? 'session:newSession.picker.noProvider'
@@ -222,7 +222,7 @@ export function agentTag(
     const label = i18n.t('session:newSession.picker.tag.extraUsage')
     return {
       text: label,
-      tone: 'attention',
+      tone: 'warning',
       title: i18n.t('session:newSession.picker.limitExtraUsage', { limit: phrase }),
       scope: null,
       compact: label,
@@ -255,7 +255,7 @@ export function agentTag(
   const text = i18n.t(`session:newSession.picker.tag.${key}`, { window, percent })
   return {
     text,
-    tone: 'attention',
+    tone: 'warning',
     title: i18n.t(`session:newSession.picker.limit.${key}`, { limit: phrase, percent }),
     scope: splitScope(text, window, scope),
     compact: i18n.t(`session:newSession.picker.tag.${compactKey}`, { percent }),

@@ -32,7 +32,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { Head, Notice, SettingsStyles } from '@renderer/features/routines/kit'
 import {
@@ -374,7 +374,7 @@ export function ItFingerprintField({
                 )}
                 {mismatched && (
                   <span className="yy-team-fp-pill">
-                    <Pill tone="attention">{t('teamInstances.addServer.fpMismatched')}</Pill>
+                    <Pill tone="warning">{t('teamInstances.addServer.fpMismatched')}</Pill>
                   </span>
                 )}
               </span>
@@ -676,7 +676,7 @@ export function BrowserSignInCard({
     <TeamCard>
       <div className="yy-team-status-hero">
         <div className="yy-team-status-hero__head">
-          <TurnDots phase="working" className="text-(--accent)" />
+          <WaitDots />
           <h1>
             {official
               ? t('teamInstances.account.signingIn')

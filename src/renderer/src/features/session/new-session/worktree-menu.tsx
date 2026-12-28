@@ -882,7 +882,7 @@ function Home({
               ) : (
                 <>
                   <span className="inline-flex shrink-0 items-center gap-1 text-meta font-medium text-primary">
-                    <Glyph icon={SparklesIcon} size={12} className="text-send" />
+                    <Glyph icon={SparklesIcon} size={12} className="text-(--agent-violet)" />
                     {t('worktree.auto')}
                   </span>
                   {frame && (frame.before || frame.after('')) ? (

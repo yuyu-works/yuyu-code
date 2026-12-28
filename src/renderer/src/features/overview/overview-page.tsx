@@ -2798,7 +2798,7 @@ export default function OverviewPage() {
                   onClick={() => setTab('panorama', true)}
                 >
                   {liveJobs.length > 0 ? (
-                    <Badge variant="info">
+                    <Badge variant="attention">
                       {t('workbench.queue.runningFooter', { count: liveJobs.length })}
                     </Badge>
                   ) : (

@@ -14,7 +14,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { toast } from '@renderer/components/ui/toast'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { errorMessage } from '@renderer/lib/host'
@@ -464,7 +464,7 @@ export function RepoSwitcher({
                 {canDiscover && isDeepScanning ? (
                   <>
                     <div className="flex items-center gap-2 text-small text-secondary tabular">
-                      <TurnDots phase="working" className="size-3.5" />
+                      <WaitDots className="size-3.5" />
                       <span>{progressText}</span>
                     </div>
                     <Button
@@ -511,7 +511,7 @@ export function RepoSwitcher({
                             className="h-6.5 gap-1 px-2 text-hint"
                           >
                             {pickingFolder ? (
-                              <TurnDots phase="working" className="size-3" />
+                              <WaitDots className="size-3 text-current" />
                             ) : (
                               <Glyph icon={FolderAddIcon} size={12} />
                             )}
@@ -576,7 +576,7 @@ export function RepoSwitcher({
                     >
                       <span className="grid size-3.5 shrink-0 place-items-center text-tertiary">
                         {busy ? (
-                          <TurnDots phase="working" className="size-3" />
+                          <WaitDots className="size-3 text-current" />
                         ) : (
                           <Glyph icon={Add01Icon} size={13} />
                         )}
@@ -606,7 +606,7 @@ export function RepoSwitcher({
                   className="flex items-center justify-between gap-2 py-0.5 text-hint text-secondary"
                 >
                   <span className="flex min-w-0 items-center gap-1.5 tabular">
-                    <TurnDots phase="working" className="size-3 shrink-0" />
+                    <WaitDots className="size-3 shrink-0" />
                     <span className="truncate">{progressText}</span>
                   </span>
                   <button
@@ -640,7 +640,7 @@ export function RepoSwitcher({
                     className="inline-flex flex-1 items-center justify-center gap-1.25 rounded-md px-2 py-1 text-hint font-medium text-secondary transition-colors duration-(--duration-fast) outline-none hover:bg-hover hover:text-primary focus-visible:focus-ring disabled:opacity-50"
                   >
                     {pickingFolder ? (
-                      <TurnDots phase="working" className="size-3" />
+                      <WaitDots className="size-3 text-current" />
                     ) : (
                       <Glyph icon={FolderAddIcon} size={12} />
                     )}
@@ -663,7 +663,7 @@ export function RepoSwitcher({
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-hint font-medium text-secondary transition-colors duration-(--duration-fast) outline-none hover:bg-hover hover:text-primary focus-visible:focus-ring disabled:opacity-50"
             >
               {rescanning || loading ? (
-                <TurnDots phase="working" className="size-3" />
+                <WaitDots className="size-3 text-current" />
               ) : (
                 <Glyph icon={RefreshIcon} size={12} />
               )}

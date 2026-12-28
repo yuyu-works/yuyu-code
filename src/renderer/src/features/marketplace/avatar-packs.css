@@ -199,7 +199,7 @@
   background: var(--text-tertiary);
 }
 .mx-ap-sdot[data-st='working'] i {
-  background: var(--control-on);
+  background: var(--thread-fox);
 }
 .mx-ap-sdot[data-st='needs'] i {
   background: var(--attention-dot);

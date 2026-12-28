@@ -609,7 +609,7 @@ export function TaskState({ task }: { task: TaskSummary }) {
       )
     }
     if (!task.needsYou) return null
-    return <Badge variant="warning">{t('page.needsYou')}</Badge>
+    return <Badge variant="attention">{t('page.needsYou')}</Badge>
   }
   return (
     <span

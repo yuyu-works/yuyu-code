@@ -784,7 +784,7 @@
   height: calc(28px * var(--ui-scale));
   border-radius: 50%;
   color: var(--on-fill);
-  background: var(--send);
+  background: var(--control-on);
 }
 .kob-pic--menu {
   display: flex;
@@ -871,7 +871,7 @@
   justify-content: center;
   margin-top: 4px;
   color: var(--on-fill);
-  background: var(--send);
+  background: var(--control-on);
 }
 .kob-pic__ways {
   display: flex;
