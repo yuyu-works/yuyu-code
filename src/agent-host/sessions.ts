@@ -22913,7 +22913,7 @@ export class SessionManager {
       return 'skipped'
     }
 
-    const tail = () => retryTail(live.thread, !!target || (!failed && !trailing))
+    const tail = () => retryTail(live.thread, !!target)
     const before = tail()
     const current = () => {
       if (

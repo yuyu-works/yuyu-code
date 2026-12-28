@@ -37600,6 +37600,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     return {
       makeManager,
       getRuntime,
+      targets,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -37638,7 +37639,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       const repo = path.join(dir, 'repo-failure')
       await mkdir(repo, { recursive: true })
       const h = createMultiAccountHarness(1_800_000_000_000)
-      const { sessions } = h.makeManager()
+      const { sessions, agents } = h.makeManager()
       await sessions.load()
       const { id } = await sessions.create({
         agentId: 'antigravity',
@@ -37655,7 +37656,10 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         expect(notice.cause).toBe('turn_failed')
         return { noticeId: notice.id, turnId: notice.retryTurnId! }
       }
-      return { sessions, id, h, failure }
+      const target = h.targets.get((await sessions.snapshot(id)).session.acpSessionId!)!
+      const append = (entry: ThreadEntry) =>
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      return { sessions, id, h, failure, agents, append, target }
     }
 
     it('allows another click on the same card after a quota change skips the first', async () => {
@@ -37719,8 +37723,102 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       },
     )
 
+    const git: ThreadEntry = { kind: 'git', id: 'branch', event: 'branch', branch: 'topic' }
+    const updates: ThreadEntry[] = [
+      git,
+      {
+        kind: 'notice',
+        id: 'dismissed',
+        severity: 'error',
+        title: 'Dismissed',
+        cause: 'turn_failed',
+        dismissed: true,
+      },
+      { kind: 'notice', id: 'info', severity: 'info', title: 'Kept worktree' },
+    ]
+
+    for (const update of updates) {
+      it.each([false, true])(
+        `keeps legacy retries after ${update.id} (switch %s)`,
+        async (switching) => {
+          const { sessions, id, h, failure, append } = await setup()
+          await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+          await failure()
+          append(update)
+          expect((await sessions.snapshot(id)).entries.at(-1)?.id).toBe(update.id)
+          expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('resent')
+          await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+          expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+          expect(h.promptCalls[2]?.agentId).toBe(switching ? backup.agentId : 'antigravity')
+        },
+      )
+    }
+
     it.each([false, true])(
-      'only retries a terminal failure for legacy clients (switch %s)',
+      'rechecks legacy retries when a plan arrives before sending (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+        await failure()
+        const retry = sessions.retry(id, 'legacy', switching ? backup : undefined)
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await retry).toBe('skipped')
+        expect(h.promptCalls).toHaveLength(2)
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+      },
+    )
+
+    it('keeps legacy retries when git arrives as handoff completes', async () => {
+      const { sessions, id, h, failure, agents, append } = await setup()
+      await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+      await failure()
+      agents.sessionsChanged = (agentId) => {
+        if (agentId === backup.agentId) queueMicrotask(() => append(git))
+      }
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('resent')
+      expect((await sessions.snapshot(id)).entries).toContainEqual(expect.objectContaining(git))
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(backup.agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+    })
+
+    it('continues a background wakeup after a limit without a retryable notice', async () => {
+      const { sessions, id, h, target } = await setup()
+      const now = 1_800_000_000_000
+      h.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt: now + 7_200_000,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'agentTurn',
+            phase: 'failed',
+            error: new AgentRequestError('agent_error', LIMIT_ERR),
+          },
+        ],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('limit'))
+      const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')
+      expect(notice).toBeDefined()
+      expect(notice?.cause).toBeUndefined()
+      h.setPromptHandler(async () => ({ stopReason: 'end_turn', tokens: null }))
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('started')
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(h.promptCalls).toHaveLength(2)
+      expect(h.promptCalls[1]?.agentId).toBe(backup.agentId)
+    })
+
+    it.each([false, true])(
+      'retries a terminal failure for legacy clients (switch %s)',
       async (switching) => {
         const { sessions, id, h, failure } = await setup()
         await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
