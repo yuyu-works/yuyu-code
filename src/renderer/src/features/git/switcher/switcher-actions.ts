@@ -215,11 +215,14 @@ export async function performBranchSwitch(
   const includeUntracked = options?.includeUntracked ?? hasUntracked
 
   const scoped = canScopeGitWrite(projectPath)
-  if (!scoped && (target.remote !== undefined || target.remoteBranch !== undefined)) {
+  const from = target.create ? target.from : undefined
+  if (
+    !scoped &&
+    (from !== undefined || target.remote !== undefined || target.remoteBranch !== undefined)
+  ) {
     return { kind: 'failed', detail: i18n.t('tasks:hostTooOld') }
   }
 
-  const from = target.create ? target.from : undefined
   // Creating from history and switching on older hosts both need a separate stash.
   const stashSeparately = willStash && (!scoped || from !== undefined)
   if (stashSeparately) {

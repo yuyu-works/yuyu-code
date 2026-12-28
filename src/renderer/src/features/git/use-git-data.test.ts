@@ -1757,6 +1757,17 @@ describe('branch switch host compatibility', () => {
     expect(hostMock.mock.calls).toEqual([['git.switchBranch', { projectPath: paired, ...target }]])
   })
 
+  it('leaves changes untouched when an older host cannot branch from history', async () => {
+    targetHost.version = '0.2.17'
+    hostMock.mockReset()
+    const target = { branch, create: true, from: 'a'.repeat(40), bringChanges: false }
+    expect(await performBranchSwitch(makeStatus(paired), target)).toEqual({
+      kind: 'failed',
+      detail: 'tasks:hostTooOld',
+    })
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+
   it('stops before switching if the stash fails or tracking needs a newer host', async () => {
     const status = makeStatus(paired)
     const target = { branch, create: false }
