@@ -1011,6 +1011,11 @@
       "description": "某个额度用到 90%、用完，或者用完后重置了。",
       "keywords": "额度 限额 套餐 用量 limit"
     },
+    "subscriptionExpiry": {
+      "name": "订阅到期",
+      "description": "订阅停了，或者再过 7 天、1 天就到期。会自动续费的，到期前不提醒。",
+      "keywords": "订阅 到期 续费 停用"
+    },
     "plugins": {
       "name": "插件",
       "description": "插件发出的通知，标题里会写明是哪个插件。",

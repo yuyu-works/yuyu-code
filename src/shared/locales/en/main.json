@@ -431,6 +431,7 @@
     "offDevelopment": "Updates are off in development builds",
     "offPackageManager": "Updates for this installation come from the package manager",
     "nothingToDownload": "There is no update to download",
+    "alreadyHandedToSystem": "macOS already has this update and will install it when you quit. You can’t switch to download only.",
     "nothingReady": "No update is ready to install",
     "readOnlyVolume": "The app is in an Applications folder on a read-only volume",
     "moveByHand": "Kettu is in an Applications folder on another disk. Quit it, move it in Finder to Applications on this Mac’s startup disk, then update.",
@@ -477,6 +478,10 @@
   },
   "settings": {
     "tooManyServers": "Kettu keeps at most {{max}} servers",
+    "mcpProjectsChanged": "This server changed or was removed. Review its current settings before saving the project scope again.",
+    "mcpProjectsManaged": "The plugin manages this server’s project scope.",
+    "mcpProjectsReadOnly": "The settings file is read-only. The project scope was not changed.",
+    "mcpProjectsSaveFailed": "Could not save the project scope. Check that the settings file is writable and try again.",
     "ownRelayUnset": "Choose your own relay with Use this relay first, so Kettu can check it.",
     "tooManySkills": "Kettu keeps at most {{max}} skills",
     "repeatedServer": "“{{name}}” repeats another server’s name",

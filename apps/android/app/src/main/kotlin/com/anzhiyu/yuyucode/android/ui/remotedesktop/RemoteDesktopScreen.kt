@@ -559,7 +559,7 @@ fun RemoteDesktopScreen(
             val delayText = when {
                 session.reconnecting -> YuyuStrings.t("Reconnecting…")
                 showsLatency && session.phase is RemoteDesktopSessionUiState.Phase.Live ->
-                    session.displayRttMs?.let { value ->
+                    (session.overlayLatencyMs ?: session.displayRttMs)?.let { value ->
                         val key = if (session.poorNetwork) "Poor network, %@ ms" else "%@ ms"
                         YuyuStrings.tf(key, maxOf(1, value.roundToInt()).toString())
                     }

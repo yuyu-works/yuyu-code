@@ -188,6 +188,42 @@ it('names the window that stopped a turn at a plan limit, and when it resets', a
   expect(limit?.resetsAt).toBeGreaterThan(Date.now())
 })
 
+it('restores offline quota pauses only for the original account after a restart', async () => {
+  const dir = await tempFolder('kettu-limit-owner-')
+  const first = await startTestHost({ userDataPath: dir })
+  hosts.push(first)
+  first.host.setLiveActivityEnabled(false)
+  first.host.setAccount('one')
+  const window = first.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: first.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: '/limit-stop' }],
+  })
+  await window.until(() => window.summary(id)?.lastTurn?.reason === 'limit')
+  const pausedAt = window.summary(id)!.lastTurn!.endedAt
+  first.host.setAccount('two')
+  await first.stop()
+
+  const second = await startTestHost({ userDataPath: dir })
+  hosts.push(second)
+  const snapshot = (account: string) => {
+    second.host.setLiveActivityEnabled(false)
+    second.host.setAccount(account)
+    second.host.setLiveActivityEnabled(true)
+    const message = second.sent.findLast((m) => m.type === 'host:live-activity')
+    return message?.activity
+  }
+  expect(snapshot('two')?.limit).toBeNull()
+  expect(snapshot('one')?.limit).toMatchObject({ pausedAt, pausedSessions: 1 })
+  expect(second.host.sessions.summary(id).lastTurn?.reason).toBe('limit')
+}, 20_000)
+
 it('keeps how the last turn ended across a restart of the host', async () => {
   const dir = await tempFolder('kettu-last-turn-')
   const first = await startTestHost({ userDataPath: dir })
@@ -303,6 +339,37 @@ it('stops counting a waiting suggestion once the next turn starts, across a rest
   })
   expect(answered.answer.kind).toBe('declined')
 }, 20_000)
+
+it('drops a reached notice if the account changes during the merge delay', async () => {
+  const test = await startTestHost({ limitMergeMs: 30 })
+  hosts.push(test)
+  const { host, sent } = test
+  const report = (window: string, state: 'ok' | 'reached') =>
+    host.agents.setLimit('fake-agent', {
+      window,
+      label: window,
+      usedPercent: state === 'reached' ? 100 : 40,
+      resetsAt: null,
+      state,
+      observedAt: Date.now(),
+    })
+  host.setAccount('one')
+  report('first', 'ok')
+  report('first', 'reached')
+  host.setAccount('two')
+  report('reset', 'ok')
+  report('reset', 'reached')
+  report('reset', 'ok')
+  report('second', 'ok')
+  report('second', 'reached')
+  const reached = () =>
+    sent.filter(
+      (m) => m.type === 'host:attention' && m.kind === 'plan-limit' && m.level === 'reached',
+    )
+  const second = { key: expect.stringMatching(/:second$/) }
+  await vi.waitFor(() => expect(reached().at(-1)).toMatchObject(second))
+  expect(reached()).toMatchObject([{ ...second, limitAccount: 'two' }])
+})
 
 it('names the limit a notice ties to a failed turn, unless a turn started since', async () => {
   const { window, id } = await readySession(30)

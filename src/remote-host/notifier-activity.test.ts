@@ -317,12 +317,14 @@ describe('Notifier Live Activity 全状态调度', () => {
     try {
       const device = makeDevice()
       const jobs: PushJob[] = []
-      const notifier = new Notifier({
-        devices: () => [device],
+      const options = {
+        account: () => 'one',
+        devices: () => [{ ...device, account: 'one' }],
         showing: () => false,
-        send: (job) => jobs.push(job),
+        send: (job: PushJob) => jobs.push(job),
         mergeMs: 10,
-      })
+      }
+      const notifier = new Notifier(options)
 
       const now = Date.now()
       // Idle limit (no pausedSessions) must never surface on the Live Activity.
@@ -352,6 +354,7 @@ describe('Notifier Live Activity 全状态调度', () => {
           },
         ],
         limit: {
+          limitAccount: 'one',
           agentId: 'codex',
           label: '5-hour',
           pausedSessions: 1,
@@ -1205,12 +1208,14 @@ describe('Notifier Live Activity 全状态调度', () => {
         choices: { ...DEFAULT_CHOICES, onlyAway: false, ...choices },
       })
       const jobs: PushJob[] = []
-      const notifier = new Notifier({
-        devices: () => [device],
+      const options = {
+        account: () => 'one',
+        devices: () => [{ ...device, account: 'one' }],
         showing: () => false,
-        send: (job) => jobs.push(job),
+        send: (job: PushJob) => jobs.push(job),
         mergeMs: 10,
-      })
+      }
+      const notifier = new Notifier(options)
       const show = (activity: HostActivitySnapshot): PushJob | undefined => {
         notifier.setActivity(activity)
         vi.advanceTimersByTime(20)
@@ -1301,7 +1306,13 @@ describe('Notifier Live Activity 全状态调度', () => {
         show({
           ...empty,
           background: [{ ...reply, endedAt: now, backgroundTasks: 2 }],
-          limit: { agentId: 'codex', label: '5-hour', pausedSessions: 1, pausedAt: now },
+          limit: {
+            limitAccount: 'one',
+            agentId: 'codex',
+            label: '5-hour',
+            pausedSessions: 1,
+            pausedAt: now,
+          },
         })
         expect(jobs.at(-1)).toMatchObject({ payload: { waitsOnBackground: true } })
         vi.advanceTimersByTime(2 * 60_000 + 20)
