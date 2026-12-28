@@ -28,16 +28,86 @@ export const TASK_FLOW_BACK_LABEL_GAP: number = 7;
 export const TASK_FLOW_BACK_LABEL_SPACING: number = 4;
 
 const COL_GAP: number = 16;
-const ROW_GAP: number = 22;
-const BUS_GAP: number = 44;
-const LANE_START: number = 18;
 const LANE_GAP: number = 14;
 const LABEL_ROOM: number = TASK_FLOW_BACK_LABEL_GAP + TASK_FLOW_BACK_LABEL_WIDTH;
-const BACK_INSET: number = 32;
 const SLOT_GAP: number = 14;
-const PAD: number = 12;
-const LEFT_ORIGIN: number = 28;
-const TOP_ORIGIN: number = 10;
+
+/** The sizes that differ between charts. */
+export interface TaskFlowMetrics {
+  /** A step alone in its row, one of several side by side, and an end beside another. */
+  wide: number;
+  narrow: number;
+  endWidth: number;
+  /** Between rows one arrow joins, between the last one and the end, and where arrows branch or meet. */
+  rowGap: number;
+  endGap: number;
+  busGap: number;
+  /** An end's height, and the room under it for its word. */
+  endSize: number;
+  endFoot: number;
+  /** From the rows to the first lane. */
+  laneStart: number;
+  /** How far above its step's bottom an arrow back leaves, and under the other's top it arrives. */
+  backOut: number;
+  backIn: number;
+  /** The lines an arrow back's words take. */
+  backLines: number;
+  /** How wide those are on a lane that has its side to itself; 0 keeps them beside it. */
+  laneLabel: number;
+  /** Beside a step an outcome ends the task from: the stub, the circle and the words. */
+  outRoom: number;
+  /** The rows' left edge and top, and the room at the right and under the chart. */
+  left: number;
+  top: number;
+  pad: number;
+}
+
+/** A chart that fills its page. */
+export const TASK_FLOW_METRICS: TaskFlowMetrics = {
+  wide: TASK_FLOW_WIDE,
+  narrow: TASK_FLOW_NARROW,
+  endWidth: TASK_FLOW_WIDE,
+  rowGap: 22,
+  endGap: 22,
+  busGap: 44,
+  endSize: TASK_FLOW_END_SIZE,
+  endFoot: 20,
+  laneStart: 18,
+  backOut: 32,
+  backIn: 32,
+  backLines: 1,
+  laneLabel: 0,
+  outRoom: TASK_FLOW_STUB + TASK_FLOW_END_SIZE + 90,
+  left: 28,
+  top: 10,
+  pad: 12,
+};
+
+/**
+ * A chart on a card of a workflow's page. With `ends` it starts at the conversation the workflow
+ * came from and leads back to it.
+ */
+export function taskFlowPageMetrics(ends: boolean): TaskFlowMetrics {
+  return {
+    wide: 242,
+    narrow: TASK_FLOW_NARROW,
+    endWidth: 164,
+    rowGap: 26,
+    endGap: ends ? 18 : 26,
+    busGap: 48,
+    endSize: ends ? 36 : TASK_FLOW_END_SIZE,
+    endFoot: ends ? 0 : 20,
+    laneStart: 34,
+    backOut: 30,
+    backIn: 20,
+    backLines: 2,
+    laneLabel: 62,
+    outRoom: 88,
+    left: 24,
+    top: ends ? 74 : 20,
+    pad: 16,
+  };
+}
 
 export interface TaskFlowPoint {
   x: number;
@@ -87,6 +157,8 @@ export interface TaskFlowEdge {
   join: boolean;
   labelLines?: number;
   labelCompact?: boolean;
+  /** How wide the words are that stand on the arrow's own lane; none when they are beside it. */
+  laneLabel?: number;
 }
 
 export function taskFlowBackLabelHeight(lines: number): number {
@@ -94,6 +166,10 @@ export function taskFlowBackLabelHeight(lines: number): number {
 }
 
 export function taskFlowEdgeLabelRect(edge: TaskFlowEdge): TaskFlowRect {
+  if (edge.laneLabel !== undefined) {
+    const tall = taskFlowBackLabelHeight(edge.labelLines ?? 1);
+    return { x: edge.label.x - edge.laneLabel / 2, y: edge.label.y - tall / 2, width: edge.laneLabel, height: tall };
+  }
   if (!edge.back) {
     return {
       x: edge.label.x - TASK_FLOW_BACK_LABEL_WIDTH / 2,
@@ -121,6 +197,7 @@ interface BackLabelSpan {
   idealY: number;
   xMin: number;
   xMax: number;
+  lines: number;
 }
 
 interface YInterval {
@@ -196,6 +273,63 @@ function overlapAmountY(centerY: number, height: number, xMin: number, xMax: num
   return total;
 }
 
+interface PlacedLabel {
+  edgeIndex: number;
+  y: number;
+  lines: number;
+  compact: boolean;
+}
+
+interface LabelPass {
+  labels: PlacedLabel[];
+  /** None of them lies over another. */
+  clear: boolean;
+}
+
+function placeBackLabels(order: BackLabelSpan[], short: boolean): LabelPass {
+  const placed: TaskFlowRect[] = [];
+  const labels: PlacedLabel[] = [];
+  let clear = true;
+  for (let i = 0; i < order.length; i++) {
+    const sp = order[i];
+    let lines = short ? 1 : sp.lines;
+    let compact = short && sp.lines > 1;
+    const centerOf = (): number | undefined => findNonOverlappingCenter(
+      sp.minY, sp.maxY, sp.idealY, taskFlowBackLabelHeight(lines), sp.xMin, sp.xMax, placed, TASK_FLOW_BACK_LABEL_SPACING,
+    );
+    let chosen = centerOf();
+    if (chosen === undefined && lines > 1) {
+      lines = 1;
+      compact = true;
+      chosen = centerOf();
+    }
+    const height = taskFlowBackLabelHeight(lines);
+    let y = chosen ?? sp.idealY;
+    if (chosen === undefined) {
+      // No room without collision inside the line's endpoints: pick the least crowded spot and shorten.
+      clear = false;
+      compact = true;
+      const lo = sp.minY + height / 2;
+      const hi = sp.maxY - height / 2;
+      if (lo <= hi) {
+        const candidates: number[] = [Math.min(Math.max(sp.idealY, lo), hi), lo, hi];
+        y = candidates[0];
+        let bestOverlap = overlapAmountY(y, height, sp.xMin, sp.xMax, placed);
+        for (let c = 1; c < candidates.length; c++) {
+          const overlap = overlapAmountY(candidates[c], height, sp.xMin, sp.xMax, placed);
+          if (overlap < bestOverlap) {
+            bestOverlap = overlap;
+            y = candidates[c];
+          }
+        }
+      }
+    }
+    labels.push({ edgeIndex: sp.edgeIndex, y, lines, compact });
+    placed.push({ x: sp.xMin, y: y - height / 2, width: sp.xMax - sp.xMin, height });
+  }
+  return { labels, clear };
+}
+
 function separateBackLabels(edges: TaskFlowEdge[], spans: BackLabelSpan[]): void {
   if (spans.length <= 1) return;
   const order = spans.slice().sort((a: BackLabelSpan, b: BackLabelSpan): number => {
@@ -204,47 +338,17 @@ function separateBackLabels(edges: TaskFlowEdge[], spans: BackLabelSpan[]): void
     if (da !== db) return da - db;
     return a.edgeIndex - b.edgeIndex;
   });
-
-  const placed: TaskFlowRect[] = [];
-  for (let i = 0; i < order.length; i++) {
-    const sp = order[i];
-    const edge = edges[sp.edgeIndex];
-    const height = taskFlowBackLabelHeight(edge.labelLines ?? 1);
-    const chosen = findNonOverlappingCenter(
-      sp.minY,
-      sp.maxY,
-      sp.idealY,
-      height,
-      sp.xMin,
-      sp.xMax,
-      placed,
-      TASK_FLOW_BACK_LABEL_SPACING,
-    );
-    if (chosen !== undefined) {
-      edge.label = { x: edge.label.x, y: chosen };
-      edge.labelCompact = false;
-    } else {
-      // No room without collision inside the line's endpoints: pick the least crowded spot and shorten.
-      const halfH = height / 2;
-      const lo = sp.minY + halfH;
-      const hi = sp.maxY - halfH;
-      let bestY = sp.idealY;
-      if (lo <= hi) {
-        const candidates: number[] = [Math.min(Math.max(sp.idealY, lo), hi), lo, hi];
-        let bestOverlap = overlapAmountY(candidates[0], height, sp.xMin, sp.xMax, placed);
-        bestY = candidates[0];
-        for (let c = 1; c < candidates.length; c++) {
-          const ov = overlapAmountY(candidates[c], height, sp.xMin, sp.xMax, placed);
-          if (ov < bestOverlap) {
-            bestOverlap = ov;
-            bestY = candidates[c];
-          }
-        }
-      }
-      edge.label = { x: edge.label.x, y: bestY };
-      edge.labelCompact = true;
-    }
-    placed.push(taskFlowEdgeLabelRect(edge));
+  let pass = placeBackLabels(order, false);
+  if (!pass.clear) {
+    const short = placeBackLabels(order, true);
+    if (short.clear) pass = short;
+  }
+  for (let i = 0; i < pass.labels.length; i++) {
+    const label = pass.labels[i];
+    const edge = edges[label.edgeIndex];
+    edge.label = { x: edge.label.x, y: label.y };
+    edge.labelLines = label.lines;
+    edge.labelCompact = label.compact;
   }
 }
 
@@ -304,12 +408,25 @@ function assignRows(workflow: WorkflowDefinition): Map<string, number> {
   return rows;
 }
 
+/** The steps by when they run, from first to last; those at the same time share a place. */
+export function workflowPlaces(workflow: WorkflowDefinition): WorkflowStep[][] {
+  const rows = assignRows(workflow);
+  const places: WorkflowStep[][] = [];
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const row = rows.get(workflow.steps[i].id) ?? 0;
+    while (places.length <= row) places.push([]);
+    places[row].push(workflow.steps[i]);
+  }
+  return places;
+}
+
 export function computeTaskFlowLayout(
   workflow: WorkflowDefinition,
   heightForStep: (stepId: string) => number,
+  metrics: TaskFlowMetrics = TASK_FLOW_METRICS,
 ): TaskFlowLayoutResult {
   if (workflow.steps.length === 0) {
-    return { width: TASK_FLOW_WIDE + PAD * 2, height: 120, nodes: [], ends: [], edges: [], outs: [] };
+    return { width: metrics.wide + metrics.pad * 2, height: 120, nodes: [], ends: [], edges: [], outs: [] };
   }
 
   const rows = assignRows(workflow);
@@ -360,11 +477,10 @@ export function computeTaskFlowLayout(
     return keys.size;
   };
 
-  const nodeWidthOf = (count: number): number => (count > 1 ? TASK_FLOW_NARROW : TASK_FLOW_WIDE);
+  const nodeWidthOf = (count: number): number => (count > 1 ? metrics.narrow : metrics.wide);
   const rowWidthOf = (count: number, w: number): number => count * w + Math.max(0, count - 1) * COL_GAP;
 
-  let rowsWidth = rowWidthOf(ends.length, TASK_FLOW_WIDE);
-  if (rowsWidth < TASK_FLOW_WIDE) rowsWidth = TASK_FLOW_WIDE;
+  let rowsWidth = Math.max(metrics.wide, rowWidthOf(ends.length, metrics.endWidth));
   for (let r = 0; r < byRow.length; r++) {
     const rw = rowWidthOf(byRow[r].length, nodeWidthOf(byRow[r].length));
     if (rw > rowsWidth) rowsWidth = rw;
@@ -394,7 +510,7 @@ export function computeTaskFlowLayout(
       ways = st !== undefined ? countForwardWays(st) : 0;
     }
     const straight = here.length === 1 && nextCount === 1 && ways <= 1;
-    return straight ? ROW_GAP : BUS_GAP;
+    return !straight ? metrics.busGap : row + 1 < rowCount ? metrics.rowGap : metrics.endGap;
   };
 
   // Arrows back
@@ -432,10 +548,17 @@ export function computeTaskFlowLayout(
     }
   }
 
-  const laneRoom = (count: number): number => (count > 0 ? LANE_START + (count - 1) * LANE_GAP + LABEL_ROOM : 0);
-  const originX = Math.max(LEFT_ORIGIN, PAD + laneRoom(leftLane.length));
+  /** The width of the words on a lane that has its side to itself and is long enough for them. */
+  const onLane = (lane: BackRef[]): number | undefined =>
+    lane.length === 1 && spanOf(lane[0]) > 0 && metrics.laneLabel > 0 ? metrics.laneLabel : undefined;
+  const laneRoom = (lane: BackRef[]): number => {
+    if (lane.length === 0) return 0;
+    const words = onLane(lane);
+    return metrics.laneStart + (words !== undefined ? words / 2 : (lane.length - 1) * LANE_GAP + LABEL_ROOM);
+  };
+  const originX = Math.max(metrics.left, metrics.pad + laneRoom(leftLane));
 
-  const rowTops: number[] = [TOP_ORIGIN];
+  const rowTops: number[] = [metrics.top];
   for (let r = 0; r < rowCount; r++) {
     rowTops.push(rowTops[r] + rowHeights[r] + gapBelow(r));
   }
@@ -468,16 +591,16 @@ export function computeTaskFlowLayout(
   for (let i = 0; i < ends.length; i++) {
     endBoxes.push({
       end: ends[i],
-      x: centredX(ends.length, i, TASK_FLOW_WIDE) + TASK_FLOW_WIDE / 2,
-      y: endTop + TASK_FLOW_END_SIZE / 2,
+      x: centredX(ends.length, i, metrics.endWidth) + metrics.endWidth / 2,
+      y: endTop + metrics.endSize / 2,
     });
   }
 
   const rightEdge = originX + rowsWidth;
   const laneX = (onRight: boolean, index: number): number => {
     return onRight
-      ? rightEdge + LANE_START + index * LANE_GAP
-      : originX - LANE_START - index * LANE_GAP;
+      ? rightEdge + metrics.laneStart + index * LANE_GAP
+      : originX - metrics.laneStart - index * LANE_GAP;
   };
 
   const edges: TaskFlowEdge[] = [];
@@ -550,7 +673,7 @@ export function computeTaskFlowLayout(
         if (endBox === undefined && target === undefined) continue;
 
         const tx = endBox !== undefined ? endBox.x : (target !== undefined ? target.x + target.width / 2 : 0);
-        const ty = endBox !== undefined ? endBox.y - TASK_FLOW_END_SIZE / 2 : (target !== undefined ? target.y : 0);
+        const ty = endBox !== undefined ? endBox.y - metrics.endSize / 2 : (target !== undefined ? target.y : 0);
         const targetRow = endBox !== undefined ? rowCount : (target !== undefined ? target.row : 0);
 
         let points: TaskFlowPoint[];
@@ -617,8 +740,8 @@ export function computeTaskFlowLayout(
       exits.set(back.from, exit + 1);
       entries.set(back.to, entry + 1);
 
-      const outY = from.y + from.height - BACK_INSET - exit * SLOT_GAP;
-      const inY = to.y + BACK_INSET + entry * SLOT_GAP;
+      const outY = from.y + from.height - metrics.backOut - exit * SLOT_GAP;
+      const inY = to.y + metrics.backIn + entry * SLOT_GAP;
 
       const outPts: TaskFlowPoint[] = isOpen(back.from)
         ? [{ x: sideX(from), y: outY }, { x, y: outY }]
@@ -639,6 +762,7 @@ export function computeTaskFlowLayout(
       const low = outPts[outPts.length - 1].y;
       const high = intoPts[0].y;
       const edgeIndex = edges.length;
+      const lines = back.outcome.length > 0 ? metrics.backLines : 1;
       const edge: TaskFlowEdge = {
         id: `${back.from}/${back.outcome}/${back.to}/back`,
         from: back.from,
@@ -649,8 +773,9 @@ export function computeTaskFlowLayout(
         label: { x, y: (low + high) / 2 },
         rightLane: onRight,
         join: false,
-        labelLines: 1,
+        labelLines: lines,
         labelCompact: false,
+        laneLabel: onLane(lane),
       };
       edges.push(edge);
       const xMin = onRight ? x + TASK_FLOW_BACK_LABEL_GAP : x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH;
@@ -661,6 +786,7 @@ export function computeTaskFlowLayout(
         idealY: (low + high) / 2,
         xMin,
         xMax: xMin + TASK_FLOW_BACK_LABEL_WIDTH,
+        lines,
       });
     }
     separateBackLabels(edges, spans);
@@ -669,9 +795,11 @@ export function computeTaskFlowLayout(
   processBackLane(false, leftLane);
   processBackLane(true, rightLane);
 
-  const height = ends.length === 0 ? rowTops[rowCount] - gapBelow(rowCount - 1) : endTop + TASK_FLOW_END_SIZE + 20;
-  const outRoom = outs.length === 0 ? 0 : TASK_FLOW_STUB + TASK_FLOW_END_SIZE + 90;
-  let rightExtent = rightEdge + Math.max(laneRoom(rightLane.length), outRoom);
+  const height = ends.length === 0
+    ? rowTops[rowCount] - gapBelow(rowCount - 1)
+    : endTop + metrics.endSize + metrics.endFoot;
+  const outRoom = outs.length === 0 ? 0 : metrics.outRoom;
+  let rightExtent = rightEdge + Math.max(laneRoom(rightLane), outRoom);
   for (let i = 0; i < edges.length; i++) {
     const e = edges[i];
     if (e.back && e.rightLane) {
@@ -680,8 +808,8 @@ export function computeTaskFlowLayout(
     }
   }
   return {
-    width: rightExtent + PAD,
-    height: height + PAD,
+    width: rightExtent + metrics.pad,
+    height: height + metrics.pad,
     nodes,
     ends: endBoxes,
     edges,

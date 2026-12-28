@@ -265,6 +265,8 @@ struct Segmented<Value: Hashable, Label: View>: View {
   var small = false
   var glass = false
   var large = false
+  /// A page's own switch between two of its faces: a capsule as wide as the page, 40 high.
+  var round = false
   /// The ground under the options; a card's own fill needs a darker one than the page.
   var track = Palette.subtle
   /// The options' height, where a page sets its own.
@@ -292,7 +294,8 @@ struct Segmented<Value: Hashable, Label: View>: View {
 
   init(
     selection: Binding<Value>, options: [Value], small: Bool = false, glass: Bool = false, large: Bool = false,
-    track: Color = Palette.subtle, height: CGFloat? = nil, badge: @escaping (Value) -> Int = { _ in 0 },
+    round: Bool = false, track: Color = Palette.subtle, height: CGFloat? = nil,
+    badge: @escaping (Value) -> Int = { _ in 0 },
     dragSelection: ((Value, Bool) -> Void)? = nil,
     @ViewBuilder label: @escaping (Value) -> Label
   ) {
@@ -301,6 +304,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
     self.small = small
     self.glass = glass
     self.large = large
+    self.round = round
     self.badge = badge
     self.track = track
     self.dragSelection = dragSelection
@@ -343,7 +347,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
   }
 
   var body: some View {
-    let inner: CGFloat = glass ? 16 : 9
+    let inner: CGFloat = round ? 17 : glass ? 16 : 9
     // 5 段及以上在紧凑宽度下收紧水平内边距，允许字号略微自适应。
     let compact = !glass && small && options.count >= 5
     HStack(spacing: 0) {
@@ -358,7 +362,8 @@ struct Segmented<Value: Hashable, Label: View>: View {
             label(option)
               .font(
                 Typography.scaled(
-                  small ? 13 : large ? 14.5 : 14, .medium, relativeTo: .subheadline, protected: protectedSurface)
+                  small ? 13 : round ? 15 : large ? 14.5 : 14, round && on ? .semibold : .medium,
+                  relativeTo: .subheadline, protected: protectedSurface)
               )
               .foregroundStyle(on ? Palette.ink : Palette.ink2)
               .lineLimit(1)
@@ -375,7 +380,7 @@ struct Segmented<Value: Hashable, Label: View>: View {
             }
           }
           .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
-          .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : large ? 36 : 32))
+          .frame(maxWidth: glass ? nil : .infinity, minHeight: height ?? (small ? 28 : round ? 34 : large ? 36 : 32))
           .background {
             if !pillReady, on {
               RoundedRectangle(cornerRadius: inner, style: .continuous)
@@ -457,12 +462,12 @@ struct Segmented<Value: Hashable, Label: View>: View {
           dragSelection(options[hit], true)
         }
     )
-    .padding(glass ? 3 : 2)
+    .padding(glass || round ? 3 : 2)
     .background {
       if glass {
         Color.clear.yuyuGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous))
       } else {
-        RoundedRectangle(cornerRadius: 11, style: .continuous).fill(track)
+        RoundedRectangle(cornerRadius: round ? 20 : 11, style: .continuous).fill(track)
       }
     }
     .sensoryFeedback(.selection, trigger: selection)

@@ -33,9 +33,12 @@ import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.inWorkflowHistory
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.model.look
+import com.anzhiyu.yuyucode.kit.model.pairedWorkflows
 import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
@@ -172,6 +175,8 @@ internal data class HomeProject(
     val project: Project?,
     /** Top-level sessions & tasks ordered latest activity first. */
     val nodes: List<HomeNode>,
+    /** Its workflows that were stopped, or whose result went back, the latest first. */
+    val history: List<TaskSummary> = emptyList(),
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
 
@@ -197,7 +202,7 @@ internal data class HomeProject(
             ?: SessionSort.ACTIVITY
 
     /** 是否尚无任何会话（用于「显示/隐藏空项目」过滤）。 */
-    val isEmptyProject: Boolean get() = project != null && nodes.isEmpty()
+    val isEmptyProject: Boolean get() = project != null && nodes.isEmpty() && history.isEmpty()
 
     /** 构造供 `HomeProjectSorter` 使用的轻量排序描述符（按需惰性缓存）。 */
     val sortable: HomeSortableProject by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -316,13 +321,16 @@ internal data class HomeProject(
         val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
         val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
         val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
+        val groups = ProjectSessionOrder.groups(
             items = nodes,
             sort = sort,
             order = order,
             pinnedSort = pinnedSort,
             pinnedOrder = pinnedOrder,
-        ).flatMap { it.items }
+        )
+        val ordered = groups.flatMap { it.items }
+        if (sort == SessionSort.CUSTOM) ordered
+        else pairedWorkflows(ordered, { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } })
     }
 
     /** 展开树模式按 5 条截断 + waiting/running 保活规则筛出的可见子会话列表（惰性缓存）。 */
@@ -367,18 +375,36 @@ internal data class HomeProject(
         ): List<HomeProject> {
             val byPath = HashMap<String, MutableList<HomeNode>>()
             val scratch = mutableListOf<HomeNode>()
-            for (node in tree) {
-                if (node.scratch) scratch.add(node)
-                else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
+            val paths = state.projects.associateBy { it.path }
+            val folders = state.projects.flatMap { project ->
+                project.folders.orEmpty().map { it to project.path }
+            }.toMap()
+            val sessions = state.sessions.associateBy { it.id }
+            fun owner(task: TaskSummary): String? {
+                val source = sessions[task.from?.sessionId]
+                if (source?.scratch == true) return null
+                val path = source?.projectPath ?: task.projectPath
+                return paths[path]?.path ?: folders[path]
             }
+            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
+                .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy(::owner)
+            for (node in tree) {
+                val path = if (node.task != null) owner(node.task) else node.projectPath
+                if (node.scratch || path == null) scratch.add(node)
+                else byPath.getOrPut(path) { mutableListOf() }.add(node)
+            }
+            fun ordered(nodes: List<HomeNode>) = pairedWorkflows(
+                nodes.sortedWith(latestFirst), { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } },
+            )
             val out = ArrayList<HomeProject>(state.projects.size + 1)
-            if (scratch.isNotEmpty()) {
+            if (scratch.isNotEmpty() || history.containsKey(null)) {
                 out.add(
                     HomeProject(
                         host = host,
                         hostState = state,
                         project = null,
-                        nodes = scratch.sortedWith(latestFirst),
+                        nodes = ordered(scratch),
+                        history = history[null].orEmpty(),
                     ),
                 )
             }
@@ -388,8 +414,8 @@ internal data class HomeProject(
             val pinned = orderPinnedProjects(activeProjects, state.noProject?.pinnedProjectOrder.orEmpty())
             val unpinned = activeProjects.filter { it.pinnedAt == null }
             for (project in pinned + unpinned) {
-                val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
-                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+                val list = ordered(byPath[project.path].orEmpty())
+                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list, history = history[project.path].orEmpty()))
             }
             return out
         }
@@ -492,20 +518,16 @@ internal fun greetingForNow(name: String?): String {
     return YuyuStrings.tf("%@, %@", base, clean)
 }
 
-internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
-    if (steps.isEmpty()) {
-        listOf(SegmentStepState.Pending)
-    } else {
-        steps.map { step ->
-            when (step.state) {
-                StepState.DONE -> SegmentStepState.Done
-                StepState.RUNNING -> SegmentStepState.Running
-                StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                StepState.ERROR -> SegmentStepState.Failed
-                StepState.WAITING, StepState.NOT_REACHED, StepState.UNKNOWN -> SegmentStepState.Pending
-            }
-        }
+/** [away] is a computer out of reach, whose step at work may have moved on. */
+internal fun TaskSummary.toSegmentStates(away: Boolean = false): List<SegmentStepState> = steps.map { step ->
+    when (look(step, away)) {
+        StepLook.DONE -> SegmentStepState.Done
+        StepLook.NOW -> SegmentStepState.Running
+        StepLook.WAIT -> SegmentStepState.Waiting
+        StepLook.STUCK -> SegmentStepState.Failed
+        StepLook.UNSEEN, StepLook.CUT, StepLook.AHEAD -> SegmentStepState.Pending
     }
+}
 
 private val RELATIVE_CLOCK_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm", Locale.US)

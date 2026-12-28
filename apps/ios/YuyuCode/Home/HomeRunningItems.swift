@@ -26,7 +26,7 @@ extension HomeRunning {
   @MainActor static func build(in app: AppModel, snapshot: HomeProjectsSnapshot, hosts: [HostModel]) -> (
     HomeRunning, [String: HomeDispatch]
   ) {
-    let items = RunningNowItem.items(in: app).compactMap { $0.group == .running ? $0.homeItem : nil }
+    let live = RunningNowItem.items(in: app).filter { $0.group == .running }
     let hostIds = Set(hosts.map(\.id))
     var nodes = Set(snapshot.allFlatEditableItems.lazy.flatMap(\.nodes).map(\.id))
     // A scoped-out target can own a dispatch too. Do not move it to the Bot just
@@ -36,7 +36,7 @@ extension HomeRunning {
       nodes.formUnion(rows.lazy.flatMap(\.nodes).map(\.id))
     }
     let running = HomeRunning(
-      items: items, hosts: Set(app.hosts.map(\.id)),
+      items: live.map(\.homeItem), away: live.count { $0.host.isCutOff }, hosts: Set(app.hosts.map(\.id)),
       bots: Set(app.hosts.flatMap { host in host.bots.map { "\(host.id)/\($0.id)" } }), nodes: nodes)
     return (running, HomeDispatch.collect(in: app, listed: nodes))
   }

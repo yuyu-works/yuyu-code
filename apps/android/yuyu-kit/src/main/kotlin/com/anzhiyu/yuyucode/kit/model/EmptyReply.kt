@@ -50,7 +50,7 @@ private fun ThreadState.emptyReplyPrompt(at: Int): JsonObject? {
         val entry = rawEntry(order[next]) ?: continue
         if (entry.startsTurn) break
         when (entry.str("kind")) {
-            "turn_end", "git" -> continue
+            "turn_end", "git", "task_delivery" -> continue
             "notice" -> if (entry.isSet("backgroundEnded")) return null
             else -> return null
         }
@@ -81,6 +81,8 @@ private val JsonObject.startsTurn: Boolean
 private val JsonObject.saysNothing: Boolean
     get() = when (str("kind")) {
         "thought" -> true
+        // A workflow's result, which comes from beside the conversation at any time.
+        "task_delivery" -> true
         "agent" -> str("markdown")?.isBlank() == true && (this["attachments"] as? JsonArray).isNullOrEmpty()
         // About the session's setup, which can come at the start of any turn.
         "notice" -> isSet("configWarning") || isSet("restarted") || isSet("runsOn")

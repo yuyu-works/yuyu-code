@@ -34,11 +34,13 @@ import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmMemberMark
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmUiCoordinator
+import com.anzhiyu.yuyucode.android.ui.workflow.stepNumber
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.workflowStep
 import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 
 @Composable
@@ -92,54 +94,58 @@ internal fun CardSessionTree(
             subagents = node.subagents,
         )
     }
-    val steps = node.task?.steps.orEmpty()
+    val run = node.task
+    val steps = run?.steps.orEmpty()
+    val offline = node.hostState.isAway(nowMs)
+    // What a computer out of reach said last about a workflow at work may be long over.
+    val unseen = run != null && offline
     val agents = node.subagents.filterNot { sub -> members.any { it.sessionId == sub.id } }
     val tagTitle = when {
-        batch -> null
-        steps.isNotEmpty() -> {
-            val current = steps.indexOfFirst { it.state in listOf(StepState.NEEDS_YOU, StepState.RUNNING, StepState.ERROR) }
-                .takeIf { it >= 0 } ?: node.task?.at?.takeIf { it in steps.indices && node.task.status == TaskStatus.RUNNING }
-            if (current == null) YuyuStrings.tf("%lld steps", steps.size)
-            else YuyuStrings.tf("Step %lld of %lld", current + 1, steps.size)
-        }
+        batch || steps.isNotEmpty() -> null
         members.isNotEmpty() -> YuyuStrings.tf("^[%lld member](inflect: true) (Home)", members.size)
         node.children.isNotEmpty() -> YuyuStrings.tf("^[%lld sub-session](inflect: true)", node.children.size)
         else -> null
     }
     val colors = Palette.colors
-    val ring = steps.map {
-        when (it.state) {
-            StepState.DONE -> colors.success
-            StepState.RUNNING -> colors.fox
-            StepState.NEEDS_YOU -> colors.warning
-            StepState.ERROR -> colors.danger
-            else -> colors.lineStrong
+    val tone = when {
+        run != null && run.status == TaskStatus.RUNNING -> when {
+            unseen -> HomeLineTone.Plain
+            run.workflowStep?.state == StepState.ERROR -> HomeLineTone.Failed
+            waiting > 0 || node.ownWaits -> HomeLineTone.Waiting
+            else -> HomeLineTone.Strong
         }
+        waiting > 0 -> HomeLineTone.Waiting
+        running || run?.status == TaskStatus.DONE -> HomeLineTone.Strong
+        node.waitsOnBackground -> HomeLineTone.Plain
+        node.endedRun != null -> if (node.endedRun.status == TaskStatus.DONE) HomeLineTone.Strong else HomeLineTone.Plain
+        !batch && node.stoppedReason != null -> HomeLineTone.Failed
+        else -> HomeLineTone.Plain
     }
     var expanded by rememberSaveable(node.stableListKey) { mutableStateOf(false) }
-    val open = expanded && tagTitle != null
+    val unfolds = tagTitle != null || (!batch && steps.isNotEmpty() && !unseen && run?.status == TaskStatus.RUNNING)
+    val open = expanded && unfolds
     val hasAgents = !batch && agents.isNotEmpty()
     HomeSessionCard(
         title = title, subtitle = subtitle, agentId = agent, modifier = modifier,
-        onClick = onOpen, onLongClick = onLongClick, waiting = waiting, running = running,
-        unread = if (open) node.ownUnread else unread, stacked = batch,
-        failed = !batch && node.stoppedReason != null && !running,
+        onClick = onOpen, onLongClick = onLongClick, waiting = if (unseen) 0 else waiting, running = running && !unseen,
+        unread = if (open) node.ownUnread else unread, stacked = batch, tone = tone, dimmed = offline,
         mark = {
             if (batch && dispatchedBy != null) {
                 BotAvatarView(dispatchedBy.avatar, dispatchedBy.name, 40.dp)
             } else {
-                HomeMarkTile(agent, channel, dispatchedBy?.avatar, dispatchedBy?.name.orEmpty(), steps = ring, channelIcon = channelIcon)
+                HomeMarkTile(agent, channel, dispatchedBy?.avatar, dispatchedBy?.name.orEmpty(), run?.takeIf { steps.isNotEmpty() }, offline, channelIcon = channelIcon)
             }
         },
-        tag = if (tagTitle == null && !hasAgents) null else ({
+        tag = if (!unfolds && !hasAgents) null else ({
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (tagTitle != null) HomeCardTag(tagTitle, open) { expanded = !expanded }
+                else if (run != null && unfolds) HomeStepTag(run.stepNumber, steps.size, open) { expanded = !expanded }
                 if (hasAgents) AgentListTag(agents, onSession)
             }
         }),
         children = if (!open) null else ({
             fun child(item: HomeChild, step: TaskStepSummary? = item.step): String =
-                step?.name ?: if (item.startedHere) YuyuStrings.t("Started here") else item.session?.displayTitle.orEmpty()
+                step?.name ?: item.session?.displayTitle.orEmpty()
 
             @Composable
             fun render(item: HomeChild, last: Boolean) {
@@ -161,7 +167,6 @@ internal fun CardSessionTree(
                 ) {
                     val mark = item.agentId
                     when {
-                        item.startedHere -> YuyuIconView(YuyuIcon.Chat, size = 16.dp, tint = colors.ink3)
                         !mark.isNullOrBlank() -> AgentMark(mark, size = 17.dp)
                         step != null && status != StepState.NEEDS_YOU &&
                             status != StepState.DONE && status != StepState.ERROR ->
