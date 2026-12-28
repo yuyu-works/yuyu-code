@@ -1,3 +1,4 @@
+import { settingsRouteIndex } from '../main/ets/state/SettingsTrail.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -41,7 +42,7 @@ export function launch(parts = {}, abilityParts = {}) {
     onHostEvent() {}, loadAppearance() {}, loadOfflineBotShares() {}, syncNotificationsNow() {},
   };
   const { Index } = load('pages/Index.ets', {
-    ...kit, ...copy, SettingsScroll, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    ...kit, ...copy, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},

@@ -1,3 +1,5 @@
+import { matchesRoutineScopeTarget } from '../main/ets/state/RoutineProtocol.ts';
+import { yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -30,14 +32,14 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
     'hostOnline',
     'reloadAll',
     'patchRoutine',
-    'flushPromptIfNeeded',
+    'setPromptBase', 'syncPrompt', 'savePrompt', 'flushPromptIfNeeded',
     'submitRename',
     'goBack',
   ];
   const methods = names.map((n) => extractMethod(n)).filter((m) => m !== null);
 
   const deps = {
-    friendlyErrorWords,
+    friendlyErrorWords, yuyuRoutineText, matchesRoutineScopeTarget,
     RoutinePromptEdit: kit.RoutinePromptEdit,
   };
   const depNames = Object.keys(deps);
@@ -51,7 +53,7 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
     id: 'r1',
     hostId: 'h1',
     name: initialName,
-    prompt: initialPrompt,
+    prompt: initialPrompt, scope: { level: 'read', web: false },
     trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [0, 1, 2, 3, 4, 5, 6], time: '09:00' } },
     unseen: { failed: 0, ended: 0 },
   };
@@ -69,6 +71,7 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
     hostId: 'h1',
     routineId: 'r1',
     lang: 'en',
+    promptEdited: false, promptError: '', grantRevision: 0,
     editingPrompt: '',
     promptFocused: false,
     renaming: false,
@@ -85,6 +88,7 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
     onBack: () => {},
     loadRuns: async () => {},
     store: {
+      hostConnectionGeneration: () => 1,
       routineFor: () => currentRoutine,
       isHostConnected: () => online,
       markRoutineSeen: async () => {},
@@ -99,7 +103,8 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
       },
       updateRoutine: async (_hId, _rId, patch) => {
         updateCalls.push(patch);
-        return await updateImpl(patch);
+        currentRoutine = { ...currentRoutine, ...await updateImpl(patch) };
+        return currentRoutine;
       },
     },
   });
@@ -108,6 +113,7 @@ function createRoutinePage(initialPrompt = 'old prompt', initialName = 'Daily ch
 
   const setPromptInput = (val) => {
     page.editingPrompt = val;
+    page.promptEdited = val !== page.promptBase?.prompt;
     if (page.promptEdit) page.promptEdit.text = val;
   };
 
@@ -144,7 +150,7 @@ test('#383 focusing prompt without editing adopts newer remote prompt on blur in
 
   page.promptFocused = true;
   emitRemotePrompt('new prompt from desktop');
-  assert.equal(page.editingPrompt, 'old prompt');
+  assert.equal(page.editingPrompt, 'new prompt from desktop');
 
   page.promptFocused = false;
   await page.flushPromptIfNeeded();
@@ -167,7 +173,7 @@ test('#383 failed prompt save keeps unsaved text across remote updates and retri
 
   assert.equal(updateCalls.length, 1);
   assert.equal(page.editingPrompt, 'my edited prompt');
-  assert.ok(page.errorText.length > 0);
+  assert.ok(page.promptError.length > 0);
 
   // Remote change or reload must not overwrite the unsaved edit.
   emitRemotePrompt('remote change');
@@ -175,7 +181,11 @@ test('#383 failed prompt save keeps unsaved text across remote updates and retri
   await page.reloadAll();
   assert.equal(page.editingPrompt, 'my edited prompt');
 
-  // Next leave retries saving the user's edited text.
+  // A newer prompt must be reconciled before the next leave can retry.
+  assert.equal(await page.flushPromptIfNeeded(), false);
+  assert.equal(updateCalls.length, 1);
+  assert.equal(page.promptError, yuyuRoutineText('en').promptConflict);
+  emitRemotePrompt('old prompt');
   setUpdateImpl(async (patch) => ({ id: 'r1', hostId: 'h1', name: 'Daily check', prompt: patch.prompt }));
   await page.flushPromptIfNeeded();
   assert.equal(updateCalls.length, 2);
@@ -215,7 +225,7 @@ test('#383 untouched rename modal does not overwrite a newer remote routine name
   assert.equal(updateCalls.length, 0);
 });
 
-test('#383 unfocused routine.changed and reloadAll advance base; blank prompt restores remote', async () => {
+test('#383 unfocused routine.changed and reloadAll advance base; blank prompt cannot overwrite remote', async () => {
   const { page, updateCalls, setPromptInput, emitRemotePrompt } = createRoutinePage('v1');
 
   // Unfocused remote change updates both editingPrompt and base.
@@ -230,13 +240,14 @@ test('#383 unfocused routine.changed and reloadAll advance base; blank prompt re
   assert.equal(updateCalls.length, 0);
   assert.equal(page.editingPrompt, 'v3');
 
-  // Clearing the prompt restores the latest remote prompt without saving.
+  // A blank draft stays editable without touching the remote prompt.
   page.promptFocused = true;
   setPromptInput('   \n  ');
   page.promptFocused = false;
-  await page.flushPromptIfNeeded();
+  assert.equal(await page.flushPromptIfNeeded(), false);
   assert.equal(updateCalls.length, 0);
-  assert.equal(page.editingPrompt, 'v3');
+  assert.equal(page.promptBase.prompt, 'v3');
+  assert.equal(page.promptError, yuyuRoutineText('en').promptRequired);
 });
 
 test('#383 ScheduleEditor cron input ignores unchanged onChange callbacks', () => {

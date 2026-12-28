@@ -36,8 +36,8 @@ function overview(route, opened) {
   const passed = block(index, "OverviewPage({");
   const handler = (name) => new Function('route',
     `return ${stripTypeScriptTypes(`(${block(passed, `${name}: (`).slice(name.length + 2)})`)}`);
-  return withMethods(page, ['filterInEffect', 'visibleReview', 'pickFilter', 'openReviewItem'], {
-    review,
+  return withMethods(page, ['activeFilter', 'waitingCount', 'countUnder', 'visibleReview', 'pickFilter', 'openReviewItem'], {
+    review, teamRows: () => [],
     isWide: false,
     selecting: false,
     selectedKey: '',
@@ -47,8 +47,6 @@ function overview(route, opened) {
     selectFirstWhenWide() {},
   }, {
     activeReviewFilter,
-    countReviewFilterBuckets: (items) => items,
-    countMatching: (items, filter) => items.filter((item) => filter === 'all' || item.category === filter).length,
     filterReviewItems: (items, filter) => items.filter((item) => filter === 'all' || item.category === filter),
   });
 }
@@ -60,7 +58,7 @@ test('the filter picked in Overview is still picked when the user comes back to 
   first.pickFilter('delivery');
 
   const again = overview(route, []);
-  assert.equal(again.filterInEffect(), 'delivery');
+  assert.equal(again.activeFilter(), 'delivery');
   assert.deepEqual(again.visibleReview().map((item) => item.key), ['k2', 'k3']);
   assert.equal(overview({ id: 'r2', kind: 'overview' }, []).reviewFilter, 'all');
 });

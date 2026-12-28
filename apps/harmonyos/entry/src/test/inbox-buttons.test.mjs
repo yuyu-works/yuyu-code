@@ -20,23 +20,23 @@ function block(start) {
 }
 
 const names = { detailArchive: 'Archive', detailApprove: 'Approve', detailKeepDefault: 'Keep', detailSend: 'Send', detailDecline: 'Decline' };
-const methods = ['inboxPrimaryAction', 'inboxSecondaryAction', 'inboxPrimaryLabel'].map((name) => block(`private ${name}(`)).join('\n');
+const methods = ['primaryAnswer', 'inboxSecondaryAction', 'primaryLabel'].map((name) => block(`private ${name}(`)).join('\n');
 const Page = new Function('homeMessageSecondary', 'resolveHomeMessagePrimary', 'overviewStrings',
   `${stripTypeScriptTypes(`class Page { ${methods} }`)}\nreturn Page;`)(homeMessageSecondary, resolveHomeMessagePrimary, () => names);
 
 test('the buttons under a message follow the note as it is written', () => {
   const shown = Object.assign(new Page(), { selectedOptionId: '', noteText: '' });
   const failed = { kind: 'failed', renderKind: 'report' };
-  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.inboxPrimaryLabel(failed)], [undefined, 'Archive']);
+  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.primaryLabel(failed)], [undefined, 'Archive']);
   shown.noteText = 'Try again';
-  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.inboxPrimaryLabel(failed)], ['archive', 'Send']);
+  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.primaryLabel(failed)], ['archive', 'Send']);
   shown.noteText = '';
-  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.inboxPrimaryLabel(failed)], [undefined, 'Archive']);
+  assert.deepEqual([shown.inboxSecondaryAction(failed), shown.primaryLabel(failed)], [undefined, 'Archive']);
 });
 
 test('the bar reads the note where it is drawn, since a value given to a builder is not drawn again', () => {
   const bar = block('private AgentInboxDockButtons(');
   assert.match(bar, /^private AgentInboxDockButtons\(item: UnifiedReviewItem, msg: AgentInboxItem\) \{/);
   assert.match(bar, /if \(this\.inboxSecondaryAction\(msg\) !== undefined\) \{/);
-  assert.match(bar, /Text\(this\.inboxPrimaryLabel\(msg\)\)/);
+  assert.match(bar, /Text\(this\.primaryLabel\(msg\)\)/);
 });

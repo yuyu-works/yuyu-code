@@ -1472,7 +1472,7 @@ export struct SurfacesPage {
       });
       Column().width(0).height(0).bindSheet($$this.renameSheetOpen, this.RenameSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),
-        height: SheetSize.FIT_CONTENT, showClose: false,
+        height: SheetSize.MEDIUM, showClose: false,
       });
       Column().width(0).height(0).bindSheet($$this.killConfirmOpen, this.KillConfirmSheet, {
         onWillAppear: (): void => backSteps.notifyCover(),

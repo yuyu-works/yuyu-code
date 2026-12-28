@@ -249,7 +249,7 @@ test('every answer given on the detail page is checked where it is sent', () => 
   }
   // The form's option now uses the same outcome-returning sender as plan and permission.
   // Direct calls build the check in place. Each card callback must forward the check it receives.
-  assert.match(page, /const ok = await send\(this\.checkFor\(item\)\);/);
+  assert.match(page, /if \(!await send\(this\.checkFor\(item\)\)\) return;/);
   assert.doesNotMatch(page, /store\.resolvePermission\(/);
   for (const send of ['submitQuestion', 'submitElicitationForm', 'resolvePermissionOutcome']) {
     const calls = [...page.matchAll(new RegExp(`store\\.${send}\\([^;]*;`, 'g'))];
@@ -260,7 +260,7 @@ test('every answer given on the detail page is checked where it is sent', () => 
       assert.match(call[0], /, check\);$/);
       const before = page.slice(0, call.index);
       assert.match(before.slice(before.lastIndexOf('this.answerOnCard(')),
-        /^this\.answerOnCard\(item, async \(check: AnswerCheck\)[^;]*$/);
+        /^this\.answerOnCard\(item, async \(check: AnswerCheck\)[^}]*$/);
       viaCard++;
     }
     assert.equal(viaCard, 1, send);

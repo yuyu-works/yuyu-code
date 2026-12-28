@@ -337,6 +337,30 @@ test('AppStore sends new pin values and methods ONLY to hosts with sidebarPins a
   ]);
 });
 
+test('cached and previous-connection pin capabilities never authorize scoped writes', async () => {
+  const { store, callsByHost, handlersByHost } = createConnectedStore([{
+    id: 'mac', name: 'Mac', respond: method => method === 'projects.noProject' ? { sidebarPins: true } : {},
+  }]);
+  await flush();
+  assert.equal(store.hostSupportsSidebarPins('mac'), true);
+  store.connections.set('mac', { connectionGeneration: 1 });
+  const calls = callsByHost.mac;
+  calls.length = 0;
+  assert.equal(store.noProjectByHost.mac.sidebarPins, true);
+  assert.equal(store.hostSupportsSidebarPins('mac'), false);
+  assert.equal(await store.pinTask('mac', 'task', true, 'sidebar'), false);
+  assert.equal(await store.pinProject('mac', '/demo', true, 'sidebar'), false);
+  assert.equal(await store.pinBot('mac', 'bot', true, 'sidebar'), false);
+  assert.deepEqual(calls, []);
+  handlersByHost.mac = method => method === 'projects.noProject' ? { count: 1 } : {};
+  await store.refreshHostProjects('mac');
+  assert.equal(store.hostSupportsSidebarPins('mac'), false);
+  store.receiveUpdate('mac', { noProject: { sidebarPins: true } });
+  assert.equal(store.hostSupportsSidebarPins('mac'), true);
+  store.receiveUpdate('mac', { noProject: {} });
+  assert.equal(store.hostSupportsSidebarPins('mac'), false);
+});
+
 test('host refusal rolls back optimistic pin changes and local Bot pin migration', async () => {
   const { store } = createConnectedStore([
     {

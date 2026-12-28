@@ -8,7 +8,7 @@ const source = (path) => readFileSync(new URL(`../main/ets/${path}`, import.meta
 for (const path of ['components/FilesPage.ets', 'pages/TerminalPage.ets', 'pages/SurfacesPage.ets']) {
   test(`${path}: a sheet with a text field leaves room for its buttons above the keyboard`, () => {
     const code = source(path);
-    const sheets = [...code.matchAll(/bindSheet\(\$\$this\.\w+, this\.(\w+), \{ height: SheetSize\.(\w+)/g)];
+    const sheets = [...code.matchAll(/bindSheet\(\$\$this\.\w+, this\.(\w+), \{[^{}]*?\bheight:\s*SheetSize\.(\w+)/g)];
     const withField = sheets.filter(([, name]) => {
       const from = code.indexOf(`private ${name}()`);
       return code.slice(from, code.indexOf('\n  }\n', from)).includes('TextInput(');

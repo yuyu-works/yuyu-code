@@ -459,7 +459,7 @@ function preview() {
   const device = { ...used, operator: { sessionId: 's', user: false } };
   const page = Object.assign(new DeviceViewerPage.struct(), {
     store, hostId: mine.hostId, sessionId: 's', fullSessionId: mine.id,
-    device, initialDevice: device, isOnScreen: true, watching: true,
+    device, initialDevice: device, openedScope: store.hostViewScope, isOnScreen: true, watching: true,
   });
   return { page, store, writes, lock, toasts };
 }

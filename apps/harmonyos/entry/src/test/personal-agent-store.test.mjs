@@ -376,7 +376,7 @@ test('sharing keeps finished attachments across a pause and preserves order', as
   const app = sharingApp();
   const { client, calls, store, lock, hand } = app;
   const call = client.call;
-  client.call = async (request, bytes, current, mode, _answering, gate) => {
+  client.call = async (request, bytes, current, mode, gate) => {
     const answer = await call(request);
     if (calls.length === 1) {
       lock(true);

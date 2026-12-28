@@ -1,3 +1,4 @@
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 // The buttons of the plugin, sharing and update pages (#1089), pressed on a computer that refuses them. Its
 // answers go through the app's own reader and store, so a refusal is read here as it is on a phone.
 
@@ -29,6 +30,7 @@ afterEach(async () => {
 });
 
 const parts = {
+  yuyuAppText,
   formatAppActionFailure,
   friendlyErrorWords, friendlyToastErrorWords, ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },

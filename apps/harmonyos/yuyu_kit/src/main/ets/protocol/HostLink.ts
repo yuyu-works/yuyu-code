@@ -2306,10 +2306,10 @@ export class HostLink {
     });
   }
 
-  private maySend(request: LinkRequest, writing?: boolean): boolean {
+  private maySend(request: LinkRequest, writing?: boolean, unread: boolean = request.unread === true): boolean {
     if (request.canSend === undefined) return true;
     try {
-      return request.canSend(request.unread === true, writing);
+      return request.canSend(unread, writing);
     } catch {
       return false;
     }
@@ -2332,6 +2332,8 @@ export class HostLink {
           continue;
         }
         this.inFlight.delete(request.wire);
+        // The final frame gate must check the same resume as the queue gate.
+        const unread = request.unread === true;
         request.unread = false;
         request.wire = this.nextWire++;
         request.sentOn = link;
@@ -2343,7 +2345,7 @@ export class HostLink {
           // Once the request starts, finish its remaining frames even if the app locks.
           if (!request.awaitingWrite) return true;
           if (this.connection !== link || this.requests.get(id) !== request) return false;
-          if (!this.maySend(request, writing)) {
+          if (!this.maySend(request, writing, unread)) {
             this.cancelPending(id, 'offline');
             return false;
           }

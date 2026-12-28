@@ -27,14 +27,14 @@ function words(key) {
 
 /** The page's own saving, over a computer that answers with `refuse`. */
 function page(refuse = () => undefined) {
-  const names = ['problemText', 'canSavePaths', 'saveTextFields'];
+  const names = ['problemText', 'shellEdited', 'worktreeEdited', 'currentPath', 'syncPaths', 'pathConflict', 'canSavePaths', 'saveTextFields'];
   const methods = names.map((name) => new RegExp(`private (async )?${name}\\(`).exec(text))
     .filter((match) => match !== null).map((match) => block(match.index));
   const copy = new Proxy({}, { get: (_, key) => words(key)[0] });
   const toasts = [];
   const sent = [];
   const made = new Function('hostAdminStrings', 'showAppToast', 'friendlyErrorWords',
-    `${stripTypeScriptTypes(`class Page { ${methods.join('\n')} }`)}\nreturn new Page();`,
+    `${stripTypeScriptTypes(`${block(text.indexOf('function pathDiffers('))} class Page { ${methods.join('\n')} }`)}\nreturn new Page();`,
   )(() => copy, (message) => toasts.push(message), friendlyErrorWords);
   const settings = { terminal: { shellPath: '' }, git: { worktreeRoot: '' } };
   const answer = async (key, value) => {
@@ -47,10 +47,10 @@ function page(refuse = () => undefined) {
   return Object.assign(made, {
     toasts, sent, saving: false, strings: { language: 'en' }, hostId: 'h1',
     shellProblem: '', worktreeProblem: '', shellPathDraft: '', worktreeDirDraft: '',
-    settings: () => settings, fresh: true, shellEdited: true, worktreeEdited: true,
+    settings: () => settings, fresh: true, shellBase: '', worktreeBase: '',
     getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
     store: {
-      hostOnline: () => true, refreshHostSettings: async () => false,
+      hostOnline: () => true, refreshHostSettings: async () => true,
       setHostShellPath: (_id, path) => answer('shell', path),
       updateHostSettingsPatch: (_id, patch) => answer('folder', patch.git.worktreeRoot),
     },
@@ -73,7 +73,7 @@ test('a refused field says why and does not hold back the other one', async () =
   general.worktreeDirDraft = '/work/trees';
   await general.saveTextFields();
   assert.deepEqual(general.sent.map(([key]) => key), ['shell', 'folder']);
-  assert.deepEqual(general.toasts, ['Not saved: Terminal shell']);
+  assert.deepEqual(general.toasts, ['Worktree folder saved. Shell not saved.']);
   assert.equal(general.shellProblem, '/bin:/usr/bin is not a program.');
   assert.equal(general.worktreeProblem, '');
   assert.equal(general.shellPathDraft, '/bin:/usr/bin');

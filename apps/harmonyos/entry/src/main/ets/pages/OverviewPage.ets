@@ -15,6 +15,7 @@ import { ComponentContent } from '@kit.ArkUI';
 import type { HdsNavigationMenuContentOptions } from '@kit.UIDesignKit';
 import {
   REVIEW_FILTER_MIN_ITEMS,
+  activeReviewFilter,
   formatWaitingDuration,
   resolveDefaultOverviewTab,
 } from '@yuyu/kit';
@@ -197,7 +198,7 @@ export struct OverviewPage {
 
   /** The filter that is on. Without its bar there is none, so that it cannot hide the last few. */
   private activeFilter(): OverviewReviewFilter {
-    return this.hasFilterBar() ? this.reviewFilter : 'all';
+    return activeReviewFilter(this.reviewFilter, this.waitingCount(), this.countUnder(this.reviewFilter));
   }
 
   private visibleReview(): UnifiedReviewItem[] {
@@ -670,11 +671,7 @@ export struct OverviewPage {
           .backgroundColor(this.hasBlocking() ? this.palette.attDot : this.palette.subtle);
       }
     }
-    // As wide as its words need, then an equal share of what is left: a third is too narrow for the
-    // longest one at a large text size.
-    .flexGrow(1)
-    .flexShrink(1)
-    .padding({ left: 4, right: 4 })
+    .layoutWeight(1)
     .height(32)
     .padding({ left: 6, right: 6 })
     .justifyContent(FlexAlign.Center)

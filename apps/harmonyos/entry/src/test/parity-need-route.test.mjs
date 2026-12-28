@@ -684,8 +684,13 @@ for (const allow of [true, false]) {
   for (const order of ['details first', 'summary first', 'refresh with previous entry']) {
     test((allow ? 'allow' : 'deny') + ' keeps the next permission on a reused entry: ' + order, async t => {
       const { store, client, sent, session, clearRequest, finish, item, notices } = pendingAnswer(t, false, allow);
-      if (order !== 'refresh with previous entry') clearRequest();
-      client.receive({ type: 'event', event: { type: 'session.summary', summary: { ...session, updatedAt: 102 } } });
+      if (order === 'refresh with previous entry') {
+        // Reread the same summary in the background. A changed summary starts a foreground read.
+        store.refreshPendingAsks([item.sessionId], true);
+      } else {
+        clearRequest();
+        client.receive({ type: 'event', event: { type: 'session.summary', summary: { ...session, updatedAt: 102 } } });
+      }
       const read = sent.find(call => call.method === 'sessions.requests');
       assert.ok(read);
       assert.equal(store.readingPendingAsks(item.sessionId), true);

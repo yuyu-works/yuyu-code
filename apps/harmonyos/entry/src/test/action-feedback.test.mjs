@@ -265,7 +265,7 @@ test('AppStore preserves error reasons for moveProjectResult and reports failure
 
   const Harness = buildClassFromMethods('state/AppStore.ets', [
     'moveProjectResult',
-    'canMuteHost',
+    'issue', 'canMuteHost',
     'sameSessionConnection',
     'setSessionMutedResult',
     'toggleSessionMutedAction',
@@ -306,6 +306,8 @@ test('AppStore preserves error reasons for moveProjectResult and reports failure
       call: async () => { throw err; },
     };
     Object.assign(muteH, {
+      sessionIssues: new Map(),
+      hostOnline: () => err.message !== 'Host is offline',
       mutedSessionsByHost: { h1: muted ? [] : ['s1'] },
       target: () => err.message === 'Host is offline' ? undefined : { id: 's1', client, generation: 1 },
       showToast: (msg, _label, _cb, icon) => { toasts.push({ msg, icon }); },
@@ -614,7 +616,7 @@ test('Audited pages report user-tapped action failures and keep dialogs truthful
     ['pages/HomeSessionsTab.ets', /formatAppActionFailure\('project_archive'/],
     ['pages/ArtifactViewerPage.ets', /if \(this\.ownToasts\)[\s\S]*ToastOverlay\(/],
     ['pages/Index.ets', /ArtifactViewerPage\(\{[\s\S]*ownToasts:\s*false/],
-    ['components/SessionPanelSheets.ets', /ArtifactViewerPage\(\{[\s\S]*ownToasts:\s*!this\.embedded/],
+    ['components/SessionPanelSheets.ets', /EmbeddedArtifactViewer\(\{[\s\S]*ownToasts:\s*!this\.embedded/],
   ];
   for (const [file, pattern] of checks) {
     assert.match(read(file), pattern, `${file} should report failures via ActionFeedback`);

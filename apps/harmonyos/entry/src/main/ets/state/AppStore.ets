@@ -1421,6 +1421,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
+  private sidebarPinsGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -3353,13 +3354,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // A background refresh keeps the old rows visible without setting their loading flag.
-  readingPendingAsks(sessionId: string): boolean {
-    return this.pendingAskInFlight.has(sessionId) || this.pendingAsksBySession[sessionId]?.loading === true;
+  readingPendingAsks(sessionId: string, includePlaceholder: boolean = true): boolean {
+    return this.pendingAskInFlight.has(sessionId) ||
+      (includePlaceholder && this.pendingAsksBySession[sessionId]?.loading === true);
   }
 
   // Bound only the answer's wait. Other views share the read, and a retry can request a fresh one.
   async waitForPendingAsks(sessionId: string): Promise<string | undefined> {
-    if (!this.pendingAsksBySession[sessionId]?.loading) return undefined;
+    if (!this.readingPendingAsks(sessionId)) return undefined;
     let reading = this.pendingAskReads.get(sessionId);
     if (reading && this.stalledAskReads.has(reading)) this.refreshPendingAsks([sessionId], true);
     let timer = -1;
@@ -3368,7 +3370,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
     try {
       // A forced refresh may replace the read. Keep the same deadline across replacements.
-      while (this.pendingAsksBySession[sessionId]?.loading) {
+      while (this.readingPendingAsks(sessionId)) {
         reading = this.pendingAskReads.get(sessionId);
         if (!reading) throw new Error('Host request failed');
         await Promise.race([reading, deadline]);
@@ -3741,8 +3743,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       })(),
       (async (): Promise<void> => {
         try {
+          const generation = this.hostConnectionGeneration(hostId);
           const res = await client.call(client.wire.noProject());
-          if (this.clients.get(hostId) === client && res.noProject !== undefined) {
+          if (this.clients.get(hostId) === client && generation === this.hostConnectionGeneration(hostId) &&
+            res.noProject !== undefined) {
+            if (res.noProject.sidebarPins === true) this.sidebarPinsGeneration.set(client, generation);
+            else this.sidebarPinsGeneration.delete(client);
             this.noProjectByHost = recordSet(this.noProjectByHost, hostId, res.noProject);
             this.saveListsToCache(hostId);
             if (res.noProject.sidebarPins === true) {
@@ -4014,7 +4020,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** True when the computer advertises NoProject.sidebarPins === true. */
   hostSupportsSidebarPins(hostId: string): boolean {
-    return this.noProjectByHost[hostId]?.sidebarPins === true;
+    // Cached projects are display data. Only a live announcement on this connection enables scoped pins.
+    if (this.noProjectByHost[hostId]?.sidebarPins !== true) return false;
+    const client = this.clients.get(hostId);
+    return this.demoOnly || (client !== undefined &&
+      this.sidebarPinsGeneration.get(client) === this.hostConnectionGeneration(hostId));
   }
 
   /** True only when Home lists projects by computer with several computers shown. */
@@ -9715,12 +9725,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return resolveBotWorkApprovalRoute(routeInput);
   }
 
-  private approvalRecipient(sessionId: string): () => boolean {
+  private approvalRecipient(sessionId: string): (resume?: boolean) => boolean {
     const hostId = sessionId.split('/')[0];
     const target = this.target(sessionId);
     if (!target || !this.hostOnline(hostId)) return (): boolean => false;
     const allowed = this.botWriteGuard(hostId);
-    return (): boolean => allowed() && this.sameSessionConnection(sessionId, target);
+    const recipient = this.hostWriteOwner(hostId, false, true);
+    const pairing = this.hostPairingKey(hostId);
+    const epoch = this.approvalEpoch;
+    const locks = securityLock.lockCount;
+    return (resume?: boolean): boolean => {
+      if (!resume) return allowed() && this.sameSessionConnection(sessionId, target);
+      return recipient() && this.hostPairingKey(hostId) === pairing && this.approvalEpoch === epoch &&
+        this.foreground && !this.isAppLocked() && securityLock.lockCount === locks;
+    };
   }
 
   // One prompt can cover both attempts only while the original recipients and request still match.
@@ -9737,8 +9755,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (epoch !== this.accountConnectionEpoch || now?.kind === 'fallback_banner' ||
         route?.kind === 'fallback_banner' || now?.workKey !== route?.workKey) return false;
       const current = botWorkApprovalRecipients(sessionId, now);
-      return !resending && source() && primary() && current.primary === shown.primary &&
-        (!fallback || (current.fallback === shown.fallback && alternate !== undefined && alternate())) && pending();
+      // Only the connection that received an unread Bot permission can advance.
+      // The work session and, on fallback, the first attempt stay bound to the original connection.
+      const recipient = fallback ? shown.fallback : shown.primary;
+      if (resending && (kind !== 'permission' || !route?.workKey || !recipient || recipient === sessionId)) return false;
+      return source() && primary(!fallback && resending) && current.primary === shown.primary &&
+        (!fallback || (current.fallback === shown.fallback && alternate !== undefined && alternate(resending))) && pending();
     };
   }
 
@@ -9790,13 +9812,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return !fallback || (alternate !== undefined && recipients.fallback !== undefined &&
         recipients.fallback === current.fallback && this.sameSessionConnection(recipients.fallback, alternate));
     };
+    const resumeBot = requestKind === 'permission' && !!route?.workKey && !!verified && !batchCurrent;
     this.clearIssue(sessionId);
     try {
       const guard = (resending?: boolean): boolean =>
         (!batchCurrent || (!resending && batchCurrent())) && maySend(false, resending);
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          guard, verified || batchCurrent ? 'noReplay' : undefined,
+          guard, resumeBot && primaryFullId !== sessionId ? 'resumeBotAnswer' :
+            verified || batchCurrent ? 'noReplay' : undefined,
           undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
@@ -9829,7 +9853,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
                   (resending?: boolean): boolean => maySend(true, resending),
-                  verified ? 'noReplay' : undefined, undefined, verified ? VERIFIED_PERMISSION : undefined));
+                  resumeBot && fallbackFullId !== sessionId ? 'resumeBotAnswer' : verified ? 'noReplay' : undefined,
+                  undefined, verified ? VERIFIED_PERMISSION : undefined));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
@@ -10406,7 +10431,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerDeviceAccess(sessionId: string, entryId: string, decision: DeviceAccessChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerDeviceAccess(target.id, entryId, decision));
   }
 
@@ -10420,13 +10445,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async answerProjectMcp(sessionId: string, entryId: string, decision: ProjectMcpChoice,
     shown?: string[]): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerProjectMcp(target.id, entryId, decision, shown));
   }
 
   async answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerProjectHooks(target.id, entryId, decision));
   }
 
@@ -10543,7 +10568,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerMcpChange(target.id, entryId, decision));
   }
 
@@ -10556,7 +10581,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerMemory(sessionId: string, entryId: string, remember: boolean): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerMemory(target.id, entryId, remember));
   }
 
@@ -10569,25 +10594,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerControlAsk(sessionId: string, entryId: string, outcome: ControlAskAnswer): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerControlAsk(target.id, entryId, outcome));
   }
 
   async answerComputerApp(sessionId: string, entryId: string, decision: ComputerAppChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerComputerApp(target.id, entryId, decision));
   }
 
   async declineComputerSetup(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.declineComputerSetup(target.id, entryId));
   }
 
   async declineFileAccess(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.declineFileAccess(target.id, entryId));
   }
 
@@ -10600,13 +10625,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerBrowserOrigin(sessionId: string, entryId: string, decision: SiteAccessChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerBrowserOrigin(target.id, entryId, decision));
   }
 
   async answerSettingsChange(sessionId: string, entryId: string, decision: SettingsChangeDecision): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerSettingsChange(target.id, entryId, decision));
   }
 
@@ -10619,7 +10644,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerSurfaceAccess(sessionId: string, entryId: string, decision: SurfaceAccessChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerSurfaceAccess(target.id, entryId, decision));
   }
 
@@ -10665,7 +10690,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerReportOutcome(sessionId: string, entryId: string, outcome: ProblemReportOutcome): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerReport(target.id, entryId, outcome));
   }
 
@@ -10715,7 +10740,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async answerWorkflowSuggestion(sessionId: string, cardId: string, reply: WorkflowSuggestionReply): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     const options: Record<string, string | boolean> = {};
     if (reply === 'start') {
       const config = this.getThread(sessionId).config ?? [];
@@ -10769,14 +10794,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     payload?: GenUiStateMap,
   ): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(
       sessionId, target, target.client.wire.genUiSubmit(target.id, entryId, action, state, label, summary, payload));
   }
 
   async genUiDismiss(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return { failure: 'Computer is offline', failureCode: 'offline' };
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     return this.callSessionRequestOutcome(sessionId, target, target.client.wire.genUiDismiss(target.id, entryId));
   }
 
@@ -13249,8 +13274,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.updatedProject !== undefined) {
       this.upsertHostProject(hostId, update.updatedProject);
     }
-    if (update.noProject !== undefined) {
-      const hadSidebarPins = this.noProjectByHost[hostId]?.sidebarPins === true;
+    // The awaiting caller checks the connection that requested projects.noProject.
+    if (update.noProject !== undefined && update.ack?.method !== 'projects.noProject') {
+      const hadSidebarPins = this.hostSupportsSidebarPins(hostId);
+      const client = this.clients.get(hostId);
+      if (client && update.ack === undefined) {
+        if (update.noProject.sidebarPins === true) {
+          this.sidebarPinsGeneration.set(client, this.hostConnectionGeneration(hostId));
+        } else {
+          this.sidebarPinsGeneration.delete(client);
+        }
+      }
       this.noProjectByHost = recordSet(this.noProjectByHost, hostId, update.noProject);
       this.saveListsToCache(hostId);
       if (!hadSidebarPins && update.noProject.sidebarPins === true) {
@@ -17918,7 +17952,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks && current();
   }
 
-  private hostWriteOwner(hostId: string, sharing: boolean = false): () => boolean {
+  private hostWriteOwner(hostId: string, sharing: boolean = false, recipientResume: boolean = false): () => boolean {
     const client = this.requireHostClient(hostId);
     const connection = this.hostConnectionGeneration(hostId);
     const scope = currentHostStorageScope();
@@ -17927,7 +17961,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const status = accountSession.state.status;
     const pairedOwner = this.savedHosts.get(hostId)?.account;
     return (): boolean => this.hostOnline(hostId) && this.clients.get(hostId) === client &&
-      this.hostConnectionGeneration(hostId) === connection &&
+      (recipientResume || this.hostConnectionGeneration(hostId) === connection) &&
       scope === currentHostStorageScope() && session === accountSession.sessionGeneration &&
       accountSession.state.status === status && accountSession.state.reading?.account.id === owner &&
       this.savedHosts.get(hostId)?.account === pairedOwner &&

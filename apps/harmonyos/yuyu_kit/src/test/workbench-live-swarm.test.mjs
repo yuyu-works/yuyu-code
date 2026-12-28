@@ -1,3 +1,6 @@
+import * as kit from '../main/ets/index.ts';
+import * as browser from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
+import { browserTabsText } from '../../../entry/src/main/ets/yuyu/YuyuBrowserText.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -228,7 +231,7 @@ test('extended browser tab decoding, viewport fit, and browser/control/computer 
 test('browser answers stay with the request shown on the same connection', async () => {
   let operator;
   const { BrowserLivePage } = load('pages/BrowserLivePage.ets', {
-    BROWSER_CONTROL_FEATURE, browserTabMentionToken, formatBrowserTabAddress,
+    ...kit, ...browser, browserTabsText, BROWSER_CONTROL_FEATURE, browserTabMentionToken, formatBrowserTabAddress,
     ...load('theme/TerminalDevicesStrings.ets'), ...load('components/LiveSurfaceParts.ets'),
     SurfaceOperatorCard: (props) => { operator = props; },
     scaledFont: (n) => n, setInterval: () => 1, clearInterval() {},
@@ -239,11 +242,14 @@ test('browser answers stay with the request shown on the same connection', async
   let generation = 1;
   const sent = [];
   const store = {
-    hostConnectionGeneration: () => generation, hostOnline: () => true,
+    workflowOwner: () => 'owner', onHostConnectionChange: () => () => {},
+    inForeground: true, activeSessionId: 'mac/s1', overviewResolutionScope: () => 'paired', hostConnectionGeneration: () => generation, hostOnline: () => true,
     hostWelcomeFeatures: () => [BROWSER_CONTROL_FEATURE], hostById: () => undefined, findSession: () => undefined,
+    get browserTabsBySession() { return { 'mac/s1': tabs }; },
     browserTabsForSession: (id) => { assert.equal(id, 'mac/s1'); return tabs; },
     refreshBrowserTabs: async () => {},
     requestHost: async (host, method, params) => {
+      if (method === 'browser.tabs') return { tabs };
       if (method !== 'browser.screenshot') sent.push([host, method, params]);
       return null;
     },
@@ -258,6 +264,7 @@ test('browser answers stay with the request shown on the same connection', async
   assert.deepEqual(sent, [], 'a host event can arrive before the page redraws');
   tabs = [{ ...tab, asks: { ...tab.asks, entryId: 'ask-2' } }];
   page.followTabs();
+  await new Promise(setImmediate);
   shown.onSkip();
   await new Promise(setImmediate);
   assert.deepEqual(sent, [], 'a stale button must not answer the next request');
@@ -267,6 +274,7 @@ test('browser answers stay with the request shown on the same connection', async
   assert.deepEqual(sent, [['mac', 'control.answerAsk', { sessionId: 's1', entryId: 'ask-2', outcome: 'done' }]]);
   tabs = [{ ...tab, asks: { ...tab.asks, entryId: 'ask-3' } }];
   page.followTabs();
+  await new Promise(setImmediate);
   textOn(page);
   operator.onSkip();
   await new Promise(setImmediate);

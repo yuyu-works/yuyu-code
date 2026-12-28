@@ -1330,7 +1330,8 @@ test('only the recipient of an unread Bot answer may reconnect, including on fal
       };
     }
     let guard;
-    store.clients.get('home').call = async (request, _upload, canSend) => {
+    store.clients.get('home').call = async (request, _upload, canSend, mode) => {
+      assert.equal(mode, 'resumeBotAnswer');
       assert.equal(request.params.sessionId, 'review');
       guard = canSend;
       return {};
@@ -1553,7 +1554,7 @@ test('Bot grant edits wait for the previous receipt before using the next grant 
   const page = modePage('BotSettingsPage', lock, {
     store: {
       isHostConnected: () => true, botById: () => bot, hostById: () => ({ name: 'Home' }),
-      hostConnectionGeneration: () => 1,
+      ...queuedSettings(), hostConnectionGeneration: () => 1,
       updateBot: async (_host, _id, change, current) => {
         assert.equal(current(), true);
         writes.push(change.grants);
@@ -1562,14 +1563,14 @@ test('Bot grant edits wait for the previous receipt before using the next grant 
       },
     },
   });
-  page.removeGrant(bot, first);
-  page.removeGrant(bot, second);
-  page.updateGrantLevel(bot, second, 'write');
-  page.addGrants(bot, [{ ...second, path: '/third' }]);
+  page.removeGrantById(kit.botGrantId(first));
+  page.removeGrantById(kit.botGrantId(second));
+  page.updateGrantLevelById(kit.botGrantId(second), 'write');
+  page.addGrants([{ ...second, path: '/third' }]);
   assert.deepEqual(writes, [[second]]);
   pending.resolve();
   await setImmediate();
-  page.removeGrant(bot, second);
+  page.removeGrantById(kit.botGrantId(second));
   await setImmediate();
   assert.deepEqual(writes, [[second], []]);
   assert.equal(lock.prompts, 0);

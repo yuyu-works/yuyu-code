@@ -8,6 +8,8 @@ import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import type { PictureCache } from './PictureCache';
 import { SlowLineMonitor, isReadAheadYieldMethod, isSlowWatchedMethod } from '../yuyu/YuyuPendingActions';
 
+type CallMode = 'noReplay' | 'resumeBotAnswer';
+
 type SendRequest = (
   message: string,
   upload?: Uint8Array,
@@ -189,11 +191,14 @@ export class HostSessions {
   }
 
   async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: 'noReplay', uploadGate?: UploadGate,
+    mode?: CallMode, uploadGate?: UploadGate,
     verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond' |
       'plugins.install' | 'plugins.applyUpdate', answering?: () => void): Promise<LiveSessionUpdate> {
     // A recipient, Bot or plugin batch can require authentication before the first request.
-    const guarded = verified === request.method && canSend !== undefined && mode === 'noReplay';
+    if (mode === 'resumeBotAnswer' && (verified !== 'permissions.respond' || verified !== request.method || !canSend)) {
+      mode = 'noReplay';
+    }
+    const guarded = verified === request.method && canSend !== undefined && mode !== undefined;
     if (!guarded && this.approvalCheck && grantsApproval(request.method, request.params)) {
       try {
         const check = this.approvalCheck(request);
@@ -266,7 +271,7 @@ export class HostSessions {
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: 'noReplay', answering?: () => void, uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
     if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
     if (isSlowWatchedMethod(request.method)) {
@@ -291,7 +296,7 @@ export class HostSessions {
     upload?: Uint8Array,
     onSettled?: () => void,
     current?: HostSendCheck,
-    mode?: 'noReplay',
+    mode?: CallMode,
     answering?: () => void,
     uploadGate?: UploadGate,
     writeArchive?: ArchiveWriter,
@@ -338,13 +343,16 @@ export class HostSessions {
         return;
       }
       const canSend = (resending?: boolean, writing: boolean = true): boolean => {
-        if (locked() || (allowed && !allowed())) return false;
+        // The verified Bot route checks ownership, pairing and locks across a recipient reconnect.
+        const recipientResume = resending && mode === 'resumeBotAnswer';
+        if (locked() || (!recipientResume && allowed && !allowed())) return false;
         if (this.calls.get(request.id) !== call || (current && !current(resending, writing))) return false;
         // The link can drop and trigger prefix cancellation before its rejection reaches this call.
         if (writing) call.started = true;
         return true;
       };
-      const sendMode: HostSendMode | undefined = mode ?? (needsUnlock ? 'guarded' : undefined);
+      const sendMode: HostSendMode | undefined = mode === 'resumeBotAnswer' ? 'guarded' :
+        mode ?? (needsUnlock ? 'guarded' : undefined);
       void this.send(JSON.stringify(request), upload, undefined, canSend, sendMode, uploadGate, writeArchive)
         .catch((error: Error) => this.fail(request.id, error));
     });

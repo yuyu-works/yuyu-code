@@ -84,6 +84,7 @@ function connectedChanges(receipt = repo) {
     gitFullStatus, gitTools, gitChangesDetailed, gitCurrentPullRequest, gitDraftCommitMessage,
     listGitBranches: async () => ({ branches: [] }), gitPullRequestDraft: async () => null, showToast() {},
   });
+  page.aboutToAppear();
   const change = {
     reconnect: () => link.connectionGeneration++,
     client: () => store.clients.set('mac', {}),
@@ -417,6 +418,12 @@ test('reconnecting never transfers typed text to a different Git target or accou
     if (event === 'host' || event === 'project') {
       page.store.hosts = [{ id: page.hostId, signal: 'connected', connection: 'direct' }];
       textOn(page);
+      await tick();
+    } else if (!page.sameServer()) {
+      assert.match(textOn(page), /Computer offline/);
+      page.aboutToDisappear();
+      page.store.hosts = [{ id: 'mac', signal: 'connected', connection: 'direct' }];
+      page.aboutToAppear();
       await tick();
     } else {
       await retryChanges(page, change);

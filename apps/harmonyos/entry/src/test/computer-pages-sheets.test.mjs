@@ -50,7 +50,7 @@ test('#337-2: HostHarnessesPage renders installMethods only once per agent card'
 
 test('#337-3: HostViewPage provides a navigation row to Remote Access & Activity', () => {
   const src = read('entry/src/main/ets/pages/HostViewPage.ets');
-  assert.match(src, /this\.ManageRow\([^;\n]*hostManageRemote[^;\n]*'remote'\)/);
+  assert.match(src, /this\.ManageRow\([^;\n]*remoteAccessTitle[^;\n]*'remoteAccess'\)/);
 });
 
 test('#343-2 to #343-6: layout fixes at largest text size and sheet heights', () => {
@@ -92,5 +92,5 @@ test('#337-4 & #343-1: ToastOverlay routes messages through case-sensitive frien
   assert.ok(!toast.includes('friendlyErrorWords('), 'ToastOverlay must not use broad friendlyErrorWords');
 
   const harness = read('entry/src/main/ets/components/AgentKeySheet.ets');
-  assert.match(harness, /Text\(this\.task\.message\)/);
+  assert.match(harness, /Text\(this\.task\?\.message\)/);
 });

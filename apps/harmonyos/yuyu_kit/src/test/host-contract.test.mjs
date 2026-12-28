@@ -92,7 +92,7 @@ const READ_ONLY = new Set([
   'artifacts.list', 'artifacts.openFrame', 'artifacts.printPdf', 'artifacts.read', 'artifacts.unwatch',
   'artifacts.versions', 'artifacts.watch',
   'attachments.held', 'attachments.read',
-  'bots.channelsList', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.list', 'bots.listTargets',
+  'bots.channelsList', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.groups', 'bots.list', 'bots.listTargets',
   'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.workspaceList',
   'bots.workspaceRead',
   'browser.screenshot', 'browser.tabs',

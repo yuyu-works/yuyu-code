@@ -35,9 +35,11 @@ function dock(needs, shownNeed = '') {
   return { page, answered };
 }
 
-test('a review with only a note shows the note, and is answered', () => {
+test('a review with only a note shows the note, and is answered', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { page, answered } = dock([check]);
   assert.match(String(textOn(page)), /Passed\nLooked at every page\./);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   page.noteText = 'Good';
   controls(page).filter(({ label }) => label.includes(workflowCopy('en').reviewApprove)).at(-1).press();
   assert.deepEqual(answered, [['r2', true, 'Good']]);

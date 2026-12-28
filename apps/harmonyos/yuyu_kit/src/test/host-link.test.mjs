@@ -2928,6 +2928,31 @@ test('resume rechecks unread calls, leaves read calls alone and preserves valid 
   assert.equal(await unread, 'offline');
 });
 
+test('an unread verified Bot response rechecks its recipient through the first frame on resume', async t => {
+  const { link, rounds } = await fixture(t, n => n > 1 ? { resumed: { request: 0 } } : {});
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {});
+  t.after(() => client.close());
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  let first = true;
+  const writes = [];
+  client.writeGuard = () => () => first;
+  const check = (resuming, writing) => {
+    if (writing) writes.push(resuming);
+    return resuming === !first;
+  };
+  const answer = client.call(client.wire.respond('review', 'p', 'once'), undefined,
+    check, 'resumeBotAnswer', undefined, 'permissions.respond');
+  await until(() => rounds[0].requests.length === 1);
+  first = false;
+  rounds[0].drop();
+  await until(() => rounds[1]?.requests.length === 1);
+  const request = rounds[1].requests[0];
+  assert.equal(request.params.sessionId, 'review');
+  await rounds[1].send({ type: 'response', id: request.id, result: null });
+  await answer;
+  assert.deepEqual(writes, [false, true]);
+});
+
 const usageChanges = [
   ['usage.clearRecord', null],
   ['usage.reimport', { agentId: 'codex' }],

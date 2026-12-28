@@ -254,7 +254,7 @@ test('#329: answering it in the chat does not bring the work row back', () => {
       'h1/s-main': {
         requests: [],
         answeredHere: true,
-        answeredRequestIds: ['card-p1'],
+        answeredRequestIds: [JSON.stringify(['h1/s-main', 'p1'])],
         answeredRequests: [passedOnAsk('p1')],
         loading: false,
         readKey: 'k1',
@@ -270,7 +270,7 @@ test('#329: answering it in the chat does not bring the work row back', () => {
       'h1/s-main': {
         requests: [passedOnAsk('p1')],
         answeredHere: true,
-        answeredRequestIds: ['card-p1'],
+        answeredRequestIds: [JSON.stringify(['h1/s-main', 'p1'])],
         loading: false,
         readKey: 'k1',
       },
@@ -369,9 +369,10 @@ test('#329: AppStore keeps counts aligned across greeting, badge, bar, and list,
     botWorkSession('h1', 's-work', 'bot-ops', 'Ops Assistant', 'h1', 9000),
     botMainSession('h1', 's-main', 'bot-ops', 'Ops Assistant', 9000),
   ];
+  store.overviewResolutionScope = id => id;
   store.pendingAsksBySession = {
-    'h1/s-main': { requests: [passedOnAsk('p1')], answeredHere: false, loading: false, readKey: 'k1' },
-    'h1/s-work': { requests: [permissionAsk('p1')], answeredHere: false, loading: false, readKey: 'k2' },
+    'h1/s-main': { resolutionScope: 'h1', requests: [passedOnAsk('p1')], answeredHere: false, loading: false, readKey: 'k1' },
+    'h1/s-work': { resolutionScope: 'h1', requests: [permissionAsk('p1')], answeredHere: false, loading: false, readKey: 'k2' },
   };
 
   assert.equal(store.globalNeedItems().length, 1);
