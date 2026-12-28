@@ -1001,9 +1001,7 @@ export class HostAdmin {
         }
         const { codeId, add, name, attempt } = fields(params)
         if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        if (attempt !== undefined && !isPairingAttempt(attempt)) {
-          throw invalid('"attempt" must be a valid pairing attempt id')
-        }
+        if (attempt !== undefined && !isPairingAttempt(attempt)) throw invalid('Invalid attempt')
         const owned = this.ownCode(deviceId, codeId)
         if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '', attempt)
         return null

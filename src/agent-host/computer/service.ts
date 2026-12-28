@@ -27,6 +27,9 @@ import {
   COMPUTER_APP_WAIT_MS,
   COMPUTER_SETUP_POLL_MS,
   COMPUTER_SETUP_WAIT_MS,
+  computerAppGrantKey,
+  computerAppIdFromGrantKey,
+  matchesComputerAppGrant,
   normalizeComputerAppId,
   sameComputerAppId,
 } from '@shared/computer-use'
@@ -46,6 +49,7 @@ import {
 } from './driver'
 import {
   appIdentity,
+  runningApps,
   blockedApp,
   refusedMenuItem,
   refusedShortcut,
@@ -55,6 +59,7 @@ import {
 } from './policy'
 import { ComputerToolError, computerCall, tokenSnapshot, type ComputerCall } from './tools'
 import { toRemoteResult } from './remote-result'
+import { createPublisherCache } from './publisher'
 
 /** A session holds the computer this long after its last call, unless its turn ends first. */
 export const HOLD_IDLE_MS = 2 * 60_000
@@ -159,6 +164,8 @@ export interface ComputerUseDeps {
   strictPermissions?(): boolean
   /** Test seam for `os.release()`, used to detect macOS 14 (Darwin 23.x) crash guards. */
   osRelease?: string
+  /** Optional publisher signature reader for executable approval binding on Windows/Linux. */
+  readPublisher?(launchPath: string, platform: Platform): Promise<string | null>
   log: LogFn
 }
 
@@ -205,7 +212,7 @@ interface Hold {
   appPath: string | null
   action: 'read' | 'act' | null
   window: ComputerWindowRef | null
-  live?: { target: LiveWindowTarget; ready: boolean }
+  live?: { target: LiveWindowTarget; app: ComputerApp; ready: boolean }
   /** Bridge only the settings round trip after an explicit Always allow answer. */
   pendingAlways?: Map<string, number>
   /** Local driver calls already dispatched before the user paused the agent. */
@@ -300,29 +307,6 @@ function blockedMessage(reason: BlockReason, app: ComputerApp): string {
   return BLOCKED[reason]
 }
 
-function asDriverApp(value: unknown): DriverApp | null {
-  if (typeof value !== 'object' || value === null) return null
-  const o = value as Record<string, unknown>
-  if (typeof o.pid !== 'number' || typeof o.name !== 'string') return null
-  return {
-    pid: o.pid,
-    name: o.name,
-    bundleId: typeof o.bundle_id === 'string' ? o.bundle_id : null,
-    launchPath: typeof o.launch_path === 'string' ? o.launch_path : null,
-  }
-}
-
-/** The running apps of a `list_apps` result. */
-function runningApps(result: CallToolResult): DriverApp[] {
-  const apps = (result.structuredContent as { apps?: unknown } | undefined)?.apps
-  if (!Array.isArray(apps)) return []
-  return apps.flatMap((item) => {
-    const running = (item as { running?: unknown }).running
-    const app = running === false ? null : asDriverApp(item)
-    return app && app.pid > 0 ? [app] : []
-  })
-}
-
 /** The driver's answer with only its text and pictures, which is all the tools pass on. */
 function passed(result: CallToolResult): CallToolResult {
   const content = result.content.filter((item) => item.type === 'text' || item.type === 'image')
@@ -375,8 +359,10 @@ export class ComputerUse {
   private permissionsSeen = false
   private poll: ReturnType<typeof setTimeout> | null = null
   private polling = false
+  private readonly publisherOf: (launchPath: string, platform: Platform) => Promise<string | null>
 
   constructor(private readonly deps: ComputerUseDeps) {
+    this.publisherOf = deps.readPublisher ?? createPublisherCache()
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         const hold = this.hold
@@ -441,8 +427,8 @@ export class ComputerUse {
     // The original tool call can finish while main persists Always allow.
     // Viewing and input require the grant to have come back in settings.
     if (this.stopped.has(sessionId)) return 'forbidden'
-    if (!this.allowed(sessionId, target.appId)) {
-      return this.persisting(hold, target.appId) ? 'no_window' : 'forbidden'
+    if (!this.allowed(sessionId, hold.live.app)) {
+      return this.persisting(hold, hold.live.app) ? 'no_window' : 'forbidden'
     }
     return target
   }
@@ -462,22 +448,29 @@ export class ComputerUse {
     return false
   }
 
-  private bindLive(hold: Hold, call: ComputerCall, appId: string | null): Hold['live'] {
+  private bindLive(hold: Hold, call: ComputerCall, app: ComputerApp | null): Hold['live'] {
     const { sessionId, live } = hold
     const { pid, windowId } = call
     if (call.elementToken) {
       const snapshot = this.snapshots.get(tokenSnapshot(call.elementToken))
-      if (snapshot?.pid !== pid || snapshot?.windowId !== windowId) appId = null
+      if (snapshot?.pid !== pid || snapshot?.windowId !== windowId) app = null
     }
     this.otherSurfaces.delete(sessionId)
     if (live) {
       const { target } = live
-      if (target.pid === pid && target.windowId === windowId && target.appId === appId) return live
+      if (
+        target.pid === pid &&
+        target.windowId === windowId &&
+        app &&
+        computerAppGrantKey(live.app) === computerAppGrantKey(app)
+      )
+        return live
       this.notifyLive(sessionId, 'invalidate')
     }
-    if (!appId || pid === null || windowId === null || this.approvalPending(sessionId)) return
+    if (!app || pid === null || windowId === null || this.approvalPending(sessionId)) return
     hold.live = {
-      target: { pid, windowId, appId, since: Date.now(), epoch: randomUUID() },
+      app,
+      target: { pid, windowId, appId: app.id, since: Date.now(), epoch: randomUUID() },
       ready: false,
     }
     return hold.live
@@ -674,10 +667,10 @@ export class ComputerUse {
     const current = this.deps.settings()
     // A settings update supersedes provisional approval. A permanent grant must
     // never leave a second, session-scoped grant behind when removed.
-    const confirming = this.hold?.live && this.persisting(this.hold, this.hold.live.target.appId)
+    const confirming = this.hold?.live && this.persisting(this.hold, this.hold.live.app)
     if (this.hold) this.hold.pendingAlways = undefined
     for (const app of current.allowedApps) {
-      for (const grants of this.granted.values()) grants.delete(normalizeComputerAppId(app.id))
+      for (const grants of this.granted.values()) grants.delete(computerAppGrantKey(app))
     }
     if (!current.enabled) {
       for (const setup of [...this.setups.values()]) this.settleSetup(setup, 'declined')
@@ -689,7 +682,7 @@ export class ComputerUse {
     // A setup waiting on a missing OS permission goes on at once rather than at its next check.
     if (this.setups.size > 0) void this.check().catch(() => {})
     if (this.hold?.live) {
-      if (!this.allowed(this.hold.sessionId, this.hold.live.target.appId)) {
+      if (!this.allowed(this.hold.sessionId, this.hold.live.app)) {
         this.notifyLive(this.hold.sessionId, 'forbidden')
       } else if (confirming && this.hold.live.ready) {
         this.notifyLive(this.hold.sessionId, 'refresh')
@@ -702,9 +695,10 @@ export class ComputerUse {
     const blockedApps = current.blockedApps ?? []
     if (blockedApps.length > 0) {
       for (const [sessionId, apps] of [...this.granted]) {
-        for (const grantedId of [...apps]) {
+        for (const grantedKey of [...apps]) {
+          const grantedId = computerAppIdFromGrantKey(grantedKey)
           if (blockedApps.some((blocked) => sameComputerAppId(blocked.id, grantedId))) {
-            apps.delete(grantedId)
+            apps.delete(grantedKey)
           }
         }
         if (apps.size === 0) this.granted.delete(sessionId)
@@ -1010,7 +1004,7 @@ export class ComputerUse {
       if (hold.control === 'you') return stillTheirs(hold.app ?? app.name)
       if (!this.deps.settings().enabled) throw disabledError()
       if (this.deps.turnRefusal(sessionId)) throw stoppedError()
-      if (!this.allowed(sessionId, app.id, direct) && !this.persisting(hold, app.id)) {
+      if (!this.allowed(sessionId, app, direct) && !this.persisting(hold, app)) {
         throw notAllowed(app, 'deny')
       }
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
@@ -1019,7 +1013,7 @@ export class ComputerUse {
       // A queued call must not retarget the window while the user still has it.
       const using: Using = { id: app.id, name: app.name, path, action: call.acts ? 'act' : 'read' }
       this.take(sessionId, using, call)
-      binding = this.bindLive(hold, call, identified ? app.id : null)
+      binding = this.bindLive(hold, call, identified ? app : null)
       if (call.acts) this.acted(sessionId, call)
       const read = call.tool === 'computer_get_window_state'
       // Every row's frame comes back too, for placing the agent's pointer; the agent sees none.
@@ -1115,7 +1109,7 @@ export class ComputerUse {
     const checkStrict = (): void => {
       if (
         this.deps.strictPermissions?.() &&
-        !this.deps.settings().allowedApps.some((allowed) => sameComputerAppId(allowed.id, app.id))
+        !this.deps.settings().allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
       ) {
         throw new ComputerToolError(
           'not_allowed',
@@ -1662,16 +1656,16 @@ export class ComputerUse {
     this.emit(hold)
   }
 
-  private persisting(hold: Hold, appId: string): boolean {
-    return (hold.pendingAlways?.get(normalizeComputerAppId(appId)) ?? 0) > Date.now()
+  private persisting(hold: Hold, app: ComputerApp): boolean {
+    return (hold.pendingAlways?.get(computerAppGrantKey(app)) ?? 0) > Date.now()
   }
 
-  private allowed(sessionId: string, appId: string, direct = true): boolean {
-    const id = normalizeComputerAppId(appId)
+  private allowed(sessionId: string, app: ComputerApp, direct = true): boolean {
+    const id = computerAppGrantKey(app)
     const { allowedApps, blockedApps } = this.deps.settings()
-    if (blockedApps?.some((app) => sameComputerAppId(app.id, id))) return false
+    if (blockedApps?.some((blocked) => sameComputerAppId(blocked.id, app.id))) return false
     return (
-      allowedApps.some((app) => sameComputerAppId(app.id, id)) ||
+      allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app)) ||
       this.granted.get(sessionId)?.has(id) === true ||
       (direct &&
         !this.denied.get(sessionId)?.has(id) &&
@@ -1687,8 +1681,8 @@ export class ComputerUse {
     direct: boolean,
   ): Promise<void> {
     this.assertNotBlocked(app, pid)
-    if (this.allowed(sessionId, app.id, direct)) return
-    const appId = normalizeComputerAppId(app.id)
+    if (this.allowed(sessionId, app, direct)) return
+    const appId = computerAppGrantKey(app)
     if (this.denied.get(sessionId)?.has(appId)) throw notAllowed(app, 'deny')
     const key = `${sessionId}\n${appId}`
     let asking = this.asking.get(key)
@@ -1721,23 +1715,23 @@ export class ComputerUse {
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    const appId = normalizeComputerAppId(app.id)
+    const grantKey = computerAppGrantKey(app)
     const blockedOverride =
       (answer === 'session' || answer === 'always') && this.blockReason(app, 0) !== null
     const effectiveAnswer: ComputerAppAnswer = blockedOverride ? 'deny' : answer
     if (effectiveAnswer === 'session') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.granted.set(sessionId, apps)
     } else if (effectiveAnswer === 'always') {
       if (this.hold?.sessionId === sessionId) {
         this.hold.pendingAlways ??= new Map()
-        this.hold.pendingAlways.set(appId, Date.now() + 5000)
+        this.hold.pendingAlways.set(grantKey, Date.now() + 5000)
       }
       this.deps.allowAlways(app)
     } else if (effectiveAnswer === 'deny' && recordDenial && !blockedOverride) {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
-      apps.add(appId)
+      apps.add(grantKey)
       this.denied.set(sessionId, apps)
     }
     this.deps.settled(requestId, effectiveAnswer)
@@ -1771,8 +1765,18 @@ export class ComputerUse {
     pid: number,
   ): Promise<{ app: ComputerApp; path: string | null; identified: boolean }> {
     const found = (await this.listedApps(driver)).find((app) => app.pid === pid)
-    const app = found ? appIdentity(found, this.deps.platform) : null
-    if (!found || !app) {
+    if (!found) {
+      throw new ComputerToolError(
+        'invalid',
+        `No running app has process id ${pid}. List the apps again with computer_list_apps.`,
+      )
+    }
+    let publisher = found.publisher ?? null
+    if (!publisher && this.deps.platform === 'win32' && found.launchPath) {
+      publisher = await this.publisherOf(found.launchPath, this.deps.platform)
+    }
+    const app = appIdentity(publisher ? { ...found, publisher } : found, this.deps.platform)
+    if (!app) {
       throw new ComputerToolError(
         'invalid',
         `No running app has process id ${pid}. List the apps again with computer_list_apps.`,

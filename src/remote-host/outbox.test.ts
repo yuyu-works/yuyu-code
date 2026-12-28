@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { ACK_EVERY, ACK_MS } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
-import { Outbox, type OutboxConnection, type OutboxTrace, type OutboxWriteTiming } from './outbox'
+import {
+  OUTBOX_LIMITS,
+  Outbox,
+  type OutboxTrace,
+  type OutboxConnection,
+  type OutboxWriteTiming,
+} from './outbox'
 
 /** 构造可控写入完成时机的模拟连接，便于验证最后一帧写完时刻与前方积压字节。 */
 function fakeConnection(buffered = 0) {
@@ -2067,7 +2073,12 @@ describe('Outbox order of terminal messages', () => {
   /** What is written, in order, when each message is acknowledged only once the rest waits. */
   async function written(messages: { value: unknown; method?: string; terminalId?: string }[]) {
     const conn = fakeConnection()
-    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlightBytes: 512 * 1024 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
     outbox.attach(conn.connection, 0)
     for (const { value, method, terminalId } of messages) {
       await outbox.push(
@@ -2410,5 +2421,25 @@ describe('Outbox hard byte ceiling for non-patch messages', () => {
     }
     expect(overflowed).toBe(0)
     expect(dropped.reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0)
+  })
+
+  it('paces a 4 MiB stream by the adaptive window and resumes on ACKs', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(conn.connection)
+    const frame = new Uint8Array(64 * 1024)
+    const frames = 66
+    for (let i = 0; i < frames; i++) {
+      await outbox.push({ kind: 'bytes', stream: 2, data: frame })
+    }
+    expect(conn.sent).toHaveLength(2)
+    for (let i = 0; i < frames; i++) {
+      expect(conn.sent.length).toBeGreaterThan(i)
+      expect((conn.sent.length - i) * frame.length).toBeLessThanOrEqual(OUTBOX_LIMITS.inFlightBytes)
+      conn.sent[i]!.resolve()
+      outbox.ack(i + 1)
+    }
+    expect(conn.sent).toHaveLength(frames)
+    expect(outbox.buffered()).toBe(0)
   })
 })

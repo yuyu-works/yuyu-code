@@ -384,6 +384,7 @@ export type BrowserNotice =
   | { kind: 'download-blocked' }
   | { kind: 'form-resubmit'; origin: string }
   | { kind: 'load-failed'; description: string; httpFallbackUrl?: string }
+  | { kind: 'media-range-unsupported'; url: string }
   | { kind: 'cert-error'; error: BrowserCertError }
   | { kind: 'crashed' }
   | { kind: 'unresponsive' }
