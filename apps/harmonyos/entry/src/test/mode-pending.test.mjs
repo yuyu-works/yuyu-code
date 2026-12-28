@@ -664,6 +664,9 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
       providersForHost: () => [],
       chosenModelWords: () => [],
       hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
+      hostAccountGuard: (_host, _agent, current) => current,
+      needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
+      hostRichAgent: (_host, id) => ({ id, account: { id: 'login-' + id } }),
     };
     let pick;
     const page = modePage(name, lock, {

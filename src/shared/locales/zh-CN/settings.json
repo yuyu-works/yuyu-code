@@ -4061,6 +4061,21 @@
         "crisp": "高清",
         "native": "原画"
       },
+      "privacy": {
+        "name": "隐私屏",
+        "description": "远程控制时，用图片盖住这台电脑的屏幕。旁边的人看不到内容，你的设备上照常显示。",
+        "clock": "时钟",
+        "black": "纯黑",
+        "picture": "你的图片",
+        "choose": "选一张…",
+        "replace": "换一张…",
+        "note": "图片铺满每块屏幕，只存在这台电脑上，不会同步。",
+        "preview": "预览",
+        "hint": "点一下结束预览",
+        "pictureError": "这张图片打不开，换一张再试。",
+        "previewError": "没能盖住屏幕，再试一次。",
+        "keywords": "远程桌面 隐私屏 屏保 黑屏 遮挡 盖住 privacy screen curtain blank"
+      },
       "lock": {
         "name": "断开后锁定屏幕",
         "description": "最后一台操控它的设备断开后，锁定这台电脑。",

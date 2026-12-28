@@ -294,6 +294,10 @@ export function isTeamLeaveStep(path: string): boolean {
 
 export const REPORT_PATH = '/api/v1/reports';
 
+interface ReportCapabilities {
+  assistantConsent?: string;
+}
+
 interface ReportReceipt {
   id?: string;
 }
@@ -2154,7 +2158,24 @@ export class AccountSession {
     }
   }
 
-  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean): Promise<string> {
+  async supportsReportAssistant(canSend: () => boolean): Promise<boolean> {
+    const config = this.service.instanceConfig();
+    if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
+      config.instanceId !== OFFICIAL_INSTANCE_ID) return false;
+    try {
+      const response = await this.request({
+        method: 'GET', path: REPORT_PATH + '/capabilities', quiet: true, canSend,
+      });
+      if (response.status !== 200 || !canSend()) return false;
+      const capabilities = JSON.parse(response.body) as ReportCapabilities | null;
+      return capabilities?.assistantConsent === 'v1';
+    } catch {
+      return false;
+    }
+  }
+
+  async submitReport(report: PhoneReport, version: string, computerId: string, canSend: () => boolean,
+    assistantConsent: boolean = false, submissionId: string = ''): Promise<string> {
     const config = this.service.instanceConfig();
     if (!canSend() || config.mode !== 'hosted' || config.origin !== ACCOUNT_ORIGIN ||
       config.instanceId !== OFFICIAL_INSTANCE_ID) throw new AccountError('policy_blocked');
@@ -2169,6 +2190,8 @@ export class AccountSession {
     const field = (name: string, value: string): string =>
       '--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
     const head = field('description', description) + field('version', version) + field('platform', 'harmonyos') +
+      (submissionId ? field('submissionId', submissionId) : '') +
+      (submissionId && assistantConsent === true ? field('assistantConsent', 'v1') : '') +
       '--' + boundary + '\r\nContent-Disposition: form-data; name="bundle"; filename="report.zip"\r\n' +
       'Content-Type: application/zip\r\n\r\n';
     const body = concatBytes([utf8Encode(head), report.bytes, utf8Encode('\r\n--' + boundary + '--\r\n')]);
@@ -2176,12 +2199,14 @@ export class AccountSession {
     const response = await this.request({
       method: 'POST', path: REPORT_PATH, body: body.buffer as ArrayBuffer, headers, canSend,
     });
-    if (response.status === 408 || response.status === 504) throw new AccountError('report_unconfirmed');
+    if (response.status === 408) throw new AccountError('report_unconfirmed');
     if (response.status < 200 || response.status >= 300) {
       const code = readServiceFailure(response)?.error ?? '';
       if (['report_quota_exceeded', 'report_too_large', 'reports_full', 'rate_limited', 'invalid_request'].includes(code)) {
         throw new AccountError(code);
       }
+      // A gateway failure can hide a successful upload unless the service explicitly refused it.
+      if (response.status >= 500 && response.status < 600) throw new AccountError('report_unconfirmed');
       if (response.status === 429) throw new AccountError('rate_limited');
       if (response.status === 413) throw new AccountError('report_too_large');
       throw new AccountError('service');

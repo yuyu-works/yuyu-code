@@ -620,9 +620,14 @@ sealed class RemoteDesktopViewerToHostControl {
     data class SessionSelectDisplay(val displayIndex: Int) : RemoteDesktopViewerToHostControl()
     data class SessionSetMode(val mode: RemoteDesktopMode) : RemoteDesktopViewerToHostControl()
     data class SessionSetLocalCursor(val localCursor: Boolean) : RemoteDesktopViewerToHostControl()
+    data class SessionSetPrivacy(val on: Boolean) : RemoteDesktopViewerToHostControl()
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
+
+    internal val isSetting: Boolean
+        get() = this is SessionSetQuality || this is SessionSetLocalCursor ||
+            this is SessionSelectDisplay || this is VideoPause
 
     fun toJson(): JsonObject = when (this) {
         is Input -> buildJsonObject {
@@ -658,6 +663,10 @@ sealed class RemoteDesktopViewerToHostControl {
         is SessionSetLocalCursor -> buildJsonObject {
             put("type", "session.setLocalCursor")
             put("localCursor", localCursor)
+        }
+        is SessionSetPrivacy -> buildJsonObject {
+            put("type", "session.setPrivacy")
+            put("on", on)
         }
         SessionTakeOver -> buildJsonObject {
             put("type", "session.takeOver")
@@ -701,6 +710,11 @@ sealed class RemoteDesktopHostToViewerControl {
         val viewerId: String,
         val mode: RemoteDesktopMode,
         val activeController: RemoteDesktopControllerInfo?,
+    ) : RemoteDesktopHostToViewerControl()
+
+    data class PrivacyChanged(
+        val state: RemoteDesktopPrivacy.State,
+        val removable: Boolean,
     ) : RemoteDesktopHostToViewerControl()
 
     data class Notice(
@@ -792,6 +806,14 @@ sealed class RemoteDesktopHostToViewerControl {
                     }
                     ModeChanged(viewerId = viewerId, mode = mode, activeController = controller)
                 }
+                "privacy.changed" -> PrivacyChanged(
+                    state = when (obj.str("state")) {
+                        "on" -> RemoteDesktopPrivacy.State.ON
+                        "failed" -> RemoteDesktopPrivacy.State.FAILED
+                        else -> RemoteDesktopPrivacy.State.OFF
+                    },
+                    removable = obj["removable"] == JsonPrimitive(true),
+                )
                 "notice" -> {
                     val code = obj.str("code") ?: return null
                     Notice(code = code, message = obj.str("message") ?: "")
@@ -984,15 +1006,7 @@ class RemoteDesktopBinarySession internal constructor(
             if (_closed) return
             if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
             if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
-            if (videoStream == null) {
-                when (message) {
-                    is RemoteDesktopViewerToHostControl.SessionSetQuality,
-                    is RemoteDesktopViewerToHostControl.SessionSetLocalCursor,
-                    is RemoteDesktopViewerToHostControl.SessionSelectDisplay,
-                    is RemoteDesktopViewerToHostControl.VideoPause -> early.add(message)
-                    else -> Unit
-                }
-            }
+            if (videoStream == null && message.isSetting) early.add(message)
             outbound?.trySend(message)
         }
     }

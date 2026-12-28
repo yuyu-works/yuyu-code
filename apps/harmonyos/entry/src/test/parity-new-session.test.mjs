@@ -11,6 +11,7 @@ import { YuyuNewSessionPosition } from '../main/ets/yuyu/parity/YuyuNewSessionPo
 import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 import * as roles from '../main/ets/state/SessionRoles.ts';
+import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
 import { roleText } from '../main/ets/yuyu/YuyuRoleText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as sessionText from '../main/ets/yuyu/YuyuSessionText.ts';
@@ -24,7 +25,7 @@ const shared = {
     offset = { xOffset: 0, yOffset: 0 };
     currentOffset() { return this.offset; }
   },
-  ...kit, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
+  ...kit, yuyuAgentText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
   $r: id => id, LengthMetrics: { vp: n => n }, animateTo: (_, fn) => fn(), agentMarkMedia: () => null,
 };
 for (const name of ['Metrics', 'Typography', 'Strings', 'HomeNewSessionStrings', 'SessionStrings',
@@ -68,6 +69,9 @@ async function route({ parity = kit.IOS_PARITY_UI, workflows = [workflow], langu
       agentId: 'pi', agentName: 'Pi', pendingRequestCount: 0 }],
     artifacts: [{ id: 'report', title: 'Report', version: 3, hostId: 'h1', project: 'Atlas', updatedAt: 100 }],
     workflowsLoadedByHost: { h1: true }, workflows, hostAgentsByHost: { h1: agents },
+    hostSettingsByHost: { h1: { general: {}, disabledAgents: [] } },
+    hostRichAgentsByHost: { h1: agents.map(agent => ({ ...agent, available: true, enabled: true, installed: true,
+      installMethods: [], account: { id: agent.id + '-login', signedIn: true } })) },
     availableAgents: async () => agents, listProjects: async () => projects,
     fetchGitBranches: async () => ({ branches: [], remoteBranches: [], remotes: [] }),
     refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
@@ -439,7 +443,7 @@ test('agent roles, ordinary agent selection and sign-in use the existing agent s
   assert.equal(page.selectedRole, null);
   assert.equal(page.agentId, 'codex');
   store.hostRichAgentsByHost.h1 = [{ id: 'pi', name: 'Pi', available: true, enabled: true,
-    installMethods: [], signIn: 'required' }];
+    installMethods: [], signIn: 'required' }, store.hostRichAgentsByHost.h1[1]];
   press(/^Codex /);
   press(/^Sign in$/);
   assert.deepEqual(events, [['agents', 'h1']]);
@@ -657,4 +661,22 @@ test('an unavailable workflow library preserves the choice until a successful re
   page.workflowListChanged();
   assert.equal(page.selectedWorkflow(), undefined);
   assert.equal(store.projectWorkflow('h1', '/a'), '');
+});
+
+test('a login change on the new page requires a fresh selection and keeps the draft', async () => {
+  const { page, store, parts, press } = await route();
+  page.chooseAgent('codex');
+  page.editPrompt('Keep this');
+  const calls = captureStarts(store, async () => ({ summary: { id: 'unexpected' } }));
+  store.hostRichAgentsByHost.h1 = store.hostRichAgentsByHost.h1.map(agent =>
+    agent.id === 'codex' ? { ...agent, account: { id: 'another-login', signedIn: true } } : agent);
+  assert.equal(mountedComponent(page, parts.NewSessionComposer).enabledState, false);
+  await page.start();
+  assert.equal(page.prompt, 'Keep this');
+  assert.deepEqual(calls, []);
+  press(/This account is unavailable/);
+  press(/Codex/);
+  assert.equal(mountedComponent(page, parts.NewSessionComposer).enabledState, true);
+  assert.equal(page.accountId, 'another-login');
+  assert.equal(page.prompt, 'Keep this');
 });

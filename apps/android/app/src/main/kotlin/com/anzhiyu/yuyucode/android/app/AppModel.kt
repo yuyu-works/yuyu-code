@@ -2509,11 +2509,24 @@ class AppModel(val context: Context) {
         _externalNavQueue.value = null
     }
 
+    internal fun viewing(host: HostModel, page: AppRoute): Boolean =
+        _state.value.hosts.any { it === host } && activeTabStacks[_state.value.section]?.lastOrNull() == page
+
     /** Keeps [AppModel] informed of the active Compose back stacks for warm-launch preservation. */
     fun updateActiveNavigationSnapshot(stacks: Map<AppSection, List<AppRoute>>) {
         activeTabStacks = stacks.mapValues { it.value.toList() }
         closeLeftInvitation()
     }
+
+    /** Whether going back from the open page leads to [route], which then need not open a second time. */
+    fun isBelowCurrent(route: AppRoute): Boolean {
+        val stack = activeTabStacks[_state.value.section].orEmpty()
+        return stack.getOrNull(stack.size - 2) == route
+    }
+
+    /** Goes to a page that leads back to the open one, so that the two do not pile up on the way. */
+    fun goBetween(route: AppRoute, onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) =
+        if (isBelowCurrent(route)) onBack() else onNavigate(route)
 
     /**
      * Opens a Bot delivery card (or directly its primary artifact when invoked from the notification

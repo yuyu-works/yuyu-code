@@ -189,8 +189,13 @@ export interface SettingsAsk {
   items: SettingChangeItem[]
 }
 
+interface SettingsConfirmation {
+  decision: 'change'
+  remote?: boolean
+}
+
 /** The user's answer to a card, or how it ended without one. */
-export type SettingsAnswer = { decision: 'change' } | { decision: 'keep' | 'expired' | 'ended' }
+export type SettingsAnswer = SettingsConfirmation | { decision: 'keep' | 'expired' | 'ended' }
 
 /** What the host knows of itself beyond the settings file, for the catalog and its facts. */
 export interface LocalFacts {
@@ -208,7 +213,7 @@ export interface SettingsToolsDeps {
   /** The settings and the owner's facts, from main or the daemon. */
   read(): Promise<SettingsSnapshot>
   /** Applies a patch with the Settings page's checks; throws the owner's reason when refused. */
-  apply(patch: SettingsPatch): Promise<SettingsSnapshot>
+  apply(patch: SettingsPatch, remote: boolean): Promise<SettingsSnapshot>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
   /**
@@ -224,6 +229,8 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
+  /** Only an identified local user turn may make local-only edits without a card. */
+  localTurn?(sessionId: string): boolean
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies ordinary settings directly;
    * `default` keeps the rule above. The rows that always ask do so whatever it says.
@@ -353,7 +360,7 @@ export class SettingsTools {
   }
 
   /** Sets a change's rows back, unless one of them changed again since. */
-  async undo(items: readonly SettingChangeItem[]): Promise<void> {
+  async undo(items: readonly SettingChangeItem[], remote = false): Promise<void> {
     if (items.some((item) => item.workflowStep)) {
       if (!this.deps.workflowSteps) throw new Refusal('This host cannot undo workflow pins.')
       return applySteps(this.deps.workflowSteps, items, 'undo')
@@ -381,29 +388,31 @@ export class SettingsTools {
       else if (row.entry.store === 'memory') memoryItems.push({ row, to: item.from.value })
       else changes.push({ row, to: item.from.value })
     }
-    await this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    await this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems, remote)
   }
 
   /** Applies what the rows are to hold, to the settings file, plugin records, and memory routing. */
   private applyItems(
     items: { row: Row; to: SettingScalar }[],
     snapshot: SettingsSnapshot,
+    remote: boolean,
   ): Promise<void> {
     const plugins = items.filter(({ row }) => row.entry.store === 'plugin')
     const memoryItems = items.filter(({ row }) => row.entry.store === 'memory')
     const changes = items.filter(
       ({ row }) => row.entry.store !== 'plugin' && row.entry.store !== 'memory',
     )
-    return this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems)
+    return this.applyAll(filePatches(changes, snapshot.file), plugins, memoryItems, remote)
   }
 
   /** Applies the file's patches, plugin settings, and memory backend routing settings. */
   private async applyAll(
     patches: SettingsPatch[],
     plugins: { row: Row; to: SettingScalar }[],
-    memoryItems: { row: Row; to: SettingScalar }[] = [],
+    memoryItems: { row: Row; to: SettingScalar }[],
+    remote: boolean,
   ): Promise<void> {
-    if (patches.length > 0) await this.deps.apply(mergePatches(patches))
+    if (patches.length > 0) await this.deps.apply(mergePatches(patches), remote)
     for (const { row, to } of plugins) {
       const at = row.item!.indexOf(':')
       await this.deps.setPluginSetting(row.item!.slice(0, at), row.item!.slice(at + 1), to)
@@ -860,6 +869,7 @@ export class SettingsTools {
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
 
+    const localTurn = heldSinceCall(() => this.deps.localTurn?.(caller.sessionId) === true)
     const snapshot = await this.deps.read()
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
@@ -965,7 +975,12 @@ export class SettingsTools {
       items.map(({ item }) => item),
       already,
       this.direct(caller.sessionId) && !askAlways,
-      async (confirmed) => this.applyItems(items, confirmed ? await this.deps.read() : snapshot),
+      async (answer) =>
+        this.applyItems(
+          items,
+          answer ? await this.deps.read() : snapshot,
+          answer ? answer.remote === true : !localTurn(),
+        ),
     )
   }
 
@@ -976,13 +991,13 @@ export class SettingsTools {
     items: SettingChangeItem[],
     already: string,
     direct: boolean,
-    apply: (confirmed: boolean) => Promise<void>,
+    apply: (answer?: SettingsConfirmation) => Promise<void>,
   ): Promise<CallToolResult> {
     const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
     if (waiting) return this.follow(caller.sessionId, waiting, deadline)
     if (direct) {
       try {
-        await apply(false)
+        await apply()
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
@@ -1018,7 +1033,7 @@ export class SettingsTools {
     items: SettingChangeItem[],
     answer: SettingsAnswer,
     already: string,
-    apply: (confirmed: boolean) => Promise<void>,
+    apply: (answer?: SettingsConfirmation) => Promise<void>,
   ): Promise<CallToolResult> {
     if (answer.decision !== 'change') {
       const text =
@@ -1030,7 +1045,7 @@ export class SettingsTools {
       return reply(text, { changed: false })
     }
     try {
-      await apply(true)
+      await apply(answer)
     } catch (error) {
       const message = (error as Error).message
       this.deps.settle(sessionId, entryId, { kind: 'failed', message })

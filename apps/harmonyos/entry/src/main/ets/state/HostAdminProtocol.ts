@@ -240,7 +240,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       locale: str(gen.locale),
       theme: str(gen.theme) || 'system',
       themeId: str(gen.themeId),
-      defaultAgent: str(gen.defaultAgent),
+      defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
       defaultAgentUnset: optStr(gen.defaultAgentUnset),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
@@ -356,7 +356,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.locale !== undefined) g.locale = patch.general.locale;
     if (patch.general.theme !== undefined) g.theme = patch.general.theme;
     if (patch.general.themeId !== undefined) g.themeId = patch.general.themeId;
-    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent;
+    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent || null;
     if (patch.general.defaultAgentUnset !== undefined) g.defaultAgentUnset = patch.general.defaultAgentUnset;
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;

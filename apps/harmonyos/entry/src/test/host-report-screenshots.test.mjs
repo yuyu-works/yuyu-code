@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as trail from '../main/ets/state/SettingsTrail.ts';
 import { launch } from './external-arrival.mjs';
+import { recordReportRetries } from './report-retry.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -16,6 +18,7 @@ function report(hostId = '', online = true, parity = false) {
   const calls = [];
   const accountSession = {
     state: { status: 'signedIn' }, sessionGeneration: 3,
+    async supportsReportAssistant() { return false; },
     async submitReport(report, version, id, current) {
       assert.ok(current());
       calls.push(['phone', report, version, id]);
@@ -38,7 +41,7 @@ function report(hostId = '', online = true, parity = false) {
   const { HostReportPage } = load('pages/HostReportPage.ets', {
     ...kit, ...words, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
     ...guards, YuyuReportRange, IOS_PARITY_UI: parity, rpcFailureWords: () => 'failed', scaledFont: size => size,
-    yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
+    util: { generateRandomUUID: randomUUID }, yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
     accountScopeKey: () => env.scope,
     instanceStore: { activePolicy: () => env.policy, activeScopeKey: () => env.scope },
     pickReportShots: async (...args) => env.pick ? env.pick(...args) : env.photos,
@@ -308,6 +311,63 @@ test('covered reports keep both receipt numbers without storing the bundle or sh
     else assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
   }
 });
+
+test('report assistant selection stays out of saved drafts and can be cleared on retry', async () => {
+  const { page, env, store, HostReportPage } = report();
+  const route = {};
+  page.reportRoute = () => route;
+  env.accountSession.supportsReportAssistant = async () => true;
+  const choices = [];
+  env.accountSession.submitReport = async (...args) => {
+    choices.push(args[4]);
+    throw new kit.AccountError('invalid_request');
+  };
+  await page.buildBundle();
+  assert.equal(page.assistantConsent, false);
+  assert.ok(page.assistantAvailable);
+  page.assistantConsent = true;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true]);
+  page.assistantConsent = false;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true, false]);
+  page.assistantConsent = true;
+  page.aboutToDisappear();
+  const next = open(HostReportPage, { store, palette: {}, strings: { language: 'zh-CN' }, reportRoute: () => route });
+  await Promise.resolve();
+  assert.ok(next.phone);
+  assert.equal(next.assistantConsent, false);
+  assert.match(textOn(next), /第三方 AI/);
+});
+
+for (const status of [408, 502, 503]) {
+  test(`checking a phone report after ${status} requires fresh consent and keeps the computer receipt`, async () => {
+    const { page, env, calls } = report('host');
+    const uploads = recordReportRetries(env.accountSession, status);
+    const optIn = () => all(page, 'Toggle').find(toggle =>
+      toggle.accessibilityText?.[0] === words.phoneReportWords('en').assistant).onChange[0](true);
+    await page.buildBundle();
+    optIn();
+    await page.submitBundle();
+    await page.submitBundle();
+    assert.equal(uploads.length, 1);
+    assert.equal(page.assistantConsent, false);
+    controls(page).find(button => button.label === 'I checked my feedback list').press();
+    await page.submitBundle();
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
+
+    // The second upload was explicitly refused. The user can opt in and retry it directly.
+    optIn();
+    await page.submitBundle();
+    assert.equal(page.submitted.id, 'KR-123ABC');
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+    const ids = uploads.map(form => form.get('submissionId'));
+    assert.equal(new Set(ids).size, 3);
+    for (const id of ids) assert.match(id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+    for (const form of uploads) assert.match(form.get('description'), /Computer: KR-7F3K2Q$/);
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  });
+}
 
 test('themed report placeholders stay readable and Done leaves no confirmation on the route', async () => {
   const { page } = report('host');
@@ -1120,4 +1180,34 @@ test('unavailable log sources and private servers never offer a computer draft',
   await page.submitBundle();
   assert.deepEqual(calls, []);
   assert.ok(page.phone);
+});
+
+test('uncertain receipt explains withdrawal and where to stop AI', () => {
+  assert.match(words.phoneReportWords('en').uncertain, /does not withdraw.*stop AI/);
+  assert.match(words.phoneReportWords('zh').uncertain, /取消勾选不会撤回.*停止 AI/);
+});
+
+test('the new report preview asks separately for each submission and forgets the choice on return', async () => {
+  const { page, env, reopen } = parityReport();
+  env.accountSession.supportsReportAssistant = async () => true;
+  const sent = [];
+  env.accountSession.submitReport = async (_phone, _version, _receipt, current, consent, id) => {
+    assert.ok(current());
+    sent.push({ consent, id });
+    throw new kit.AccountError('invalid_request');
+  };
+  const toggle = screen => all(screen, 'Toggle').find(item =>
+    item.accessibilityText?.[0] === words.phoneReportWords('en').assistant);
+  await page.buildBundle();
+  assert.equal(page.assistantConsent, false);
+  toggle(page).onChange[0](true);
+  await page.submitBundle();
+  page.aboutToDisappear();
+  const next = reopen();
+  await Promise.resolve();
+  assert.ok(toggle(next));
+  assert.equal(next.assistantConsent, false);
+  await next.submitBundle();
+  assert.deepEqual(sent.map(item => item.consent), [true, false]);
+  assert.ok(sent[0].id && sent[1].id && sent[0].id !== sent[1].id);
 });

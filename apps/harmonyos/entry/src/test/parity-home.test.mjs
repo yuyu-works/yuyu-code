@@ -810,3 +810,22 @@ test('headings do not count a workflow as running while its computer is out of r
   assert.deepEqual(counts({ signal: 'reconnecting' }), [2, 2]);
   assert.deepEqual(counts({ connection: 'offline' }), [1, 1]);
 });
+
+test('a separately pinned workflow shows its progress and requests on Home', () => {
+  for (const needsYou of [false, true]) {
+    const task = { id: 'ship', hostId: 'a', title: 'Ship it', projectName: 'Code', projectPath: '/code',
+      status: 'running', running: !needsYou, needsYou, pinnedAt: now, pinScope: 'sidebar',
+      from: { sessionId: 'source' }, createdAt: now, updatedAt: now, agents: ['codex'], steps: [
+        { id: 'build', name: 'Build', state: 'done', rounds: 1 },
+        { id: 'review', name: 'Review', state: needsYou ? 'needs_you' : 'running', rounds: 1 },
+      ] };
+    const page = makePage({ input: input({ sessions: [session('a', 'source')], tasks: [task] }) });
+    const pins = model.homeView(page.input).sections.find(section => section.kind === 'pinned');
+    assert.deepEqual(pins.blocks[0].lines.map(line => line.key), ['a/task/ship']);
+    const row = page.card(pins.blocks[0], pins.blocks[0].lines[0], 'ship', []);
+    assert.equal(row.line.lead, needsYou ? 'Needs you' : 'Running');
+    assert.equal(row.line.place, '2/2');
+    assert.match(row.accessibilityLabel, /Review.*Code.*2\/2/);
+    assert.match(textOn(page), /Ship it.*Review.*2\/2/);
+  }
+});

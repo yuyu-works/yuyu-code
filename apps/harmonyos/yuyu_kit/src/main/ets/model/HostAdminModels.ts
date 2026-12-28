@@ -183,7 +183,8 @@ export interface HostSettingsGeneral {
   locale: string;
   theme: string;
   themeId: string;
-  defaultAgent: string;
+  /** Empty for an explicit null. Older computers omit the setting. */
+  defaultAgent?: string;
   sessionSort: string;
   showAgentInList: boolean;
   lightModel?: HostLightModelConfig;
@@ -935,6 +936,8 @@ export interface RichAgentStatus {
   /** A package can carry a program whose version differs from the package. */
   programVersion?: string;
   id: string;
+  state?: string;
+  configDir?: string;
   name: string;
   harnessId?: string;
   harnessName?: string;

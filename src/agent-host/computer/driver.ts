@@ -294,6 +294,7 @@ export class ComputerDriver {
   private idle: ReturnType<typeof setTimeout> | null = null
   /** Calls in flight; the driver never ends for idleness while one runs. */
   private running = 0
+  private draining: PromiseWithResolvers<void> | null = null
   private nextSessionId = 1
   /** Incremented by explicit `stop()` so callers waiting on teardown abort instead of respawning. */
   private stopEpoch = 0
@@ -310,11 +311,15 @@ export class ComputerDriver {
     args: Record<string, unknown>,
     options?: DriverCallOptions,
   ): Promise<CallToolResult> {
+    const callEpoch = this.stopEpoch
+    if (this.draining) {
+      await this.draining.promise
+      if (this.stopEpoch !== callEpoch) throw new Error('Cua Driver was stopped')
+    }
     this.running++
     this.clearIdle()
     const timeoutMs = options?.timeoutMs ?? this.deps.callTimeoutMs ?? DRIVER_CALL_MS
     const resetOnTimeout = options?.resetOnTimeout ?? true
-    const callEpoch = this.stopEpoch
     let session: DriverSession | null = null
     try {
       const acquired = await this.acquire(tool)
@@ -344,8 +349,23 @@ export class ComputerDriver {
       throw error
     } finally {
       this.running--
+      if (this.running === 0) this.draining?.resolve()
       this.armIdle()
     }
+  }
+
+  /** A running driver can retain its pre-grant answer even after a fresh probe succeeds. */
+  async refreshPermissions(): Promise<void> {
+    const session = this.session
+    if (!session) return
+    if (this.running > 0) {
+      this.draining ??= Promise.withResolvers<void>()
+      await this.draining.promise
+      this.draining = null
+    }
+    if (this.session !== session) return
+    this.clearIdle()
+    await this.teardownSession(session, 'permissions granted', false)
   }
 
   /** Ends the driver, and with it any call still in flight. Never rejects. */

@@ -23,7 +23,6 @@ import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { computersWords } from '../yuyu/parity/YuyuComputersText';
 import { SettingChoices } from '../components/SettingChoices';
-import type { SettingChoice } from '../components/SettingChoices';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuAppText } from '../yuyu/YuyuAppText';
@@ -243,39 +242,41 @@ export struct HostGeneralSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     const all = this.store.hostRichAgentsByHost[this.hostId] ?? [];
-    const out: RichAgentStatus[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].enabled) out.push(all[i]);
-    }
-    return out;
+    return all.filter((agent: RichAgentStatus): boolean => this.store.canSetHostDefaultAgent(this.hostId, agent.id));
   }
 
-  /** Beside the agents: asking, and on computers that know it, the one used last. */
-  private defaultAgentChoices(): SettingChoice[] {
-    const choices: SettingChoice[] = [
-      { value: 'ask', label: providersThemesStrings(this.strings.language).askEachTimeLabel },
-    ];
-    if (this.settings()?.general.defaultAgentUnset !== undefined) {
-      choices.push({ value: 'last', label: hostAdminStrings(this.strings.language).generalLastUsedAgent });
+  private async saveDefault(agentId: string, unset?: 'ask' | 'last'): Promise<void> {
+    if (!this.canChange()) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    this.changing = true;
+    try {
+      await this.store.setHostDefaultAgent(id, agentId, (): boolean => visit === this.visit && id === this.hostId, unset);
+    } finally {
+      this.changing = false;
     }
-    for (const agent of this.enabledAgents()) choices.push({ value: agent.id, label: agent.name });
-    return choices;
   }
 
-  private defaultAgentChoice(): string {
+  private unsetSelected(choice: 'ask' | 'last'): boolean {
     const general = this.settings()?.general;
-    if (general === undefined) return '';
-    return general.defaultAgent.length > 0 ? general.defaultAgent : general.defaultAgentUnset ?? 'ask';
+    return general?.defaultAgent === '' && (general.defaultAgentUnset ?? 'ask') === choice;
   }
 
-  private async setDefaultAgent(choice: string): Promise<void> {
-    const unset = choice === 'ask' || choice === 'last';
-    await this.store.updateHostSettingsPatch(this.hostId, {
-      general: {
-        defaultAgent: unset ? null : choice,
-        defaultAgentUnset: unset && this.settings()?.general.defaultAgentUnset !== undefined ? choice : undefined,
-      },
-    });
+  @Builder
+  private UnsetDefault(choice: 'ask' | 'last') {
+    Button(choice === 'ask' ? providersThemesStrings(this.strings.language).askEachTimeLabel :
+      hostAdminStrings(this.strings.language).generalLastUsedAgent)
+      .enabled(this.canChange() && this.settings()?.general.defaultAgent !== undefined &&
+        this.settings()?.disabledAgents !== undefined)
+      .height(32).padding({ left: 12, right: 12 })
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontColor(this.unsetSelected(choice) ? '#FFFFFF' : this.palette.ink2)
+      .backgroundColor(this.unsetSelected(choice) ? this.palette.control : this.palette.card)
+      .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
+      .onClick((): void => {
+        const mode = choice === 'ask' && this.settings()?.general.defaultAgentUnset === undefined ? undefined : choice;
+        toastFailure(this.saveDefault('', mode), this.strings.language);
+      });
   }
 
   private async setIdleRelease(release: string): Promise<void> {
@@ -711,12 +712,28 @@ export struct HostGeneralSettingsPage {
                 Text(providersThemesStrings(this.strings.language).defaultAgentLabel)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
                   .fontColor(this.palette.ink3).padding({ left: 4 });
-                SettingChoices({
-                  choices: this.defaultAgentChoices(),
-                  value: this.defaultAgentChoice(),
-                  palette: this.palette, textStep: this.store.textSizeIndex,
-                  onPick: (choice: string): Promise<void> => this.setDefaultAgent(choice),
-                });
+                Scroll() {
+                  Row({ space: 8 }) {
+                    this.UnsetDefault('ask');
+                    if (this.settings()?.general.defaultAgentUnset !== undefined) {
+                      this.UnsetDefault('last');
+                    }
+                    ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
+                      Button(agent.name + ' · ' + agent.id)
+                        .enabled(this.canChange())
+                        .accessibilityText(agent.name + ' ' + (agent.account?.email ?? '') + ' ' + agent.id)
+                        .height(32).padding({ left: 12, right: 12 })
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? '#FFFFFF' : this.palette.ink2)
+                        .backgroundColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.control : this.palette.card)
+                        .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
+                        .onClick((): void => {
+                          toastFailure(this.saveDefault(agent.id), this.strings.language);
+                        });
+                    }, (agent: RichAgentStatus): string => `def-agent-${agent.id}-${this.store.hostAdminRevision}`);
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
                 Text(providersThemesStrings(this.strings.language).defaultAgentFooter)
                   .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4 });
               }.alignItems(HorizontalAlign.Start).width('100%');

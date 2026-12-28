@@ -36,6 +36,7 @@ import type {
 import { roleText } from '../yuyu/YuyuRoleText';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent, LiveAgentStatus, LiveProject } from '../state/LiveSessions';
+import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
@@ -1561,7 +1562,7 @@ export struct NewSessionAgentBlock {
           ? homeNewSessionStrings(this.lang).signInNeeded
           : (row.subtitle.length > 0
             ? row.subtitle
-            : (row.isDefault ? homeNewSessionStrings(this.lang).defaultBadge : '')))
+            : (row.isDefault ? yuyuAgentText(this.lang).defaultLabel : '')))
           .fontSize(scaledFont(11.5, this.textSizeIndex))
           .fontColor(row.needsSignIn || row.noModelSources === true ? this.palette.warning : this.palette.ink3)
           .maxLines(1)
@@ -1625,7 +1626,7 @@ export struct NewSessionAgentBlock {
             GridItem() {
               this.AgentTileCard(row);
             }
-          }, (row: AgentDisplayRow): string => `${row.id}:${row.id === this.selectedAgentId ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.noModelSources === true ? 1 : 0}:${row.subtitle}`);
+          }, (row: AgentDisplayRow): string => `${row.id}:${row.isDefault}:${row.id === this.selectedAgentId ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.noModelSources === true ? 1 : 0}:${row.subtitle}`);
 
           if (this.usableRows().length > 4) {
             GridItem() {
@@ -1857,7 +1858,7 @@ export struct NewSessionAgentSheet {
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .flexShrink(1);
                     if (row.isDefault) {
-                      Text(homeNewSessionStrings(this.lang).defaultBadge)
+                      Text(yuyuAgentText(this.lang).defaultLabel)
                         .fontSize(scaledFont(10.5, this.textSizeIndex))
                         .fontColor(this.palette.control)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
@@ -1916,7 +1917,7 @@ export struct NewSessionAgentSheet {
                 else this.onSelectAgent(row.id);
                 this.onDismiss();
               });
-            }, (row: AgentDisplayRow): string => `ready:${row.id}:${row.busy ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.updateAvailable ? row.latestVersion : ''}`);
+            }, (row: AgentDisplayRow): string => `ready:${row.id}:${row.isDefault}:${row.busy ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.updateAvailable ? row.latestVersion : ''}`);
 
             // Turned off agents
             if (this.turnedOffRows().length > 0) {

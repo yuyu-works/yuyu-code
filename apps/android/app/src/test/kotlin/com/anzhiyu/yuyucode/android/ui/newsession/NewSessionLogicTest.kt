@@ -8,9 +8,12 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
+import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import java.util.Calendar
@@ -319,7 +322,7 @@ class NewSessionLogicTest {
                 configuredDefaultAgentId = "antigravity~skauto",
             ),
         )
-        // Explicit caller agent wins when usable, otherwise falls back to host's configured default.
+        // An unavailable explicit target cannot be replaced by a default.
         assertEquals(
             "codex",
             resolveNewSessionAgentId(
@@ -328,8 +331,7 @@ class NewSessionLogicTest {
                 explicitAgentId = "codex",
             ),
         )
-        assertEquals(
-            "antigravity",
+        assertNull(
             resolveNewSessionAgentId(
                 usableAgents = agents,
                 configuredDefaultAgentId = "antigravity",
@@ -396,6 +398,88 @@ class NewSessionLogicTest {
     }
 
     @Test
+    fun automaticSubmissionChecksTheLoginAfterPreparationAndUpload() {
+        val first = agent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
+        val other = agent("other", "Personal")
+        val host = HostUiState("host", "Computer", agents = listOf(first, other), settingsReadFinished = true)
+        val replacement = first.copy(account = first.account!!.copy(id = "second"))
+        val changed = host.copy(agents = listOf(replacement, other))
+        val automatic = SessionSubmission(first, null)
+        assertTrue(automatic.matches(host))
+        assertTrue(automatic.matches(host.copy(agents = listOf(first.copy(state = "starting"), other))))
+        assertEquals(first.id, sessionStartAgent(changed, null))
+        assertFalse(automatic.matches(changed))
+        assertFalse(automatic.matches(host.copy(agents = listOf(first.copy(account = null), other))))
+        assertFalse(automatic.matches(host.copy(defaultAgentId = other.id)))
+        assertTrue(SessionSubmission(replacement, null).matches(changed))
+        assertFalse(SessionSubmission(replacement, SessionAccountChoice(first)).matches(changed))
+    }
+
+    @Test
+    fun restoredDraftChecksTheLoginBehindTheSameRegistration() {
+        val first = agent("codex~work", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
+        val second = first.copy(account = first.account!!.copy(id = "second"))
+        val draft = NewSessionPlace("host", agentId = first.id, accountId = first.account?.id)
+        val host = HostUiState("host", "Computer", agents = listOf(first), settingsReadFinished = true)
+        val changed = host.copy(agents = listOf(second))
+        assertEquals(first.id, sessionStartAgent(host, draft.agentId, SessionAccountChoice(draft.accountId)))
+        assertNull(sessionStartAgent(changed, draft.agentId, SessionAccountChoice(draft.accountId)))
+        assertNull(sessionStartAgent(changed, first.id, SessionAccountChoice(first)))
+        assertNull(sessionStartAgent(host, draft.agentId, SessionAccountChoice(null)))
+        assertEquals(second.id, sessionStartAgent(changed, second.id, SessionAccountChoice(second)))
+        assertTrue(newSessionStartKey("host", first.id, null, "first") != newSessionStartKey("host", second.id, null, "second"))
+    }
+
+    @Test
+    fun unavailableDraftAccountRequiresReselection() {
+        val a = agent("codex", "Work")
+        val b = agent("codex~b", "Work").copy(account = AgentAccount("account", "Work", id = "login"))
+        val place = NewSessionPlace("host", agentId = b.id, accountId = b.account?.id)
+        val choice = SessionAccountChoice(place.accountId)
+        val draft = NewSessionDraft("draft", place, text = "Keep this")
+        val chosen = draft.place?.agentId
+        val host = HostUiState("host", "Computer", agents = listOf(a, b), defaultAgentId = a.id)
+        assertNull(sessionStartAgent(host, chosen, choice))
+        assertNull(sessionStartAgent(host.copy(settingsReadFinished = true, changingAccount = true), chosen, choice))
+        for (agents in listOf(listOf(a, b), listOf(a), emptyList())) {
+            val disabled = if (b in agents) setOf(b.id) else emptySet()
+            val state = host.copy(agents = agents, disabledAgentIds = disabled, settingsReadFinished = true)
+            val restored = reconcileNewSessionAgent(null, false, false, agents, a.id, disabled, chosen)
+            assertEquals(b.id, restored.agentId)
+            assertTrue(restored.agentUserSelected)
+            assertNull(sessionStartAgent(state, restored.agentId, choice))
+            assertEquals(agents.firstOrNull()?.id, sessionStartAgent(state, null))
+            val kept = draft.copy(place = draft.place?.copy(agentId = restored.agentId))
+            assertEquals(draft, kept)
+            val updated = reconcileNewSessionAgent(b.id, false, true, agents, a.id, disabled)
+            assertEquals(b.id, updated.agentId)
+            assertTrue(updated.agentUserSelected)
+            assertNull(sessionStartAgent(state, updated.agentId, choice))
+        }
+    }
+
+    @Test
+    fun unavailableDraftCannotMigrateToAnotherComputersDefault() {
+        val a = agent("codex", "Work")
+        val switched = resolveCrossComputerSwitch(
+            prevNoProject = true,
+            prevProjectPath = null,
+            prevProjectName = null,
+            prevAgentId = "codex~b",
+            prevAgentName = "Work",
+            targetHostName = "Other",
+            targetProjects = emptyList(),
+            targetUsableAgents = listOf(a),
+            targetDefaultAgentId = a.id,
+            requireAccountChoice = true,
+        )
+        assertNull(switched.agentId)
+        assertTrue(switched.agentNeedsChoice)
+        val late = reconcileNewSessionAgent(null, switched.agentNeedsChoice, false, listOf(a), a.id)
+        assertNull(late.agentId)
+    }
+
+    @Test
     fun reconcileNewSessionAgent_appliesLateDefaultAndLiveChangesWithoutOverridingUserChoice() {
         val agents = listOf(
             agent("claude-code", "Claude Code", isDefault = true),
@@ -428,9 +512,7 @@ class NewSessionLogicTest {
         assertTrue(preservedUserPick.agentUserSelected)
         assertFalse(preservedUserPick.agentChanged)
 
-        // If the user's explicitly selected agent becomes disabled/unavailable, safely fall back to
-        // the host's configured default agent and clear agentUserSelected.
-        val fallbackAfterDisable = reconcileNewSessionAgent(
+        val keptAfterDisable = reconcileNewSessionAgent(
             currentAgentId = "codex",
             agentNeedsChoice = false,
             agentUserSelected = true,
@@ -438,9 +520,9 @@ class NewSessionLogicTest {
             configuredDefaultAgentId = "antigravity",
             disabledAgentIds = setOf("codex"),
         )
-        assertEquals("antigravity", fallbackAfterDisable.agentId)
-        assertFalse(fallbackAfterDisable.agentUserSelected)
-        assertTrue(fallbackAfterDisable.agentChanged)
+        assertEquals("codex", keptAfterDisable.agentId)
+        assertTrue(keptAfterDisable.agentUserSelected)
+        assertFalse(keptAfterDisable.agentChanged)
 
         // Pending explicit target.agentId is applied once agents load and marked explicit.
         val pendingTarget = reconcileNewSessionAgent(
@@ -590,5 +672,33 @@ class NewSessionLogicTest {
         assertEquals("antigravity~skauto", fromClearedAgent.agentId)
         assertFalse(fromClearedAgent.agentNeedsChoice)
         assertFalse(fromClearedAgent.agentUserSelected)
+    }
+
+    @Test
+    fun shareChoiceCannotRebindToTheNextLogin() {
+        val original = agent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "one"))
+        val replacement = original.copy(account = original.account!!.copy(id = "two"))
+        val target = com.anzhiyu.yuyucode.android.app.NewSessionTarget(
+            agentId = original.id, draftIsTyped = true,
+            shareLogin = com.anzhiyu.yuyucode.android.app.ShareLogin(SessionAccountChoice(original).accountId),
+        )
+        val display = listOf(original, agent("codex~another", "Another"))
+        assertNull(resolveConfiguredDefaultAgentId(display, null))
+        assertEquals("codex~another", resolveConfiguredDefaultAgentId(display, "codex~another"))
+        val choice = target.initialAccountChoice(replacement)
+        assertTrue(choice.matches(original))
+        assertFalse(choice.matches(replacement))
+        assertFalse(target.copy(shareLogin = null).initialAccountChoice(replacement).matches(replacement))
+    }
+
+    @Test
+    fun legacyDraftMatchesOnlyTheSameEmailOrLabel() {
+        for (email in listOf(null, "a@example.invalid")) {
+            val original = agent("codex", "Work").copy(account = AgentAccount("account", "One", email = email))
+            val choice = SessionAccountChoice(SessionAccountChoice(original).accountId)
+            assertTrue(choice.matches(original))
+            val next = original.copy(account = original.account!!.copy(label = "Two", email = email?.let { "b@example.invalid" }))
+            assertFalse(choice.matches(next))
+        }
     }
 }

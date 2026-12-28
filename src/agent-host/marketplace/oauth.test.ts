@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import { publicLookup } from '../plugin-runtime/network'
 import { MarketConnectionsService } from './connections'
@@ -836,6 +836,253 @@ describe('deviceLogin', () => {
     })
     cancelled.cancel()
     expect(isCancelled(await cancelled.done.catch((error: unknown) => error))).toBe(true)
+  })
+
+  function signIns(
+    flow: 'device' | 'browser',
+    fetcher: typeof fetch,
+    sleep?: () => Promise<void>,
+    openBrowser?: () => Promise<boolean>,
+  ) {
+    const changed = vi.fn()
+    const keep = vi.fn()
+    const server: MarketServer = {
+      id: 'notes',
+      name: 'notes',
+      title: 'Notes',
+      source: 'manual',
+      version: null,
+      agents: 'all',
+      on: true,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: GITHUB_MCP,
+        headers: [],
+        oauth: { flow },
+      },
+    }
+    const service = new MarketConnectionsService({
+      log: () => {},
+      servers: () => [server],
+      headers: () => ({}),
+      keep,
+      changed,
+      fetch: fetcher,
+      sleep,
+      openBrowser,
+    })
+    const saved: SignIn = { v: 1, url: GITHUB_MCP, savedAt: 1, kind: 'open', account: null }
+    service.load({ [server.id]: JSON.stringify(saved) })
+    return { service, server, changed, keep }
+  }
+
+  it('never saves a cancelled browser result or cancels an already saved result', async () => {
+    const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => json({}) })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    service.disconnect(server.id)
+    changed.mockClear()
+    keep.mockClear()
+    const first = await service.connect(server.id)
+    service.cancel(first.loginId)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(keep).not.toHaveBeenCalled()
+    expect(service.access(server)).toBeNull()
+    expect(changed.mock.calls).toEqual([
+      [
+        server.id,
+        { state: 'error', message: expect.stringMatching(/cancelled/i) },
+        first.loginId,
+        expect.any(String),
+      ],
+      [server.id, { state: 'disconnected' }],
+    ])
+    const next = await service.connect(server.id)
+    await new Promise((resolve) => setImmediate(resolve))
+    service.cancel(next.loginId)
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(service.access(server)).toBe('open')
+  })
+
+  it('reports a replaced sign-in as cancelled even when the server is already connected', async () => {
+    const { fetcher } = github([{ access_token: 'gho_token' }])
+    const firstPoll = Promise.withResolvers<void>()
+    const nextPoll = Promise.withResolvers<void>()
+    const sleep = vi
+      .fn()
+      .mockReturnValueOnce(firstPoll.promise)
+      .mockReturnValueOnce(nextPoll.promise)
+    const { service, server, changed, keep } = signIns('device', fetcher, sleep)
+
+    const first = await service.connect(server.id)
+    const next = await service.connect(server.id)
+    expect(next.loginId).not.toBe(first.loginId)
+    const cancelled = expect.stringMatching(/cancelled/i)
+    expect(changed.mock.calls).toEqual([
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
+      [server.id, { state: 'connected', account: null }],
+    ])
+    expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
+    expect(keep).not.toHaveBeenCalled()
+
+    nextPoll.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    firstPoll.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    service.cancel(next.loginId)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(changed).toHaveBeenLastCalledWith(
+      server.id,
+      { state: 'connected', account: 'octocat' },
+      next.loginId,
+    )
+    expect(keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report a saved connection as success when the replacement is denied', async () => {
+    const { fetcher } = github([{ error: 'access_denied' }])
+    const firstPoll = Promise.withResolvers<void>()
+    const sleep = vi.fn().mockReturnValueOnce(firstPoll.promise).mockResolvedValue(undefined)
+    const { service, server, changed, keep } = signIns('device', fetcher, sleep)
+
+    const first = await service.connect(server.id)
+    const next = await service.connect(server.id)
+    firstPoll.reject(new Error('late poll failure'))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const cancelled = expect.stringMatching(/cancelled/i)
+    const denied = expect.stringMatching(/denied/i)
+    expect(changed.mock.calls).toEqual([
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
+      [server.id, { state: 'connected', account: null }],
+      [server.id, { state: 'error', message: denied }, next.loginId, denied],
+      [server.id, { state: 'connected', account: null }],
+    ])
+    expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
+    expect(keep).not.toHaveBeenCalled()
+  })
+
+  it('cancels a replaced sign-in before its deferred open result is published', async () => {
+    const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => json({}) })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    const first = await service.connect(server.id)
+    const next = await service.connect(server.id)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const cancelled = expect.stringMatching(/cancelled/i)
+    expect(changed.mock.calls).toEqual([
+      [
+        server.id,
+        { state: 'error', message: cancelled, superseded: true },
+        first.loginId,
+        cancelled,
+      ],
+      [server.id, { state: 'connected', account: null }],
+      [server.id, { state: 'connected', account: null }, next.loginId],
+    ])
+    expect(keep).toHaveBeenCalledTimes(1)
+  })
+
+  it('supersedes a sign-in still probing before the replacement finishes', async () => {
+    const probe = Promise.withResolvers<Response>()
+    let first = true
+    const { fetcher } = fakeFetch({
+      [`POST ${GITHUB_MCP}`]: () => {
+        if (!first) return json({})
+        first = false
+        return probe.promise
+      },
+    })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    const next = await service.connect(server.id)
+    await new Promise((resolve) => setImmediate(resolve))
+    probe.resolve(json({}))
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(changed.mock.calls).toEqual([[server.id, service.view()[server.id], next.loginId]])
+    expect(result).toMatchObject({ code: 'conflict', message: expect.stringMatching(/cancelled/i) })
+  })
+
+  it.each([200, 503])('ignores a late probe (%i) after disconnect', async (status) => {
+    const probe = Promise.withResolvers<Response>()
+    const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => probe.promise })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    service.disconnect(server.id)
+    probe.resolve(json({}, status))
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
+    expect(service.view()[server.id]).toEqual({ state: 'disconnected' })
+    expect(result).toMatchObject({
+      code: 'unavailable',
+      message: expect.stringMatching(/cancelled/i),
+    })
+  })
+
+  it('retires a device login created after disconnect without polling or saving it', async () => {
+    const { fetcher, polls } = github([{ access_token: 'gho_token' }])
+    const code = Promise.withResolvers<void>()
+    const requested = Promise.withResolvers<void>()
+    const fetchCode: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/device/code')) {
+        requested.resolve()
+        await code.promise
+      }
+      return fetcher(input, init)
+    }
+    const poll = Promise.withResolvers<void>()
+    const { service, server, changed, keep } = signIns('device', fetchCode, () => poll.promise)
+    const pending = service.connect(server.id).catch((error: unknown) => error)
+    await requested.promise
+    service.disconnect(server.id)
+    code.resolve()
+    const result = await pending
+    await new Promise((resolve) => setImmediate(resolve))
+    poll.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(polls).toHaveLength(0)
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
+    expect(result).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+  })
+
+  it('rejects the start when disconnected while the host is opening the browser', async () => {
+    const opening = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<boolean>()
+    const { fetcher } = authorizationServer()
+    const { service, server, changed, keep } = signIns('browser', fetcher, undefined, () => {
+      opening.resolve()
+      return opened.promise
+    })
+    if (server.spec.type !== 'http') throw new Error('expected HTTP')
+    server.spec.url = MCP
+    const pending = service
+      .connect(server.id, { openOnHost: true })
+      .catch((error: unknown) => error)
+    await opening.promise
+    service.disconnect(server.id)
+    opened.resolve(true)
+    expect(await pending).toMatchObject({ message: expect.stringMatching(/cancelled/i) })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(keep.mock.calls).toEqual([[server.id, null]])
+    expect(changed.mock.calls).toEqual([[server.id, { state: 'disconnected' }]])
   })
 
   it('refuses a service Kettu has no app with', async () => {
