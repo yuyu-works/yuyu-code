@@ -13,6 +13,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { isFullAccessMode } from '@shared/agents'
+import { commandFields, isCommandDirectory } from '@shared/command-input'
 import { maskCommand } from '@shared/command-preview'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
@@ -273,30 +274,78 @@ function wholeLines(text: string): string[] {
 
 /** A file as the project names it, or as it is when it lies outside. */
 function shownPath(path: string, projectPath: string): string {
-  if (!isAbsolute(path) || !projectPath) return path
+  if (!isAbsolute(path) || !projectPath || path.split(/[/\\]/).includes('..')) return path
   const inside = relative(projectPath, path)
   return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path
 }
 
-/** The island lists paths only. Any other read arguments need the window. */
-function onlyListedRead(raw: string | undefined, files: string[], shown: string[]): boolean {
-  const input = commandOf(raw)
-  if (!input) return true
+/** A file grant covers the listed targets. Keep the file bodies in the window. */
+function fileScope(tool: PendingTool, files: string[], shown: string[]): 'paths' | 'range' | null {
+  if (files.some((path) => !path.trim() || path.trim() !== path || hidesText(path))) return null
+  if (tool.toolKind === 'move' && files.length < 2) return null
+  const input = commandOf(tool.rawInput)
+  if (!input) return 'paths'
   const listed = (value: unknown) =>
     typeof value === 'string' && (files.includes(value) || shown.includes(value))
-  if (listed(input)) return true
+  if (listed(input)) return 'paths'
   try {
     const args: unknown = JSON.parse(input)
-    if (typeof args === 'string') return listed(args)
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return false
-    const entries = Object.entries(args)
-    return (
-      entries.length === 1 &&
-      entries.every(([key, value]) => /^(?:path|file|file_?path)$/i.test(key) && listed(value))
-    )
+    if (typeof args === 'string') return listed(args) ? 'paths' : null
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+    let hasPath = false
+    let range = false
+    for (const [key, value] of Object.entries(args)) {
+      if (
+        /^(?:path|file|file_?path)$/i.test(key) ||
+        (tool.toolKind === 'move' && /^(?:from|to|source|destination)$/i.test(key)) ||
+        (tool.toolKind === 'edit' && key === 'notebook_path')
+      ) {
+        if (hasPath && tool.toolKind === 'read') return null
+        if (!listed(value)) return null
+        hasPath = true
+      } else if (tool.toolKind === 'read' && (key === 'offset' || key === 'limit')) {
+        if (!Number.isSafeInteger(value) || value < 0) return null
+        range = true
+      } else if (tool.toolKind !== 'edit' || !editArgument(key, value)) {
+        return null
+      }
+    }
+    if (!hasPath || (range && files.length !== 1)) return null
+    return range ? 'range' : 'paths'
   } catch {
-    return false
+    return null
   }
+}
+
+function editArgument(key: string, value: unknown): boolean {
+  if (key === 'replace_all') return typeof value === 'boolean'
+  if (key === 'edits') {
+    return (
+      Array.isArray(value) &&
+      value.every(
+        (edit) =>
+          edit &&
+          typeof edit === 'object' &&
+          !Array.isArray(edit) &&
+          Object.entries(edit).every(([k, v]) => k !== 'edits' && editArgument(k, v)),
+      )
+    )
+  }
+  return /^(?:old_string|new_string|content|file_text)$/.test(key) && typeof value === 'string'
+}
+
+/** A working directory can be shown alongside the command. Other execution options need review. */
+function commandWithDirectory(raw: string): string | null {
+  const args = commandFields(raw)
+  if (!args || typeof args.command !== 'string' || !args.command.trim()) return null
+  const { command, description, WaitMsBeforeAsync, ...extra } = args
+  if (description !== undefined && typeof description !== 'string') return null
+  if (WaitMsBeforeAsync !== undefined && typeof WaitMsBeforeAsync !== 'number') return null
+  const fields = Object.entries(extra)
+  const directory = fields[0]
+  if (fields.length !== 1 || !directory || !isCommandDirectory(directory[0], directory[1]))
+    return null
+  return JSON.stringify({ command, ...extra })
 }
 
 /** An MCP tool as the thread names it: Kettu's own by what it does, another's as `server: tool`. */
@@ -667,6 +716,12 @@ function buildRequest(
         (mcp !== null && mcpCmd === null) ||
         executeJsonArgs ||
         (mcp === null && tool.toolKind !== 'execute' && !FILE_KINDS.has(tool.toolKind))
+      const files = FILE_KINDS.has(tool.toolKind) && !mcp ? filesOf(tool) : []
+      const paths = files.map((file) => shownPath(file, projectPath))
+      const fileDisplay = files.length ? fileScope(tool, files, paths) : null
+      const listedChange = CHANGE_KINDS.has(tool.toolKind) && fileDisplay === 'paths'
+      const onceOnly =
+        isFileChange || isArgsOnly || fileDisplay === 'range' || (mcp !== null && !fitsTitle(mcp))
       const choices = forAccess
         ? []
         : permission.plan
@@ -677,13 +732,22 @@ function buildRequest(
                 (!isDestructive || (o.kind !== 'allow_once' && o.kind !== 'allow_always')),
             )
           : permissionChoices(permission.options, {
-              allowOnce: !isDestructive && !isFileChange,
-              allowAlways: !isDestructive && !isFileChange && !isArgsOnly,
+              allowOnce: !isDestructive && (!isFileChange || listedChange),
+              allowAlways: !isDestructive && !onceOnly,
             })
-      // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
-      // cross the helper boundary and always resolve back to the exact original optionId.
+      // Two different patches can have an identical path list, even on the same entry.
+      // Bind the new one-time shortcuts to the full request without sending file bodies.
+      const bindOnce =
+        !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
       const options = choices.map((option, i) => {
-        const optionKey = `p${i}`
+        const optionKey =
+          bindOnce && option.kind === 'allow_once'
+            ? createHash('sha256')
+                .update(approvalFacts(pending))
+                .update(JSON.stringify(tool.content ?? []))
+                .digest('hex')
+                .slice(0, 32)
+            : `p${i}`
         answers.set(optionKey, {
           method: 'permissions.respond',
           params: { sessionId, requestId, optionId: option.id },
@@ -734,6 +798,13 @@ function buildRequest(
         code: boolean,
         titleIssue: 'hidden' | 'part' | null = null,
       ): BuiltRequest => {
+        // A long tool name can share the scrollable, read-verified text with its arguments.
+        if (hasAllow && titleIssue === 'part' && text && title.length + 1 + text.length <= room) {
+          text = title + '\n' + text
+          title = islandT('request.tool.other')
+          lines = shortLines(text)
+          titleIssue = null
+        }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
         if (
           hasAllow &&
@@ -795,17 +866,20 @@ function buildRequest(
         return command === null ? unsaid(title) : permit(title, command, shortLines(command), true)
       }
       if (FILE_KINDS.has(tool.toolKind)) {
-        const files = filesOf(tool)
         if (files.length === 0) return unsaid(title)
-        const paths = files.map((file) => shownPath(file, projectPath))
-        if (tool.toolKind === 'read' && !onlyListedRead(tool.rawInput, files, paths)) {
-          return inWindow(title, paths)
+        if (fileDisplay === null) return inWindow(title, paths)
+        if (fileDisplay === 'range') {
+          const range = formatInputLines(tool.rawInput)
+          return range ? permit(title, range.text, range.lines, true) : inWindow(title, paths)
         }
-        return permit(title, paths.join('\n'), paths, false)
+        const heading = listedChange ? islandT('request.pathsOnly', { title }) : title
+        return permit(heading, paths.join('\n'), paths, false)
       }
       const rawToolTitle = titleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
+        const command = formatInputLines(commandWithDirectory(tool.rawInput))
+        if (command) return permit(title, command.text, command.lines, true)
         // A legacy host may supply only a friendly label for unrelated tools.
         return inWindow(toolTitle || title, shortLines(tool.rawInput))
       }

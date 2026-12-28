@@ -378,7 +378,7 @@ describe('a request on the island', () => {
     }
   })
 
-  it('only offers deny for file-changing requests and checks read file lists', () => {
+  it('offers only one-time grants for file changes with all paths visible', () => {
     const files = (count: number) =>
       Array.from({ length: count }, (_, i) => ({ path: `${FOLDER}/src/${i}.ts` }))
     expect(card({ toolKind: 'read', locations: files(4) })).toEqual({
@@ -389,14 +389,15 @@ describe('a request on the island', () => {
     expect(card({ toolKind: 'read', locations: files(5) }).answers).toEqual(['deny'])
     expect(card({ toolKind: 'read' }).answers).toEqual(['deny'])
 
-    // Editing, deleting, moving, or attaching a diff must be reviewed in the window.
+    const once = ['deny', 'allow_once']
     expect(card({ toolKind: 'edit', locations: files(4) })).toEqual({
-      title: 'Wants to edit',
+      title: 'Wants to edit · file paths only',
       lines: ['src/0.ts', 'src/1.ts', 'src/2.ts', 'src/3.ts'],
-      answers: ['deny'],
+      answers: once,
     })
     expect(card({ toolKind: 'edit', locations: files(5) }).answers).toEqual(['deny'])
-    expect(card({ toolKind: 'delete', locations: files(1) }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'delete', locations: files(1) }).answers).toEqual(once)
+    expect(card({ toolKind: 'move', locations: files(2) }).answers).toEqual(once)
     expect(card({ toolKind: 'move', locations: files(1) }).answers).toEqual(['deny'])
     expect(card({ toolKind: 'delete' })).toMatchObject({
       lines: ['The agent says: Clean up old files'],
@@ -407,9 +408,35 @@ describe('a request on the island', () => {
     ]
     expect(card({ toolKind: 'edit', locations: files(1), content })).toMatchObject({
       lines: ['src/0.ts', 'b.ts'],
-      answers: ['deny'],
+      answers: once,
     })
     expect(card({ toolKind: 'execute', rawInput: 'pnpm test', content }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'read', locations: files(1), content }).answers).toEqual(['deny'])
+    const edit = { toolKind: 'edit' as const, locations: files(1) }
+    expect(card(edit, { ...permission, risk: 'destructive' }).answers).toEqual(['deny'])
+    expect(card(edit, { ...permission, options: permission.options.slice(1) }).answers).toEqual([
+      'deny',
+    ])
+    for (const path of ['', ' ', 'a\nb', 'a\u202eb', 'a ']) {
+      expect(card({ ...edit, locations: [{ path }] }).answers).toEqual(['deny'])
+    }
+    for (const rawInput of ['{"file_path":"elsewhere"}', '{"command":"other"}', 'input\n…']) {
+      expect(card({ ...edit, rawInput }).answers).toEqual(['deny'])
+    }
+  })
+
+  it('shows the range of a read before offering a one-time grant', () => {
+    const read = { toolKind: 'read' as const, locations: [{ path: FOLDER + '/a.ts' }] }
+    const range = { file_path: 'a.ts', offset: 2, limit: 5 }
+    expect(card({ ...read, rawInput: JSON.stringify(range) })).toMatchObject({
+      lines: ['file_path: "a.ts"', 'offset: 2', 'limit: 5'],
+      answers: ['deny', 'allow_once'],
+    })
+    for (const extra of [{ file_path: 'b.ts' }, { limit: 'all' }, { other: true }]) {
+      expect(card({ ...read, rawInput: JSON.stringify({ ...range, ...extra }) }).answers).toEqual([
+        'deny',
+      ])
+    }
   })
 
   it('lists MCP, fetch, other, and search arguments and blocks zero-line inputs', () => {
@@ -588,6 +615,27 @@ describe('a request on the island', () => {
     ).toBe(false)
   })
 
+  it('puts long tool names in the full text and binds the grant to that text', () => {
+    const name = 'get_repository_' + 'a'.repeat(55)
+    const rawInput = '{"repo":"app"}'
+    for (const [title, first] of [
+      [name, name],
+      ['mcp__github__' + name, 'github: ' + name],
+    ]) {
+      const request = pending({ toolKind: 'other', title, rawInput })
+      const { card: drawn, sent } = build(request, true)
+      expect(drawn.lines).toEqual([first, 'repo: "app"'])
+      expect(drawn.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      const once = drawn.options[1]!.id
+      expect(mayStillAnswer(sent, once, request)).toBe(false)
+      expect(mayStillAnswer(sent, once, request, drawn.whole)).toBe(true)
+    }
+    for (const raw of ['{"repo":1}\n…', 'a'.repeat(20_000), 'a\u200bb']) {
+      const request = pending({ toolKind: 'other', title: name, rawInput: raw })
+      expect(build(request, true).card.options.map((o) => o.style)).toEqual(['deny'])
+    }
+  })
+
   it('splits newlines inside parameter names so later arguments cannot be pushed off the card', () => {
     const keyNewlines = JSON.stringify({ 'x\n\n\n\n\n\n\n': 1, sql: 'DROP TABLE users' })
     const res = card({
@@ -663,6 +711,16 @@ describe('a request on the island', () => {
     )
     const builtShort = build(shortPlan)
     expect(builtShort.card.options.map((o) => o.style)).toEqual(['recommended', 'deny'])
+
+    const modes = planPerm('Update files')
+    modes.options.push({ id: 'review', name: 'Review changes', kind: 'allow_once' })
+    const modeRequest = pending({ toolKind: 'execute', rawInput: '{"plan":"Update files"}' }, modes)
+    const { card: modeCard, sent: modeSent } = build(modeRequest)
+    const grants = modeCard.options.filter((o) => o.style !== 'deny')
+    expect(grants.map((o) => modeSent.answers.get(o.id)?.params)).toEqual([
+      { sessionId: 's1', requestId: modes.requestId, optionId: 'go' },
+      { sessionId: 's1', requestId: modes.requestId, optionId: 'review' },
+    ])
 
     // Long plan exceeding display rows: strips approval, keeps only deny.
     const longMarkdown = Array.from({ length: 12 }, (_, i) => `${i + 1}. Step ${i + 1}`).join('\n')
@@ -778,8 +836,9 @@ describe('a request for a helper that draws whole texts', () => {
     expect(styles(read)).toEqual(ALL)
 
     const edit = whole({ toolKind: 'edit', locations: files }).card
-    expect(edit.whole).toBeUndefined()
-    expect(styles(edit)).toEqual(['deny'])
+    expect(edit.whole).toBeTruthy()
+    expect(edit.lines).toEqual(read.lines)
+    expect(styles(edit)).toEqual(['deny', 'allow_once'])
 
     const destructiveReq = pending({ rawInput: 'rm -rf ~' }, { ...permission, risk: 'destructive' })
     const destructive = build(destructiveReq, true).card
@@ -848,6 +907,78 @@ describe('what a helper says it can do', () => {
 })
 
 describe('fresh re-verification before allowing on the island', () => {
+  it.each([false, true])('binds the file button to the exact change (whole %s)', async (whole) => {
+    const path = FOLDER + '/a.ts'
+    const change = (newText: string): ToolEntry['content'] => [
+      { type: 'diff', path, oldText: 'before', newText },
+    ]
+    const island = await runningMutable(
+      { title: 'Edit files', toolKind: 'edit', rawInput: undefined, content: change('after') },
+      whole ? [WHOLE_TEXT_FEATURE] : undefined,
+    )
+    try {
+      const initial = island.card()
+      const once = (r: IslandRequest) => r.options.find((o) => o.style === 'allow_once')!.id
+      expect(initial.lines).toEqual(['a.ts'])
+      expect(initial.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      island.setEntry({ content: change('different') })
+      expect((await island.answerRaw('old', once(initial), initial.whole))?.result).toBe('failed')
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      const fresh = island.card()
+      expect(once(fresh)).not.toBe(once(initial))
+      expect((await island.answerRaw('late', once(initial), initial.whole))?.result).toBe('failed')
+      expect(island.responded).not.toHaveBeenCalled()
+      expect((await island.answerRaw('current', once(fresh), fresh.whole))?.result).toBe('answered')
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: permission.requestId,
+        optionId: 'once',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('keeps the original one-time option and file contents private for a Claude edit', async () => {
+    const file = FOLDER + '/a.ts'
+    const tool = {
+      toolKind: 'edit' as const,
+      title: 'Edit a.ts',
+      locations: [{ path: file }],
+      rawInput: JSON.stringify(
+        { file_path: file, old_string: 'private', new_string: 'replacement' },
+        null,
+        2,
+      ),
+      content: [{ type: 'diff' as const, path: file, oldText: 'private', newText: 'replacement' }],
+    }
+    const options = permission.options.map((o) =>
+      o.kind === 'allow_once' ? { ...o, id: 'allow-once' } : o,
+    )
+    const island = await runningMutable(() => ({
+      ...tool,
+      kind: 'tool',
+      id: 'e1',
+      status: 'pending',
+      permission: { ...permission, options },
+      permissionResult: null,
+    }))
+    try {
+      const drawn = island.card()
+      expect(JSON.stringify(drawn)).not.toContain('private')
+      expect(drawn.lines).toEqual(['a.ts'])
+      const once = drawn.options.find((o) => o.style === 'allow_once')!
+      await island.answerRaw('allow', once.id)
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: permission.requestId,
+        optionId: 'allow-once',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
   async function runningMutable(
     initialTool: Partial<PendingTool> | (() => ToolEntry | BotWorkRequestEntry),
     features?: unknown,
@@ -1245,7 +1376,7 @@ describe('fresh re-verification before allowing on the island', () => {
 
   it.each([
     [{}, true],
-    [{ cwd: '/other' }, false],
+    [{ cwd: '/other' }, true],
     [{ env: { PATH: '/other' } }, false],
     [{ BypassSandbox: true }, false],
   ] as const)('checks the agy command on the island with %j', async (extra, allowed) => {
@@ -1255,7 +1386,12 @@ describe('fresh re-verification before allowing on the island', () => {
       const once = island.card().options.find((o) => o.style === 'allow_once')
       expect(Boolean(once)).toBe(allowed)
       if (once) {
-        expect(island.card().lines).toEqual(['ls -la'])
+        if ('cwd' in extra) {
+          expect(island.card().lines).toEqual(['command: "ls -la"', 'cwd: "/other"'])
+          expect(island.card().options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+        } else {
+          expect(island.card().lines).toEqual(['ls -la'])
+        }
         await island.answerRaw('allow', once.id)
         expect(island.responded).toHaveBeenCalledTimes(1)
       } else {
