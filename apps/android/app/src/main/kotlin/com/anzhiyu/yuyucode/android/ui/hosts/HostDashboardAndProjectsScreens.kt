@@ -2947,7 +2947,7 @@ private fun HostSessionRow(
                 YuyuIconView(
                     icon = YuyuIcon.Pin,
                     size = 15.dp,
-                    tint = if (session.isPinned) colors.usageOrange else colors.ink3,
+                    tint = if (session.isPinned) colors.control else colors.ink3,
                 )
             }
         }
