@@ -180,9 +180,24 @@ export class RequestStore implements RequestSource {
     removed: readonly string[] = [],
     deletions?: readonly HandoffDeletion[],
   ): Promise<boolean> {
+    // A crash after the database commit must not import deleted work from the old file.
+    const updateFileFirst = this.inFile && removed.length > 0
+    if (removed.length && this.stuck) {
+      await this.records.saveRequests(requests)
+      return false
+    }
+    if (updateFileFirst) {
+      try {
+        await this.writeFile(requests)
+      } catch (error) {
+        // An unavailable file blocks deletion, but other work can still be saved.
+        await this.records.saveRequests(requests)
+        throw error
+      }
+    }
     const saved = await this.records.saveRequests(requests, removed, deletions)
-    if (!saved) await this.writeFile(requests)
-    else if (this.inFile) await this.dropFile()
+    if (!saved && !updateFileFirst) await this.writeFile(requests)
+    if (saved && this.inFile) await this.dropFile()
     this.inFile = !saved
     return saved
   }

@@ -645,6 +645,36 @@ describe('deleted work of a hand-off', () => {
     await becomes('b', { status: 'running', turnOrigin: 'owner' })
   }
 
+  it('keeps deleted work out of a fallback file left at database commit', async () => {
+    await pair()
+    const { storage } = manager as unknown as { storage: BotStorage }
+    const snapshot = await tempFolder('kettu-handoff-restart-')
+    const save = storage.records.saveRequests.bind(storage.records)
+    const writes = vi.spyOn(storage.records, 'saveRequests').mockResolvedValueOnce(false)
+    try {
+      await manager.archiveRequests(['a'])
+      const file = path.join(dir, 'state', 'bots-requests.json')
+      expect(JSON.parse(await readFile(file, 'utf8')).requests).toContainEqual(
+        expect.objectContaining({ id: 'a' }),
+      )
+      writes.mockImplementationOnce(async (...args) => {
+        const saved = await save(...args)
+        // Stop between committing the removal and dropping the fallback file.
+        await cp(dir, snapshot, { recursive: true })
+        return saved
+      })
+      expect((await manager.deleteRequests(['a'])).deletedRequestIds).toEqual(['a'])
+    } finally {
+      writes.mockRestore()
+    }
+    dir = snapshot
+    await start()
+    expect(await work('a')).toBeUndefined()
+    expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['a'] })
+    await endTurn('b')
+    await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+  })
+
   describe.each(['direct', 'session'])('%s deletion', (via) => {
     const remove = async (): Promise<string[]> =>
       via === 'direct'
