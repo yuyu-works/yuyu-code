@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { SettingsStore } from '../../main/settings'
+import { answerSettingsCall } from '../../main/settings-call'
 import { pluginCatalog } from '../host/plugin-catalog'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { toolSettings } from '../plugins/profile-policy'
@@ -108,7 +114,7 @@ function makeTools(
     english: (key) => key,
     ...over,
   }
-  return { tools: new SettingsTools(deps), applied, readFile: () => file }
+  return { deps, tools: new SettingsTools(deps), applied, readFile: () => file }
 }
 
 it('hides injected fields from find, open and change even under full access', async () => {
@@ -527,6 +533,70 @@ describe('SettingsTools changes to several rows of one list', () => {
     })
     return { tools, recorded, file: () => file }
   }
+
+  it.runIf(PRIVACY_SCREEN)(
+    'allows only a local confirmation or undo to turn privacy off',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'privacy-settings-'))
+      const settings = await SettingsStore.load(dir)
+      onTestFinished(async () => {
+        await settings.flush()
+        await rm(dir, { recursive: true, force: true })
+      })
+      let remote = true
+      let last: SettingChangeItem[] = []
+      const owner = { settings, desktop: true, facts: () => ({}) }
+      const tools = new SettingsTools({
+        ...makeTools().deps,
+        directAccess: () => false,
+        read: async () => ({ desktop: true, file: settings.get(), facts: {} }),
+        apply: async (patch, paired) => {
+          const answer = await answerSettingsCall({ kind: 'change', patch, remote: paired }, owner)
+          if ('error' in answer) throw new Error(answer.error)
+          return answer.result
+        },
+        ask: (_, ask) => {
+          last = ask.items
+          return { entryId: 'privacy', answer: Promise.resolve({ decision: 'change', remote }) }
+        },
+      })
+      const change = (value: boolean) =>
+        tools.call(caller, CHANGE_SETTINGS, {
+          changes: [{ id: 'remote.remote-desktop-privacy', value }],
+        })
+      expect((await change(true)).isError).not.toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      const enabled = last
+      await expect(tools.undo(enabled, true)).rejects.toThrow(/that computer|那台电脑/)
+      expect((await change(false)).isError).toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      remote = false
+      expect((await change(false)).isError).not.toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(false)
+      await change(true)
+      await tools.undo(last, false)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(false)
+    },
+  )
+
+  it.each([true, false])(
+    'passes the current caller to each settings write (remote: %s)',
+    async (remote) => {
+      const h = makeStoredTools(false, {})
+      const deps = (h.tools as unknown as { deps: SettingsToolsDeps }).deps
+      const apply = vi.spyOn(deps, 'apply')
+      const ask = deps.ask
+      deps.ask = (...args) => ({
+        ...ask(...args)!,
+        answer: Promise.resolve({ decision: 'change', remote }),
+      })
+      await h.tools.call(caller, CHANGE_SETTINGS, {
+        changes: [{ id: 'appearance.sidebar-overview', value: false }],
+      })
+      await h.tools.undo(h.recorded, !remote)
+      expect(apply.mock.calls.map((call) => call[1])).toEqual([remote, !remote])
+    },
+  )
 
   it.each([true, false])('applies and undoes every row (direct access: %s)', async (direct) => {
     const h = makeStoredTools(direct, {

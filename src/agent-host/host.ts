@@ -1838,7 +1838,7 @@ export class AgentHost {
     this.settingsTools = new SettingsTools({
       platform,
       read: () => this.settingsCall({ kind: 'read' }),
-      apply: (patch) => this.settingsCall({ kind: 'change', patch }),
+      apply: (patch, remote) => this.settingsCall({ kind: 'change', patch, remote }),
       pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
       setPluginSetting: async (pluginId, key, value) => {
         await this.plugins.setSettingScalar(pluginId, key, value)
@@ -7919,12 +7919,11 @@ export class AgentHost {
     })
     return true
   }
-
   /** Undo on a settings line: the rows go back, unless one changed again since. */
-  private async undoSettings(sessionId: string, entryId: string): Promise<void> {
+  private async undoSettings(sessionId: string, entryId: string, remote: boolean): Promise<void> {
     const items = this.sessions.settingsChange(sessionId, entryId)
     try {
-      await this.settingsTools.undo(items)
+      await this.settingsTools.undo(items, remote)
     } catch (error) {
       if (error instanceof StaleUndo) {
         this.sessions.settingsSettled(sessionId, entryId, { kind: 'changed', stale: true })
@@ -12067,7 +12066,8 @@ export class AgentHost {
       },
       'settings.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerSettings(sessionId, entryId, decision, fromDevice(device)),
-      'settings.undoChange': ({ sessionId, entryId }) => this.undoSettings(sessionId, entryId),
+      'settings.undoChange': ({ sessionId, entryId }, { device }) =>
+        this.undoSettings(sessionId, entryId, !!device),
       'genui.saveState': ({ sessionId, entryId, state }) =>
         this.sessions.saveGenUiState(sessionId, entryId, state),
       'genui.submit': (params, { portId, device }) =>
