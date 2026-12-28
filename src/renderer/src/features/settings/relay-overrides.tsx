@@ -246,7 +246,7 @@ function HostRelayPreferenceBlock({ host }: { host: HostStatus }) {
           })}
         </ul>
       )}
-      <div className="k-inset k-inset--callout k-inset--info">
+      <div className="k-inset k-inset--callout">
         <Icon icon={Shield01Icon} size={15} />
         <span>{explain}</span>
       </div>

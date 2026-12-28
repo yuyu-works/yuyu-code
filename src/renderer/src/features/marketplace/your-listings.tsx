@@ -192,7 +192,7 @@ function StatusLine({ listing, drafts }: { listing: MineListing; drafts: Publish
   }
   if (held) {
     return (
-      <Badge variant="warning" className="h-auto max-w-full whitespace-normal">
+      <Badge variant="neutral" className="h-auto max-w-full whitespace-normal">
         {[
           t('publishFlow.listings.inReview', { version: held.version }),
           current ? t('publishFlow.listings.listed', { version: current }) : null,
@@ -363,7 +363,7 @@ function RefusedVersionCard({
     <NeedsCard
       tile={<ItemTile subject={listingSubject(listing, icon)} />}
       title={listing.name}
-      tone="bad"
+      tone="warn"
       status={
         <>
           <Icon icon={Alert02Icon} size={14} />
@@ -440,7 +440,7 @@ function DraftCard({ draft, listing }: { draft: PublishDraft; listing: MineListi
     <NeedsCard
       tile={tile}
       title={manifest.name}
-      tone="bad"
+      tone="warn"
       status={
         <>
           <Icon icon={Alert02Icon} size={14} />

@@ -552,7 +552,7 @@ export function SyncBackendRow() {
         </span>
       </div>
       {ownRelayBackends.length > 1 && (
-        <div className="k-inset k-inset--callout k-inset--info">
+        <div className="k-inset k-inset--callout">
           <Icon icon={Shield01Icon} size={15} />
           <span>{t('sync.backend.ownRelayStatefulNote')}</span>
         </div>

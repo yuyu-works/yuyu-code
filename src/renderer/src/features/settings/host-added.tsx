@@ -101,7 +101,7 @@ export function Added({
         ) : access.eligible ? (
           <HostAccessChoice access={access} disabled={busy} />
         ) : (
-          <div className="k-inset k-inset--callout k-inset--info">
+          <div className="k-inset k-inset--callout">
             <Icon icon={Shield01Icon} size={16} />
             <span>
               <Trans

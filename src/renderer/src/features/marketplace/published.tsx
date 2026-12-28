@@ -183,10 +183,9 @@ export function SessionLink({
 export function ReviewPill({ held }: { held: boolean }) {
   const { t } = useTranslation('marketplace')
   return held ? (
-    // color-role: it waits for the Marketplace's review, not for the user
-    <StatePill tone="warning">{t('published.review.waiting')}</StatePill>
+    <StatePill>{t('published.review.waiting')}</StatePill>
   ) : (
-    <StatePill tone="danger">
+    <StatePill tone="warning">
       <Icon icon={Alert02Icon} size={12} />
       {t('published.review.refused')}
     </StatePill>

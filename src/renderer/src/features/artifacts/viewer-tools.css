@@ -146,6 +146,10 @@
   background: var(--control-on-tint);
   color: var(--control-on);
 }
+.k-vt-tag[data-tone='attention'] {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
+}
 .k-vt-tag[data-tone='danger'] {
   background: var(--danger-tint);
   color: var(--danger);

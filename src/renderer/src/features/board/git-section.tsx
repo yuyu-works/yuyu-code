@@ -110,11 +110,9 @@ export function BoardGitSectionContent({
   const markTone =
     conflicted > 0 || status.operation || failed
       ? 'warn'
-      : sync.push.next || sync.pull.next
-        ? 'info'
-        : ahead === 0 && behind === 0 && dirtyCount === 0
-          ? 'success'
-          : 'info'
+      : !sync.push.next && !sync.pull.next && ahead === 0 && behind === 0 && dirtyCount === 0
+        ? 'success'
+        : 'draft'
 
   const statusParts: string[] = []
   if (status.operation) {
@@ -450,7 +448,7 @@ export function BoardGitMultiRepoList({
         const runningKind = repo.running?.kind ?? null
         const isWarn =
           repo.conflicted > 0 || repo.operation !== null || repo.failed || !!repo.failedOperation
-        const markTone = isWarn ? 'warn' : variant === 'clean' && !runningKind ? 'success' : 'info'
+        const markTone = isWarn ? 'warn' : variant === 'clean' && !runningKind ? 'success' : 'draft'
         const branchText = repo.branch
           ? repo.branch
           : repo.detached
@@ -603,7 +601,7 @@ export function BoardGitAllCleanRow({ count, loading }: { count: number; loading
       <span
         className={cn(
           'kb-mark kb-git-repo-row__mark',
-          loading ? 'kb-mark--info' : 'kb-mark--success',
+          loading ? 'kb-mark--draft' : 'kb-mark--success',
         )}
       >
         <PaneIcon

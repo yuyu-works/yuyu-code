@@ -903,7 +903,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelf && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
                     {memberStatusPill(member.status)}
                   </span>

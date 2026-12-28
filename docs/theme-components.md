@@ -1472,7 +1472,7 @@ One card of a session's board: Git, its agents, its commands, its status or its 
 | `open` | flag | Whether its rows show |
 | `first` | flag | Whether it is the first one |
 | `place` | text | `thread` beside the thread, `over` when the window is so narrow that it lies over the thread, or `panel` for the side panel, where Yuyu Code draws no cards but sections with a line between them |
-| `tone` | text | What a folded card points at: `live`, `green` or `danger`; `summary` says it in words (may be missing) |
+| `tone` | text | What a folded card points at: `live` while something works or waits for the user, `warning` or `danger`; `summary` says it in words (may be missing) |
 
 | Action | What a press does |
 | --- | --- |

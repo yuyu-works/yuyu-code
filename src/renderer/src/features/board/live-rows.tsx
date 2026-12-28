@@ -76,13 +76,13 @@ export const AgentLive = memo(function AgentLive({
           />
         }
         icon={<AgentMark agent={child.agentId} hostId={hostOfSession(child)} size={14} />}
-        iconTone={waiting ? 'wait' : 'info'}
+        iconTone={waiting ? 'wait' : 'live'}
         badgeDot={waiting}
         title={title}
         subinfo={subinfo}
         metric={startedAt !== null ? <Clock since={startedAt} /> : undefined}
         label={waiting ? t('status.agent.waiting') : t('status.agent.running')}
-        labelTone={waiting ? 'wait' : 'info'}
+        labelTone={waiting ? 'wait' : 'live'}
         subtitle={
           one ? undefined : waiting ? (
             <span className="kb-sub-seg kb-sub-seg--flex">
@@ -192,7 +192,7 @@ export const TaskLive = memo(function TaskLive({
     : task.kind === 'monitor'
       ? t('status.terminal.watching')
       : t('status.terminal.running')
-  const tone = isScheduled || task.kind === 'monitor' ? 'info' : 'live'
+  const tone = isScheduled ? 'draft' : 'live'
 
   const renderTrailing = () => {
     if (capability === 'none') {

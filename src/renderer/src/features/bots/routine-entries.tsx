@@ -1063,7 +1063,7 @@ function BotRoutineBody({
           >
             {followingBot ? (
               <span className="kbm-pair">
-                <Pill tone="primary">{t('manage.routineFollowing', { name: bot.name })}</Pill>
+                <Pill>{t('manage.routineFollowing', { name: bot.name })}</Pill>
                 <Fact>{botAgentSummary}</Fact>
               </span>
             ) : (

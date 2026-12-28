@@ -394,7 +394,7 @@ function WorkspaceRow({
               compact
               after={
                 isActive ? (
-                  <Pill tone="primary">{t('hosts.workspaces.activeBadge')}</Pill>
+                  <Pill tone="success">{t('hosts.workspaces.activeBadge')}</Pill>
                 ) : undefined
               }
               onSave={saveRename}

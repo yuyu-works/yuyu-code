@@ -80,7 +80,7 @@ export function HostAccessChoice({
   }
   if (result) {
     return (
-      <div role="status" className="k-inset k-inset--callout k-inset--info">
+      <div role="status" className="k-inset k-inset--callout">
         <Icon icon={Shield01Icon} size={16} />
         <span>{t(`hosts.twoWay.result.${result}`, { name: target })}</span>
       </div>

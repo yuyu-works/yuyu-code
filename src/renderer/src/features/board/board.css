@@ -515,9 +515,8 @@
   transition: color var(--duration-fast) ease;
 }
 
-.kb-rollup--warn {
+.kb-rollup--strong {
   font-weight: var(--weight-medium);
-  color: var(--warning);
 }
 
 .kb-sec[data-open='true'] .kb-rollup {
@@ -535,9 +534,9 @@
   background: var(--warning-tint);
   color: var(--warning);
 }
-.kb-rollup-text[data-tone='green'] {
-  background: var(--success-tint);
-  color: var(--success);
+.kb-rollup-text[data-tone='live'] {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
 }
 .kb-rollup-text[data-tone='danger'] {
   background: var(--danger-tint);
@@ -1175,11 +1174,6 @@
   color: var(--attention);
 }
 
-.kb-mark--verify {
-  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
-  color: var(--kind-web);
-}
-
 .kb-mark--draft {
   background: color-mix(in srgb, var(--bg-selected) 50%, transparent);
   color: var(--text-tertiary);
@@ -1406,11 +1400,6 @@
 .kb-st-label--wait {
   background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
   color: var(--attention);
-}
-
-.kb-st-label--verify {
-  background: var(--kind-web-tint);
-  color: var(--kind-web);
 }
 
 .kb-st-label--merged {
@@ -3810,9 +3799,9 @@
   font-weight: var(--weight-medium);
 }
 
-.kl-status-pill--info {
-  background: var(--kind-document-tint);
-  color: var(--kind-document);
+.kl-status-pill--live {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
 }
 
 .kl-status-pill--success {

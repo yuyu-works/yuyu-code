@@ -436,8 +436,8 @@
   color: var(--thread-muted);
 }
 
-.pf-status[data-tone='bad'] {
-  color: var(--danger);
+.pf-status[data-tone='warn'] {
+  color: var(--warning);
   font-weight: 500;
 }
 

@@ -1027,7 +1027,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelfMember && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelfMember && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">
                       {pm.role === 'lead'
                         ? t('teamWorkspace.common.roleLead')

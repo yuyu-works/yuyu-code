@@ -199,7 +199,7 @@ export function hostRouteBadge(
       : t('hosts.via.ownRelay')
     return {
       label,
-      tone: 'primary',
+      tone: 'success',
       rtt: classified.rtt,
       isFailover: classified.isFailover,
     }

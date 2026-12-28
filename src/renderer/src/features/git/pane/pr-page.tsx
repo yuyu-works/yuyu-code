@@ -40,7 +40,13 @@ import { ghInvalidTokenOf, useGitStore } from '@renderer/stores/git'
 import { CopyButton } from '../copy-button'
 import { handOffText } from '../hand-off'
 import { MergeActions, MergeNote } from '../merge-actions'
-import { asksMergeOptions, nextStepOf, readyToMerge, waitingVariant } from '../next-step'
+import {
+  asksMergeOptions,
+  nextStepOf,
+  readyToMerge,
+  waitingVariant,
+  type WaitingVariant,
+} from '../next-step'
 import { PILL, Segment } from '../pr-part'
 import { PrIcon } from '../pr-icon'
 import { BADGE, prStateText, REVIEW_BADGE, REVIEW_KEY, waitingWords } from '../pr-text'
@@ -379,7 +385,7 @@ function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
   const total = checks.passed + checks.failed + checks.pending
   if (total === 0) return null
   const failing = checks.runs.find((run) => run.outcome === 'failed')
-  const tone = checks.state === 'failing' ? 'bad' : checks.state === 'pending' ? 'warn' : 'ok'
+  const tone = checks.state === 'failing' ? 'bad' : checks.state === 'pending' ? 'neutral' : 'ok'
   const tally = [
     t('prPart.tally', { passed: checks.passed, total }),
     checks.failed > 0 && t('pr.checkCount.failed', { count: checks.failed }),
@@ -390,7 +396,7 @@ function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
   return (
     <Card
       icon={
-        tone === 'bad' ? CancelCircleIcon : tone === 'warn' ? Clock01Icon : CheckmarkCircle02Icon
+        tone === 'bad' ? CancelCircleIcon : tone === 'neutral' ? Clock01Icon : CheckmarkCircle02Icon
       }
       tone={tone}
       title={t('pane.pr.checks')}
@@ -482,7 +488,9 @@ function ReviewCard({ pr }: { pr: PullRequest }) {
   return (
     <Card
       icon={UserCheck01Icon}
-      tone={pr.review === 'approved' ? 'ok' : pr.review === 'changes_requested' ? 'bad' : 'warn'}
+      tone={
+        pr.review === 'approved' ? 'ok' : pr.review === 'changes_requested' ? 'warn' : 'neutral'
+      }
       title={t('pane.pr.review.title')}
       pill={<span className={cn(PILL, REVIEW_BADGE[pr.review])}>{t(REVIEW_KEY[pr.review])}</span>}
     >
@@ -490,6 +498,9 @@ function ReviewCard({ pr }: { pr: PullRequest }) {
     </Card>
   )
 }
+
+/** The waits with nothing wrong: for a check or a reviewer, in the queue, or as a draft. */
+const CALM: readonly WaitingVariant[] = ['draft', 'draftMr', 'checks', 'review', 'queue', 'queued']
 
 function MergeCard({ status, pr }: { status: GitStatus; pr: PullRequest }) {
   const { t } = useTranslation('git')
@@ -540,13 +551,14 @@ function MergeCard({ status, pr }: { status: GitStatus; pr: PullRequest }) {
   }
   const variant = waitingVariant(pr, merge.blocker)
   const { title, note } = waitingWords(pr, variant)
+  const tone = CALM.includes(variant) ? 'neutral' : 'warn'
   return (
     <Card
       icon={GitMergeIcon}
-      tone="warn"
+      tone={tone}
       title={title}
       pill={
-        <span className={cn(PILL, REVIEW_BADGE.review_required)}>
+        <span className={cn(PILL, ICON_TONE[tone])}>
           {variant === 'queue' || variant === 'queued'
             ? t(`journey.note.${variant}`)
             : t('pane.pr.blocked')}

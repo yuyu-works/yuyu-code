@@ -1522,7 +1522,7 @@ function QuotaAccountCard({
               </span>
             ) : null}
             {card.externalSource?.activeRoute ? (
-              <span className="k-u-qtier" data-tone="accent">
+              <span className="k-u-qtier" data-tone="ok">
                 {t('quota.external.activeRoute')}
               </span>
             ) : null}

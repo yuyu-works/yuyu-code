@@ -602,11 +602,7 @@ export function BoardContent({
         rollupParts.push(t('git.rollupClean'))
       }
       const gitDot =
-        gitStatus.changes.conflicted > 0 || gitStatus.operation || behind > 0
-          ? 'live'
-          : gitRunning || dirtyCount > 0 || ahead > 0
-            ? 'green'
-            : null
+        gitStatus.changes.conflicted > 0 || gitStatus.operation || behind > 0 ? 'warning' : null
       const fetching = gitRunning?.kind === 'fetch'
       return (
         <BoardSection
@@ -710,13 +706,8 @@ export function BoardContent({
         boardGit.hasOperation ||
         boardGit.hasFailure ||
         boardGit.totalBehind > 0
-          ? 'live'
-          : refreshingAllRepos ||
-              boardGit.anyRunning ||
-              boardGit.totalChanges > 0 ||
-              boardGit.totalAhead > 0
-            ? 'green'
-            : null
+          ? 'warning'
+          : null
 
       const refreshHint = refreshingAllRepos
         ? t('git.refreshingAllHint', { count: repoTotal })
@@ -831,7 +822,7 @@ export function BoardContent({
       const rollupParts: ReactNode[] = []
       if (waitingCount > 0) {
         rollupParts.push(
-          <span key="wait" className="kb-rollup--warn">
+          <span key="wait" className="kb-rollup--strong">
             {t('section.rollupNeeds', { count: waitingCount })}
           </span>,
         )
@@ -860,13 +851,7 @@ export function BoardContent({
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
           rollupDot={
-            waitingCount > 0
-              ? 'live'
-              : runningCount > 0
-                ? 'green'
-                : failedEnded > 0
-                  ? 'danger'
-                  : null
+            waitingCount > 0 || runningCount > 0 ? 'live' : failedEnded > 0 ? 'danger' : null
           }
           remainingCount={singleLayer ? 0 : endedAgents.length}
           remainingHasFailure={singleLayer ? false : failedEnded > 0}
@@ -931,7 +916,7 @@ export function BoardContent({
           open={singleLayer ? isSingleLayerOpen(id) : open}
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={rollup}
-          rollupDot={liveTasks.length > 0 ? 'green' : failedEnded > 0 ? 'danger' : null}
+          rollupDot={liveTasks.length > 0 ? 'live' : failedEnded > 0 ? 'danger' : null}
           remainingCount={singleLayer ? 0 : endedTasks.length}
           remainingHasFailure={singleLayer ? false : failedEnded > 0}
           moreLabel={t('section.moreEnded')}
@@ -990,7 +975,7 @@ export function BoardContent({
       if (liveCount > 0) rollupParts.push(t('section.rollupLive', { count: liveCount }))
       if (attentionCount > 0) {
         rollupParts.push(
-          <span key="att" className="kb-rollup--warn">
+          <span key="att" className="kb-rollup--strong">
             {t('section.rollupAttention', { count: attentionCount })}
           </span>,
         )
@@ -1017,9 +1002,7 @@ export function BoardContent({
           open={singleLayer ? isSingleLayerOpen(id) : open}
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
           rollup={joinRollup(rollupParts)}
-          rollupDot={
-            attentionCount > 0 ? 'live' : liveCount > 0 ? 'green' : foldedFailure ? 'danger' : null
-          }
+          rollupDot={attentionCount > 0 ? 'warning' : foldedFailure ? 'danger' : null}
           remainingCount={singleLayer ? 0 : folded.length + moreRows.length}
           remainingHasFailure={singleLayer ? false : foldedFailure}
           moreLabel={t(moreRows.length > 0 ? 'section.more' : 'section.moreArchived')}

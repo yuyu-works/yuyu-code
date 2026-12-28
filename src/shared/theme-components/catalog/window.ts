@@ -84,7 +84,7 @@ export const WINDOW_COMPONENTS = {
       ),
       tone: optional(
         text(
-          'What a folded card points at: `live`, `green` or `danger`; `summary` says it in words',
+          'What a folded card points at: `live` while something works or waits for the user, `warning` or `danger`; `summary` says it in words',
         ),
       ),
     },

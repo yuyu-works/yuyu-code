@@ -87,9 +87,9 @@ function runIcon(run: SessionCommandRun) {
   return Tick02Icon
 }
 
-function runTone(run: SessionCommandRun): 'info' | 'success' | 'danger' | 'draft' {
-  if (run.isSchedule) return 'info'
-  if (run.status === 'running') return run.kind === 'monitor' ? 'info' : 'success'
+function runTone(run: SessionCommandRun): 'live' | 'success' | 'danger' | 'draft' {
+  if (run.isSchedule) return 'draft'
+  if (run.status === 'running') return 'live'
   if (run.status === 'failed') return 'danger'
   if (run.status === 'stopped') return 'draft'
   return 'success'
