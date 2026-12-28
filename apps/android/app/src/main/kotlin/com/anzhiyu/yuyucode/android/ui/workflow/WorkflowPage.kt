@@ -47,7 +47,6 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
-import com.anzhiyu.yuyucode.android.ui.session.WorkflowInterruptedCard
 import com.anzhiyu.yuyucode.android.ui.tasks.TaskKeptWorktrees
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry.Deliverable
@@ -83,11 +82,12 @@ internal fun WorkflowPage(
     stop: (() -> Unit)?,
     /** It was asked to stop and has not answered. */
     stopping: Boolean,
-    busy: Boolean,
-    continueError: String?,
-    online: Boolean,
-    resume: (WorkflowTaskInterruption) -> Unit,
-    openStep: (String?, String) -> Unit,
+    /** Goes on where it was stopped. Null while it cannot. */
+    resume: (() -> Unit)?,
+    /** It was asked to go on and has not answered. */
+    resuming: Boolean,
+    /** Why it did not go on. */
+    resumeFailure: String?,
     chart: Boolean,
     /** Null while its arrows are not known, so that there is no chart to go to. */
     onChart: ((Boolean) -> Unit)?,
@@ -99,19 +99,9 @@ internal fun WorkflowPage(
         // No conversation holds what was asked of it.
         if (source == SourceState.None && view != null) Asked(view)
         if (lack != null) SourceNotice(lack, mending, mend, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
-        StandCard(stand(task, view, source, lists, away, nowMs), stop, stopping)
-        if (task.status == TaskStatus.CANCELLED && view?.status == TaskStatus.CANCELLED) {
-            val stopped = resolveWorkflowTaskInterruption(
-                task, view, lists.effectiveVersion, workflowLocale, lists.unsupportedTaskMethods,
-            )
-            if (stopped != null) {
-                WorkflowInterruptedCard(
-                    interruption = stopped, currentSessionId = null, isOnline = online, busy = busy,
-                    error = continueError, canOpenStepSession = !stopped.stepSessionId.isNullOrBlank(),
-                    showTaskLink = false, onContinue = { resume(stopped) },
-                    onOpenStepSession = { stopped.stepSessionId?.let { openStep(stopped.stepHostId, it) } },
-                )
-            }
+        StandCard(stand(task, view, source, lists, away, nowMs), resumeFailure) {
+            if (stop != null) StandPill(YuyuStrings.t("Stop"), stop, stopping, spoken = YuyuStrings.t("Stop workflow"))
+            else if (resume != null) StandPill(YuyuStrings.t("Continue"), resume, resuming)
         }
         if (onChart != null) PageSegment(chart, onChart, Modifier.padding(start = 12.dp, end = 12.dp, top = 18.dp))
         Column(Modifier.fillMaxWidth().padding(top = 16.dp), content = steps)
@@ -235,8 +225,15 @@ private fun stand(
     }
 }
 
+/** Where a stopped workflow can go on, when its computer knows how. */
+internal fun TaskSummary.resumesAt(view: TaskView?, lists: HostUiState): WorkflowTaskInterruption? {
+    if (status != TaskStatus.CANCELLED || view?.status != TaskStatus.CANCELLED) return null
+    return resolveWorkflowTaskInterruption(this, view, lists.effectiveVersion, workflowLocale, lists.unsupportedTaskMethods)
+        ?.takeIf { it.continueAction != null }
+}
+
 @Composable
-private fun StandCard(stand: Stand, stop: (() -> Unit)?, stopping: Boolean) {
+private fun StandCard(stand: Stand, failure: String?, pill: @Composable () -> Unit) {
     val colors = Palette.colors
     val shape = workflowCardShape(24.dp)
     val card = Modifier.padding(horizontal = 12.dp).fillMaxWidth().background(colors.card, shape)
@@ -256,27 +253,29 @@ private fun StandCard(stand: Stand, stop: (() -> Unit)?, stopping: Boolean) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(stand.line, style = cardText(14.5, 20.0).tabular, color = colors.ink2)
+            if (failure != null) {
+                Text(failure, Modifier.padding(top = 4.dp), style = cardText(13.0, 18.0), color = colors.danger)
+            }
         }
     }
     if (largeText()) {
         Column(card, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             words(Modifier.fillMaxWidth())
-            if (stop != null) StopPill(stop, stopping)
+            pill()
         }
     } else {
         Row(card, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             words(Modifier.weight(1f))
-            if (stop != null) StopPill(stop, stopping)
+            pill()
         }
     }
 }
 
 @Composable
-private fun StopPill(stop: () -> Unit, stopping: Boolean) {
-    val spoken = YuyuStrings.t("Stop workflow")
+private fun StandPill(text: String, act: () -> Unit, busy: Boolean, spoken: String = text) {
     WorkflowButton(
-        YuyuStrings.t("Stop"), stop, Modifier.widthIn(min = 69.dp).semantics { contentDescription = spoken },
-        look = WorkflowButtonLook.Quiet, radius = 19.dp, busy = stopping,
+        text, act, Modifier.widthIn(min = 69.dp).semantics { contentDescription = spoken },
+        look = WorkflowButtonLook.Quiet, radius = 19.dp, busy = busy,
     )
 }
 

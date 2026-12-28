@@ -175,9 +175,9 @@ private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, 
 }
 
 /**
- * Recovery card shown inside an origin or step session (and on a stopped task page) when a
- * workflow task stopped mid-way. Names the step where it stopped and offers host-gated "Continue"
- * and "Open this step’s session" actions.
+ * Recovery card shown inside a step session when a workflow task stopped mid-way. Names the step
+ * where it stopped and offers host-gated "Continue" and "Open this step’s session" actions. The
+ * workflow's own page says and offers the same in its first card.
  *
  * When [onDismiss] is provided (only in a session for a user-stopped `CANCELLED` workflow), a
  * close button lets the user put the card away; stuck/blocked/limit-paused workflows always stay

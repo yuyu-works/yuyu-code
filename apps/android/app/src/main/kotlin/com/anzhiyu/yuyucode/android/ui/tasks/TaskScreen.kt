@@ -137,6 +137,7 @@ import com.anzhiyu.yuyucode.android.ui.workflow.lack
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberOnline
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberReach
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberSource
+import com.anzhiyu.yuyucode.android.ui.workflow.resumesAt
 import com.anzhiyu.yuyucode.android.ui.workflow.session
 import com.anzhiyu.yuyucode.android.ui.workflow.shownName
 import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
@@ -486,10 +487,13 @@ fun TaskScreen(
         }
     }
 
+    val cut = task.resumesAt(shown, state)
+    var resuming by remember(taskRef) { mutableStateOf(false) }
     var continueError by remember(taskRef, task.status) { mutableStateOf<String?>(null) }
     fun resumeRun(interruption: WorkflowTaskInterruption) {
         if (busy || !host.isOnline) return
         busy = true
+        resuming = true
         continueError = null
         scope.launch {
             try {
@@ -512,6 +516,7 @@ fun TaskScreen(
                 app.showToast(YuyuStrings.t(if (result is WorkflowContinueResult.Updated) "Continuing workflow" else "Already continued"))
             } finally {
                 busy = false
+                resuming = false
             }
         }
     }
@@ -634,10 +639,10 @@ fun TaskScreen(
                                 else -> false
                             },
                             mend = ::mend,
-                            busy = busy, continueError = continueError, online = online,
-                            resume = ::resumeRun, openStep = ::openStepSession,
                             stop = if (task.status == TaskStatus.RUNNING && online) ({ stopping = true }) else null,
                             stopping = task.id in stopped,
+                            resume = cut?.takeIf { online }?.let { at -> { resumeRun(at) } },
+                            resuming = resuming, resumeFailure = continueError,
                             chart = chart,
                             onChart = if (shown == null && !online) null else {
                                 {
