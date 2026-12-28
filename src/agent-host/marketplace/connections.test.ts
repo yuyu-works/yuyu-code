@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import { MarketConnectionsService } from './connections'
 import type { SignIn } from './oauth'
+import { SignInInputError, signInError } from './sign-in-error'
 
 const AS = 'https://auth.example'
 
@@ -108,4 +109,46 @@ describe('the sign-in of a server whose address changed', () => {
     expect(await signs.refused(one, 'token-1')).toBeNull()
     expect(await signs.token(two)).toBe('token-2')
   })
+})
+
+it.each([
+  ['bad address', /not a valid URL/i],
+  ['file:///sample', /http or https/i],
+  ['https://one.example/mcp', /redirect.*302/i],
+] as const)('reports the sign-in endpoint failure kind for %s', async (url, reason) => {
+  const server = at(url)
+  const signs = service(
+    () => server,
+    async () => new Response(null, { status: 302 }),
+  )
+  await expect(signs.connect(server.id)).rejects.toThrow(reason)
+})
+
+it('reports the inactive sign-in failure kind', async () => {
+  const signs = service(() => one)
+  await expect(signs.openConnect('inactive')).rejects.toThrow(/no longer active/)
+  await expect(signs.connect('other')).rejects.toThrow(/no server/)
+})
+
+it('reports the private address failure kind', async () => {
+  const signs = service(
+    () => one,
+    async () => {
+      throw Object.assign(new Error('sample-value'), { code: 'EACCES' })
+    },
+  )
+  const request = signs.connect(one.id)
+  await expect(request).rejects.toThrow(/private network/i)
+  await expect(request).rejects.not.toThrow('sample-value')
+})
+
+it('logs the input failure kind for sign-in settings', () => {
+  const input = new SignInInputError('hostError.mcpLoginRequired', {
+    server: 'sample-server',
+    field: 'sample-field',
+  })
+  expect(signInError(input).log).not.toContain('sample-')
+  const failure = signInError(new Error('sample-value'))
+  expect(failure.log).toBe('failed')
+  expect(failure.message).not.toContain('sample-value')
 })

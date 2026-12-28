@@ -346,6 +346,7 @@ import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
 import { MarketCommunityService } from './marketplace/community'
 import { MarketIcons } from './marketplace/icons'
 import { MarketConnectionsService } from './marketplace/connections'
+import { SignInInputError } from './marketplace/sign-in-error'
 import { createPublicFetch } from './marketplace/mcp-fetch'
 import { NamedCounts } from './marketplace/named-counts'
 import { logText } from './localized-error'
@@ -2531,9 +2532,19 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       headers: (server) => {
         const env = this.env.agentEnv()
-        const headers = serverHeaders(server, this.marketKeys, { env, platform })
+        const headers = serverHeaders(
+          server,
+          this.marketKeys,
+          { env, platform },
+          (field, source) => {
+            throw new SignInInputError(
+              source === 'plugin' ? 'hostError.mcpLoginPlugin' : 'hostError.mcpLoginRequired',
+              { server: server.name, field },
+            )
+          },
+        )
         if (typeof headers !== 'string') return headers
-        throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpLoginHeld') : headers)
+        throw new SignInInputError('hostError.mcpLoginHeld')
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>

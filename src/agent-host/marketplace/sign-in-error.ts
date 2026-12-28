@@ -1,4 +1,5 @@
 import { t, type HostKey } from '../i18n'
+import { LocalizedError } from '../localized-error'
 
 const OAUTH_KINDS = new Set([
   'access_denied',
@@ -42,12 +43,33 @@ export class SignInError extends Error {
   }
 }
 
-export function signInError(error: unknown, status?: number): SignInError {
-  if (error instanceof SignInError) return error
+export class SignInInputError extends LocalizedError {
+  constructor(
+    key: 'hostError.mcpLoginHeld' | 'hostError.mcpLoginRequired' | 'hostError.mcpLoginPlugin',
+    params?: { server: string; field: string },
+  ) {
+    super({ key, params }, { logParams: { server: 'MCP server', field: 'input' } })
+  }
+}
+
+export function signInError(error: unknown, status?: number): SignInError | SignInInputError {
+  if (error instanceof SignInError || error instanceof SignInInputError) return error
   const fields = error as { status?: unknown; statusCode?: unknown; errorCode?: unknown } | null
   const http = status ?? fields?.status ?? fields?.statusCode
-  if (error instanceof Error && error.name === 'McpEndpointError')
-    return new SignInError('marketConnect.endpoint', http)
+  if (error instanceof Error && error.name === 'McpEndpointError') {
+    switch ('problem' in error && error.problem) {
+      case 'invalid':
+        return new SignInError('marketConnect.invalidUrl', http)
+      case 'scheme':
+        return new SignInError('marketConnect.scheme', http)
+      case 'private':
+        return new SignInError('marketConnect.privateAddress', http)
+      case 'redirect':
+        return new SignInError('marketConnect.redirect', http)
+      default:
+        return new SignInError('marketConnect.endpoint', http)
+    }
+  }
   if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
     return new SignInError('marketConnect.timeout', http)
   if (fields?.errorCode) return new SignInError('marketConnect.refused', http, fields.errorCode)

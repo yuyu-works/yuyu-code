@@ -17,7 +17,7 @@ import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
 import type { LogFn } from '../storage'
 import { logText } from '../localized-error'
-import { SignInError, signInError, renewalMessage } from './sign-in-error'
+import { SignInError, SignInInputError, signInError, renewalMessage } from './sign-in-error'
 import { allowsLocalMcpFetch, defaultPublicFetch } from './mcp-fetch'
 import {
   browserLogin,
@@ -241,7 +241,8 @@ export class MarketConnectionsService {
       let headers: Record<string, string>
       try {
         headers = this.deps.headers(server)
-      } catch {
+      } catch (error) {
+        if (error instanceof SignInInputError) throw error
         throw new SignInError('marketConnect.settings')
       }
       const asked = await probe(url, headers, fetcher, { allowLocalFetch })

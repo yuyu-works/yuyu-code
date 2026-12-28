@@ -304,13 +304,16 @@ export async function probe(
     if (isPrivateDnsError(error)) {
       const message =
         error instanceof Error ? error.message : 'MCP host resolved to a private address.'
-      throw new McpEndpointError(message, { cause: error })
+      throw new McpEndpointError(message, { cause: error, problem: 'private' })
     }
     throw error
   }
   void response.body?.cancel()
   if (REDIRECT_STATUSES.has(response.status)) {
-    throw new McpEndpointError('MCP endpoint redirects are not allowed.')
+    throw new McpEndpointError('MCP endpoint redirects are not allowed.', {
+      problem: 'redirect',
+      status: response.status,
+    })
   }
   if (response.status === 401 || response.status === 403) {
     const { extractWWWAuthenticateParams } = await loadAuth()

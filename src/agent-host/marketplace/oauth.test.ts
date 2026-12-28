@@ -917,6 +917,8 @@ describe('deviceLogin', () => {
     server.spec.url = MCP
     const start = await service.connect(server.id, { openOnHost: true })
     if (start.kind !== 'browser') throw new Error('expected browser')
+    expect(start.openedOnHost).toBe(false)
+    expect(await service.openConnect(start.loginId)).toEqual({ opened: false })
     const page = new URL(start.url)
     const callback = new URL(page.searchParams.get('redirect_uri')!)
     callback.searchParams.set('state', page.searchParams.get('state')!)
