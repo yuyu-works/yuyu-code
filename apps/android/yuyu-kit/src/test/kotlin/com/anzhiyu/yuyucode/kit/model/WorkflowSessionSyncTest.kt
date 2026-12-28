@@ -178,10 +178,13 @@ class WorkflowSessionSyncTest {
         val entriesAfterFollowUp = entriesBeforeFollowUp + userEntry("u2", "actually let's just chat", at = 2_000.0)
         assertTrue(WorkflowSessionSync.activeWaitingSuggestions(listOf(card), entriesAfterFollowUp).isEmpty())
 
-        val reopened = WorkflowSessionSync.reconsidered(card, entriesAfterFollowUp)
-        assertEquals(listOf(reopened), WorkflowSessionSync.activeWaitingSuggestions(listOf(reopened), entriesAfterFollowUp))
-        val later = entriesAfterFollowUp + userEntry("u3", "New topic", at = 3_000.0)
-        assertTrue(WorkflowSessionSync.activeWaitingSuggestions(listOf(reopened), later).isEmpty())
+        // Its card stays at the call, where it can still be answered, until that is on a page not loaded.
+        val called = entriesAfterFollowUp.filterIsInstance<ThreadEntry.Tool>()
+        assertEquals(listOf(card), WorkflowSessionSync.activeSessionSuggestions(listOf(card), entriesAfterFollowUp))
+        assertTrue(
+            WorkflowSessionSync.activeSessionSuggestions(listOf(card), entriesAfterFollowUp - called.toSet(), hasOlder = true)
+                .isEmpty(),
+        )
     }
 
     @Test
@@ -297,18 +300,32 @@ class WorkflowSessionSyncTest {
 
         assertEquals(listOf(runningCard), active)
 
-        val returned = WorkflowSessionSync.activeSessionSuggestions(
+        // One this session started that ended keeps its card at the call that suggested it. With that
+        // call on a page not loaded, what its result left tells how it ended.
+        fun ended(entries: List<ThreadEntry>, delivered: TaskStatus = TaskStatus.DONE) = WorkflowSessionSync.activeSessionSuggestions(
             suggestions = listOf(cancelledCard, doneCard, deliveredCard),
             entries = entries,
             tasksById = tasksById + mapOf(
                 "task-cancelled" to tasksById.getValue("task-cancelled").copy(from = TaskFrom(cancelledCard.sessionId)),
                 "task-done" to tasksById.getValue("task-done").copy(from = TaskFrom("unrelated")),
-                "task-delivered" to sampleTask("task-delivered", status = TaskStatus.DONE, end = TaskEnd.DONE)
+                "task-delivered" to sampleTask("task-delivered", status = delivered)
                     .copy(from = TaskFrom(deliveredCard.sessionId)),
             ),
             tasksAuthoritative = true,
         )
-        assertEquals(listOf(cancelledCard, deliveredCard), returned)
+        assertEquals(emptyList<WorkflowSuggestion>(), ended(entries))
+        val called = entries + listOf(cancelledCard, doneCard, deliveredCard).map { suggestToolEntry("tool-${it.id}", it.id) }
+        assertEquals(listOf(cancelledCard, deliveredCard), ended(called))
+        // A step done again after the result came back runs at the same place.
+        assertEquals(listOf(cancelledCard, deliveredCard), ended(called, delivered = TaskStatus.RUNNING))
+
+        assertEquals(
+            listOf(declinedCard),
+            WorkflowSessionSync.activeSessionSuggestions(
+                suggestions = listOf(declinedCard, revokedCard),
+                entries = listOf(suggestToolEntry(cardId = declinedCard.id), suggestToolEntry("tool-2", revokedCard.id)),
+            ),
+        )
     }
 
     @Test

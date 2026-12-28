@@ -33,11 +33,12 @@ import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.inWorkflowHistory
-import com.anzhiyu.yuyucode.kit.model.pairedWorkflows
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.model.look
+import com.anzhiyu.yuyucode.kit.model.pairedWorkflows
 import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
@@ -174,6 +175,7 @@ internal data class HomeProject(
     val project: Project?,
     /** Top-level sessions & tasks ordered latest activity first. */
     val nodes: List<HomeNode>,
+    /** Its workflows that were stopped, or whose result went back, the latest first. */
     val history: List<TaskSummary> = emptyList(),
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
@@ -378,14 +380,13 @@ internal data class HomeProject(
                 project.folders.orEmpty().map { it to project.path }
             }.toMap()
             val sessions = state.sessions.associateBy { it.id }
-            val visible = sessions.keys.filterNotTo(hashSetOf(), state::isSessionArchived)
             fun owner(task: TaskSummary): String? {
                 val source = sessions[task.from?.sessionId]
                 if (source?.scratch == true) return null
                 val path = source?.projectPath ?: task.projectPath
                 return paths[path]?.path ?: folders[path]
             }
-            val history = state.tasks.filter { it.inWorkflowHistory(visible) }
+            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
                 .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy(::owner)
             for (node in tree) {
                 val path = if (node.task != null) owner(node.task) else node.projectPath
@@ -517,20 +518,16 @@ internal fun greetingForNow(name: String?): String {
     return YuyuStrings.tf("%@, %@", base, clean)
 }
 
-internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
-    if (steps.isEmpty()) {
-        listOf(SegmentStepState.Pending)
-    } else {
-        steps.map { step ->
-            when (step.state) {
-                StepState.DONE -> SegmentStepState.Done
-                StepState.RUNNING -> SegmentStepState.Running
-                StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                StepState.ERROR -> SegmentStepState.Failed
-                StepState.WAITING, StepState.NOT_REACHED, StepState.UNKNOWN -> SegmentStepState.Pending
-            }
-        }
+/** [away] is a computer out of reach, whose step at work may have moved on. */
+internal fun TaskSummary.toSegmentStates(away: Boolean = false): List<SegmentStepState> = steps.map { step ->
+    when (look(step, away)) {
+        StepLook.DONE -> SegmentStepState.Done
+        StepLook.NOW -> SegmentStepState.Running
+        StepLook.WAIT -> SegmentStepState.Waiting
+        StepLook.STUCK -> SegmentStepState.Failed
+        StepLook.UNSEEN, StepLook.CUT, StepLook.AHEAD -> SegmentStepState.Pending
     }
+}
 
 private val RELATIVE_CLOCK_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm", Locale.US)

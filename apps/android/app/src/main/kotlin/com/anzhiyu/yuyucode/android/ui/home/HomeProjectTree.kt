@@ -201,7 +201,6 @@ internal fun LazyListScope.homeTreeProjectItems(
                 onOpenedSwipeKeyChange = onOpenedSwipeKeyChange,
                 onToggleExpand = { onToggleExpand(item, expanded) },
                 onOpenProject = { onOpenProject(item) },
-                onOpenRecord = { tid -> onOpenTask(item, tid) },
                 onNewSession = { onNewSession(item) },
                 onMarkAllRead = { onMarkAllRead(item) },
                 onPinProjectToggle = { onPinProjectToggle(item) },
@@ -295,7 +294,6 @@ internal fun HomeTreeProjectRow(
     onOpenedSwipeKeyChange: (String?) -> Unit,
     onToggleExpand: () -> Unit,
     onOpenProject: () -> Unit,
-    onOpenRecord: (String) -> Unit,
     onNewSession: () -> Unit,
     onMarkAllRead: () -> Unit,
     onPinProjectToggle: () -> Unit,
@@ -439,7 +437,6 @@ internal fun HomeTreeProjectRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    WorkflowHistory(item, onOpenRecord)
                     if (item.isPinned) {
                         YuyuIconView(icon = YuyuIcon.Pin, size = 11.dp, tint = colors.faint)
                     }

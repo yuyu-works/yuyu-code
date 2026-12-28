@@ -39,9 +39,6 @@ object WorkflowSessionSync {
             entry.entry.approval != true &&
             entry.entry.kettuEvent?.isKettuDivider != true
 
-    fun reconsidered(suggestion: WorkflowSuggestion, entries: List<ThreadEntry>): WorkflowSuggestion =
-        suggestion.copy(reconsideredAfter = entries.lastOrNull(::isUserTurnBoundary)?.id.orEmpty())
-
     /**
      * Returns true when a subsequent user turn in [entries] has moved past [suggestion],
      * mirroring desktop `openSuggestion` and host `turnStarted` semantics.
@@ -52,9 +49,6 @@ object WorkflowSessionSync {
         hasOlder: Boolean = false,
     ): Boolean {
         if (entries.isEmpty()) return false
-        suggestion.reconsideredAfter?.let { anchor ->
-            return entries.lastOrNull(::isUserTurnBoundary)?.id.orEmpty() != anchor
-        }
 
         val toolIdx = entries.indexOfLast { entry ->
             entry is ThreadEntry.Tool && entry.entry.workflowSuggestionCardId() == suggestion.id
@@ -116,11 +110,14 @@ object WorkflowSessionSync {
     }
 
     /**
-     * Filters raw host [suggestions] down to active workflow bindings that belong in the session:
-     * - `Waiting` / `Starting` / `Failed`: kept only while purpose is known and not passed by a later user turn.
-     * - `Started(taskId)`: kept only while the bound task is still active (running, unended, unarchived),
-     *   not delivered in [entries], not in [removedTaskIds], and (when [tasksAuthoritative]) still present in [tasksById].
-     * - `Declined` / `Saved` / `NotSaved` / `Superseded` / `Revoked` / `Unknown`: terminal/invalidated, cleared.
+     * Filters raw host [suggestions] down to those with a card in the session. A card stands at the
+     * call that made its suggestion, so with that call in [entries] it stays, whatever came after it.
+     * With the call on a page not loaded, only what still goes on comes below the newest entry:
+     * - `Waiting` / `Starting` / `Failed` of a known purpose, until a later user turn passed it.
+     * - `Started(taskId)` while the bound task is still active (running, unended, unarchived), not
+     *   delivered in [entries], and (when [tasksAuthoritative]) still present in [tasksById]. Of one
+     *   that ended, what its result left in [entries] tells.
+     * `Superseded`, `Revoked` and `Unknown` have no card, nor has a task in [removedTaskIds].
      */
     fun activeSessionSuggestions(
         suggestions: List<WorkflowSuggestion>,
@@ -132,9 +129,12 @@ object WorkflowSessionSync {
     ): List<WorkflowSuggestion> {
         if (suggestions.isEmpty()) return emptyList()
         val deliveredTaskIds = HashSet<String>()
+        val placed = HashSet<String>()
         for (entry in entries) {
             if (entry is ThreadEntry.TaskDelivery && entry.entry.taskId.isNotBlank()) {
                 deliveredTaskIds.add(entry.entry.taskId)
+            } else if (entry is ThreadEntry.Tool) {
+                entry.entry.workflowSuggestionCardId()?.let(placed::add)
             }
         }
         return suggestions.filter { suggestion ->
@@ -143,16 +143,14 @@ object WorkflowSessionSync {
                 is WorkflowSuggestion.Answer.Starting,
                 is WorkflowSuggestion.Answer.Failed,
                 -> suggestion.purpose != WorkflowSuggestion.Purpose.UNKNOWN &&
-                    !isPassedByUserTurn(suggestion, entries, hasOlder)
+                    (suggestion.id in placed || !isPassedByUserTurn(suggestion, entries, hasOlder))
 
                 is WorkflowSuggestion.Answer.Started -> {
                     val taskId = answer.taskId
                     if (taskId.isBlank()) return@filter false
                     if (taskId in removedTaskIds) return@filter false
                     val task = tasksById[taskId]
-                    if (task?.from?.sessionId == suggestion.sessionId &&
-                        task.status in setOf(TaskStatus.CANCELLED, TaskStatus.DROPPED, TaskStatus.DONE)
-                    ) return@filter true
+                    if (suggestion.id in placed && task?.from?.sessionId == suggestion.sessionId) return@filter true
                     if (taskId in deliveredTaskIds) return@filter false
                     if (task != null) {
                         task.isActiveWorkflowTask
@@ -161,9 +159,12 @@ object WorkflowSessionSync {
                     }
                 }
 
+                // What the user answered can still be taken back there.
                 WorkflowSuggestion.Answer.Declined,
                 is WorkflowSuggestion.Answer.Saved,
                 WorkflowSuggestion.Answer.NotSaved,
+                -> suggestion.id in placed
+
                 is WorkflowSuggestion.Answer.Superseded,
                 is WorkflowSuggestion.Answer.Revoked,
                 WorkflowSuggestion.Answer.Unknown,
