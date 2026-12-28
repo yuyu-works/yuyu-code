@@ -2,7 +2,7 @@
 // Only the device session sees both that edit and the agent host's takeover receipt.
 // The receipt can arrive before the replacement's claim reaches the settings owner.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { HostEvent } from '@shared/agent-host'
 import type { AdminAnswer } from '@shared/host-control'
@@ -24,6 +24,8 @@ interface Failure {
 }
 
 interface Install {
+  installId: string
+  saving?: Promise<AdminAnswer>
   reread: boolean
   cleanupLists?: string[]
   claim?: ListClaim
@@ -32,6 +34,11 @@ interface Install {
     | { phase: 'waiting'; loginId: string }
     | Failure
 }
+
+type SettingsCall = (
+  method: 'settings.get' | 'settings.update',
+  params: unknown,
+) => Promise<AdminAnswer>
 
 // The remote host serves one settings owner. A different phone can start a sign-in
 // after a cancellation, when there is no longer a login to supersede. Track only
@@ -75,7 +82,10 @@ export class LegacyMcpInstalls {
   private known?: MarketServer[]
   private readonly fresh = new Map<string, Install>()
 
-  constructor(private readonly connections: () => Promise<MarketConnections>) {}
+  constructor(
+    private readonly connections: () => Promise<MarketConnections>,
+    private readonly rollback: (serverId: string, installId: string) => Promise<void>,
+  ) {}
 
   observe(settings: HostSettingsPart): void {
     const servers = settings?.marketplace?.mcp
@@ -84,7 +94,7 @@ export class LegacyMcpInstalls {
     this.known = servers
     for (const [id, install] of this.fresh) {
       if (!servers.some((server) => server.id === id)) {
-        this.fresh.delete(id)
+        if (!install.saving) this.fresh.delete(id)
         continue
       }
       const lists = install.cleanupLists
@@ -99,49 +109,65 @@ export class LegacyMcpInstalls {
 
   private async cleanup(
     market: NonNullable<SettingsPatch['marketplace']>,
+    run: SettingsCall,
   ): Promise<AdminAnswer | undefined> {
     const remove = market.mcpEdit?.remove
     const removed = Array.isArray(remove) && remove.length === 1 ? remove[0] : undefined
     let key: string | undefined
     for (const [id, install] of this.fresh) {
       const { login } = install
-      if (login?.phase !== 'failed') continue
       if (install.cleanupLists) {
         // Both iOS subscriptions can undo the same install. Reject every matching
         // snapshot in full to preserve sibling edits. Explicit uninstall uses mcpEdit.
         if (!market.mcp) continue
         key ??= listKey(market.mcp)
         if (!install.cleanupLists.includes(key)) continue
-      } else if (!install.reread || removed !== id) continue
+      } else if (login?.phase !== 'failed' || !install.reread || removed !== id) continue
+
+      // Dismissing the sheet can send a cached list before the install has a reply
+      // or a login. Never forward that list, even if the install failed.
+      if (install.saving) await install.saving
+      const failure = login?.phase === 'failed' ? login : undefined
+      const replaced = () =>
+        failure?.superseded || install.claim?.replaced || this.fresh.get(id) !== install
 
       // A window connects directly to the agent host. After a cancellation there is
-      // no live login to supersede, so check there before forwarding this cleanup.
-      const replaced = () => login.superseded || install.claim?.replaced
-      if (!replaced()) {
+      // no live login to supersede. A busy or unknown snapshot can veto cleanup,
+      // but an idle snapshot can never authorize an unconditional write.
+      let idle = true
+      if (failure && !replaced()) {
         const current = (await this.connections())[id]
-        if (current?.connecting || current?.state === 'connected') login.superseded = true
-        // A retry, reinstall or device claim can cross the read. A missing entry
-        // does not establish that the server is idle.
-        const idle = current?.state === 'disconnected' || current?.state === 'error'
-        if (idle && !replaced() && this.fresh.get(id) === install) continue
+        if (current?.connecting || current?.state === 'connected') failure.superseded = true
+        idle = current?.state === 'disconnected' || current?.state === 'error'
+      }
+      if (idle && !replaced()) {
+        // Order this one-server rollback behind sign-in claims. The settings owner
+        // checks the original install ID and entry at the point of removal.
+        await this.rollback(id, install.installId)
+        const answer = await run('settings.get', undefined)
+        if ('error' in answer) return answer
+        const settings = answer.result as HostSettingsPart
+        this.observe(settings)
+        if (!settings.marketplace.mcp.some((server) => server.id === id)) return answer
       }
       if (!install.cleanupLists && this.fresh.get(id) === install) {
         // A manual removal by ID is indistinguishable from this cleanup on the first try.
         this.fresh.delete(id)
       }
-      return { error: { code: 'conflict', message: login.message } }
+      const message = failure?.message ?? 'The MCP server is no longer part of this install.'
+      return { error: { code: 'conflict', message } }
     }
   }
 
   async settings(
     method: 'settings.get' | 'settings.update',
     params: unknown,
-    run: () => Promise<AdminAnswer>,
+    run: SettingsCall,
   ): Promise<AdminAnswer> {
     const market = method === 'settings.update' ? mcpOnly(params) : undefined
     if (market?.mcp || market?.mcpEdit?.remove) {
-      const conflict = await this.cleanup(market)
-      if (conflict) return conflict
+      const handled = await this.cleanup(market, run)
+      if (handled) return handled
     }
     const puts = market?.mcpEdit?.put
     const list = market?.mcp
@@ -153,36 +179,64 @@ export class LegacyMcpInstalls {
       this.known?.every((item) => item.id !== put.id)
         ? put.id
         : undefined
-    // The phone can dismiss the sheet before it has a login ID. Keep the read with
-    // that attempt across replies and events, never a retry or reinstall of the same ID.
+    if (added && put) {
+      // Give legacy installs the same ownership check as tagged clients. Record
+      // the pre-save cache before settings events or cancellation can overtake us.
+      const install: Install = {
+        installId: randomUUID(),
+        reread: false,
+        cleanupLists: list && [listKey(list.slice(0, -1))],
+      }
+      this.fresh.set(added, install)
+      const mcpEdit = { put: [put], installId: install.installId }
+      let saved = false
+      try {
+        install.saving = run(method, { patch: { marketplace: { mcpEdit } } })
+        const answer = await install.saving
+        if ('error' in answer) return answer
+        const result = answer.result as HostSettingsPart
+        saved = result.marketplace.mcp.some((item) => item.id === added)
+        this.observe(result)
+        return answer
+      } finally {
+        delete install.saving
+        if (!saved && this.fresh.get(added) === install) this.fresh.delete(added)
+      }
+    }
+    // Keep the read with this attempt across replies and events, never a retry or reinstall.
     const reading = method === 'settings.get' ? [...this.fresh.values()] : []
-    const answer = await run()
+    const answer = await run(method, params)
     if ('error' in answer) return answer
     this.observe(answer.result as HostSettingsPart)
-    if (added && this.known?.some((item) => item.id === added)) {
-      const cleanupLists = list && [listKey(this.known.filter((server) => server.id !== added))]
-      this.fresh.set(added, { reread: false, cleanupLists })
-    }
     for (const install of reading) {
       if (install.login) install.reread = true
     }
     return answer
   }
 
-  connect(request: unknown, params: unknown): void {
+  connect(request: unknown, params: unknown): MarketConnectParams | undefined {
     const call = params as MarketConnectParams | null
     if (typeof request !== 'number' || typeof call?.serverId !== 'string') return
     const install = this.fresh.get(call.serverId)
-    const listClaim = claim(call.serverId, !!install?.cleanupLists && call.installId === undefined)
+    const first = !install?.login && !install?.saving && call.installId === undefined
+    const listClaim = claim(call.serverId, !!install?.cleanupLists && first)
     if (!install) return
+    // A retry cannot inherit the first attempt's right to remove the server.
+    if (install.cleanupLists && !first) {
+      install.claim = { serverId: call.serverId, replaced: true }
+      delete install.login
+      return
+    }
     if (call.installId !== undefined) this.fresh.delete(call.serverId)
     else {
       this.fresh.set(call.serverId, {
+        installId: install.installId,
         reread: false,
         cleanupLists: install.cleanupLists,
         claim: listClaim,
         login: { phase: 'starting', request, early: new Map() },
       })
+      if (first) return { ...call, installId: install.installId }
     }
   }
 

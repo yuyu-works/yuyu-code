@@ -3290,6 +3290,9 @@ describe("an owner's calls beyond its sessions", () => {
     ['cancel', 'cached list', 'local pending'],
     ['cancel', 'cached list', 'local connected'],
     ['cancel', 'cached list', 'local after snapshot'],
+    ['cancel', 'after', 'local after snapshot'],
+    ['cancel', 'cached list', 'retry after snapshot'],
+    ['cancel', 'cached list', 'reinstall after snapshot'],
     ['existing', 'cached list', 'pending'],
     ['reinstall', 'cached list', 'pending'],
     ['mixed edit', 'cached list', 'pending'],
@@ -3340,7 +3343,7 @@ describe("an owner's calls beyond its sessions", () => {
         return probe.promise
       }) as typeof fetch,
       installCall: async (call) => {
-        if (++claims === 2) {
+        if (call.kind === 'mcpConnect' && ++claims === 2) {
           claiming.resolve()
           await claim.promise
         }
@@ -3354,23 +3357,35 @@ describe("an owner's calls beyond its sessions", () => {
     })
     const started = Promise.withResolvers<() => void>()
     const cancelled = Promise.withResolvers<() => void>()
+    const delayed = replacementState.endsWith('after snapshot')
     const idleSnapshot = Promise.withResolvers<() => void>()
     for (const port of [host, otherHost]) {
       port.onMessage((message) => {
         const { id, method, params } = message as
           | { id: number; method: 'market.connect'; params: MarketConnectParams }
           | { id: number; method: 'market.cancelConnect'; params: { loginId: string } }
+          | {
+              id: number
+              method: 'market.cancelConnect'
+              params: { serverId: string; installId: string }
+            }
           | { id: number; method: 'market.connections'; params: undefined }
         if (method === 'market.connections') {
           const result = service.view()
           const reply = () => port.send({ type: 'response', id, result })
-          if (replacementState === 'local after snapshot') {
+          if (delayed) {
             expect(result[server.id]).toEqual({ state: 'disconnected' })
             idleSnapshot.resolve(reply)
           } else reply()
           return
         }
         if (method === 'market.cancelConnect') {
+          if ('installId' in params) {
+            void service.rollbackInstall(params.serverId, params.installId).then(() => {
+              port.send({ type: 'response', id })
+            })
+            return
+          }
           service.cancel(params.loginId)
           cancelled.resolve(() => port.send({ type: 'response', id }))
           return
@@ -3452,8 +3467,9 @@ describe("an owner's calls beyond its sessions", () => {
     // A local window goes straight to the agent host, bypassing both device ports.
     const local = replacementState.startsWith('local ')
     const tablet =
-      cancellation && !local && replacementState !== 'none' ? await readOnTablet() : null
-    const delayed = replacementState === 'local after snapshot'
+      cancellation && !local && !delayed && replacementState !== 'none'
+        ? await readOnTablet()
+        : null
     let replacement = tablet
       ? tablet.port.request('market.connect', { serverId: server.id, openOnHost: true })
       : local && !delayed
@@ -3490,18 +3506,28 @@ describe("an owner's calls beyond its sessions", () => {
     const patch = phase === 'mixed edit' ? { ...remove, git: { backgroundFetch: true } } : remove
     // A direct uninstall by ID skips the cleanup read, even after a local takeover.
     const protectedInstall =
+      delayed ||
       !!tablet ||
       (local && read !== 'none') ||
       ['starting', 'waiting', 'early', 'other service'].includes(phase)
     const writes = [admin('settings.update', { patch })]
-    // Both iOS subscriptions can start cleanup before either write gets a reply.
     if (delayed) {
       const reply = await idleSnapshot.promise
-      replacement = connectLocally()
+      if (replacementState === 'reinstall after snapshot') {
+        settings.update(remove)
+        settings.update(put)
+      }
+      replacement =
+        replacementState === 'retry after snapshot'
+          ? phone.port.request('market.connect', { serverId: server.id })
+          : connectLocally()
       await claiming.promise
       reply()
       claim.resolve()
-    } else if (whole && protectedInstall) writes.push(admin('settings.update', { patch }))
+    } else if (whole && protectedInstall) {
+      // Both iOS subscriptions can start cleanup before either write gets a reply.
+      writes.push(admin('settings.update', { patch }))
+    }
     const outcomes = await Promise.allSettled(writes)
     await settings.flush()
     const saved = (await SettingsStore.load(t.dir)).get().marketplace.mcp
@@ -3540,6 +3566,9 @@ describe("an owner's calls beyond its sessions", () => {
 
   it.each([
     'before install reply',
+    'unclaimed before install reply',
+    'reinstalled before install reply',
+    'cached before install reply',
     'install reply',
     'at takeover',
     'intervening change',
@@ -3558,6 +3587,7 @@ describe("an owner's calls beyond its sessions", () => {
     settings.update(list(other))
     const saving = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
+    const early = action.endsWith('before install reply')
     let firstSave = true
     settings.onChange((file) =>
       t.server.adminEvent({ type: 'settings.changed', settings: hostSettingsPart(file) }, null),
@@ -3565,7 +3595,7 @@ describe("an owner's calls beyond its sessions", () => {
     t.server.options.admin = async (_, method, params) => {
       if (method === 'settings.update') {
         settings.update((params as { patch: unknown }).patch)
-        if (action === 'before install reply' && firstSave) {
+        if (early && firstSave) {
           firstSave = false
           settings.update(list(changed, server, added))
           saving.resolve()
@@ -3578,7 +3608,14 @@ describe("an owner's calls beyond its sessions", () => {
     t.server.options.openAgentPort = async (device) =>
       device.id === t.phone.id ? remote : memoryPorts()[0]
     host.onMessage((request) => {
-      const { id } = request as { id: number }
+      const { id, method, params } = request as { id: number; method: string; params: object }
+      if (method === 'market.cancelConnect') {
+        void answerSettingsCall(
+          { kind: 'mcpRollback', ...params },
+          { settings, desktop: true, facts: () => ({}) },
+        ).then(() => host.send({ type: 'response', id }))
+        return
+      }
       host.send({ type: 'error', id, error: { code: 'conflict', message: 'Replaced' } })
     })
     const phone = await t.connect()
@@ -3587,19 +3624,34 @@ describe("an owner's calls beyond its sessions", () => {
     await admin('settings.get')
     const initial = action === 'batch install' ? list(other, added, server) : list(other, server)
     const install = admin('settings.update', { patch: initial })
-    if (action === 'before install reply') {
+    if (early) {
       await saving.promise
       // The sheet is dismissed while saving. Its cached list predates the sibling edits.
-      settings.claimMcpInstall(server.id)
+      const exclusive = action === 'unclaimed before install reply'
+      if (action === 'reinstalled before install reply') {
+        settings.update(list(changed, added))
+        settings.update(list(changed, server, added))
+      } else if (action === 'cached before install reply') {
+        release.resolve()
+        await install
+        const login = phone.port.request('market.connect', { serverId: server.id })
+        await expect(login).rejects.toMatchObject({ code: 'conflict' })
+      } else if (!exclusive) settings.claimMcpInstall(server.id)
       const cleanup = Promise.allSettled([admin('settings.update', { patch: list(other) })])
       await admin('settings.get')
       release.resolve()
       await install
       const [outcome] = await cleanup
       await settings.flush()
-      expect((await SettingsStore.load(t.dir)).get().marketplace.mcp).toEqual([changed, server, added])
-      expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
-      await admin('settings.update', { patch: uninstall })
+      expect((await SettingsStore.load(t.dir)).get().marketplace.mcp).toEqual(
+        exclusive ? [changed, added] : [changed, server, added],
+      )
+      if (exclusive) {
+        expect(outcome.status).toBe('fulfilled')
+      } else {
+        expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } })
+        await admin('settings.update', { patch: uninstall })
+      }
       expect(settings.get().marketplace.mcp).toEqual([changed, added])
       return
     }

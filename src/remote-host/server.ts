@@ -2022,8 +2022,9 @@ class DeviceSession {
     { kind: NotedKind; sessionId: unknown; title: string | null }
   >()
   private readonly titles = new SessionTitles()
-  private readonly mcpInstalls = new LegacyMcpInstalls(() =>
-    this.ask('market.connections', undefined),
+  private readonly mcpInstalls = new LegacyMcpInstalls(
+    () => this.ask('market.connections', undefined),
+    (serverId, installId) => this.ask('market.cancelConnect', { serverId, installId }),
   )
   private readonly uploads: Uploads
   private readonly downloads: Downloads
@@ -3075,11 +3076,11 @@ class DeviceSession {
     // A dispatched attach can commit without its reply reaching the initiator.
     // From here the original pairing can no longer be abandoned.
     if (method === 'account.attach') this.finishPairing()
-    const ask = () => run(this.device.id, method, params)
+    const ask = (name: HostAdminMethod, input: unknown) => run(this.device.id, name, input)
     const pending =
       method === 'settings.update' || method === 'settings.get'
         ? this.mcpInstalls.settings(method, params, ask)
-        : ask()
+        : ask(method, params)
     const answer = await pending.catch((error: unknown): AdminAnswer => {
       const detail = (error instanceof Error ? error.message : String(error))
         .replace(/\s+/g, ' ')
@@ -3177,8 +3178,11 @@ class DeviceSession {
   private forward(request: object): void {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
-    if (method === 'market.connect') this.mcpInstalls.connect(id, params)
     let outgoing: object = request
+    if (method === 'market.connect') {
+      const tagged = this.mcpInstalls.connect(id, params)
+      if (tagged) outgoing = { ...request, params: tagged }
+    }
     if (method === 'sessions.show' && typeof id === 'number') {
       const shown = parseShownSessions(params)
       const pending = this.pendingRequests.get(id)
