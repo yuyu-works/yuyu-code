@@ -203,8 +203,11 @@ final class ThreadListScroller {
   var panGestureRecognizer = Pan()
   var update: () -> Void = {}
   var pendingHeight: CGFloat?
+  var dirty = false
+  func setNeedsLayout() { dirty = true }
   func layoutIfNeeded() {
-    guard let height = pendingHeight else { return }
+    guard dirty, let height = pendingHeight else { return }
+    dirty = false
     pendingHeight = nil
     contentSize.height += height
   }
@@ -253,6 +256,7 @@ ${scroller.match(/^  private static let (maxRetries|retryInterval|settleToleranc
   var bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
   typealias CFTimeInterval = Double
 ${scroller.match(/^  private var sent: .*$/m)[0]}
+  var animationSent: Bool { sent != nil }
   var settles = 0
   func scrollToBottom(
     animated: Bool, stopIfUserDragging: Bool, settle: Bool,
@@ -981,6 +985,16 @@ extension Replay {
     finishedScrolling()
     list.contentOffset.y += list.gap
     list.update()
+    // A one-point resize followed by a paced scroll used to start an animation.
+    // While it was active, a 66 pt resize left the text under the composer.
+    list.contentSize.height += 1
+    list.animateOutput()
+    list.isScrollAnimating = list.animationSent
+    list.contentSize.height += 66
+    print("paced", abs(list.gap) < 0.1)
+    list.isScrollAnimating = false
+    list.contentOffset.y += list.gap
+    list.update()
     list.contentSize.height += 27
     print("next line", abs(list.gap) < 0.1)
     list.contentOffset.y += list.gap
@@ -1003,6 +1017,7 @@ Replay().secondSwipe()
 `)
   assert.deepEqual(results, [
     'coasting true',
+    'paced true',
     'next line true',
     'split true true',
     'pending true',

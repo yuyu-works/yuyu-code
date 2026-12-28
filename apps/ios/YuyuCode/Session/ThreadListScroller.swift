@@ -231,7 +231,9 @@ final class ThreadListScroller {
       let gap = CGFloat(self.remainingToBottom(list))
       // UIKit may already have compensated some or all of the growth. Never close
       // a gap that was there before the resize.
-      guard gap > Self.settleTolerance, gap <= growth + Self.settleTolerance else { return }
+      // Match the scroll request threshold. Leaving even a point here can start
+      // an animation that prevents compensation for the next line.
+      guard gap > 0.5, gap <= growth + Self.settleTolerance else { return }
       adjusting = true
       defer { adjusting = false }
       list.contentOffset.y += min(growth, gap)
@@ -250,6 +252,7 @@ final class ThreadListScroller {
       let count = list.numberOfItems(inSection: 0)
       guard count != rows else { return }
       rows = count
+      list.setNeedsLayout()
       list.layoutIfNeeded()
     }
     endUpdates = updates
