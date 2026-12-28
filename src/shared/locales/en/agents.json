@@ -54,7 +54,8 @@
     "none": "No other account for this agent is available.",
     "used": "{{window}} · {{percent}}% used",
     "left": "{{window}} · {{percent}}% left",
-    "use": "Use this"
+    "use": "Use this",
+    "seenOn": "on {{date}} at {{time}}"
   },
   "problem": {
     "notInstalled": "Not installed",

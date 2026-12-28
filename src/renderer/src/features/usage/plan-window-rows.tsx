@@ -248,11 +248,13 @@ export function RemainingOnlyRow({ limit }: { limit: PlanLimit }) {
 
 /** Lead with the tightest group, keeping every window accessible in the same order within a group. */
 export function PlanWindows({
+  hideFirstAll = false,
   model,
   now,
   dragging = false,
   onOpen,
 }: {
+  hideFirstAll?: boolean
   model: QuotaCardModel
   now: number
   dragging?: boolean
@@ -284,7 +286,15 @@ export function PlanWindows({
         const title = model.showGroupHeadings ? groupHeadingText(group, t) : null
         return (
           <div className={index ? 'k-plan-extra' : 'k-plan-main'} key={group.key}>
-            {title && <span className="k-u-qgh">{title}</span>}
+            {title && (
+              <span
+                className={
+                  hideFirstAll && index === 0 && group.kind === 'all' ? 'sr-only' : 'k-u-qgh'
+                }
+              >
+                {title}
+              </span>
+            )}
             {group.items.map((item) => (
               <QuotaBarRow
                 inline

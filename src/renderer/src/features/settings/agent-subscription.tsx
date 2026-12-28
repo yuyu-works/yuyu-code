@@ -17,7 +17,13 @@ import { GlideList } from '@renderer/components/glide-list'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { pickerAlternatives } from '@renderer/features/session/new-session/picker-subscription'
 import { useStartModels } from '@renderer/features/session/new-session/use-start-config'
-import { limitLength, monthDay, monthDayTime, limitLabel } from '@renderer/lib/format'
+import {
+  limitLength,
+  monthDay,
+  monthDayTime,
+  subscriptionSeenAt,
+  limitLabel,
+} from '@renderer/lib/format'
 import { newestLimits, newestReadings } from '@renderer/lib/plan-readings'
 import { clockTime, useNow } from '@renderer/lib/use-now'
 import { agentsOn, listedAgents, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
@@ -35,6 +41,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { cardRings, usageCards, type UsageCard } from '../usage/plan-cards'
 import { PlanWindows } from '../usage/plan-window-rows'
 import {
+  SubscriptionErrors,
   SubscriptionCalendar,
   SubscriptionDateText,
   SubscriptionLink,
@@ -229,7 +236,13 @@ export function SubscriptionRows({
         <div className="k-detail-date" data-tone={attention}>
           <div>
             <b className="k-num">
-              {stopped ? (
+              {edit.saving?.day ? (
+                <SubscriptionDateText
+                  subscription={{ ...subscription, date: { day: edit.saving.day, source: 'user' } }}
+                  today={today}
+                  full
+                />
+              ) : stopped ? (
                 t('subscription.stoppedDate', { date: monthDay(stopped.at) })
               ) : date ? (
                 <SubscriptionDateText subscription={subscription} today={today} full />
@@ -237,9 +250,11 @@ export function SubscriptionRows({
                 t('subscription.unknown')
               )}
             </b>
-            <p>
-              {stopped ? (
-                t('subscription.stopReason', { time: monthDayTime(stopped.at) })
+            <p aria-live="polite">
+              {edit.busy ? (
+                t('subscription.saving')
+              ) : stopped ? (
+                t('subscription.stopReason', { time: subscriptionSeenAt(stopped.at, now) })
               ) : !date ? (
                 t('subscription.unknownHint')
               ) : detail.recheck ? (
@@ -336,27 +351,7 @@ export function SubscriptionRows({
           />
         </RowFrame>
       )}
-      {edit.failed.length > 0 && (
-        <p className="k-sub-error" role="alert">
-          {t('subscription.failed', {
-            hosts: [...new Set(edit.failed.map(({ target }) => name(target.hostId)))].join(', '),
-          })}
-          <SetButton disabled={disabled || !detail.automatic} onClick={edit.retry}>
-            {t('error.retry')}
-          </SetButton>
-        </p>
-      )}
-      {edit.unavailable && (
-        <p className="k-sub-error" role="alert">
-          {t('subscription.unavailable')}
-          <SetButton
-            disabled={disabled || !detail.automatic}
-            onClick={() => edit.change(edit.unavailable)}
-          >
-            {t('error.retry')}
-          </SetButton>
-        </p>
-      )}
+      <SubscriptionErrors edit={edit} disabled={disabled || !detail.automatic} />
     </>
   )
 }

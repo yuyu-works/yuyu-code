@@ -37,7 +37,7 @@ function targetsFor(anchor: PlanTarget) {
     hostId,
     agents: withOfficialDisabledAgents(listedAgents(agentsOn(state, hostId)), providers, hostId),
   }))
-  return subscriptionTargets(anchor, hosts, reachable)
+  return subscriptionTargets(anchor, hosts, () => true)
 }
 
 function stillSignedIn({ agent, hostId }: PlanTarget) {
@@ -106,9 +106,9 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
       {
         enabled: SUBSCRIPTION_ACCOUNTS,
         current: stillSignedIn,
+        online: reachable,
         inScope,
         async read(target) {
-          if (!reachable(target.hostId)) return undefined
           const agents = await hostAt(target.hostId, 'agents.list', undefined)
           if (
             !targetsFor(anchor).some(
@@ -124,7 +124,17 @@ export function useSubscriptionEdit(plan: AccountPlan | undefined) {
     )
   }
 
+  const hosts = useHostsStore((state) => state.status?.hosts)
+  const failedHosts = [...new Set(edit.failed.map(({ target }) => target.hostId))]
+  const connected = failedHosts.filter(
+    (id) =>
+      id === null || hosts?.some((host) => host.id === id && host.connection.state === 'online'),
+  )
+  const disconnected = failedHosts.filter((id) => !connected.includes(id))
   return {
+    failedHosts,
+    connected,
+    disconnected,
     ...edit,
     change: apply,
     retry: () => apply(),

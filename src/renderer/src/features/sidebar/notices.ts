@@ -61,14 +61,24 @@ export function signInLabel(
   return i18n.t('sidebar:footer.signInMany', { count: agents.length })
 }
 
+export function subscriptionName(name: string): string {
+  return i18n.language === 'zh-CN' && /[a-z0-9]$/i.test(name) ? name + ' ' : name
+}
+
 export function subscriptionLabel(items: readonly SubscriptionReminder[]): string {
   if (items.length > 1) return i18n.t('sidebar:subscription.many', { count: items.length })
   const item = items[0]!
-  const name = item.name ?? i18n.t('sidebar:subscription.account')
+  const raw = item.name ?? i18n.t('sidebar:subscription.account')
+  const name = subscriptionName(raw)
   if (item.kind === 'stopped') return i18n.t('sidebar:subscription.stopped', { name })
+  if (item.date.source === 'estimated' && item.days <= 1)
+    return i18n.t(
+      item.days === 0 ? 'sidebar:subscription.approxToday' : 'sidebar:subscription.approxTomorrow',
+      { name },
+    )
   if (item.days === 0) return i18n.t('sidebar:subscription.today', { name })
   if (item.days === 1) return i18n.t('sidebar:subscription.tomorrow', { name })
-  return i18n.t('sidebar:subscription.soon', { name, count: item.days })
+  return i18n.t('sidebar:subscription.soon', { name: raw, count: item.days })
 }
 
 /** The notices' words and their sentence; null while no notice shows. */

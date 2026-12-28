@@ -3160,7 +3160,11 @@ function UnifiedRail({
     const officialDisabled =
       supportsModelProviders(status.harnessId) && cfg?.officialDisabled === true
     const usable = usableBoundProvidersFor(status.harnessId, cfg, hostProviders)
-    const signedOut = need === 'sign-in' && usable.length === 0 && !officialDisabled
+    const signedOut =
+      tag?.subscription !== 'stopped' &&
+      need === 'sign-in' &&
+      usable.length === 0 &&
+      !officialDisabled
     const l2 = officialDisabled
       ? usable.length > 0
         ? usable.map((u) => u.provider.name).join(' · ')

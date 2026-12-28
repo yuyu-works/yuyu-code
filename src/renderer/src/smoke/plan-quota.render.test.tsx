@@ -1,3 +1,5 @@
+import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
+import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
@@ -6,6 +8,7 @@ import { usePlanQuota } from '@renderer/features/usage/use-plan-quota'
 import { SubscriptionEdits } from '@renderer/features/usage/use-subscription-edit'
 import { monthDay } from '@renderer/lib/format'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { setUsageHostFilter, type UsageViewMode } from '@renderer/stores/usage'
 import { seedStores, settle } from './fixtures'
@@ -241,6 +244,8 @@ it.each(['after failure', 'during verification'] as const)(
     await settle()
     expect(list).toHaveBeenCalledWith('studio')
     expect(save.mock.calls).toEqual([[null, { agentId: agent.id, renews: true }]])
+    const row = () => document.querySelector('.k-sub-date')!.textContent
+    expect(row()).toContain('Saving…')
     if (when === 'during verification') page.unmount()
     await act(async () => check.resolve([agent]))
     if (when === 'after failure') {
@@ -250,6 +255,10 @@ it.each(['after failure', 'during verification'] as const)(
 
     const back = await open()
     expect(screen.getByRole('alert').textContent).toContain('Studio')
+    expect(screen.getByRole('alert').textContent).toContain('Not saved on: Studio.')
+    await activate(back.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+    expect(row()).toContain('Not saved on: Studio')
+    await activate(back.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
     const retry = () => screen.getByRole('button', { name: i18n.t('usage:error.retry') })
     expect(retry().hasAttribute('disabled')).toBe(false)
     expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'studio'])
@@ -276,8 +285,91 @@ it.each(['after failure', 'during verification'] as const)(
       expect(save).toHaveBeenCalledTimes(2)
     }
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(row()).not.toContain('Not saved')
     original.unmount()
     await open()
     expect(screen.queryByRole('alert')).toBeNull()
   },
 )
+
+it('names a disconnected computer without sending it a request', async () => {
+  seedStores()
+  await applyLanguage('zh-CN')
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'pending', label: 'Pro', email: null },
+    subscription: { renews: false },
+  }
+  useAgentsStore.getState().setAll([agent])
+  const status = useHostsStore.getState().status!
+  const connect = (online: boolean) =>
+    useHostsStore.setState({
+      status: {
+        ...status,
+        hosts: status.hosts!.map((host) =>
+          host.id === 'build'
+            ? {
+                ...host,
+                name: 'MacBook Air',
+                deviceName: 'MacBook Air',
+                connection: online ? { state: 'online', peer: true } : { state: 'offline' },
+              }
+            : host,
+        ),
+      },
+    })
+  connect(false)
+  setHostAgents('build', [agent])
+  list.mockResolvedValue([agent])
+  const page = render(
+    <SubscriptionEdits>
+      <SubscriptionControls
+        plan={{ target: { agent, hostId: null }, subscription: agent.subscription }}
+        name="Sample"
+        now={Date.now()}
+        away={false}
+        onSettings={vi.fn()}
+      />
+    </SubscriptionEdits>,
+  )
+  const toggle = () => activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+  await toggle()
+  await activate(screen.getByRole('switch'))
+  await settle()
+  expect(list).not.toHaveBeenCalledWith('build')
+  expect(screen.getByRole('alert').textContent).toContain(
+    '没连上，没存到：MacBook Air。连上以后再重试。',
+  )
+  expect(
+    screen.getByRole('button', { name: i18n.t('usage:error.retry') }).hasAttribute('disabled'),
+  ).toBe(true)
+  await toggle()
+  const row = () => page.container.querySelector('.k-sub-date')!.textContent
+  expect(row()).toContain('没存到：MacBook Air')
+  act(() => connect(true))
+  await toggle()
+  const retry = screen.getByRole('button', { name: i18n.t('usage:error.retry') })
+  expect(retry.hasAttribute('disabled')).toBe(false)
+  expect(save).toHaveBeenCalledTimes(1)
+  await activate(retry)
+  await settle()
+  expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'build'])
+  expect(row()).not.toContain('没存到')
+})
+
+it('keeps the sidebar and overview clear when subscription notices are off', async () => {
+  seedStores()
+  await applyLanguage('en')
+  useAgentsStore.getState().setAll([
+    {
+      ...useAgentsStore.getState().byId.codex!,
+      name: 'Codex',
+      account: { kind: 'account', id: 'off', label: 'Pro', email: null },
+      subscription: { renews: false, stopped: { at: Date.now() } },
+    },
+  ])
+  expect(renderHook(() => useSubscriptionNotices()).result.current).toEqual([])
+  expect(render(<OverviewAlertStrip hostFilter={null} />).container.textContent).not.toContain(
+    'Codex’s subscription stopped',
+  )
+})

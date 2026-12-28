@@ -1,3 +1,6 @@
+import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
+import { SubscriptionNoticeCard } from '@renderer/features/sidebar/subscription-notice-card'
+import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, YuyuRole } from '@shared/agent-host'
@@ -349,3 +352,97 @@ describe('New session subscription picker', () => {
     view.getByRole('listbox')
   })
 })
+
+function SidebarReminder() {
+  const items = useSubscriptionNotices()
+  return items.length ? <SubscriptionNoticeCard items={items} /> : null
+}
+
+it.each(['en', 'zh-CN'] as const)(
+  'follows the shared notice switch in both views in %s',
+  async (lang) => {
+    await applyLanguage(lang)
+    const agent = profile('codex', {
+      harnessId: 'codex',
+      name: 'Codex',
+      subscription: { ...stopped, bots: 1, routines: 1 },
+    })
+    useAgentsStore.getState().setAll([agent])
+    const notices = (
+      <>
+        <section>
+          <SidebarReminder />
+        </section>
+        <section>
+          <OverviewAlertStrip hostFilter={null} />
+        </section>
+      </>
+    )
+    const view = render(notices)
+    const [card, strip] = view.container.querySelectorAll('section')
+    const title = lang === 'en' ? 'Codex’s subscription stopped' : 'Codex 的订阅停了'
+    expect(card!.textContent).toContain(title)
+    expect(card!.textContent).toContain(
+      lang === 'en' ? '1 routine and 1 Bot stopped' : '1 个定时任务、1 个 Bot 停下来了',
+    )
+    expect(strip!.textContent).toContain(title)
+    view.unmount()
+    useAgentsStore
+      .getState()
+      .setAll([{ ...agent, name: 'Claude 工作室', subscription: { ...stopped, bots: 1 } }])
+    const second = render(<SidebarReminder />)
+    expect(second.container.textContent).toContain(
+      lang === 'en' ? 'Claude 工作室’s subscription stopped' : 'Claude 工作室的订阅停了',
+    )
+    expect(second.container.textContent).toContain(
+      lang === 'en' ? '1 Bot stopped' : '1 个 Bot 停下来了',
+    )
+    second.unmount()
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    useAgentsStore.getState().setAll([
+      {
+        ...agent,
+        name: 'Codex 备用',
+        subscription: {
+          renews: false,
+          date: { day: localDay(tomorrow.getTime()), source: 'user' },
+        },
+      },
+    ])
+    expect(render(<SidebarReminder />).container.textContent).toContain(
+      lang === 'en' ? 'Codex 备用 expires tomorrow' : 'Codex 备用明天到期',
+    )
+  },
+)
+
+it.each(['en', 'zh-CN'] as const)(
+  'prioritizes a stop in the head and tooltip in %s',
+  async (lang) => {
+    await applyLanguage(lang)
+    const agent = profile('claude-code', {
+      account: { kind: 'account', id: 'alpha', label: 'Claude Pro', email: 'team@example.invalid' },
+      subscription: stopped,
+      signIn: 'required',
+      credentialExpired: true,
+    })
+    const view = render(
+      <AgentModelPicker
+        open
+        hostId={null}
+        surface="newSession"
+        agents={[agent]}
+        agentId={agent.id}
+        config={config}
+      />,
+    )
+    const label = lang === 'en' ? 'Stopped' : '已停'
+    expect(document.querySelector('.kettu-agent-picker__head-id')?.textContent).toContain(label)
+    fireEvent.pointerOver(view.getByRole('tab'), { pointerType: 'mouse' })
+    await view.findByText(label, { selector: '.kettu-agent-picker__tip-l3' })
+    expect(document.querySelector('.kettu-agent-picker__tip-l2')?.textContent).toBe(
+      'Pro · team@example.invalid',
+    )
+    expect(document.body.textContent).not.toContain(i18n.t('session:newSession.picker.notSignedIn'))
+  },
+)

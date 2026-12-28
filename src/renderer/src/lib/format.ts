@@ -215,6 +215,14 @@ export function monthDay(at: number): string {
   return format().monthDay.format(at)
 }
 
+export function subscriptionSeenAt(at: number, now: number): string {
+  const days = daysBefore(at, now)
+  const time = clockTime(at)
+  if (days === 0) return i18n.t('agents:pickerSubscription.seenToday', { time })
+  if (days === 1) return i18n.t('agents:pickerSubscription.seenYesterday', { time })
+  return i18n.t('agents:pickerSubscription.seenOn', { date: monthDay(at), time })
+}
+
 /** The day and the clock time, without the year: "Dec 12, 2:05 PM", "12月12日 14:05". */
 export function monthDayTime(at: number): string {
   return format().monthDayClock.format(at)

@@ -181,6 +181,7 @@ export function subscriptionTargets(
 
 export interface SubscriptionIO {
   enabled: boolean
+  online?(hostId: string | null): boolean
   inScope?(): boolean
   current(target: PlanTarget): boolean
   read(target: PlanTarget): Promise<PlanAgent | undefined>
@@ -224,9 +225,11 @@ export async function saveSubscription(
     targets.map(async (target) => {
       if (!io.current(target) || !canEditSubscription(target.agent)) return
       try {
+        if (io.online?.(target.hostId) === false) return target
         const agent = await io.read(target)
         if (!io.current(target)) return
         if (
+          io.online?.(target.hostId) === false ||
           io.inScope?.() === false ||
           !agent ||
           !samePlanOwner(target.agent, agent) ||
@@ -275,6 +278,7 @@ export async function retrySubscriptionWrites(
 }
 
 interface SubscriptionEdit {
+  saving?: SubscriptionChange
   busy: boolean
   failed: FailedSubscriptionWrite[]
   unavailable?: SubscriptionChange
@@ -337,7 +341,13 @@ export class SubscriptionWrites {
     if (previous.busy || !io.enabled || !io.current(anchor) || !canEditSubscription(anchor.agent))
       return
     const key = editKey(anchor)
-    const pending = { ...previous, busy: true }
+    const saving =
+      change ??
+      previous.failed.reduce<SubscriptionChange>(
+        (patch, item) => ({ ...patch, ...item.change }),
+        {},
+      )
+    const pending = { ...previous, busy: true, saving }
     this.update(key, pending)
     const current = (target: PlanTarget) =>
       this.edits.get(key) === pending && io.current(anchor) && io.current(target)

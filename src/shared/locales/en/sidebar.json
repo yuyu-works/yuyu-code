@@ -1002,7 +1002,9 @@
     "many": "{{count}} accounts need your attention",
     "combined": "{{stopped}} stopped · {{soon}} expiring soon",
     "stoppedCount": "{{count}} stopped",
-    "soonCount": "{{count}} expiring soon"
+    "soonCount": "{{count}} expiring soon",
+    "approxToday": "{{name}} expires around today",
+    "approxTomorrow": "{{name}} expires around tomorrow"
   },
   "footer": {
     "proxyUnreachableTitle": "Proxy connection failed",
