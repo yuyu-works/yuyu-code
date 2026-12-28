@@ -275,7 +275,7 @@ function DistroRow({
     <span className="ui-sg-label">
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <b className="k-name">{distro.name}</b>
-        {distro.isDefault && <Pill tone="primary">{t('hosts.add.wsl.defaultBadge')}</Pill>}
+        {distro.isDefault && <Pill>{t('hosts.add.wsl.defaultBadge')}</Pill>}
         <Pill tone={unsupportedV1 ? 'warning' : 'neutral'}>WSL {distro.version}</Pill>
       </span>
       <small>

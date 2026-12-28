@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView

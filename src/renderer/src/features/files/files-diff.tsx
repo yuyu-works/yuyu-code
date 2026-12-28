@@ -33,7 +33,7 @@ const FLAT_SEPARATOR = [
 
 const FIND_HIGHLIGHTS = [
   '::highlight(file-find-match){background-color:var(--mark)}',
-  '::highlight(file-find-current){background-color:color-mix(in srgb,var(--attention-dot) 45%,transparent)}',
+  '::highlight(file-find-current){background-color:color-mix(in srgb,var(--control-on) 45%,transparent)}',
 ].join('')
 
 const CODE_SPACING =

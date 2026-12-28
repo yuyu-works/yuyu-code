@@ -564,7 +564,14 @@ export function TrayIconSection() {
                   </span>
                 )}
                 <b>{title}</b>
-                {badge && <span className="k-tray-tile__badge">{badge}</span>}
+                {badge && (
+                  <span
+                    className="k-tray-tile__badge"
+                    data-recommended={id === 'brand' ? '' : undefined}
+                  >
+                    {badge}
+                  </span>
+                )}
               </span>
               <span className="k-tray-tile__sub">{subtitle}</span>
             </Toggle>

@@ -41,6 +41,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindPalette
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -159,7 +161,7 @@ fun SessionWorkbenchArtifactsPane(
         when {
             loading -> {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             errorText != null -> {
@@ -251,38 +253,11 @@ private fun WorkbenchArtifactCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val (accent, tint, icon, kindLabel) = when (artifact.kind) {
-        ArtifactKind.WEB -> Quadruple(
-            if (colors.isDark) Color(0xFF6CC0D2) else Color(0xFF2D6E7E),
-            if (colors.isDark) Color(0xFF1E3236) else Color(0xFFE6F2F4),
-            YuyuIcon.Globe,
-            YuyuStrings.t("Page"),
-        )
-        ArtifactKind.DOCUMENT -> Quadruple(
-            if (colors.isDark) Color(0xFF7FA9F2) else Color(0xFF2F6BD1),
-            if (colors.isDark) Color(0xFF1F2A3D) else Color(0xFFE8F0FC),
-            YuyuIcon.Doc,
-            YuyuStrings.t("Document"),
-        )
-        ArtifactKind.SLIDES -> Quadruple(
-            if (colors.isDark) Color(0xFFF2A066) else Color(0xFFC65A14),
-            if (colors.isDark) Color(0xFF3A271B) else Color(0xFFFCEFE5),
-            YuyuIcon.Slides,
-            YuyuStrings.t("Slides"),
-        )
-        ArtifactKind.SHEET -> Quadruple(
-            if (colors.isDark) Color(0xFF4CC38A) else Color(0xFF1E7E4E),
-            if (colors.isDark) Color(0xFF1A3327) else Color(0xFFE6F6EE),
-            YuyuIcon.Table,
-            YuyuStrings.t("Sheet"),
-        )
-        ArtifactKind.CANVAS -> Quadruple(
-            if (colors.isDark) Color(0xFFA88BEB) else Color(0xFF7653C9),
-            if (colors.isDark) Color(0xFF2B2540) else Color(0xFFF1EDFB),
-            YuyuIcon.Paint,
-            YuyuStrings.t("Canvas"),
-        )
-    }
+    val kindPal = artifactKindPalette(artifact.kind)
+    val accent = kindPal.color
+    val tint = kindPal.tint
+    val icon = kindPal.tileIcon
+    val kindLabel = artifactKindShortName(artifact.kind)
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
@@ -347,15 +322,13 @@ private fun WorkbenchArtifactCard(
                     Text(
                         text = YuyuStrings.t("This session"),
                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                        color = colors.ink2,
                     )
                 }
             }
         }
     }
 }
-
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 private fun formatArtifactShortDate(epochMs: Double): String {
     if (epochMs <= 0.0) return ""

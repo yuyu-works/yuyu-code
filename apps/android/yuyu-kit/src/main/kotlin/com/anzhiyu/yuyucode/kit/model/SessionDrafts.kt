@@ -231,6 +231,25 @@ class DraftStore(
         }
     }
 
+    /** Null means a draft could not be inspected, so its attachments must not be pruned. */
+    fun referencedFilePaths(): Set<String>? {
+        val result = LinkedHashSet<String>()
+        // Pending edits may not have reached disk. Protect both copies until the write succeeds.
+        synchronized(lock) {
+            for (draft in cache.values) draft?.files?.filterTo(result) { it.isNotBlank() }
+        }
+        if (Files.notExists(folder.toPath())) return result
+        for (hostDir in folder.listFiles() ?: return null) {
+            if (!hostDir.isDirectory) continue
+            for (file in hostDir.listFiles() ?: return null) {
+                if (file.extension != "json") continue
+                val draft = readFromDisk(file) ?: return null
+                draft.files.filterTo(result) { it.isNotBlank() }
+            }
+        }
+        return result
+    }
+
     fun save(hostId: String, sessionId: String, draft: SessionDraft) {
         val file = draftFile(hostId, sessionId)
         val normalized = draft.takeUnless { it.isEmpty }

@@ -4,6 +4,7 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { yuyuAppText } from '../yuyu/YuyuAppText';
 import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -54,7 +55,7 @@ export struct HostRenameSheet {
   build() {
     Column({ space: 14 }) {
       Row() {
-        Text(hostAdminStrings(this.strings.language).renameHostTitle)
+        Text(yuyuAppText(this.strings.language).renameHostTitle)
           .fontSize(scaledFont(17, this.store.textSizeIndex))
           .fontWeight(600)
           .fontColor(this.palette.ink);
@@ -66,7 +67,7 @@ export struct HostRenameSheet {
       }
       .width('100%');
 
-      TextInput({ text: this.renameDraft, placeholder: hostAdminStrings(this.strings.language).renameHostPlaceholder })
+      TextInput({ text: this.renameDraft, placeholder: yuyuAppText(this.strings.language).renameHostPlaceholder })
         .placeholderColor(this.palette.faint)
         .height(44)
         .borderRadius(12)
@@ -83,7 +84,7 @@ export struct HostRenameSheet {
           .width('100%');
       }
 
-      Text(hostAdminStrings(this.strings.language).renameHostFootnote)
+      Text(yuyuAppText(this.strings.language).renameHostFootnote)
         .fontSize(scaledFont(12, this.store.textSizeIndex))
         .fontColor(this.palette.ink3)
         .width('100%');

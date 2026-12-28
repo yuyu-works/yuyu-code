@@ -6,7 +6,7 @@ import UIKit
 /// Displays session tabs with 9-dot agent indicators, Back/Forward/Address/Reload toolbar,
 /// `All tabs` sheet, scaled page canvas with inner orange glow while the agent operates it,
 /// `•••` menu (`Page size`, `Reload`, `Reference in conversation`, `Open in browser`, `Copy link`,
-/// `Stop <Agent> using it`, `Close tab`), purple `"Asks you to sign in"` banner, tap-guard bubble,
+/// `Stop <Agent> using it`, `Close tab`), `"Asks you to sign in"` banner, tap-guard bubble,
 /// and unified `SurfaceOperatorCard`. A host without `browser-control` answers none of the controls,
 /// so its tabs are only shown.
 struct BrowserLiveView: View {
@@ -376,7 +376,7 @@ struct BrowserLiveView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .background(Palette.violetTint)
+    .background(Palette.attTint)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.paneAsks.opacity(0.2)).frame(height: 0.5) }
   }
 
@@ -482,7 +482,7 @@ struct BrowserLiveView: View {
               Image(uiImage: icon).resizable().scaledToFit()
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
-              Image(icon: .browser).font(Typography.icon(20)).foregroundStyle(Palette.primaryInk)
+              Image(icon: .browser).font(Typography.icon(20)).foregroundStyle(Palette.iconInk)
             }
           }
           .frame(width: 28, height: 28)
@@ -732,7 +732,7 @@ struct BrowserLiveView: View {
       if canControl {
         Section {
           if tab.by == .user && tab.allowed {
-            Button {
+            Button(role: .destructive) {
               Task { await revokeAccess(tab) }
             } label: {
               Label("Stop \(agentName) using it", image: .unavailable)
@@ -1060,7 +1060,7 @@ private struct BrowserAllTabsSheet: View {
               .frame(width: 28, height: 28)
               .overlay { DotMatrix(phase: .chase, size: 13, tint: Palette.paneAgent) }
           } else if control == .asks {
-            Circle().fill(Palette.violetTint)
+            Circle().fill(Palette.attTint)
               .frame(width: 28, height: 28)
               .overlay { DotMatrix(phase: .chase, size: 13, tint: Palette.paneAsks) }
           } else if let url = tab.webURL, let icon = SiteIcons.shared.icon(for: url) {

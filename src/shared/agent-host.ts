@@ -3646,6 +3646,10 @@ export interface HostContract
     params: { botId: string; name: string; bytes: ArrayBuffer }
     result: BotWorkspaceEntry
   }
+  'bots.answerRoleProposal': {
+    params: { botId: string; proposalId: string; accept: boolean }
+    result: void
+  }
   /** Bot memories outside sessions proposed, waiting for the user's answer. */
   'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
   /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
@@ -6018,6 +6022,7 @@ export const HOST_METHODS = [
   'bots.spaceList',
   'bots.spaceAdd',
   'bots.memoryProposals',
+  'bots.answerRoleProposal',
   'bots.answerMemoryProposal',
   ...PLUGIN_METHODS,
   'links.preview',

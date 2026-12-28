@@ -4,6 +4,7 @@
 // Ported 1:1 from Kettu for iOS TaskDocumentScreen.swift.
 
 import {
+  AnswerPause,
   ARTIFACT_COMMENT_MAX_CHARS,
   diffPlanLines,
   parseMarkdown,
@@ -25,12 +26,16 @@ import type { DocumentAction, DocumentHead, DocumentWrite } from '../yuyu/YuyuDo
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   formatRelativeTimestamp,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { ANSWER_WAIT_OPACITY } from '../components/AnswerSwitch';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
@@ -49,7 +54,7 @@ export struct TaskDocumentScreen {
   @Prop @Watch('openDocument') artifactId: string = '';
   @Prop @Watch('openDocument') version: number = 1;
   @Prop docTitle: string = '';
-  @Prop reviewRoundId: string = '';
+  @Prop @Watch('onReviewRoundChanged') reviewRoundId: string = '';
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop textSizeIndex: number = 2;
@@ -72,6 +77,12 @@ export struct TaskDocumentScreen {
   @State reviewNote: string = '';
   @State submitting: boolean = false;
   @State errorText: string = '';
+  /** Newly opened review bar waits a moment before taking taps; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
 
   @State private head: DocumentHead | null = null;
   @State private commentBusy: boolean = false;
@@ -90,11 +101,14 @@ export struct TaskDocumentScreen {
   private stopWatching?: () => void;
 
   aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
+    this.onReviewRoundChanged();
     this.opened = true;
     this.openDocument();
   }
 
   aboutToDisappear(): void {
+    this.pause.dispose();
     this.closeDocument();
   }
 
@@ -174,6 +188,18 @@ export struct TaskDocumentScreen {
     void this.loadAll();
   }
 
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  onReviewRoundChanged(): void {
+    if (this.reviewRoundId.length > 0 && this.taskId.length > 0) {
+      this.pause.show({ key: `${this.hostId}/${this.taskId}/${this.reviewRoundId}`, answers: [] });
+    } else {
+      this.pause.show(undefined);
+    }
+  }
+
   private async loadAll(): Promise<void> {
     const page = this.pageId;
     const host = this.hostId;
@@ -192,7 +218,7 @@ export struct TaskDocumentScreen {
         this.prevMarkdown = prev;
       }
     } catch (e) {
-      if (this.sameDocument(page)) this.errorText = rpcFailureWords(e, this.lang);
+      if (this.sameDocument(page)) this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.checkOwner();
       if (this.sameDocument(page)) this.loading = false;
@@ -384,7 +410,8 @@ export struct TaskDocumentScreen {
   }
 
   private async submitReview(approve: boolean): Promise<void> {
-    if (!this.sameDocument(this.pageId) || this.commentBusy || this.submitting || this.reviewRoundId.length === 0 || this.taskId.length === 0) return;
+    if (!this.sameDocument(this.pageId) || this.commentBusy || this.submitting || this.answersWait ||
+      this.reviewRoundId.length === 0 || this.taskId.length === 0) return;
     this.submitting = true;
     this.errorText = '';
     try {
@@ -393,7 +420,7 @@ export struct TaskDocumentScreen {
       if (this.onReviewed !== undefined) this.onReviewed();
       this.onBack();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
       this.submitting = false;
     }
   }
@@ -462,7 +489,7 @@ export struct TaskDocumentScreen {
 
         if (this.loading) {
           Column({ space: 10 }) {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
+            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
           }
           .width('100%')
           .layoutWeight(1)
@@ -634,10 +661,10 @@ export struct TaskDocumentScreen {
               Text(thr.resolvedAt !== null ? workflowCopy(this.lang).documentResolved : workflowCopy(this.lang).documentOpenComments)
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(thr.resolvedAt !== null ? this.palette.ok : this.palette.fox)
+                .fontColor(thr.resolvedAt !== null ? this.palette.ok : this.palette.control)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                 .borderRadius(6)
-                .backgroundColor(thr.resolvedAt !== null ? this.palette.successTint : this.palette.attTint);
+                .backgroundColor(thr.resolvedAt !== null ? this.palette.successTint : this.palette.controlTint);
             }
 
             if (thr.anchor.text.length > 0) {
@@ -707,7 +734,7 @@ export struct TaskDocumentScreen {
                     else this.replyDrafts.delete(thr.id);
                   });
                 Button(documentWords(this.lang).sendReply)
-                  .height(36).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                  .height(36).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
                   .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
@@ -743,7 +770,7 @@ export struct TaskDocumentScreen {
         }
         if (this.pendingThreads(false).length > 0) {
           Button(documentWords(this.lang).sendOpen(this.pendingThreads(false).length))
-            .width('100%').height(44).fontSize(14).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+            .width('100%').height(44).fontSize(14).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
             .enabled(this.canComment() && this.store.hostOnline(this.hostId))
             .onClick((): void => { void this.threadAction(this.pendingThreads(false), 'send'); });
         }
@@ -779,7 +806,7 @@ export struct TaskDocumentScreen {
           .enabled(!this.commentBusy)
           .onChange((value: string): void => { this.commentText = value; });
         Button(documentWords(this.lang).add)
-          .height(38).fontSize(13).fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+          .height(38).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.canComment() && this.commentText.trim().length > 0)
           .onClick((): void => { void this.postComment(); });
       }.width('100%');
@@ -814,7 +841,7 @@ export struct TaskDocumentScreen {
           .layoutWeight(1)
           .borderRadius(11)
           .backgroundColor(this.palette.subtle)
-          .enabled(!this.submitting && !this.commentBusy && this.opened)
+          .enabled(!this.submitting && !this.answersWait && !this.commentBusy && this.opened)
           .onClick((): void => { void this.submitReview(false); });
 
           Button({ type: ButtonType.Normal }) {
@@ -832,10 +859,11 @@ export struct TaskDocumentScreen {
           .layoutWeight(1.3)
           .borderRadius(11)
           .backgroundColor(this.palette.control)
-          .enabled(!this.submitting && !this.commentBusy && this.opened)
+          .enabled(!this.submitting && !this.answersWait && !this.commentBusy && this.opened)
           .onClick((): void => { void this.submitReview(true); });
         }
-        .width('100%');
+        .width('100%')
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
       }
       .width('100%')
       .padding(12)

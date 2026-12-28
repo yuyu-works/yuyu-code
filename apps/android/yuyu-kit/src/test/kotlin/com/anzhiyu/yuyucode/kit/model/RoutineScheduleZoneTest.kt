@@ -60,7 +60,7 @@ class RoutineScheduleZoneTest {
         val change = trigger.changeSchedule((trigger.schedule as Schedule.Weekly).copy(time = "02:31"))
         assertEquals("America/New_York", change.fields().getValue("timeZone").jsonPrimitive.content)
         val saved = ModelJson.decodeFromJsonElement<RoutineTrigger>(change.toJsonFields().getValue("trigger"))
-        assertEquals(Schedule.Weekly(listOf(0), "02:31"), saved.schedule)
+        assertEquals(Schedule.Weekly(listOf(0), "02:31", "America/New_York"), saved.schedule)
         val zone = saved.scheduleZone(response.timeZone, phone)
         assertEquals(RoutineScheduleZone.Source.TASK, zone.source)
         val runs = saved.schedule.nextThreeRuns(ms("2026-03-08T05:00:00Z"), zone.id)

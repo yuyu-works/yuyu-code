@@ -106,7 +106,7 @@ struct VoiceRecordingBar: View {
               .accessibilityHidden(true)
             Text("Polishing…", tableName: "Yuyu")
               .font(Typography.scaled(12, .medium, relativeTo: .caption))
-              .foregroundStyle(Palette.control)
+              .foregroundStyle(Palette.ink3)
           } else if let note = controller.statusNote {
             Text(verbatim: "·")
               .foregroundStyle(Palette.ink3)
@@ -170,7 +170,7 @@ struct VoiceRecordingBar: View {
           if isFinalizing || isPreparing {
             ProgressView()
               .controlSize(.small)
-              .loadingInk(Palette.control)
+              .loadingInk(Palette.ink3)
           } else {
             VoiceWaveformView(levels: controller.levels, tint: nearLimit ? Palette.dangerStrong : Palette.control)
               .minimumScaleFactor(0.6)

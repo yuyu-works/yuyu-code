@@ -1,13 +1,18 @@
+import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 // The buttons of the plugin, sharing and update pages (#1089), pressed on a computer that refuses them. Its
 // answers go through the app's own reader and store, so a refusal is read here as it is on a phone.
 
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { contrastRatio, parseColor } from '../../../../../tools/lint/contrast.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
+import { friendlyErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { openApp } from './app-store.mjs';
@@ -27,7 +32,9 @@ afterEach(async () => {
 });
 
 const parts = {
-  ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  yuyuAppText,
+  formatAppActionFailure,
+  computersWords, friendlyErrorWords, friendlyToastErrorWords, ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -107,6 +114,7 @@ async function paired(status = READY, system = {}) {
 
 const show = async (page, mac) => {
   const shown = open(page, {
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
     store: mac.store, hostId: 'h1', palette: {}, strings: { language: 'en' }, language: 'en',
   });
   await settled();
@@ -250,7 +258,8 @@ for (const [name, method, act] of [
     mac.asked.length = 0;
     mac.refuse = ERROR;
     await act(page);
-    assert.deepEqual([mac.asked, told], [[`plugins.${method}`], [REASON]]);
+    const message = method === 'checkUpdates' ? `Could not check for plugin updates. ${REASON}` : REASON;
+    assert.deepEqual([mac.asked, told], [[`plugins.${method}`], [message]]);
     const [kept] = mac.store.hostPluginsByHost.h1;
     assert.deepEqual([kept.id, kept.values.size.textValue, kept.secretsSet], ['p1', 'small', []]);
     assert.ok(textOn(page).includes('Linear'));
@@ -272,7 +281,8 @@ for (const [label, method] of [
     mac.asked.length = 0;
     mac.refuse = ERROR;
     await press(page, label);
-    assert.deepEqual([mac.asked, told], [[`sharing.${method}`], [REASON]]);
+    const message = method === 'openLink' ? `Could not get shared link. ${REASON}` : REASON;
+    assert.deepEqual([mac.asked, told], [[`sharing.${method}`], [message]]);
     assert.ok(textOn(page).includes('art-1') && textOn(page).includes('mine.workers.dev'), textOn(page));
   });
 }
@@ -721,7 +731,8 @@ test('update actions share one pending call per computer across both pages', asy
       gate.resolve();
       await settled();
     }
-    assert.ok(controls(page).some(c => c.label === label), method);
+    assert.equal(controls(page).some(c => c.label === label), method !== 'dismiss', method);
+    assert.ok(!mac.store.hostUpdateBusy('h1'));
   }
 });
 
@@ -1007,6 +1018,7 @@ test('a computer that drops the connection to restart as asked did not refuse', 
 });
 
 Object.assign(parts, load('theme/ProvidersThemesStrings.ets', parts), await import('../main/ets/yuyu/YuyuRoutineText.ts'));
+Object.assign(parts, load('components/SettingChoices.ets', parts));
 Object.assign(parts, load('theme/GitFilesStrings.ets', parts), await import('../main/ets/yuyu/YuyuHostText.ts'));
 const { HostGeneralSettingsPage } = load('pages/HostGeneralSettingsPage.ets', parts);
 
@@ -1075,6 +1087,18 @@ async function computerSettings(light) {
   mac.page = await show(HostGeneralSettingsPage, mac);
   return mac;
 }
+
+test('computer shortcuts isolate permission and developer controls without changing settings', async () => {
+  const { page, sent } = await computerSettings();
+  page.section = 'permissions';
+  assert.match(textOn(page), /Strict permissions/);
+  assert.doesNotMatch(textOn(page), /Fetch Git updates/);
+  page.section = 'developerTools';
+  assert.match(textOn(page), /Fetch Git updates/);
+  assert.doesNotMatch(textOn(page), /Strict permissions/);
+  assert.deepEqual(sent, []);
+  page.aboutToDisappear();
+});
 
 test('general settings read shows loading, a failed first read and a working retry', async t => {
   const mac = await computerSettings();
@@ -1241,6 +1265,20 @@ test('asking each time clears the default agent explicitly and other changes omi
   assert.equal(page.settings().general.defaultAgent, '');
   await store.updateHostSettingsPatch('h1', { general: { promptSuggestions: true } });
   assert.deepEqual(sent, [{ patch: { general: { promptSuggestions: true } } }]);
+});
+
+test('computers with a last-used option can switch back to asking without selecting an account', async () => {
+  const { page, settings, sent } = await computerSettings();
+  settings.disabledAgents = [];
+  settings.general.defaultAgent = 'codex';
+  settings.general.defaultAgentUnset = 'ask';
+  await page.load(false);
+  await press(page, parts.hostAdminStrings('en').generalLastUsedAgent);
+  assert.equal(page.unsetSelected('last'), true);
+  await press(page, parts.providersThemesStrings('en').askEachTimeLabel);
+  assert.equal(page.unsetSelected('ask'), true);
+  assert.deepEqual(sent, ['last', 'ask'].map(defaultAgentUnset =>
+    ({ patch: { general: { defaultAgent: null, defaultAgentUnset } } })));
 });
 
 for (const [index, draft, edited, refreshed] of [
@@ -1626,4 +1664,48 @@ test('a read already in flight before the missing receipt cannot settle a new wr
   assert.equal(mac.page.setting('backgroundFetch'), true);
   assert.equal(mac.page.canChange(), true);
   mac.page.aboutToDisappear();
+});
+
+test('Update all uses contrasting ink for both fills', async () => {
+  const mac = await paired();
+  const sheet = await show(FleetUpdateSheet, mac);
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    sheet.palette = palette;
+    for (const enabled of [true, false]) {
+      sheet.canUpdateAll = () => enabled;
+      const fill = enabled ? palette.control : palette.disabled;
+      const button = all(sheet, 'Button').find(b => b.backgroundColor?.[0] === fill && b.layoutWeight);
+      assert.equal(button.enabled[0], enabled);
+      const ink = button.fontColor[0];
+      assert.ok(contrastRatio(parseColor(ink), parseColor(fill)) >= 4.5, ink + ' on ' + fill);
+      assert.equal(ink, enabled ? palette.onFill : palette.ink);
+    }
+  }
+});
+
+test('dismissing an update hides only that version and keeps manual installation', async () => {
+  for (const status of [READY, AVAILABLE]) {
+    const mac = await paired(status);
+    const page = await show(HostUpdatesPage, mac);
+    const visible = label => controls(page).some(c => c.label === label);
+    const action = status === READY ? copy.updateRestartToInstall : copy.updateDownloadNow;
+    const old = controls(page).find(c => c.label === copy.updateDismiss);
+    mac.refuse = ERROR;
+    await press(page, copy.updateDismiss);
+    assert.equal(told.at(-1), REASON);
+    assert.ok(visible(copy.updateDismiss));
+    mac.refuse = undefined;
+    await press(page, copy.updateDismiss);
+    assert.ok(!visible(copy.updateDismiss));
+    assert.ok(visible(action));
+    old.press();
+    await settled();
+    assert.deepEqual(mac.asked, ['updates.dismiss', 'updates.dismiss']);
+    statusEvent(mac, { ...status, dismissed: '1.1.0' });
+    assert.ok(!visible(copy.updateDismiss));
+    statusEvent(mac, update({ kind: status.state.kind, version: '1.2.0' }, { dismissed: '1.1.0' }));
+    assert.ok(visible(copy.updateDismiss));
+    assert.ok(visible(action));
+  }
 });

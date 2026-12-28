@@ -279,7 +279,9 @@ test('recurring stalls merit another comparison but no move to an unproven relay
   });
 });
 
-test('a session stays on a relay while its pings wait behind something long', async t => {
+// Give each traffic pattern and offset its own test deadline.
+{
+  const scenario = 'a session stays on a relay while its pings wait behind something long';
   const event = { type: 'event', event: { type: 'text', text: 'a'.repeat(8 * 65516) } };
   const traffic = {
     // Each part comes before the one before it is long past.
@@ -288,16 +290,19 @@ test('a session stays on a relay while its pings wait behind something long', as
     'an upload, for which the host pings': f => f.every(1500, () => f.current.send({ type: 'ping' })),
   };
   for (const [name, begin] of Object.entries(traffic)) for (let second = 0; second < 12; second++) {
-    await t.test(`${name}, after ${second} s`, async t => {
+    test(`${scenario}: ${name}, after ${second} s`, async t => {
       const f = await session(t, { [RELAY_URL]: 60, [HK]: 20 }, { everyMs: 2000 });
       await f.pass(60000 + second * 1000);
       begin(f);
       if (name !== 'a long message') f.lines[RELAY_URL] = 1200;
-      await f.pass(60000);
+      const end = Date.now() + 60000;
+      const sent = f.pinged.length;
+      await f.until(() => f.pinged.length > sent);
+      await f.pass(end - Date.now());
       assert.deepEqual([f.dials[HK], f.current.path], [1, RELAY_URL]);
     });
   }
-});
+}
 
 test('a host that keeps sending is pinged every ten seconds', async t => {
   await t.test('on its own', async t => {

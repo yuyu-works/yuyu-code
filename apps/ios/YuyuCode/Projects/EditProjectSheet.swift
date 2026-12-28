@@ -95,6 +95,7 @@ struct EditProjectSheet: View {
         .padding(.bottom, 28)
       }
       .background(Palette.desk.ignoresSafeArea())
+      .yuyuScrollEdgeSoftTop()
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -119,6 +120,7 @@ struct EditProjectSheet: View {
             .font(.caption)
             .foregroundStyle(Palette.ink3)
           }
+          .modifier(TitleGround(color: Palette.desk))
         }
         ToolbarItem(placement: .confirmationAction) {
           Button(action: save) {

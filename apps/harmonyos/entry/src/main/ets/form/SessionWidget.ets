@@ -105,14 +105,16 @@ export function updateSessionCard(store: AppStore, freshHost?: string): void {
 
 export async function readCardUsage(store: AppStore): Promise<void> {
   if (!store.cardForeground() || store.usagePageOpen) return;
+  // The page can detach this store while discovering forms or waiting for a computer.
+  const listener = store.onCardUsage;
   try {
     const forms = await formProvider.getPublishedRunningFormInfos();
     const names: string[] = [];
     for (const form of forms) names.push(form.formName);
-    if (!store.cardForeground()) return;
+    if (listener !== store.onCardUsage || !store.cardForeground()) return;
     await sessionCardFeed.readUsage(names, store.usagePageOpen,
       (id: string, method: string, params: Object | null): Promise<Object | null> => store.requestHost(id, method, params));
-    updateSessionCard(store);
+    if (listener === store.onCardUsage) updateSessionCard(store);
   } catch { /* The launcher may be unavailable. */ }
 }
 

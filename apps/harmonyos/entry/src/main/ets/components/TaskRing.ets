@@ -12,7 +12,7 @@ export struct TaskRing {
   @Prop @Watch('redraw') strokeWidth: number = 2.8;
   @Prop @Watch('redraw') okColor: string = '#3FBF86';
   @Prop @Watch('redraw') foxColor: string = '#F2581B';
-  @Prop @Watch('redraw') amberColor: string = '#D4A017';
+  @Prop @Watch('redraw') waitsColor: string = '#FA5615';
   @Prop @Watch('redraw') dangerColor: string = '#E5605A';
   @Prop @Watch('redraw') trackColor: string = '#1FFFFFFF';
   @Prop @Watch('redraw') offColor: string = '#14FFFFFF';
@@ -77,7 +77,7 @@ export struct TaskRing {
       case 'running':
         return this.foxColor;
       case 'needs_you':
-        return this.amberColor;
+        return this.waitsColor;
       case 'error':
         return this.dangerColor;
       default:
@@ -151,7 +151,7 @@ export struct TaskMark {
   @Prop bubbleColor: string = '#2A2A2D';
   @Prop okColor: string = '#3FBF86';
   @Prop foxColor: string = '#F2581B';
-  @Prop amberColor: string = '#D4A017';
+  @Prop waitsColor: string = '#FA5615';
   @Prop dangerColor: string = '#E5605A';
   @Prop trackColor: string = '#1FFFFFFF';
   @Prop offColor: string = '#14FFFFFF';
@@ -166,7 +166,7 @@ export struct TaskMark {
         strokeWidth: this.bubbleSize >= 30 ? 2.8 : 2.2,
         okColor: this.okColor,
         foxColor: this.foxColor,
-        amberColor: this.amberColor,
+        waitsColor: this.waitsColor,
         dangerColor: this.dangerColor,
         trackColor: this.trackColor,
         offColor: this.offColor,

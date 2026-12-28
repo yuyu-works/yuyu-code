@@ -129,6 +129,7 @@ export struct YuyuSessionList {
   @Prop showSearch: boolean = true;
   @Prop placeholder: string = '';
   @Prop emptyLabel: string = '';
+  @Prop noResultsLabel: string = '';
   @Prop selecting: boolean = false;
   @Prop selected: string[] = [];
   @BuilderParam leading?: () => void;
@@ -145,6 +146,7 @@ export struct YuyuSessionList {
   onOpenSwarm: (coordinatorId: string, member: SwarmSidebarMember) => void = () => {};
   onMenu: (row: ListRow) => void = () => {};
   actions: (row: ListRow) => ListAction[] = () => [];
+  swipeGuard?: (row: ListRow) => () => boolean;
   onAction: (row: ListRow, action: ListAction) => void = () => {};
   @State private sections: ListSection[] = [];
   @State private expanded: string[] = [];
@@ -166,6 +168,8 @@ export struct YuyuSessionList {
     const words = projectStrings(this.language);
     if (group.kind === 'waiting') return words.needsYouTitle;
     if (group.kind === 'running') return sessionListWords(this.language).running;
+    if (group.kind === 'pinned') return words.pinned;
+    if (group.kind === 'all') return this.view.groups.length === 1 ? '' : words.sessionsGroup;
     if (group.kind === 'today') return words.today;
     if (group.kind === 'yesterday') return words.yesterday;
     if (group.kind === 'this_week') return sessionListWords(this.language).earlier;
@@ -201,6 +205,7 @@ export struct YuyuSessionList {
     if (this.view.state === 'failed') return words.failed;
     if (this.view.state === 'offline') return projectStrings(this.language).computerOffline;
     if (this.view.state === 'reading') return projectStrings(this.language).readingDots;
+    if (!this.sections.length && this.noResultsLabel) return this.noResultsLabel;
     if (this.view.state === 'empty') return this.emptyLabel || words.empty;
     return this.sections.length === 0 && !this.view.record?.length ? words.noResults : '';
   }
@@ -305,37 +310,45 @@ export struct YuyuSessionList {
       (action === 'pin' || action === 'unpin' || action === 'read' || action === 'unread') === start);
   }
 
+  private swipeTint(action: ListAction, background: boolean): string {
+    if (action === 'confirmDelete') return background ? this.palette.dangerTint : this.palette.danger;
+    if (action === 'archive' || action === 'pin' || action === 'unpin') {
+      return background ? this.palette.infoTint : this.palette.info;
+    }
+    return background ? this.palette.controlTint : this.palette.control;
+  }
+
   @Builder
-  private Swipe(row: ListRow, start: boolean) {
+  private Swipe(row: ListRow, start: boolean, current?: () => boolean) {
     Row({ space: 10 }) {
       ForEach(this.buttons(row, start), (action: ListAction) => {
         Column({ space: 2 }) {
           YuyuIcon({ icon: swipeIcon(action), iconSize: 18,
-            tint: action === 'confirmDelete' ? this.palette.danger : this.palette.control });
+            tint: this.swipeTint(action, false) });
           Text(listActionLabel(action, this.language)).fontSize(scaledFont(12, this.textSizeIndex))
-            .fontColor(action === 'confirmDelete' ? this.palette.danger : this.palette.control);
+            .fontColor(this.swipeTint(action, false));
         }.justifyContent(FlexAlign.Center).constraintSize({ minWidth: 62, minHeight: 56 })
-          .padding({ left: 6, right: 6 }).backgroundColor(action === 'confirmDelete' ?
-            this.palette.dangerTint : this.palette.controlTint).borderRadius(28)
+          .padding({ left: 6, right: 6 }).backgroundColor(this.swipeTint(action, true)).borderRadius(28)
           .accessibilityText(listActionLabel(action, this.language)).accessibilityRole(AccessibilityRoleType.BUTTON)
-          .onClick((): void => this.perform(row, action));
+          .onClick((): void => this.perform(row, action, current));
       }, (action: ListAction): string => action)
     }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
 
-  private perform(row: ListRow, action: ListAction): void {
+  private perform(row: ListRow, action: ListAction, current?: () => boolean): void {
     this.scroller.closeAllSwipeActions();
-    if (!this.selecting && this.actions(row).includes(action)) this.onAction(row, action);
+    if (!this.selecting && (!current || current()) && this.actions(row).includes(action)) this.onAction(row, action);
   }
 
   private swipe(row: ListRow): SwipeActionOptions {
     const options: SwipeActionOptions = {};
-    if (this.buttons(row, true).length) options.start = { builder: (): void => { this.Swipe(row, true); } };
+    const current = this.swipeGuard?.(row);
+    if (this.buttons(row, true).length) options.start = { builder: (): void => { this.Swipe(row, true, current); } };
     const end = this.buttons(row, false);
     if (end.length) {
       options.end = end.includes('archive') ?
-        { builder: (): void => { this.Swipe(row, false); }, onAction: (): void => this.perform(row, 'archive') } :
-        { builder: (): void => { this.Swipe(row, false); } };
+        { builder: (): void => { this.Swipe(row, false, current); }, onAction: (): void => this.perform(row, 'archive', current) } :
+        { builder: (): void => { this.Swipe(row, false, current); } };
     }
     return options;
   }
@@ -373,6 +386,7 @@ export struct YuyuSessionList {
         data.line = undefined;
       }
     }
+    if (row.ownerPending) data.detail = [homeWords(this.language).ownerPending, data.detail].filter(part => !!part).join(' · ');
     if (this.selecting) data.tag = undefined;
     data.expanded = !this.selecting && children.length > 0 && (!task || data.unfold !== undefined) &&
       this.openCards.includes(listRowAnchor(row));
@@ -571,6 +585,8 @@ export struct YuyuProjectListPage {
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBotWork: (hostId: string, botId: string, path: string, homeHostId?: string) => void = () => {};
   onSessionMenu: (row: ListRow) => void = () => {};
+  @Prop actionVersion: number = 0;
+  swipeGuard?: (row: ListRow) => () => boolean;
   onSessionAction: (row: ListRow, action: ListAction) => void = () => {};
   onUndo: () => void = () => {};
   @State private query: string = '';
@@ -589,7 +605,7 @@ export struct YuyuProjectListPage {
       this.scope = this.identity();
       this.query = '';
     }
-    this.panels = projectPanels(this.input);
+    this.panels = this.query.trim() ? [] : projectPanels(this.input);
     this.view = projectListView(this.input, this.query, this.nowMs);
   }
 
@@ -630,13 +646,19 @@ export struct YuyuProjectListPage {
       }.constraintSize({ minWidth: 44, minHeight: 44 }).justifyContent(FlexAlign.Center)
         .borderRadius(22).backgroundColor(this.palette.card).accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilityText(sessionListWords(this.language).back).onClick((): void => this.onBack());
-      Column({ space: 2 }) {
-        Text(this.title()).fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink)
-          .fontWeight(FontWeight.Bold).textAlign(TextAlign.Center);
+      Column({ space: 1 }) {
+        Text(this.title()).maxFontSize(scaledFont(16, this.textSizeIndex))
+          .minFontSize(scaledFont(13, this.textSizeIndex))
+          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD)
+          .fontColor(this.palette.ink).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center);
         Text([this.input.hostName, this.input.branch ?? ''].filter(s => !!s).join(' · '))
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).textAlign(TextAlign.Center)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD);
       }.layoutWeight(1).constraintSize({ minHeight: 44 }).justifyContent(FlexAlign.Center)
-        .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title() + ' ' + projectStrings(this.language).switchProjectHint)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText([this.title(), this.input.hostName, this.input.branch ?? '',
+          projectStrings(this.language).switchProjectHint].filter(s => !!s).join(' '))
         .onClick((): void => this.onSwitchProject(this.input.hostId, this.input.path, this.view.total));
       Row() {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
@@ -681,19 +703,22 @@ export struct YuyuProjectListPage {
 
   @Builder
   private Panels() {
-    if (this.panels.length && !this.query.trim()) {
-      Row({ space: 8 }) {
+    if (this.panels.length) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Stretch }) {
         ForEach(this.panels, (panel: ProjectPanel) => {
           Column({ space: 6 }) {
             YuyuIcon({ icon: this.panelIcon(panel), iconSize: 20, tint: this.palette.ink });
             Text(this.panelName(panel)).fontSize(scaledFont(12.5, this.textSizeIndex)).textAlign(TextAlign.Center)
-              .fontColor(this.palette.ink2);
-          }.layoutWeight(1).constraintSize({ minHeight: 66 }).justifyContent(FlexAlign.Center).padding(6)
+              .fontWeight(FontWeight.Medium).fontColor(this.palette.ink2).wordBreak(WordBreak.BREAK_WORD);
+          }.flexGrow(1).width(this.textSizeIndex > 2 ? 'calc(50% - 8vp)' : 'calc(25% - 8vp)')
+            .margin(4).constraintSize({ minWidth: 68, minHeight: 62 }).justifyContent(FlexAlign.Center).padding(6)
             .backgroundColor(this.palette.card).borderRadius(18).accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilityText(this.panelName(panel))
-            .onClick((): void => this.onOpenPanel(this.input.hostId, this.input.path, panel));
+            .onClick((): void => {
+              if (this.panels.includes(panel)) this.onOpenPanel(this.input.hostId, this.input.path, panel);
+            });
         }, (panel: ProjectPanel): string => panel)
-      }.width('100%').margin({ bottom: 10 });
+      }.width('100%').margin({ bottom: 6 });
     }
   }
 
@@ -701,14 +726,16 @@ export struct YuyuProjectListPage {
     Column() {
       this.Top();
       YuyuSessionList({
-        identity: this.identity(), view: this.view, query: this.query, nowMs: this.nowMs,
+        identity: this.identity() + '/' + this.actionVersion, swipeGuard: this.swipeGuard,
+        view: this.view, query: this.query, nowMs: this.nowMs,
         palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         isDark: this.isDark, reduceMotion: this.reduceMotion,
         placeholder: this.input.phase === 'ready' ? listSearch(this.language, this.view.total, false) :
           sessionListWords(this.language).search,
+        noResultsLabel: this.query.trim() ? sessionListWords(this.language).noResults + ' · “' + this.query.trim() + '”' : '',
         leading: (): void => { this.Lead(); }, away: this.away(),
         archivedCount: listArchiveCount(this.input.archivedCount, this.input.missing),
-        onOpenArchived: (): void => this.onOpenArchived(this.input.hostId, this.input.path),
+        onOpenArchived: (): void => { if (!this.query.trim()) this.onOpenArchived(this.input.hostId, this.input.path); },
         onOpenRecord: (): void => { this.recordShown = true; },
         onOpenTask: (hostId: string, taskId: string): void => this.onOpenTask(hostId, taskId),
         onQuery: (query: string): void => { this.query = query; this.update(); },

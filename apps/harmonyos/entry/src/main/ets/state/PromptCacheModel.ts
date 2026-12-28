@@ -208,6 +208,8 @@ export function resolvePromptCacheSnapshot(
   thread: SessionThread | undefined,
   summary: SessionSummary | undefined,
   account: UsageLimitsAccount | null | undefined,
+  /** What to add to the computer's times to get this phone's, which the cache's end is given in. */
+  clockOffset: number,
 ): PromptCacheSnapshot {
   const agentId = summary?.agentId ?? '';
   const modelOption = (thread?.config ?? []).find((option: SessionConfig): boolean => option.category === 'model');
@@ -215,7 +217,12 @@ export function resolvePromptCacheSnapshot(
     ? modelOption.value : (summary?.model ?? null);
   const rawCache = thread?.usage?.cache ?? summary?.cache;
   const rawExpiry = resolveCacheExpiry(agentId, rawCache, model, account);
-  const expiry = cacheHasKnownExpiry(rawExpiry) ? rawExpiry : null;
+  const expiry: CacheExpiry | null = rawExpiry !== null && rawExpiry.ttl !== null && rawExpiry.expiresAt !== null
+    ? {
+      lastRequestAt: rawExpiry.lastRequestAt, ttl: rawExpiry.ttl,
+      expiresAt: rawExpiry.expiresAt + clockOffset, estimate: rawExpiry.estimate,
+    }
+    : null;
   const hit = cacheHitFromLastRequest(thread?.lastRequest) ?? cacheHitFromTotals(thread?.usage?.tokens);
   const rawAt = rawCache?.lastRequestAt;
   const validRawAt = rawAt !== undefined && Number.isFinite(rawAt) && rawAt > 0 ? rawAt : null;

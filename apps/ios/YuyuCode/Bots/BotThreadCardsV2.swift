@@ -83,7 +83,7 @@ struct BotDeliveryCard: View {
       HStack(spacing: 8) {
         Image(icon: .pr)
           .font(Typography.icon(15, .medium))
-          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.primaryInk)
+          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.ink2)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: entry.title.isEmpty ? entry.projectName : entry.title)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
@@ -199,7 +199,7 @@ struct BotNoticeCard: View {
       } label: {
         HStack(spacing: 8) {
           if status == .running {
-            DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+            DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
           } else {
             Image(icon: .taskDaily).font(Typography.icon(13)).foregroundStyle(Palette.ink2)
           }
@@ -240,13 +240,14 @@ struct BotNoticeCard: View {
 
 struct BotEventLine: View {
   let entry: BotEventEntry
+  let clock: HostClock
 
   var body: some View {
     AnsweredRequestLine(
       .quiet(entry.event == .paused ? .pause : .play),
       entry.event == .paused
         ? String(localized: "\(entry.botName) was paused") : String(localized: "\(entry.botName) was resumed"),
-      subject: entry.at > 0 ? BotV2Labels.relativeTime(entry.at) : nil)
+      subject: entry.at > 0 ? BotV2Labels.relativeTime(clock.local(entry.at)) : nil)
   }
 }
 
@@ -420,15 +421,17 @@ struct BotTargetAccessCard: View {
     busy = true
     let mode: BotHostProjectMode? = entry.requestedProjectPath == nil ? .allProjects : .selectedProjects
     let paths: [String]? = entry.requestedProjectPath.map { [$0] }
+    let reviewedLevel = chosenLevel
     Task {
       defer { busy = false }
       if decision != .decline {
         let choosesFullAccess = chosenLevel == .full
         guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
-          model.isOpenEntry(entry.id),
+          model.isOpenEntry(entry.id), model.host.app?.lock.locked != true,
+          chosenLevel == reviewedLevel, BotGrantLevel.upTo(entry.requestedLevel).contains(reviewedLevel),
           model.requests.contains(where: {
             guard case .botTargetAccess(let current) = $0 else { return false }
-            return current.id == entry.id && !current.unregisterProjectOnly
+            return current == entry && !current.unregisterProjectOnly
           })
         else { return }
       }
@@ -437,7 +440,7 @@ struct BotTargetAccessCard: View {
           model.id, entryId: entry.id, decision: decision,
           projectMode: decision == .decline ? nil : mode,
           projectPaths: decision == .decline ? nil : paths,
-          level: decision == .decline ? nil : chosenLevel,
+          level: decision == .decline ? nil : reviewedLevel,
           registerProject: decision == .allowPermanent ? registerProject : nil
         )
       } catch {
@@ -451,6 +454,28 @@ struct BotTargetAccessLine: View {
   let entry: BotTargetAccessEntry
 
   var body: some View {
+    if let handoff = entry.handoff, !entry.unregisterProjectOnly { handed(handoff) } else { placeLine }
+  }
+
+  @ViewBuilder private func handed(_ handoff: BotTargetAccessEntry.Handoff) -> some View {
+    let handle = BotTargetAccessCopy.handoffBotLabel(handoff)
+    switch entry.outcome {
+    case .allowed(let permanent, _, _, _, _):
+      AnsweredRequestLine(
+        .ok,
+        permanent
+          ? String(shown: "Work for \(handle) goes without asking from now on")
+          : String(shown: "You let it hand this to \(handle)"))
+    case .declined: AnsweredRequestLine(.no, String(shown: "Not handed to \(handle)"))
+    case .expired:
+      AnsweredRequestLine(
+        .quiet(.clock), String(shown: "Nobody answered in time"),
+        subject: String(shown: "Not handed to \(handle)"))
+    case .ended, nil: AnsweredRequestLine(.quiet(.bot), String(shown: "No longer asked"), subject: handle)
+    }
+  }
+
+  @ViewBuilder private var placeLine: some View {
     let place =
       entry.requestedProjectName ?? entry.requestedProjectPath.map(SessionLocationInfo.lastPathComponent)
       ?? entry.hostName
@@ -513,27 +538,31 @@ struct BotSshAccessCard: View {
         Button("Allow once", image: .check) { answer(.allowOnce) }
           .buttonStyle(BotAnswerStyle(role: .main, large: true))
       }
-      Button("Always allow SSH to \(server)", image: .checkDouble) { answer(.allowPermanent) }
+      Button("Always allow SSH to \(VisibleText.marked(server))", image: .checkDouble) { answer(.allowPermanent) }
         .buttonStyle(.ghost(.small))
     }
     .disabled(busy || !model.host.state.isConnected)
+    .onChange(of: entry) { _, next in chosenLevel = next.level }
     .failureAlert($failure)
   }
 
   private func answer(_ decision: BotSshAccessDecision) {
+    let reviewedLevel = chosenLevel
     busy = true
     Task {
       defer { busy = false }
       if decision != .decline {
-        let choosesFullAccess = chosenLevel == .exec
-        guard await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
-          model.isOpenEntry(entry.id)
+        let choosesFullAccess = reviewedLevel == .exec
+        guard !entry.endpoint.isEmpty, !choosesFullAccess || entry.level == .exec,
+          await AppLock.mayAuthorize(allows: true, choosesFullAccess: choosesFullAccess),
+          chosenLevel == reviewedLevel, model.host.app?.lock.locked != true,
+          model.isOpenEntry(entry.id), model.requests.contains(.botSshAccess(entry))
         else { return }
       }
       do {
         try await model.host.client.answerBotSshAccess(
           model.id, entryId: entry.id, decision: decision,
-          level: decision == .decline ? nil : chosenLevel
+          level: decision == .decline ? nil : reviewedLevel
         )
       } catch {
         failure = model.host.words(for: error)
@@ -1224,7 +1253,9 @@ struct BotWorkRequestCard: View {
     }
     guard subject.isIncomplete, option.kind.allows else { return send() }
     confirming = RequestAnswer(
-      id: option.id, title: Text(verbatim: option.name), icon: .check, role: .main, missing: subject, action: send)
+      id: option.id, title: Text(verbatim: PermissionOptionCopy.title(for: option, isEdit: entry.toolKind == .edit)),
+      icon: .check, role: .main, missing: subject,
+      action: send)
   }
 }
 
@@ -1504,7 +1535,7 @@ struct BotWorkReadOnlyBar: View {
             .fixedSize()
           }
           if isRunning {
-            DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+            DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
           }
         }
         .padding(.top, 1)

@@ -1047,9 +1047,9 @@
   background: var(--plan-bad-chip);
   color: var(--plan-bad-chip-text);
 }
-.k-u-qtier[data-tone='accent'] {
-  background: color-mix(in srgb, var(--switch-on) 12%, transparent);
-  color: var(--switch-on);
+.k-u-qtier[data-tone='ok'] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
 }
 .k-u-qtier--merged {
   cursor: default;

@@ -12,12 +12,15 @@ import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.buildHostHomeTree
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.waitingEntrySummaryLine
+import com.anzhiyu.yuyucode.android.ui.usage.planPoolSubject
+import com.anzhiyu.yuyucode.android.ui.usage.planUsedUpText
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
@@ -539,7 +542,7 @@ internal fun isInboxEntryBatchEligible(entry: WaitingRequestEntry): Boolean {
 
 /** Extracts the first heading or non-blank line from a plan's Markdown for single-line Inbox rows. */
 internal fun extractPlanTitle(markdown: String): String? {
-    val lines = markdown.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    val lines = markdown.visibleReplyMarkdown().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     if (lines.isEmpty()) return null
     val heading = lines.firstOrNull { it.startsWith("#") }
         ?.trimStart('#')
@@ -1384,21 +1387,25 @@ internal fun computeOverviewSystemAlerts(
         hosts = planSnapshots,
         nowMs = nowMs.toDouble(),
     )
-    if (fullest != null && (fullest.window.reached || fullest.window.percent >= OVERVIEW_QUOTA_ALERT_PERCENT)) {
-        val pct = fullest.window.percent
+    val quota = fullest?.summary?.lead?.window
+    if (fullest != null && quota != null && (quota.reached || quota.percent >= OVERVIEW_QUOTA_ALERT_PERCENT)) {
+        val pct = quota.percent
         val bucket = if (pct >= 100) "max" else (pct / 5).toString()
-        val resetText = fullest.window.limit.resetsAt
+        val subject = planPoolSubject(fullest.label, fullest.summary.lead)
+        val resetText = quota.limit.resetsAt
             ?.let { formatResetShort(it, nowMs.toDouble()) }
             ?.takeIf { it.isNotBlank() }
         val text = when {
-            fullest.window.reached -> YuyuStrings.tf("%@ plan limit reached", fullest.label)
-            resetText != null -> YuyuStrings.tf("%@ plan limit at %lld%% (resets in %@)", fullest.label, pct.toLong(), resetText)
-            else -> YuyuStrings.tf("%@ plan limit at %lld%%", fullest.label, pct.toLong())
+            quota.reached -> planUsedUpText(fullest)
+            resetText != null -> YuyuStrings.tf("%@ plan limit at %lld%% (resets in %@)", subject, pct.toLong(), resetText)
+            else -> YuyuStrings.tf("%@ plan limit at %lld%%", subject, pct.toLong())
         }
+        // A dismissed alert about one pool must not hide the one about the whole plan.
+        val scope = if (fullest.summary.usedUp) "" else ":pool"
         alerts.add(
             OverviewAlertItem(
-                id = "quota:${fullest.label}:${fullest.window.limit.window}:$bucket",
-                tone = if (fullest.window.reached || pct >= 95) OverviewAlertTone.Danger else OverviewAlertTone.Warning,
+                id = "quota:${fullest.label}:${quota.limit.window}:$bucket$scope",
+                tone = if (quota.reached || pct >= 95) OverviewAlertTone.Danger else OverviewAlertTone.Warning,
                 text = text,
                 actionLabel = YuyuStrings.t("View usage"),
                 action = OverviewAlertAction.OpenUsage,
@@ -1578,7 +1585,7 @@ internal fun extractOverviewRecentMessages(state: ThreadState?): List<OverviewRe
         if (out.size >= MAX_CONTEXT_THREAD_MESSAGES) break
         when (val entry = entries[i]) {
             is ThreadEntry.Agent -> {
-                val text = entry.entry.markdown.trim()
+                val text = entry.entry.markdown.visibleReplyMarkdown().trim()
                 if (text.isNotEmpty()) {
                     out.add(
                         OverviewRecentMessage(

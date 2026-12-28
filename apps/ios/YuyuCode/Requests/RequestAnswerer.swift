@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Sends the answers to one session's requests, wherever they are answered: the session's dock or
 /// a card on Home. An answer that allows waits for Face ID first when the user asked for it. One to
@@ -47,6 +47,15 @@ struct RequestAnswerer {
     self.currentRequest = currentRequest
   }
 
+  /// Bind a card or dock to the content it showed, even when the host reuses the same entry id.
+  private var reviewed: OpenRequest?
+
+  func reviewing(_ request: OpenRequest) -> Self {
+    var copy = self
+    copy.reviewed = request
+    return copy
+  }
+
   func currentKey(for request: OpenRequest) -> String {
     guard let currentRequest else { return request.scrollKey }
     return currentRequest(request.id)?.scrollKey ?? ""
@@ -62,6 +71,14 @@ struct RequestAnswerer {
     switch check {
     case .request(let requestId): return isOpenRequest?(requestId) ?? true
     case .entry(let openId):
+      if let reviewed {
+        guard reviewed.id == openId, currentRequest?(openId) == reviewed else { return false }
+        switch reviewed {
+        case .sshAccess, .sshExec, .sshRollout:
+          guard reviewed.canApproveSSH(at: host.clock.hostMs()) else { return false }
+        default: break
+        }
+      }
       if let currentRequest {
         guard let entry = currentRequest(openId) else { return false }
         if case .botTargetAccess(let target) = entry { return !target.unregisterProjectOnly }
@@ -81,9 +98,11 @@ struct RequestAnswerer {
         failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
       }
       if allows || choosesFullAccess {
-        if case .permission = check, !isStillOpen(check) { return requestChanged() }
+        if !isStillOpen(check) { return requestChanged() }
+        guard host.app?.lock.locked != true else { return }
         guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess) else { return }
         guard isStillOpen(check) else { return requestChanged() }
+        guard host.app?.lock.locked != true, host.state.isConnected, !host.wasRemoved else { return }
       }
       sent()
       do {
@@ -94,6 +113,11 @@ struct RequestAnswerer {
       } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
         if let fallbackHost, let fallbackSessionId {
           if case .permission = check, !isStillOpen(check) { return requestChanged() }
+          if allows || choosesFullAccess {
+            guard isStillOpen(check), host.app?.lock.locked != true, !fallbackHost.wasRemoved,
+              fallbackHost.state.isConnected, host.app?.pairedBotHomeHost(fallbackHost.id) === fallbackHost
+            else { return }
+          }
           do {
             try await call(fallbackHost.client, fallbackSessionId)
             return
@@ -135,7 +159,9 @@ struct RequestAnswerer {
   }
 
   func form(_ requestId: String, values: [String: FormValue]) {
-    send(allows: true, check: .request(requestId)) { try await $0.respondWithValues($1, requestId: requestId, values: values) }
+    send(allows: true, check: .request(requestId)) {
+      try await $0.respondWithValues($1, requestId: requestId, values: values)
+    }
   }
 
   func settings(_ entryId: String, _ decision: SettingsChangeEntry.Decision) {
@@ -145,23 +171,33 @@ struct RequestAnswerer {
   }
 
   func surface(_ entryId: String, _ choice: SurfaceAccessEntry.Choice) {
-    send(allows: choice == .allow, check: .entry(entryId)) { try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice == .allow, check: .entry(entryId)) {
+      try await $0.answerSurfaceAccess($1, entryId: entryId, choice: choice)
+    }
   }
 
   func device(_ entryId: String, _ choice: DeviceAccessEntry.Choice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerDeviceAccess($1, entryId: entryId, choice: choice)
+    }
   }
 
   func projectMcp(_ entryId: String, _ choice: ProjectMcpEntry.Choice) {
-    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectMcp($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .skip, check: .entry(entryId)) {
+      try await $0.answerProjectMcp($1, entryId: entryId, choice: choice)
+    }
   }
 
   func mcpChange(_ entryId: String, _ decision: McpChangeEntry.Decision) {
-    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
+    send(allows: decision == .confirm, check: .entry(entryId)) {
+      try await $0.answerMcpChange($1, entryId: entryId, decision: decision)
+    }
   }
 
   func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
-    send(allows: decision == .confirm, check: .entry(entryId)) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+    send(allows: decision == .confirm, check: .entry(entryId)) {
+      try await $0.answerExtensionChange($1, entryId: entryId, decision: decision)
+    }
   }
 
   func botChange(
@@ -230,6 +266,12 @@ struct RequestAnswerer {
     }
   }
 
+  func deferPublish(_ entryId: String) {
+    send(allows: false) {
+      try await $0.answerPublish($1, entryId: entryId, decision: .later, visibility: nil, notes: nil, handle: nil)
+    }
+  }
+
   func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision, grantsFullAccess: Bool = false) {
     send(
       allows: decision == .confirm, choosesFullAccess: decision == .confirm && grantsFullAccess,
@@ -240,11 +282,15 @@ struct RequestAnswerer {
   }
 
   func projectHooks(_ entryId: String, _ choice: ProjectHooksEntry.Choice) {
-    send(allows: choice != .skip, check: .entry(entryId)) { try await $0.answerProjectHooks($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .skip, check: .entry(entryId)) {
+      try await $0.answerProjectHooks($1, entryId: entryId, choice: choice)
+    }
   }
 
   func memory(_ entryId: String, remember: Bool) {
-    send(allows: false) { try await $0.answerMemory($1, entryId: entryId, remember: remember) }
+    send(allows: remember, check: .entry(entryId)) {
+      try await $0.answerMemory($1, entryId: entryId, remember: remember)
+    }
   }
 
   func control(_ entryId: String, _ outcome: ControlAskEntry.Answer) {
@@ -252,11 +298,15 @@ struct RequestAnswerer {
   }
 
   func app(_ entryId: String, _ choice: HostRequestEntry.AppChoice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerComputerApp($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerComputerApp($1, entryId: entryId, choice: choice)
+    }
   }
 
   func site(_ entryId: String, _ choice: HostRequestEntry.SiteChoice) {
-    send(allows: choice != .deny, check: .entry(entryId)) { try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice) }
+    send(allows: choice != .deny, check: .entry(entryId)) {
+      try await $0.answerBrowserOrigin($1, entryId: entryId, choice: choice)
+    }
   }
 
   func declineSetup(_ entryId: String) {

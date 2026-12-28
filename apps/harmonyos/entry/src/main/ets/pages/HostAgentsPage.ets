@@ -7,6 +7,10 @@
 import type { RichAgentStatus } from '@yuyu/kit';
 import type { FileCommand } from '../state/ComposerInput';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { showAppToast } from '../components/ToastOverlay';
+import { harnessesToAddTo } from '../state/HostAgentsProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -47,7 +51,7 @@ export struct HostAgentsPage {
 
   /** An update nobody skipped, of Kettu's own install or of the user's program. */
   private offersUpdate(agent: RichAgentStatus): boolean {
-    return agent.installed && !agent.updateSkipped && (agent.updateAvailable || agent.cli?.latest !== undefined);
+    return agent.installed && !agent.updateSkipped && agent.updateAvailable;
   }
 
   private summary(agent: RichAgentStatus): string {
@@ -60,8 +64,14 @@ export struct HostAgentsPage {
     this.checking = true;
     try {
       await this.store.checkHostAgentUpdates(this.hostId);
-    } catch {
-      // Ignore error.
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure('host_check_agent_updates', error as BotActionError, this.strings.language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.checking = false;
     }
@@ -114,7 +124,7 @@ export struct HostAgentsPage {
   private ComputerCommands() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.control });
+        YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
         Text(yuyuAgentText(this.strings.language).commands)
           .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink).layoutWeight(1);
@@ -132,7 +142,7 @@ export struct HostAgentsPage {
           Text(hostAdminStrings(this.strings.language).offline).fontColor(this.palette.ink2);
         } else {
           if (this.store.commandLoadsByHost[this.hostId]?.loading) {
-            TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+            TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
           } else if (this.store.commandLoadsByHost[this.hostId]?.error || this.store.commandsByHost[this.hostId] === undefined) {
             Text(this.commandFailure()).fontColor(this.palette.ink2);
             Button(hostAdminStrings(this.strings.language).retry)
@@ -190,17 +200,26 @@ export struct HostAgentsPage {
               .enabled(!this.checking)
               .onClick((): void => { void this.runCheckUpdates(); });
 
-            Button(`+ ${yuyuAgentText(this.strings.language).addAgent}`)
-              .height(38).padding({ left: 14, right: 14 }).borderRadius(12)
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-              .onClick((): void => { this.showAddSheet = true; });
+            if (harnessesToAddTo(this.agents()).length > 0) {
+              Button(`+ ${yuyuAgentText(this.strings.language).addAgent}`)
+                .height(38).padding({ left: 14, right: 14 }).borderRadius(12)
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
+                .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                .onClick((): void => { this.showAddSheet = true; });
+            }
           }
           .width('100%');
 
+          if (this.agents().length > 0 && harnessesToAddTo(this.agents()).length === 0) {
+            Text(hostAdminStrings(this.strings.language).agentAddOnComputer)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+          }
+
           // Harnesses & Environment shortcut row
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'wrench', iconSize: 18, tint: this.palette.control });
+            YuyuIcon({ icon: 'wrench', iconSize: 18, tint: this.palette.iconInk });
             Text(hostAdminStrings(this.strings.language).harnessesTitle)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -235,14 +254,17 @@ export struct HostAgentsPage {
                           .fontSize(scaledFont(15, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink)
-                          .maxLines(1);
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .flexShrink(1);
                         if (this.offersUpdate(agent)) {
-                          Text(hostAdminStrings(this.strings.language).agentUpdateBadge)
+                          Text(`${hostAdminStrings(this.strings.language).agentUpdateBadge} ${agent.latestVersion ?? ''}`)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex)).fontWeight(600)
                             .fontColor(this.palette.control).padding({ left: 6, right: 6, top: 1, bottom: 1 })
                             .borderRadius(8).backgroundColor(this.palette.controlTint);
                         }
                       }
+                      .width('100%');
                       Text(this.summary(agent))
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontColor(this.palette.ink3)
@@ -253,7 +275,7 @@ export struct HostAgentsPage {
                     .onClick((): void => this.onOpenAgent(agent.id));
 
                     if (agent.task?.status === 'running') {
-                      TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 15 });
+                      TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 15 });
                     } else {
                       AgentSwitch({
                         store: this.store, hostId: this.hostId, agentId: agent.id, agentName: agent.name,
@@ -267,7 +289,7 @@ export struct HostAgentsPage {
                   .width('100%');
                 }
               }, (agent: RichAgentStatus): string =>
-                `${agent.id}:${agent.enabled}:${agent.available}:${this.summary(agent)}:${this.offersUpdate(agent)}:${agent.task?.status ?? ''}`);
+                `${agent.id}:${agent.enabled}:${agent.available}:${this.summary(agent)}:${this.offersUpdate(agent)}:${agent.latestVersion ?? ''}:${agent.task?.status ?? ''}`);
             }
           }
           .borderRadius(14)

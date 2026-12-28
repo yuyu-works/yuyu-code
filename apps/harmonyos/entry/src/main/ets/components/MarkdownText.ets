@@ -1,3 +1,4 @@
+import type { TranscriptHit } from './TranscriptSearch';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -28,12 +29,18 @@ import type {
   ThreadRefRange,
 } from '@yuyu/kit';
 import { ARTIFACT_TITLES_REVISION_KEY, artifactTitles } from '../state/ArtifactTitles';
+import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
+  appendInlineMathWidthBucket,
   argbHexToCssColor,
   buildInlineMathKey,
+  computeEffectiveFontVp,
   fitInlineMathSize,
   INLINE_MATH_REVISION_KEY,
   inlineMathStore,
+  mathWidthBucket,
+  maxInlineMathWidthVp,
+  resolveMathContainerWidthVp,
 } from '../state/InlineMathStore';
 import type { InlineMathCacheEntry } from '../state/InlineMathStore';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
@@ -62,6 +69,16 @@ const CODE_PREVIEW_LINES = 7;
 @Component
 struct MarkdownCode {
   @Prop code: string = '';
+  @Prop @Watch('revealLine') searchLine: number = -1;
+  @Prop searchAnchor: string = '';
+
+  aboutToAppear(): void {
+    this.revealLine();
+  }
+
+  revealLine(): void {
+    if (this.searchLine >= CODE_PREVIEW_LINES) this.expanded = true;
+  }
   @Prop codeLanguage: string = '';
   @Prop title: string = '';
   @Prop palette: ThemePalette;
@@ -164,6 +181,7 @@ struct MarkdownCode {
                   Span(token.text).fontColor(this.tokenColor(token.kind));
                 }, (token: SyntaxToken, tokenIndex: number): string => `${tokenIndex}:${token.kind}:${token.text}`);
               }
+              .id(this.searchLine === index ? this.searchAnchor : '')
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontFamily(themeCodeFontFamily())
               .copyOption(this.onSelectLine ? CopyOptions.LocalDevice : CopyOptions.None)
@@ -237,17 +255,24 @@ struct MarkdownCode {
 @Component
 export struct MarkdownText {
   @Prop @Watch('onBlocks') blocks: MarkdownBlock[] = [];
-  @Prop palette: ThemePalette;
+  @Prop @Watch('syncInlineMath') palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop @Watch('syncInlineMath') textSizeIndex: number = 2;
   @Prop user: boolean = false;
+  @Prop availableWidthVp: number = 0;
   @Prop @Watch('syncInlineMath') isDark: boolean = false;
   @Prop streaming: boolean = false;
   @Prop scrollAnchorIndex: number = -1;
+  @Prop searchHit: TranscriptHit | null = null;
+  onSearchText?: (controller: TextController) => void;
   @StorageProp(INLINE_MATH_REVISION_KEY) @Watch('onInlineMathRevision') private inlineMathRev: number = 0;
+  @StorageProp(SYSTEM_FONT_SCALE_KEY) @Watch('syncInlineMath') private systemFontScale: number = 1;
   @StorageProp(YUYU_READING_FONT_KEY) private readingFont: ReadingFontChoice = 'system';
   @StorageProp(ARTIFACT_TITLES_REVISION_KEY) private artifactTitlesRev: number = 0;
   @State private mathRenderTick: number = 0;
+  @State private containerWidthVp: number = 320;
+  @State private copiedDisplayMathKey: string = '';
+  private copiedDisplayMathTimer: number = -1;
   private retainedMathKeys: string[] = [];
   private needsArtifactTitles: boolean = false;
   onOpenLocalLink?: (rawTarget: string) => void;
@@ -343,6 +368,18 @@ export struct MarkdownText {
       span.threadRef?.role === 'mark' ? `${span.threadRef.view?.spoken ?? ''}, ` : span.text).join('');
   }
 
+  private matchesSearch(key: string): boolean {
+    const hit = this.searchHit;
+    if (!hit || hit.line >= 0 || !this.blocks[hit.block]) return false;
+    return this.blockRenderKey(this.blocks[hit.block], hit.block) + hit.cell === key;
+  }
+
+  private inlineController(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): TextController {
+    const controller = this.refPress(key, spans, font, bold, muted).controller;
+    if (this.matchesSearch(key)) this.onSearchText?.(controller);
+    return controller;
+  }
+
   private refPress(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): ThreadRefPress {
     let press = this.threadRefPresses.get(key);
     if (press === undefined) {
@@ -392,6 +429,7 @@ export struct MarkdownText {
   aboutToDisappear(): void {
     this.stopRepository?.();
     this.setNeedsArtifactTitles(false);
+    clearTimeout(this.copiedDisplayMathTimer);
     if (this.namesThreadRefs) this.threadRefs?.unsubscribe(this.onThreadRefsChanged);
     if (this.retainedMathKeys.length > 0) {
       inlineMathStore.release(this.retainedMathKeys);
@@ -433,11 +471,51 @@ export struct MarkdownText {
     return artifactTitles.name(artifactId, this.language);
   }
 
+  private effectiveFontVp(baseFp: number): number {
+    return computeEffectiveFontVp(scaledFont(baseFp, this.textSizeIndex), this.systemFontScale);
+  }
+
+  private displayMathFontVp(): number {
+    return Math.max(10, Math.round(this.effectiveFontVp(15) * 1.1 * 10) / 10);
+  }
+
+  private effectiveContainerWidthVp(): number {
+    return resolveMathContainerWidthVp(this.user, this.containerWidthVp, this.availableWidthVp);
+  }
+
+  private maxInlineMathWidth(indentVp: number): number {
+    return maxInlineMathWidthVp(this.effectiveContainerWidthVp(), indentVp);
+  }
+
+  private isDisplayMathBlock(block: MarkdownBlock): boolean {
+    return block.kind === 'code' &&
+      (block.language ?? '').toLowerCase() === 'math' &&
+      (block.code ?? '').trim().length > 0;
+  }
+
   private inlineMathCssColor(span: MarkdownSpan, bold: boolean, muted: boolean): string {
     const raw = muted
       ? this.palette.ink3
-      : (bold || span.bold === true || this.user ? this.palette.ink : this.palette.prose);
+      : (this.user ? this.palette.messageUserFg : (bold || span.bold === true ? this.palette.ink : this.palette.prose));
     return argbHexToCssColor(raw);
+  }
+
+  private displayMathInkColor(): string {
+    return this.user ? this.palette.messageUserFg : this.palette.ink;
+  }
+
+  private displayMathCssColor(): string {
+    return argbHexToCssColor(this.displayMathInkColor());
+  }
+
+  private displayMathKey(block: MarkdownBlock): string {
+    return buildInlineMathKey(
+      (block.code ?? '').trim(),
+      this.displayMathCssColor(),
+      this.displayMathFontVp(),
+      this.isDark,
+      true,
+    );
   }
 
   private collectInlineMathFromSpans(
@@ -448,12 +526,12 @@ export struct MarkdownText {
     seen: Set<string>,
     outKeys: string[],
   ): void {
-    const fontSizeVp = scaledFont(font, this.textSizeIndex);
+    const fontSizeVp = this.effectiveFontVp(font);
     for (let i = 0; i < spans.length; i++) {
       const span = spans[i];
       if (span.style !== 'code' || span.inlineMath !== true) continue;
       const colorCss = this.inlineMathCssColor(span, bold, muted);
-      const key = inlineMathStore.request(span.text, colorCss, fontSizeVp, this.isDark);
+      const key = inlineMathStore.request(span.text, colorCss, fontSizeVp, this.isDark, false);
       if (!seen.has(key)) {
         seen.add(key);
         outKeys.push(key);
@@ -461,12 +539,27 @@ export struct MarkdownText {
     }
   }
 
+  /** Scans all inline and display math formulas in the current blocks and retains their off-screen cache entries. */
   private syncInlineMath(): void {
     const seen = new Set<string>();
     const nextKeys: string[] = [];
     for (let i = 0; i < this.blocks.length; i++) {
       const block = this.blocks[i];
-      if (block.kind === 'table' && block.rows !== undefined) {
+      if (this.isDisplayMathBlock(block)) {
+        if (!(this.streaming && block.unclosed === true)) {
+          const key = inlineMathStore.request(
+            (block.code ?? '').trim(),
+            this.displayMathCssColor(),
+            this.displayMathFontVp(),
+            this.isDark,
+            true,
+          );
+          if (!seen.has(key)) {
+            seen.add(key);
+            nextKeys.push(key);
+          }
+        }
+      } else if (block.kind === 'table' && block.rows !== undefined) {
         for (let r = 0; r < block.rows.length; r++) {
           const row = block.rows[r];
           for (let c = 0; c < row.length; c++) {
@@ -502,10 +595,80 @@ export struct MarkdownText {
     const key = buildInlineMathKey(
       span.text.trim(),
       this.inlineMathCssColor(span, bold, muted),
-      scaledFont(font, this.textSizeIndex),
+      this.effectiveFontVp(font),
       this.isDark,
+      false,
     );
     return inlineMathStore.peek(key);
+  }
+
+  private lookupDisplayMath(block: MarkdownBlock): InlineMathCacheEntry<image.PixelMap> | undefined {
+    if (this.inlineMathRev < 0 || this.mathRenderTick < 0) return undefined;
+    if (!this.isDisplayMathBlock(block)) return undefined;
+    return inlineMathStore.peek(this.displayMathKey(block));
+  }
+
+  private displayMathPixelMap(block: MarkdownBlock): image.PixelMap | undefined {
+    const entry = this.lookupDisplayMath(block);
+    return entry !== undefined && entry.status === 'ready' ? entry.image : undefined;
+  }
+
+  private displayMathWidth(block: MarkdownBlock): number {
+    const entry = this.lookupDisplayMath(block);
+    return entry !== undefined && entry.status === 'ready' ? entry.widthVp : 24;
+  }
+
+  private displayMathHeight(block: MarkdownBlock): number {
+    const entry = this.lookupDisplayMath(block);
+    return entry !== undefined && entry.status === 'ready' ? entry.heightVp : 24;
+  }
+
+  private displayMathIsWide(block: MarkdownBlock): boolean {
+    const eqReserve = (block.equationNumber ?? 0) > 0 ? 44 : 16;
+    const available = Math.max(120, this.effectiveContainerWidthVp() - this.listBlockIndent(block) - eqReserve);
+    return this.displayMathWidth(block) > available;
+  }
+
+  private displayMathIsParseError(block: MarkdownBlock): boolean {
+    const entry = this.lookupDisplayMath(block);
+    return entry !== undefined && entry.status === 'failed' && entry.isParseError;
+  }
+
+  private displayMathErrorMessage(block: MarkdownBlock): string {
+    const entry = this.lookupDisplayMath(block);
+    const msg = entry?.errorMessage ?? '';
+    return msg.length > 0 ? msg : (this.language === 'zh-CN' ? '渲染失败' : 'Could not render');
+  }
+
+  private displayMathErrorFine(block: MarkdownBlock): string {
+    const entry = this.lookupDisplayMath(block);
+    if (entry === undefined) return '';
+    return splitMathErrorSource((block.code ?? '').trim(), entry.errorStart).fine;
+  }
+
+  private displayMathErrorWrong(block: MarkdownBlock): string {
+    const entry = this.lookupDisplayMath(block);
+    const source = (block.code ?? '').trim();
+    if (entry === undefined) return source;
+    return splitMathErrorSource(source, entry.errorStart).wrong;
+  }
+
+  private copyDisplayMath(block: MarkdownBlock): void {
+    const source = block.code ?? '';
+    const key = this.displayMathKey(block);
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, source);
+      void pasteboard.getSystemPasteboard().setData(data);
+      this.copiedDisplayMathKey = key;
+      clearTimeout(this.copiedDisplayMathTimer);
+      this.copiedDisplayMathTimer = setTimeout((): void => {
+        if (this.copiedDisplayMathKey === key) {
+          this.copiedDisplayMathKey = '';
+        }
+      }, 1500);
+    } catch {
+      // Ignore pasteboard unavailability in preview/test environments.
+    }
   }
 
   private inlineMathPixelMap(
@@ -647,19 +810,33 @@ export struct MarkdownText {
 
   private spansMathStatusToken(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): string {
     let token = '';
+    const fontSizeVp = this.effectiveFontVp(font);
     for (let i = 0; i < spans.length; i++) {
       const span = spans[i];
       if (span.style !== 'code' || span.inlineMath !== true) continue;
+      const key = buildInlineMathKey(span.text.trim(), this.inlineMathCssColor(span, bold, muted), fontSizeVp, this.isDark, false);
       const entry = this.lookupInlineMath(span, font, bold, muted);
       const part = entry !== undefined
-        ? `${entry.status}:${entry.widthVp}x${entry.heightVp}:${entry.isParseError ? 'e' : 'n'}`
-        : 'none';
+        ? `${key}:${entry.status}:${entry.widthVp}x${entry.heightVp}:${entry.isParseError ? 'e' : 'n'}`
+        : `${key}:none`;
       token += `|${i}:${part}`;
     }
     return token;
   }
 
   private blockMathStatusToken(block: MarkdownBlock): string {
+    const containerW = this.effectiveContainerWidthVp();
+    if (this.isDisplayMathBlock(block)) {
+      const key = this.displayMathKey(block);
+      const streamTag = this.streaming && block.unclosed === true ? 's1' : 's0';
+      const entry = this.lookupDisplayMath(block);
+      const part = entry !== undefined
+        ? `${entry.status}:${entry.widthVp}x${entry.heightVp}:${entry.isParseError ? 'e' : 'n'}`
+        : 'none';
+      const copiedTag = this.copiedDisplayMathKey === key ? 'c1' : 'c0';
+      const widthBucket = mathWidthBucket(containerW);
+      return `|D:${streamTag}:${copiedTag}:${widthBucket}:${key}:${part}`;
+    }
     if (block.kind === 'code' || block.kind === 'rule') return '';
     if (block.kind === 'table' && block.rows !== undefined) {
       let token = '';
@@ -675,13 +852,36 @@ export struct MarkdownText {
       return token;
     }
     if (block.kind === 'list') {
-      return this.spansMathStatusToken(block.spans, 16, false, block.task === true);
+      return appendInlineMathWidthBucket(
+        this.spansMathStatusToken(block.spans, 16, false, block.task === true),
+        containerW,
+      );
     }
     if (block.kind === 'quote') {
-      return this.spansMathStatusToken(block.spans, 16, false, block.alertKind === undefined);
+      return appendInlineMathWidthBucket(
+        this.spansMathStatusToken(block.spans, 16, false, block.alertKind === undefined),
+        containerW,
+      );
     }
     const font = block.kind === 'heading' && (block.level ?? 0) <= 2 ? 17 : 16;
-    return this.spansMathStatusToken(block.spans, font, block.kind === 'heading', false);
+    return appendInlineMathWidthBucket(
+      this.spansMathStatusToken(block.spans, font, block.kind === 'heading', false),
+      containerW,
+    );
+  }
+
+  private blocksForRender(): MarkdownBlock[] {
+    // Touch reactive layout width, math revision, copy state, and thread-ref ticks so ArkUI V1
+    // re-evaluates ForEach keys when width buckets or cached formula states change.
+    if (
+      this.mathRenderTick < 0 ||
+      this.threadRefTick < 0 ||
+      this.effectiveContainerWidthVp() < 0 ||
+      this.copiedDisplayMathKey.length < 0
+    ) {
+      return this.blocks;
+    }
+    return this.blocks;
   }
 
   private blockRenderKey(block: MarkdownBlock, index: number): string {
@@ -699,13 +899,15 @@ export struct MarkdownText {
     font: number,
     bold: boolean,
     muted: boolean,
+    maxMathWidthVp: number,
   ): string {
     const flags = `${span.bold ? 'b' : ''}${span.italic ? 'i' : ''}${span.strike ? 's' : ''}${span.code ? 'c' : ''}${span.inlineMath ? 'm' : ''}`;
     if (span.threadRef !== undefined) return `${index}:${flags}${this.refPartKey(span.threadRef, span.text)}`;
     if (span.style === 'code' && span.inlineMath === true) {
+      const key = buildInlineMathKey(span.text.trim(), this.inlineMathCssColor(span, bold, muted), this.effectiveFontVp(font), this.isDark, false);
       const entry = this.lookupInlineMath(span, font, bold, muted);
       const status = entry !== undefined ? `${entry.status}:${entry.widthVp}x${entry.heightVp}:${entry.isParseError ? 'e' : 'n'}` : 'none';
-      return `${index}:math:${status}:${font}:${bold ? '1' : '0'}:${muted ? '1' : '0'}:${span.text}`;
+      return `${index}:math:${key}:${status}:${font}:${bold ? '1' : '0'}:${muted ? '1' : '0'}:w${mathWidthBucket(maxMathWidthVp)}`;
     }
     return `${index}:${span.style}:${span.linkKind ?? ''}:${flags}:${span.url ?? ''}:${span.text}`;
   }
@@ -806,8 +1008,8 @@ export struct MarkdownText {
   @Builder
   private InlineText(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean,
     struck: boolean, maxMathWidthVp: number, textKey: string, blockIndex: number) {
-    Text(undefined, this.namesListedRef(spans)
-      ? { controller: this.refPress(textKey, spans, font, bold, muted).controller } : undefined) {
+    Text(undefined, this.namesListedRef(spans) || this.matchesSearch(textKey)
+      ? { controller: this.inlineController(textKey, spans, font, bold, muted) } : undefined) {
       ForEach(this.placed(spans), (span: MarkdownSpan) => {
         if (span.threadRef?.role === 'mark') {
           ImageSpan(span.threadRef.view?.mark === 'running' ? runningMarkPlaceholder() :
@@ -931,12 +1133,13 @@ export struct MarkdownText {
               (this.user ? this.palette.messageUserFg :
                 (bold || span.style === 'strong' || span.bold === true ? this.palette.ink : this.palette.prose)));
         }
-      }, (span: MarkdownSpan, spanIndex: number): string => this.spanRenderKey(span, spanIndex, font, bold, muted));
+      }, (span: MarkdownSpan, spanIndex: number): string => this.spanRenderKey(span, spanIndex, font, bold, muted, maxMathWidthVp));
     }
     .fontFamily(this.proseFontFamily())
     .fontSize(scaledFont(font, this.textSizeIndex))
     .lineHeight(scaledFont(this.user ? 21 : Math.round(font * 1.65), this.textSizeIndex))
     .copyOption(CopyOptions.LocalDevice)
+    .id(this.matchesSearch(textKey) ? this.searchHit!.anchor : '')
     .onTextSelectionChange((start: number, end: number): void => this.selectWords(blockIndex, spans, start, end))
     .accessibilityText(this.spokenText(spans))
     .gestureModifier(this.namesListedRef(spans)
@@ -997,19 +1200,140 @@ export struct MarkdownText {
   }
 
   @Builder
+  private DisplayMathBlock(block: MarkdownBlock) {
+    if (this.streaming && block.unclosed === true) {
+      Text(block.code ?? '')
+        .fontSize(scaledFont(13.5, this.textSizeIndex))
+        .fontFamily(themeCodeFontFamily())
+        .fontColor(this.displayMathInkColor())
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor(this.palette.codeBlock)
+        .borderRadius(10)
+        .border({ width: 0.5, color: this.palette.line });
+    } else if (this.displayMathPixelMap(block) !== undefined) {
+      Row({ space: 8 }) {
+        Scroll() {
+          Image(this.displayMathPixelMap(block)!)
+            .width(this.displayMathWidth(block))
+            .height(this.displayMathHeight(block))
+            .objectFit(ImageFit.Contain)
+            .accessibilityText((block.code ?? '').trim());
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .align(this.displayMathIsWide(block) ? Alignment.Start : Alignment.Center)
+        .layoutWeight(1);
+
+        if ((block.equationNumber ?? 0) > 0) {
+          Text(`(${block.equationNumber})`)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontFamily(SERIF_FONT_FAMILY)
+            .fontColor(this.palette.ink3)
+            .padding({ right: 4 })
+            .flexShrink(0);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 4, right: 4, top: 4, bottom: 4 });
+    } else if (this.displayMathIsParseError(block)) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text('LaTeX')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .flexShrink(0);
+          Text(this.displayMathErrorMessage(block))
+            .fontSize(11)
+            .fontColor(this.palette.danger)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          Text(this.copiedDisplayMathKey === this.displayMathKey(block)
+            ? (this.language === 'zh-CN' ? '已复制' : 'Copied')
+            : (this.language === 'zh-CN' ? '复制' : 'Copy'))
+            .fontSize(11.5)
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .flexShrink(0)
+            .accessibilityText(this.copiedDisplayMathKey === this.displayMathKey(block)
+              ? (this.language === 'zh-CN' ? '已复制' : 'Copied')
+              : (this.language === 'zh-CN' ? '复制公式' : 'Copy formula'))
+            .onClick((): void => this.copyDisplayMath(block));
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        Text() {
+          if (this.displayMathErrorFine(block).length > 0) {
+            Span(this.displayMathErrorFine(block)).fontColor(this.palette.ink);
+          }
+          if (this.displayMathErrorWrong(block).length > 0) {
+            Span(this.displayMathErrorWrong(block)).fontColor(this.palette.dangerStrong);
+          }
+        }
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontFamily(themeCodeFontFamily())
+        .copyOption(CopyOptions.LocalDevice)
+        .width('100%');
+      }
+      .width('100%')
+      .padding(12)
+      .backgroundColor(this.palette.codeBlock)
+      .borderRadius(12)
+      .border({ width: 0.5, color: this.palette.dangerBorder });
+    } else {
+      Row({ space: 8 }) {
+        Scroll() {
+          Text((block.code ?? '').trim())
+            .fontSize(scaledFont(14.5, this.textSizeIndex))
+            .fontFamily(SERIF_FONT_FAMILY)
+            .fontStyle(FontStyle.Italic)
+            .fontColor(this.displayMathInkColor())
+            .copyOption(CopyOptions.LocalDevice)
+            .padding({ left: 8, right: 8, top: 6, bottom: 6 });
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .align(Alignment.Center)
+        .layoutWeight(1);
+
+        if ((block.equationNumber ?? 0) > 0) {
+          Text(`(${block.equationNumber})`)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontFamily(SERIF_FONT_FAMILY)
+            .fontColor(this.palette.ink3)
+            .padding({ right: 4 })
+            .flexShrink(0);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 4, right: 4, top: 4, bottom: 4 });
+    }
+  }
+
+  @Builder
   private Block(block: MarkdownBlock, blockIndex: number) {
-    if (block.kind === 'code' &&
-      ((block.language ?? '').toLowerCase() === 'math' ||
-        (block.language ?? '').toLowerCase() === 'mermaid' ||
+    if (this.isDisplayMathBlock(block)) {
+      Column() {
+        this.DisplayMathBlock(block);
+      }
+      .width('100%')
+      .padding({ left: this.listBlockIndent(block) });
+    } else if (block.kind === 'code' &&
+      ((block.language ?? '').toLowerCase() === 'mermaid' ||
         (block.language ?? '').toLowerCase() === 'svg')) {
       Column() {
         RichBlockWebView({
-          kind: (block.language ?? '').toLowerCase() === 'math'
-            ? 'math'
-            : ((block.language ?? '').toLowerCase() === 'mermaid' ? 'mermaid' : 'svg'),
+          kind: (block.language ?? '').toLowerCase() === 'mermaid' ? 'mermaid' : 'svg',
           source: block.code ?? '',
           isDark: this.isDark,
-          fontSize: scaledFont(15, this.textSizeIndex),
+          fontSize: this.effectiveFontVp(15),
           equationNumber: block.equationNumber ?? 0,
           streaming: this.streaming && block.unclosed === true,
           zh: this.language === 'zh-CN',
@@ -1022,6 +1346,8 @@ export struct MarkdownText {
       Column() {
         MarkdownCode({
           code: block.code ?? '',
+          searchLine: this.searchHit?.block === blockIndex ? this.searchHit!.line : -1,
+          searchAnchor: this.searchHit?.anchor ?? '',
           codeLanguage: block.language ?? '',
           onSelectLine: this.onSelectWords ? (words: string): void => this.onSelectWords?.(block, words) : undefined,
           title: block.title ?? '',
@@ -1095,7 +1421,8 @@ export struct MarkdownText {
             .opacity(block.continued === true ? 0 : 1);
         }
         Column() {
-          this.Inline(block.spans, 16, false, block.task === true, block.task === true, 300,
+          this.Inline(block.spans, 16, false, block.task === true, block.task === true,
+            this.maxInlineMathWidth((block.level ?? 0) * 18 + 28),
             this.blockRenderKey(block, blockIndex), blockIndex);
         }
         .layoutWeight(1)
@@ -1121,7 +1448,7 @@ export struct MarkdownText {
         .alignItems(VerticalAlign.Center);
 
         if (block.spans.length > 0) {
-          this.Inline(block.spans, 16, false, false, false, 300, this.blockRenderKey(block, blockIndex), blockIndex);
+          this.Inline(block.spans, 16, false, false, false, this.maxInlineMathWidth(18), this.blockRenderKey(block, blockIndex), blockIndex);
         }
       }
       .width('100%')
@@ -1130,7 +1457,7 @@ export struct MarkdownText {
       .border({ width: { left: 2 }, color: this.alertAccentColor(block.alertKind) });
     } else if (block.kind === 'quote') {
       Column() {
-        this.Inline(block.spans, 16, false, true, false, 300, this.blockRenderKey(block, blockIndex), blockIndex);
+        this.Inline(block.spans, 16, false, true, false, this.maxInlineMathWidth(18), this.blockRenderKey(block, blockIndex), blockIndex);
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -1145,7 +1472,7 @@ export struct MarkdownText {
         block.kind === 'heading',
         false,
         false,
-        300,
+        this.maxInlineMathWidth(4),
         this.blockRenderKey(block, blockIndex),
         blockIndex,
       );
@@ -1154,7 +1481,7 @@ export struct MarkdownText {
 
   build() {
     Column({ space: 0 }) {
-      ForEach(this.mathRenderTick >= 0 && this.threadRefTick >= 0 ? this.blocks : this.blocks, (block: MarkdownBlock, index: number) => {
+      ForEach(this.blocksForRender(), (block: MarkdownBlock, index: number) => {
         Column() {
           this.Block(block, index);
         }
@@ -1170,7 +1497,8 @@ export struct MarkdownText {
             }
           }
         });
-      }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index));
+      }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index) +
+        (this.searchHit?.block === index && this.searchHit!.line < 0 ? ':hit' + this.searchHit!.cell : ''));
       ForEach(this.githubRefs, (ref: GitHubReference) => {
         GitHubReferenceChip({
           reference: ref, references: this.threadRefs?.github, visible: this.githubVisible,
@@ -1180,6 +1508,14 @@ export struct MarkdownText {
     }
     .alignItems(HorizontalAlign.Start)
     .width(this.user ? 'auto' : '100%')
-    .onVisibleAreaChange([0], (visible: boolean): void => { this.githubVisible = visible; });
+    .onVisibleAreaChange([0], (visible: boolean): void => { this.githubVisible = visible; })
+    .onAreaChange((_oldValue: Area, newValue: Area): void => {
+      // User bubbles size to `auto`, so measuring them reflects content width rather than available space.
+      if (this.user || this.availableWidthVp >= 120) return;
+      const w = Number(newValue.width);
+      if (Number.isFinite(w) && w >= 120 && Math.abs(w - this.containerWidthVp) >= 2) {
+        this.containerWidthVp = w;
+      }
+    });
   }
 }

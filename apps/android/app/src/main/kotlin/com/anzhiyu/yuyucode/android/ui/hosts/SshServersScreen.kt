@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.BoundedFileRead
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
@@ -71,6 +72,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.readPickedUriBounded
 import com.anzhiyu.yuyucode.kit.client.deleteSshCredential
 import com.anzhiyu.yuyucode.kit.client.deleteSshServers
 import com.anzhiyu.yuyucode.kit.client.exportSshAudit
@@ -108,6 +110,9 @@ import com.anzhiyu.yuyucode.kit.model.SshVaultServer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** Maximum size accepted when loading a local SSH private key file (matches desktop 64 KiB cap). */
+internal const val SSH_KEY_FILE_MAX_BYTES: Int = 64 * 1024
 
 private sealed class SshSubView {
     data object Root : SshSubView()
@@ -280,7 +285,7 @@ fun SshServersScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (probing) {
                                 Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                                    DotMatrix(size = 14.dp, color = colors.control)
+                                    DotMatrix(size = 14.dp, color = colors.ink3)
                                 }
                             } else if (activeServers.isNotEmpty()) {
                                 HostTopBarIconButton(
@@ -546,8 +551,8 @@ fun SshServersScreen(
                                                     if (isLeased) {
                                                         YuyuTag(
                                                             text = YuyuStrings.t("Leased"),
-                                                            color = colors.att,
-                                                            background = colors.attTint,
+                                                            color = colors.success,
+                                                            background = colors.successTint,
                                                         )
                                                     }
                                                 }
@@ -821,7 +826,7 @@ fun SshServerDetailScreen(
                                 enabled = !probing,
                                 onClick = onProbe,
                             )
-                            if (probing) DotMatrix(size = 14.dp, color = colors.control)
+                            if (probing) DotMatrix(size = 14.dp, color = colors.ink3)
                             if (probe != null && (probe.status == SshProbeStatus.NEW_FINGERPRINT || probe.status == SshProbeStatus.MISMATCH)) {
                                 YuyuButton(
                                     text = YuyuStrings.t("Review fingerprint"),
@@ -1344,10 +1349,26 @@ private fun SshCredentialsSubPage(
         val keyFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 scope.launch {
-                    val text = withContext(Dispatchers.IO) {
-                        runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
+                    val readResult = withContext(Dispatchers.IO) {
+                        readPickedUriBounded(
+                            context = context,
+                            uri = uri,
+                            maxBytes = SSH_KEY_FILE_MAX_BYTES,
+                            fallbackName = "id_key",
+                        )
                     }
-                    if (!text.isNullOrBlank()) privateKey = text
+                    when (readResult) {
+                        is BoundedFileRead.Ok -> {
+                            val text = readResult.bytes.toString(Charsets.UTF_8)
+                            if (text.isNotBlank()) privateKey = text
+                        }
+                        is BoundedFileRead.TooLarge -> {
+                            app.showToast(YuyuStrings.t("File is too large"))
+                        }
+                        is BoundedFileRead.Unreadable -> {
+                            app.showToast(YuyuStrings.t("Failed to read selected file"))
+                        }
+                    }
                 }
             }
         }
@@ -1666,8 +1687,8 @@ private fun SshAuditLogSubPage(
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         YuyuTag(
                                             text = auditActionLabel(rec.action),
-                                            color = if (rec.ok) colors.primaryInk else colors.dangerStrong,
-                                            background = if (rec.ok) colors.primaryBg else colors.dangerTint,
+                                            color = if (rec.ok) colors.info else colors.dangerStrong,
+                                            background = if (rec.ok) colors.infoTint else colors.dangerTint,
                                         )
                                         Text(
                                             text = rec.servers.joinToString(", "),

@@ -13,6 +13,7 @@ const DOT_COLOR = {
   neutral: 'text-tertiary',
   info: 'text-info',
   warning: 'text-warning',
+  attention: 'text-attention-dot',
   error: 'text-danger',
 } as const
 
@@ -23,7 +24,7 @@ function State({
   compact,
   children,
 }: {
-  variant: 'neutral' | 'info' | 'warning' | 'error'
+  variant: 'neutral' | 'info' | 'warning' | 'attention' | 'error'
   dot?: 'still' | 'live'
   /** Only a dot in the state's color, where a tab has no room for the words. */
   compact?: boolean
@@ -66,10 +67,13 @@ type HolderStatusKey =
   | 'external'
   | 'unknown'
 
-function holderVariant(status: HolderStatusKey): 'neutral' | 'info' | 'warning' | 'error' {
+function holderVariant(
+  status: HolderStatusKey,
+): 'neutral' | 'info' | 'warning' | 'attention' | 'error' {
   if (status === 'failed') return 'error'
-  if (status === 'auth_required' || status === 'awaiting_permission') return 'warning'
-  if (status === 'running' || status === 'starting' || status === 'external') return 'info'
+  if (status === 'auth_required') return 'warning'
+  if (status === 'running' || status === 'awaiting_permission') return 'attention'
+  if (status === 'starting' || status === 'external') return 'info'
   return 'neutral'
 }
 

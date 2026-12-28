@@ -851,6 +851,7 @@ export const HOST_METHODS_CLOSED = {
     'bots.channelGroupAnswer',
     'bots.channelReplyAnswer',
     'bots.memoryProposals',
+    'bots.answerRoleProposal',
     'bots.answerMemoryProposal',
     'plugins.pendingProjectAdds',
     'plugins.answerProjectAdd',

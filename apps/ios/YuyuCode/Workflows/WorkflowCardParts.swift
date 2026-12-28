@@ -176,8 +176,12 @@ struct WorkflowGoLabel: View {
 
 /// One thing a workflow made, as a row shows it.
 struct WorkflowOutput: Identifiable {
+  struct File: Identifiable, Hashable {
+    let id: String
+  }
+
   enum Target: Hashable {
-    case document(id: String, version: Int), link(URL)
+    case document(id: String, version: Int), link(URL), file(File)
   }
 
   let id: Int
@@ -185,7 +189,7 @@ struct WorkflowOutput: Identifiable {
   var color = Palette.ink2
   let title: String
   var detail: String?
-  /// What a tap opens; a file and a branch are only named.
+  /// What a tap opens; a branch is only named.
   var target: Target?
 
   static func list(
@@ -212,7 +216,8 @@ struct WorkflowOutput: Identifiable {
           target: link.map(Target.link))
       case .file(let title, let detail, let path):
         let shown = TaskDeliverableDisplay.file(title: title, detail: detail, path: path)
-        return WorkflowOutput(id: index, icon: .file, title: shown.title, detail: shown.subtitle)
+        return WorkflowOutput(
+          id: index, icon: .file, title: shown.title, detail: shown.subtitle, target: .file(File(id: path)))
       case .link(let title, let detail, let url):
         let shown = TaskDeliverableDisplay.link(title: title, detail: detail, url: url)
         return WorkflowOutput(

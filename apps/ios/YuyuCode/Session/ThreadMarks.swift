@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// What the thread's text marks: the words of a find, yellow, and orange in the match shown; and
+/// What the thread's text marks: the words of a find, yellow, and blue in the match shown; and
 /// the passages the user commented on, tinted blue with the comment's number after them.
 struct ThreadMarks: Equatable {
   var words: [String] = []
@@ -16,7 +16,9 @@ struct ThreadMarks: Equatable {
     $0.userInterfaceStyle == .dark
       ? UIColor(red: 0.98, green: 0.8, blue: 0.08, alpha: 0.3) : UIColor(red: 0.98, green: 0.8, blue: 0.08, alpha: 0.45)
   }
-  static let found = UIColor(Palette.fox).withAlphaComponent(0.42)
+  static let found = UIColor { traits in
+    UIColor(Palette.control).resolvedColor(with: traits).withAlphaComponent(0.36)
+  }
   static let comment = UIColor { traits in
     UIColor(Palette.control).resolvedColor(with: traits).withAlphaComponent(
       traits.userInterfaceStyle == .dark ? 0.22 : 0.14)

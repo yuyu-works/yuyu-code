@@ -11,8 +11,8 @@ public struct SubscriptionAlert: Hashable, Sendable, CustomStringConvertible {
   public let agentId: String?
   let digests: [String]
   private let sender: String?
-  private let sentAt: Date?
-  private let route: String?
+  let sentAt: Date?
+  let route: String?
 
   public var description: String { "SubscriptionAlert(\(level.rawValue))" }
 
@@ -50,6 +50,17 @@ public struct SubscriptionAlert: Hashable, Sendable, CustomStringConvertible {
     digests = (keys.isEmpty ? [key] : keys).map {
       Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString()
     }
+  }
+
+  init?(notice: PushNotice) {
+    guard notice.kind == .subscriptionExpiry else { return nil }
+    let level = notice.limitLevel.flatMap(Level.init(rawValue:))
+    self.level = level ?? .soon
+    sender = notice.host
+    agentId = notice.agentId
+    digests = notice.subscriptionKeys ?? []
+    sentAt = notice.subscriptionSentAt
+    route = level == nil ? nil : notice.subscriptionRoute
   }
 
   public enum Destination: Equatable, Sendable {

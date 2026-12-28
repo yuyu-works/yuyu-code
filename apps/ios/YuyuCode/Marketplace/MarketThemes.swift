@@ -578,7 +578,7 @@ struct ThemeDiscoverRow: View {
   @ViewBuilder
   private var trailingAction: some View {
     if isBusy {
-      DotMatrix(phase: .chase, size: 15, tint: Palette.control)
+      DotMatrix(phase: .chase, size: 15, tint: Palette.ink3)
         .frame(width: 68, height: 30)
     } else if let installed {
       if updateVersion != nil {
@@ -1121,7 +1121,7 @@ struct InstalledThemesSection: View {
   ) -> some View {
     HStack(spacing: 8) {
       if isUpdating {
-        DotMatrix(phase: .chase, size: 15, tint: Palette.control).frame(width: 48, height: 30)
+        DotMatrix(phase: .chase, size: 15, tint: Palette.ink3).frame(width: 48, height: 30)
       } else if let market = item.marketplace, updateVersion != nil, isOnline {
         MarketPillButton(title: "Update") {
           Task {
@@ -1260,13 +1260,23 @@ struct InstalledThemesSection: View {
   }
 
   private func handleFileImport(_ result: Result<URL, any Error>) async {
+    let url: URL
     do {
-      let url = try result.get()
-      let accessed = url.startAccessingSecurityScopedResource()
-      defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-      let data = try Data(contentsOf: url)
+      url = try result.get()
+    } catch {
+      importError = error.localizedDescription
+      return
+    }
+    let fileName = url.lastPathComponent
+    let maxBytes = PickedFileLimits.themeBytes(forFileName: fileName)
+    do {
+      let data = try await Task.detached(priority: .userInitiated) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        return try PickedFileReader.readBytes(at: url, maxBytes: maxBytes)
+      }.value
       let response = try await themes.installFile(
-        fileName: url.lastPathComponent, data: data, on: host, activate: true)
+        fileName: fileName, data: data, on: host, activate: true)
       switch response.status {
       case "installed":
         let displayName = response.name ?? url.deletingPathExtension().lastPathComponent
@@ -1283,6 +1293,8 @@ struct InstalledThemesSection: View {
           response.error.map(ThemeStore.describeError)
           ?? String(localized: "Could not read this theme file.")
       }
+    } catch AttachmentFile.ReadFailure.tooLarge {
+      importError = ThemeStore.describeError(ThemeFileError(code: "too-large", file: fileName, line: 1))
     } catch {
       importError = error.localizedDescription
     }

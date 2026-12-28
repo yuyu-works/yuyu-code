@@ -25,6 +25,8 @@ import type {
   PluginSettingOption,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -35,7 +37,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle, rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { classifyHostLoadFailure, hostLoadFailureReason, hostSettingsLoadFailedTitle } from '../yuyu/YuyuServerCopy';
 import type { HostLoadFailure } from '../yuyu/YuyuServerCopy';
 import {
   yuyuPluginAllowsFrom,
@@ -121,8 +123,14 @@ export struct HostPluginsSettingsPage {
     try {
       await this.store.checkHostPluginUpdates(this.hostId);
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch (err) {
-      showAppToast(rpcFailureWords(err, this.strings.language));
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure('host_check_plugin_updates', error as BotActionError, this.strings.language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.checking = false;
     }
@@ -511,7 +519,7 @@ export struct HostPluginsSettingsPage {
 
                   if (plugin.contents.memoryBackend !== undefined && plugin.contents.memoryBackend !== null) {
                     Row({ space: 8 }) {
-                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.control });
+                      YuyuIcon({ icon: 'database', iconSize: 14, tint: this.palette.iconInk });
                       Column({ space: 2 }) {
                         Text(hostAdminStrings(this.strings.language).memoryProviderRowTitle)
                           .fontSize(scaledFont(13, this.store.textSizeIndex))

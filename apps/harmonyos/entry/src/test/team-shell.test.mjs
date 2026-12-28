@@ -6,8 +6,11 @@ import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
-import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
+import { SystemColorMode } from '../main/ets/state/SystemColorMode.ts';
+import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
+import * as settingsTrail from '../main/ets/state/SettingsTrail.ts';
 import { calm } from './team-flows.mjs';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
@@ -35,19 +38,19 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   };
   // What the page only tells the store is of no interest here.
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
-  const choose = (id, teamId) => { void app.desk.choose(id, teamId); };
+  const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    IOS_PARITY_UI: false, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
-    notificationController: {}, updateSessionCard() {},
+    notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
     shareOwner: () => '', securityLock: { isLocked: false },
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
-    backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
-    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' },
+    backSteps: new BackSteps(), formatCount, ...settingsTrail, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
+    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' }, projectWaitingCount,
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
   await before({ ...team, store });

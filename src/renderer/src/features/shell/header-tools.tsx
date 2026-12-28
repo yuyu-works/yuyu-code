@@ -385,7 +385,7 @@ function BarButton({
     <Tooltip key={drawnKey(button)}>
       <TooltipTrigger render={button}>
         {running ? (
-          <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
+          <TurnDots phase="working" className="size-3.5" />
         ) : (
           <PaneIcon icon={icon} size={16} />
         )}

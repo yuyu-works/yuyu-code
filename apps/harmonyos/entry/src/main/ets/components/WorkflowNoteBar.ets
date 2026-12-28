@@ -20,6 +20,7 @@ export struct WorkflowNoteBar {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
+  onWriting: (focused: boolean) => void = () => {};
   onEdit: (text: string) => void = () => {};
   onSend: () => void = () => {};
 
@@ -47,6 +48,8 @@ export struct WorkflowNoteBar {
           .layoutWeight(1)
           .enterKeyType(this.returnToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
           .accessibilityDescription(this.hint)
+          .onFocus((): void => this.onWriting(true))
+          .onBlur((): void => this.onWriting(false))
           .onChange((text: string): void => this.onEdit(text))
           .onSubmit((): void => {
             if (this.returnToSend && this.ready()) this.onSend();

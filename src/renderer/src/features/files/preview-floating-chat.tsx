@@ -34,7 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { Markdown } from '@renderer/features/session/markdown'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -452,7 +452,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       data-preview-chat-send=""
       onClick={submit}
     >
-      {sending ? <TurnDots phase="working" /> : <PaneIcon icon={SentIcon} size={14} />}
+      {sending ? <WaitDots className="text-current" /> : <PaneIcon icon={SentIcon} size={14} />}
     </button>
   )
 

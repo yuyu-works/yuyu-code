@@ -23,6 +23,7 @@ import {
   providerEnabledModelCount,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   addModelEdit,
@@ -328,7 +329,9 @@ export struct ModelProvidersPage {
 
   private problemText(p: HostModelProvider, outcome: ProviderSaveOutcome, modelId: string): string {
     const t = providersThemesStrings(this.lang);
-    const error = outcome.error ?? '';
+    const error = outcome.problem === 'unread'
+      ? friendlyErrorWords(outcome.error ?? '', this.lang)
+      : friendlyServiceErrorWords(outcome.error ?? '', this.lang, 'provider');
     switch (outcome.problem) {
       case 'unread':
         return t.providersSaveUnread.replace('{error}', error);
@@ -1146,7 +1149,7 @@ export struct ModelProvidersPage {
 
           if ((this.loading || (!this.loaded && this.loadFailure === null)) && this.providers.length === 0) {
             Row({ space: 10 }) {
-              TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
               Text(providersThemesStrings(this.lang).loading)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
@@ -2011,7 +2014,7 @@ export struct ModelProvidersPage {
           if (this.viewMode === 'list' && this.isOnline()) {
             Button({ type: ButtonType.Circle }) {
               if (this.loading) {
-                TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+                TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
               }

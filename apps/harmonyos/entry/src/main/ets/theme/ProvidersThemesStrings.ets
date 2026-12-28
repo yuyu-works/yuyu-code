@@ -122,6 +122,7 @@ export interface ProvidersThemesCopy {
   sshEnableTitle: string;
   sshEnableSub: string;
   sshMismatchBannerTitle: string;
+  sshMismatchBannerBodyOne: string;
   sshMismatchBannerBody: string;
   sshTierAll: string;
   sshTierStandard: string;
@@ -143,7 +144,7 @@ export interface ProvidersThemesCopy {
   sshServerDetailTitle: string;
   sshProbeVerify: string;
   sshProbing: string;
-  sshAliasLabel: string;
+  sshNameLabel: string;
   sshHostLabel: string;
   sshPortLabel: string;
   sshUsernameLabel: string;
@@ -180,6 +181,27 @@ export interface ProvidersThemesCopy {
   sshAuditExported: string;
   sshAuditEmpty: string;
   sshAuditFilterAll: string;
+  sshLoadFailed: string;
+  sshPortInvalid: string;
+  sshConfigSignIn: string;
+  sshCheckSignInFailed: string;
+  sshCheckGitOnly: string;
+  sshCheckUnreachable: string;
+  sshCheckFailed: string;
+  sshCheckEmpty: string;
+  sshCredKeyFile: string;
+  sshCredKeyFilePath: string;
+  sshCredPasswordPlaceholder: string;
+  sshCredSocketPath: string;
+  sshAgentSystem: string;
+  sshAgentCustom: string;
+  sshAuditGrant: string;
+  sshAuditRevoke: string;
+  sshAuditReadFile: string;
+  sshAuditExec: string;
+  sshAuditListPorts: string;
+  sshAuditPortForward: string;
+  sshAuditBlocked: string;
 
   // Cloud Sync
   syncTitle: string;
@@ -195,13 +217,12 @@ export interface ProvidersThemesCopy {
   syncPendingSection: string;
   syncExecutableReviewTitle: string;
   syncExecutableReviewBody: string;
-  syncApproveSelected: string;
-  syncRejectSelected: string;
   syncSasTitle: string;
-  syncSasBody: string;
-  syncSasApprove: string;
-  syncSasReject: string;
+  syncSasIncoming: string;
+  syncSasOutgoing: string;
+  syncStatusNotIncluded: string;
   syncConflictsTitle: string;
+  syncConflictsBodyOne: string;
   syncConflictsBody: string;
   syncVaultSection: string;
   syncBackendLabel: string;
@@ -253,19 +274,22 @@ export interface ProvidersThemesCopy {
   appIconTitle: string;
   appIconClassicSection: string;
   appIconOrigamiSection: string;
+  appIconCurledSection: string;
   appIconCurrentBadge: string;
-  appIconHarmonyNote: string;
+  appIconNote: string;
+  appIconNeedsUpdate: string;
+  appIconFailed: string;
 
   // Owner-editable Remote Access (D2)
   remoteAccessTitle: string;
   remoteEnabledTitle: string;
   remoteEnabledSub: string;
   remoteHostNameLabel: string;
-  remoteAllowTerminal: string;
-  remoteAllowTerminalSub: string;
   remoteDiscoverable: string;
   remoteDiscoverableSub: string;
   remotePreventSleep: string;
+  remotePreventSleepAc: string;
+  remotePreventSleepAlways: string;
   remotePreventSleepSub: string;
   remoteOfficialRelay: string;
   remoteOwnRelay: string;
@@ -274,7 +298,7 @@ export interface ProvidersThemesCopy {
   remoteDirectToggle: string;
   remoteLanWebToggle: string;
   remoteDirectPortLabel: string;
-  remoteDirectPortInvalid: string;
+  remoteDirectPortAuto: string;
   remoteDirectAddressesLabel: string;
   remoteForwardsSection: string;
   remoteAllowForwards: string;
@@ -284,16 +308,6 @@ export interface ProvidersThemesCopy {
   remoteInboxSection: string;
   remoteInboxRequireConfirm: string;
   remoteDangerSection: string;
-  remoteResetBtn: string;
-  remoteGuardTitle: string;
-  remoteGuardConfirmBtn: string;
-  remoteGuardDisableRemote: string;
-  remoteGuardDisableRelay: string;
-  remoteGuardDisableOwnRelay: string;
-  remoteGuardDisableDirect: string;
-  remoteGuardChangePort: string;
-  remoteGuardReset: string;
-  remoteGuardRemoveThisDevice: string;
 
   // Computers & You Parity
   localNetworkLabel: string;
@@ -307,7 +321,6 @@ export interface ProvidersThemesCopy {
   sessionTitlesLabel: string;
   sessionTitlesSub: string;
   hostAddedTitle: string;
-  hostAddedNamePlaceholder: string;
   hostAddedNotifySection: string;
   hostAddedDone: string;
   agentExpiredBanner: string;
@@ -454,7 +467,8 @@ const EN: ProvidersThemesCopy = {
   sshEnableTitle: 'Managed SSH Vault',
   sshEnableSub: 'Allow agents to request time-limited, audited SSH access to servers saved on this computer.',
   sshMismatchBannerTitle: 'Host key changed',
-  sshMismatchBannerBody: '{n} server(s) reported a different SSH host key fingerprint. Review before trusting.',
+  sshMismatchBannerBodyOne: '1 server reported a different SSH host key fingerprint. Review before trusting.',
+  sshMismatchBannerBody: '{n} servers reported a different SSH host key fingerprint. Review before trusting.',
   sshTierAll: 'All tiers',
   sshTierStandard: 'Standard',
   sshTierProduction: 'Production',
@@ -475,7 +489,7 @@ const EN: ProvidersThemesCopy = {
   sshServerDetailTitle: 'SSH Server',
   sshProbeVerify: 'Probe & verify host key',
   sshProbing: 'Probing…',
-  sshAliasLabel: 'Alias',
+  sshNameLabel: 'Name',
   sshHostLabel: 'Host',
   sshPortLabel: 'Port',
   sshUsernameLabel: 'Username',
@@ -503,15 +517,36 @@ const EN: ProvidersThemesCopy = {
   sshCredPassword: 'Password',
   sshCredKey: 'Private key',
   sshCredAgent: 'SSH agent',
-  sshCredSecretPlaceholder: 'Paste private key or password…',
+  sshCredSecretPlaceholder: 'Paste private key…',
   sshCredPassphrasePlaceholder: 'Key passphrase (optional)',
   sshCredRotateHint: 'Leave secret empty to keep the existing encrypted credential.',
   sshAuditTitle: 'SSH Audit Log',
   sshAuditSearchPlaceholder: 'Filter by server, command, or agent…',
-  sshAuditExport: 'Copy JSONL',
+  sshAuditExport: 'Copy whole log',
   sshAuditExported: 'Copied audit log JSONL',
   sshAuditEmpty: 'No SSH audit records match this filter.',
   sshAuditFilterAll: 'All',
+  sshLoadFailed: 'Couldn’t read this computer’s SSH servers',
+  sshPortInvalid: 'The port has to be a number from 1 to 65535.',
+  sshConfigSignIn: 'The computer’s SSH config',
+  sshCheckSignInFailed: 'Sign-in failed',
+  sshCheckGitOnly: 'Git only',
+  sshCheckUnreachable: 'Unreachable',
+  sshCheckFailed: 'Check failed',
+  sshCheckEmpty: 'The computer checked nothing. Refresh the list and try again.',
+  sshCredKeyFile: 'Key file',
+  sshCredKeyFilePath: 'Path of the key on the computer, like ~/.ssh/id_ed25519',
+  sshCredPasswordPlaceholder: 'Password',
+  sshCredSocketPath: 'Agent socket path on the computer',
+  sshAgentSystem: 'System',
+  sshAgentCustom: 'Custom',
+  sshAuditGrant: 'Access given',
+  sshAuditRevoke: 'Access taken back',
+  sshAuditReadFile: 'File read',
+  sshAuditExec: 'Command',
+  sshAuditListPorts: 'Ports listed',
+  sshAuditPortForward: 'Port forward',
+  sshAuditBlocked: 'Blocked',
 
   syncTitle: 'Cloud Sync',
   syncStatusCardTitle: 'End-to-End Encrypted Sync',
@@ -523,17 +558,16 @@ const EN: ProvidersThemesCopy = {
   syncNowBtn: 'Sync now',
   syncKeyTransferCta: 'Request key transfer from another computer',
   syncKeyTransferHint: 'Transfers your encrypted sync key from another signed-in Yuyu Code computer after verifying a 6-digit code.',
-  syncPendingSection: 'Waiting for local approval',
+  syncPendingSection: 'Waiting on the computer',
   syncExecutableReviewTitle: 'Executable config changes',
-  syncExecutableReviewBody: 'Review command lines synced from other devices before this computer runs them.',
-  syncApproveSelected: 'Approve selected',
-  syncRejectSelected: 'Reject selected',
+  syncExecutableReviewBody: 'Synced from other devices and not run yet. Approve or reject them on this computer in Settings › Cloud sync.',
   syncSasTitle: 'Verify 6-digit sync code',
-  syncSasBody: 'Confirm this code matches the code shown on {device} before approving key transfer.',
-  syncSasApprove: 'Approve transfer',
-  syncSasReject: 'Reject',
+  syncSasIncoming: '{device} asks for the sync key. Compare the code, then answer on this computer.',
+  syncSasOutgoing: 'Compare the code on {device}, then approve it there.',
+  syncStatusNotIncluded: 'Not available for this account',
   syncConflictsTitle: 'Text conflicts',
-  syncConflictsBody: '{n} item(s) changed on two computers at once. Review or resolve on desktop.',
+  syncConflictsBodyOne: '1 item changed on two computers at once. Resolve it on the computer.',
+  syncConflictsBody: '{n} items changed on two computers at once. Resolve them on the computer.',
   syncVaultSection: 'Encrypted Vault',
   syncBackendLabel: 'Storage backend',
   syncFingerprintLabel: 'Key fingerprint',
@@ -582,18 +616,21 @@ const EN: ProvidersThemesCopy = {
   appIconTitle: 'App icon',
   appIconClassicSection: 'Classic',
   appIconOrigamiSection: 'Origami',
+  appIconCurledSection: 'Curled Fox',
   appIconCurrentBadge: 'Current',
-  appIconHarmonyNote: 'Preview the full Yuyu Code icon collection. Dynamic launcher icon switching on HarmonyOS uses your selected preference when supported by the system.',
+  appIconNote: 'Changes the icon on your home screen. It can take a moment to show.',
+  appIconNeedsUpdate: 'Changing the app icon needs HarmonyOS 7 or later.',
+  appIconFailed: "Couldn't change the icon",
 
   remoteAccessTitle: 'Remote Access',
   remoteEnabledTitle: 'Remote access',
   remoteEnabledSub: 'Allow paired phones and browsers to connect to this computer.',
   remoteHostNameLabel: 'Computer name',
-  remoteAllowTerminal: 'Allow remote terminals',
-  remoteAllowTerminalSub: 'Let paired devices open interactive shell terminals on this computer.',
   remoteDiscoverable: 'Discoverable on account',
   remoteDiscoverableSub: 'Let your other signed-in devices find this computer automatically.',
   remotePreventSleep: 'Prevent idle sleep',
+  remotePreventSleepAc: 'When plugged in',
+  remotePreventSleepAlways: 'Always',
   remotePreventSleepSub: 'Keep this computer awake while remote sessions are active.',
   remoteOfficialRelay: 'Official relay',
   remoteOwnRelay: 'Own relay',
@@ -601,8 +638,8 @@ const EN: ProvidersThemesCopy = {
   remoteDirectSection: 'Direct Connections',
   remoteDirectToggle: 'Direct connections',
   remoteLanWebToggle: 'Local network web client',
-  remoteDirectPortLabel: 'TCP port (1024–65535)',
-  remoteDirectPortInvalid: 'Port must be between 1024 and 65535 (or 0 for automatic).',
+  remoteDirectPortLabel: 'TCP port',
+  remoteDirectPortAuto: 'Automatic',
   remoteDirectAddressesLabel: 'Advertised addresses',
   remoteForwardsSection: 'Port Tunnels',
   remoteAllowForwards: 'Allow port tunnels',
@@ -612,16 +649,6 @@ const EN: ProvidersThemesCopy = {
   remoteInboxSection: 'File Inbox',
   remoteInboxRequireConfirm: 'Confirm before saving files',
   remoteDangerSection: 'Reset',
-  remoteResetBtn: 'Reset remote access…',
-  remoteGuardTitle: 'This change may disconnect this phone',
-  remoteGuardConfirmBtn: 'Continue anyway',
-  remoteGuardDisableRemote: 'Turning off remote access will immediately disconnect this phone. You will need physical access to the computer to turn it back on.',
-  remoteGuardDisableRelay: 'This phone is currently connected through the official relay (or has no other enabled transport). Turning it off may disconnect you.',
-  remoteGuardDisableOwnRelay: 'This phone is currently connected through your own relay (or has no other enabled transport). Turning it off may disconnect you.',
-  remoteGuardDisableDirect: 'This phone is currently connected directly over the local network (or has no other enabled transport). Turning it off may disconnect you.',
-  remoteGuardChangePort: 'You are currently connected over a direct port. Changing the TCP port will drop this connection while the host rebinds.',
-  remoteGuardReset: 'Resetting remote access regenerates this computer’s identity key and unpairs every device, including this phone.',
-  remoteGuardRemoveThisDevice: 'Removing this phone revokes its pairing immediately. You will need to pair again from the computer.',
 
   localNetworkLabel: 'Local network',
   liveBadge: 'Live',
@@ -633,8 +660,7 @@ const EN: ProvidersThemesCopy = {
   defaultAgentFooter: 'Used when starting a new session on this computer unless you pick another agent.',
   sessionTitlesLabel: 'Generate session titles',
   sessionTitlesSub: 'Automatically summarize new sessions with a short title.',
-  hostAddedTitle: 'Name this computer',
-  hostAddedNamePlaceholder: 'e.g. Studio Mac',
+  hostAddedTitle: 'Computer added',
   hostAddedNotifySection: 'Notifications from this computer',
   hostAddedDone: 'Finish setup',
   agentExpiredBanner: 'Sign-in expired. Re-authenticate on this computer or sign in again below.',
@@ -781,6 +807,7 @@ const ZH: ProvidersThemesCopy = {
   sshEnableTitle: '托管 SSH 保险库',
   sshEnableSub: '允许智能体按需申请限时、可审计的 SSH 权限来访问保存在此电脑上的服务器。',
   sshMismatchBannerTitle: '主机公钥指纹已变更',
+  sshMismatchBannerBodyOne: '有 1 台服务器返回的 SSH 主机公钥与已固定指纹不一致，请核对后再信任。',
   sshMismatchBannerBody: '有 {n} 台服务器返回的 SSH 主机公钥与已固定指纹不一致，请核对后再信任。',
   sshTierAll: '全部等级',
   sshTierStandard: '普通节点',
@@ -802,7 +829,7 @@ const ZH: ProvidersThemesCopy = {
   sshServerDetailTitle: 'SSH 服务器',
   sshProbeVerify: '探测并验证主机指纹',
   sshProbing: '探测中…',
-  sshAliasLabel: '别名',
+  sshNameLabel: '名称',
   sshHostLabel: '主机地址',
   sshPortLabel: '端口',
   sshUsernameLabel: '用户名',
@@ -830,15 +857,36 @@ const ZH: ProvidersThemesCopy = {
   sshCredPassword: '密码',
   sshCredKey: '私钥',
   sshCredAgent: 'SSH Agent',
-  sshCredSecretPlaceholder: '粘贴私钥内容或密码…',
+  sshCredSecretPlaceholder: '粘贴私钥内容…',
   sshCredPassphrasePlaceholder: '私钥口令（可选）',
   sshCredRotateHint: '留空则保留现有加密凭据不变。',
   sshAuditTitle: 'SSH 审计日志',
   sshAuditSearchPlaceholder: '按服务器、命令或智能体筛选…',
-  sshAuditExport: '复制 JSONL',
+  sshAuditExport: '复制全部日志',
   sshAuditExported: '已复制审计日志 JSONL',
   sshAuditEmpty: '没有符合筛选条件的 SSH 审计记录。',
   sshAuditFilterAll: '全部',
+  sshLoadFailed: '读不到这台电脑的 SSH 服务器',
+  sshPortInvalid: '端口要填 1 到 65535 之间的数字。',
+  sshConfigSignIn: '用电脑的 SSH 配置',
+  sshCheckSignInFailed: '登录失败',
+  sshCheckGitOnly: '仅限 Git',
+  sshCheckUnreachable: '连不上',
+  sshCheckFailed: '检查失败',
+  sshCheckEmpty: '电脑没有检查任何服务器，请刷新列表后再试。',
+  sshCredKeyFile: '密钥文件',
+  sshCredKeyFilePath: '密钥在电脑上的路径，如 ~/.ssh/id_ed25519',
+  sshCredPasswordPlaceholder: '密码',
+  sshCredSocketPath: '代理套接字在电脑上的路径',
+  sshAgentSystem: '系统',
+  sshAgentCustom: '自定义',
+  sshAuditGrant: '授予访问',
+  sshAuditRevoke: '收回访问',
+  sshAuditReadFile: '读取文件',
+  sshAuditExec: '运行命令',
+  sshAuditListPorts: '查看端口',
+  sshAuditPortForward: '端口转发',
+  sshAuditBlocked: '已拦截',
 
   syncTitle: '云同步',
   syncStatusCardTitle: '端到端加密同步',
@@ -850,16 +898,15 @@ const ZH: ProvidersThemesCopy = {
   syncNowBtn: '立即同步',
   syncKeyTransferCta: '从另一台电脑请求密钥交接',
   syncKeyTransferHint: '核对 6 位安全码后，从另一台已登录的鱼鱼 Code 电脑加密传输同步密钥。',
-  syncPendingSection: '等待本地审批',
+  syncPendingSection: '等待在电脑上处理',
   syncExecutableReviewTitle: '可执行配置变更',
-  syncExecutableReviewBody: '请先审查来自其他设备的命令行配置，确认安全后再允许此电脑生效。',
-  syncApproveSelected: '批准所选',
-  syncRejectSelected: '拒绝所选',
+  syncExecutableReviewBody: '从其他设备同步而来，尚未运行。请在这台电脑的「设置 › 云同步」中批准或拒绝。',
   syncSasTitle: '核对 6 位同步安全码',
-  syncSasBody: '请确认下方安全码与「{device}」上显示的完全一致后再批准密钥交接。',
-  syncSasApprove: '批准交接',
-  syncSasReject: '拒绝',
+  syncSasIncoming: '「{device}」请求同步密钥。请核对安全码，然后在这台电脑上答复。',
+  syncSasOutgoing: '请在「{device}」上核对安全码，然后在那台电脑上批准。',
+  syncStatusNotIncluded: '此账号暂不可用',
   syncConflictsTitle: '文本冲突',
+  syncConflictsBodyOne: '有 1 项配置在多台电脑上同时修改，请在桌面端查看并解决冲突。',
   syncConflictsBody: '有 {n} 项配置在多台电脑上同时修改，请在桌面端查看并解决冲突。',
   syncVaultSection: '加密保险库',
   syncBackendLabel: '存储后端',
@@ -909,18 +956,21 @@ const ZH: ProvidersThemesCopy = {
   appIconTitle: '应用图标',
   appIconClassicSection: '经典',
   appIconOrigamiSection: '折纸',
+  appIconCurledSection: '卷尾狐',
   appIconCurrentBadge: '当前',
-  appIconHarmonyNote: '浏览完整鱼鱼 Code 图标合集；在系统支持动态桌面图标切换时将应用您的选择。',
+  appIconNote: '会更换桌面上的鱼鱼 Code 图标，可能需要片刻才显示。',
+  appIconNeedsUpdate: '更换应用图标需要 HarmonyOS 7 或更高版本。',
+  appIconFailed: '没能更换图标',
 
   remoteAccessTitle: '远程访问',
   remoteEnabledTitle: '远程访问',
   remoteEnabledSub: '允许已配对的手机与浏览器连接此电脑。',
   remoteHostNameLabel: '电脑名称',
-  remoteAllowTerminal: '允许远程终端',
-  remoteAllowTerminalSub: '允许已配对设备在此电脑打开交互式终端。',
   remoteDiscoverable: '同账号自动发现',
   remoteDiscoverableSub: '允许登录同一账号的其他设备自动发现此电脑。',
   remotePreventSleep: '防止闲置休眠',
+  remotePreventSleepAc: '接通电源时',
+  remotePreventSleepAlways: '始终',
   remotePreventSleepSub: '远程会话活跃时保持此电脑唤醒。',
   remoteOfficialRelay: '官方中继',
   remoteOwnRelay: '自建中继',
@@ -928,8 +978,8 @@ const ZH: ProvidersThemesCopy = {
   remoteDirectSection: '直连设置',
   remoteDirectToggle: '局域网直连',
   remoteLanWebToggle: '局域网网页端',
-  remoteDirectPortLabel: 'TCP 端口（1024–65535）',
-  remoteDirectPortInvalid: '端口必须在 1024–65535 之间（填 0 表示自动分配）。',
+  remoteDirectPortLabel: 'TCP 端口',
+  remoteDirectPortAuto: '自动',
   remoteDirectAddressesLabel: '广播地址',
   remoteForwardsSection: '端口转发',
   remoteAllowForwards: '允许端口转发',
@@ -939,16 +989,6 @@ const ZH: ProvidersThemesCopy = {
   remoteInboxSection: '文件收件箱',
   remoteInboxRequireConfirm: '保存文件前需要确认',
   remoteDangerSection: '重置',
-  remoteResetBtn: '重置远程访问…',
-  remoteGuardTitle: '此更改可能导致当前手机断开连接',
-  remoteGuardConfirmBtn: '仍然继续',
-  remoteGuardDisableRemote: '关闭远程访问后，当前手机会立即断开，且只能在电脑本机重新开启。',
-  remoteGuardDisableRelay: '当前手机正通过官方中继连接（或无其他可用通道），关闭后可能会断连。',
-  remoteGuardDisableOwnRelay: '当前手机正通过自建中继连接（或无其他可用通道），关闭后可能会断连。',
-  remoteGuardDisableDirect: '当前手机正通过局域网直连（或无其他可用通道），关闭后可能会断连。',
-  remoteGuardChangePort: '当前手机正在使用直连端口，修改 TCP 端口后主机重新绑定会导致本次连接中断。',
-  remoteGuardReset: '重置远程访问会重新生成电脑身份密钥并解除全部设备配对（包含本机）。',
-  remoteGuardRemoveThisDevice: '移除当前手机会立即撤销配对授权，之后需在电脑端重新配对。',
 
   localNetworkLabel: '局域网',
   liveBadge: '实时',
@@ -960,8 +1000,7 @@ const ZH: ProvidersThemesCopy = {
   defaultAgentFooter: '在这台电脑新建会话时默认选中的智能体，也可随时在会话中切换。',
   sessionTitlesLabel: '自动生成会话标题',
   sessionTitlesSub: '根据首轮对话自动提炼简短会话标题。',
-  hostAddedTitle: '为这台电脑命名',
-  hostAddedNamePlaceholder: '例如：Studio Mac',
+  hostAddedTitle: '电脑已添加',
   hostAddedNotifySection: '来自这台电脑的通知',
   hostAddedDone: '完成设置',
   agentExpiredBanner: '登录状态已过期，请在电脑端或下方重新认证。',
@@ -1001,18 +1040,21 @@ export function syncDomainLabel(key: string, lang: AppLanguage): string {
   const zh = lang === 'zh-CN';
   switch (key) {
     case 'settings': return zh ? '通用设置' : 'Settings';
-    case 'agents': return zh ? '智能体配置' : 'Agents';
-    case 'providers': return zh ? '模型服务商' : 'Model Providers';
+    case 'themes': return zh ? '主题' : 'Themes';
+    case 'skills': return zh ? '技能' : 'Skills';
     case 'mcp': return zh ? 'MCP 服务器' : 'MCP Servers';
     case 'workflows': return zh ? '工作流' : 'Workflows';
-    case 'skills': return zh ? '技能' : 'Skills';
-    case 'roles': return zh ? '角色' : 'Roles';
-    case 'themes': return zh ? '主题' : 'Themes';
-    case 'bots': return zh ? 'Bot 与团队' : 'Bots';
+    case 'commands-roles': return zh ? '命令与角色' : 'Commands and roles';
+    case 'plugins': return zh ? '插件' : 'Plugins';
     case 'memory': return zh ? '记忆' : 'Memories';
-    case 'sshVault': return zh ? 'SSH 保险库' : 'SSH Vault';
     case 'secrets': return zh ? '密钥与凭据' : 'Secrets';
-    case 'sessions': return zh ? '会话历史' : 'Sessions';
+    case 'hosts-network': return zh ? '电脑与网络' : 'Computers and network';
+    case 'tasks-board': return zh ? '任务与项目' : 'Tasks and projects';
+    case 'client-prefs': return zh ? '客户端偏好' : 'App preferences';
+    case 'botPersonas': return zh ? 'Bot 人设' : 'Bot personas';
+    case 'routines': return zh ? '例行任务' : 'Routines';
+    case 'sshBookmarks': return zh ? 'SSH 书签' : 'SSH bookmarks';
+    case 'modelProviders': return zh ? '模型服务商' : 'Model providers';
     default: return key;
   }
 }
@@ -1061,35 +1103,4 @@ export const HELP_FAQ_ITEMS: HelpFaqItem[] = [
     questionZh: '自定义主题如何同步到这部手机？',
     answerZh: '在任一台已连接的鱼鱼 Code 电脑上安装的主题都会出现在「外观 › 主题」中；点击即可在手机端实时应用浅色与深色配色，也可随时恢复默认主题。',
   },
-];
-
-export interface AppIconOption {
-  id: string;
-  nameEn: string;
-  nameZh: string;
-  group: 'classic' | 'origami';
-  bgHex: string;
-  accentHex: string;
-  markHex: string;
-}
-
-/** 15-icon catalog aligned with mobile hi-fi & iOS PR #222 (Classic 6 + Origami 9). */
-export const APP_ICON_CATALOG: AppIconOption[] = [
-  // Classic (6)
-  { id: 'classic-light', nameEn: 'Yuyu Code Light', nameZh: '经典浅色', group: 'classic', bgHex: '#F9F9F8', accentHex: '#2563EB', markHex: '#18181A' },
-  { id: 'classic-dark', nameEn: 'Yuyu Code Dark', nameZh: '经典深色', group: 'classic', bgHex: '#141416', accentHex: '#4D8DFF', markHex: '#F4F4F5' },
-  { id: 'classic-cobalt', nameEn: 'Cobalt', nameZh: '钴蓝', group: 'classic', bgHex: '#2563EB', accentHex: '#93C5FD', markHex: '#FFFFFF' },
-  { id: 'classic-slate', nameEn: 'Slate', nameZh: '石墨灰', group: 'classic', bgHex: '#334155', accentHex: '#38BDF8', markHex: '#F8FAFC' },
-  { id: 'classic-ember', nameEn: 'Ember', nameZh: '余烬橙', group: 'classic', bgHex: '#D95D39', accentHex: '#FDE68A', markHex: '#FFFFFF' },
-  { id: 'classic-forest', nameEn: 'Forest', nameZh: '松林绿', group: 'classic', bgHex: '#166534', accentHex: '#86EFAC', markHex: '#FFFFFF' },
-  // Origami (9)
-  { id: 'origami-fox', nameEn: 'Origami Fish', nameZh: '折纸白鱼', group: 'origami', bgHex: '#FFF7ED', accentHex: '#EA580C', markHex: '#9A3412' },
-  { id: 'origami-midnight', nameEn: 'Midnight Fold', nameZh: '午夜折纸', group: 'origami', bgHex: '#0F172A', accentHex: '#60A5FA', markHex: '#E2E8F0' },
-  { id: 'origami-sakura', nameEn: 'Sakura', nameZh: '樱粉', group: 'origami', bgHex: '#FDF2F8', accentHex: '#EC4899', markHex: '#9D174D' },
-  { id: 'origami-mint', nameEn: 'Mint', nameZh: '薄荷青', group: 'origami', bgHex: '#ECFDF5', accentHex: '#10B981', markHex: '#065F46' },
-  { id: 'origami-indigo', nameEn: 'Indigo', nameZh: '靛蓝', group: 'origami', bgHex: '#312E81', accentHex: '#A5B4FC', markHex: '#EEF2FF' },
-  { id: 'origami-amber', nameEn: 'Amber', nameZh: '琥珀金', group: 'origami', bgHex: '#FEF3C7', accentHex: '#D97706', markHex: '#78350F' },
-  { id: 'origami-crimson', nameEn: 'Crimson', nameZh: '绯红', group: 'origami', bgHex: '#881337', accentHex: '#FDA4AF', markHex: '#FFF1F2' },
-  { id: 'origami-paper', nameEn: 'Paper', nameZh: '宣纸白', group: 'origami', bgHex: '#F5F5F4', accentHex: '#57534E', markHex: '#1C1917' },
-  { id: 'origami-obsidian', nameEn: 'Obsidian', nameZh: '黑曜石', group: 'origami', bgHex: '#09090B', accentHex: '#3C85E9', markHex: '#FFFFFF' },
 ];

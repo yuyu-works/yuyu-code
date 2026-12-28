@@ -99,6 +99,10 @@ class SignInBrowserTest {
         val others = mapOf<String, (Phone) -> String>(
             "another" to { it.approve().replace("&state=", "&state=x") },
             "another, refused" to { it.approve("access_denied").replace("&state=", "&state=x") },
+            "wrong address" to { "bad.invalid:/other?" + it.approve().substringAfter('?') },
+            "duplicate state" to { it.approve() + "&state=other" },
+            "duplicate code" to { it.approve() + "&code=other" },
+            "mixed success and error" to { it.approve() + "&error=access_denied" },
             "of none" to { it.approve().substringBefore("&state=") },
         )
         for (isCompany in listOf(false, true)) for ((kind, answer) in others) for (isRestarted in listOf(false, true)) {

@@ -13,7 +13,7 @@ struct TeamJoinCard: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 30)) { context in
       let words = words(now: context.date)
-      TeamCard(icon: .phone, tone: isOver ? nil : .blue, title: words.title, text: words.text) { actions }
+      TeamCard(icon: .phone, title: words.title, text: words.text) { actions }
     }
     // Somebody may be on the phone with the user and start any moment.
     .task(id: phase == .active && isWaiting) {

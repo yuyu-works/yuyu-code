@@ -1,7 +1,6 @@
 /* Marketplace, seventh draft: one row of places, a title on every page, one card for everything. The rest comes from the app's own CSS. */
 :root {
-  /* Connecting has a green of its own, what is yours stays quiet, a step stands on teal. */
-  --market-link: oklch(from var(--success) l 0.115 h);
+  /* What is yours stays quiet, a step stands on teal. */
   --market-own: light-dark(
     color-mix(in srgb, var(--text-primary) 7%, transparent),
     color-mix(in srgb, var(--text-primary) 9%, transparent)
@@ -112,13 +111,13 @@
   min-width: 16px;
   padding: 0 4px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
   font-size: calc(11px * var(--ui-scale));
   font-style: normal;
   font-weight: 600;
   line-height: calc(16px * var(--ui-scale));
   text-align: center;
-  color: var(--attention);
+  color: var(--warning);
   font-variant-numeric: tabular-nums;
 }
 .mkt-find {
@@ -696,13 +695,10 @@
 .mkt .mkt-get:hover {
   background: color-mix(in srgb, var(--ink) 12%, transparent);
 }
-/* What a button does has a color of its own, and what it says about the copy here takes the same one. */
+/* A button is blue whatever it does (docs/colors.md); the words beside it say what is wrong. */
 .mkt,
 .mkt-over {
-  --go-get: var(--control-on);
-  --go-link: var(--market-link);
-  --go-new: var(--kind-canvas);
-  --go-warn: var(--attention);
+  --go: var(--control-on);
 }
 :is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go] {
   background: color-mix(in srgb, var(--go) 10%, transparent);
@@ -713,12 +709,6 @@
 :is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go]:hover {
   background: color-mix(in srgb, var(--go) 17%, transparent);
 }
-:is(.mkt, .mkt-over) [data-go='get'] {
-  --go: var(--go-get);
-}
-:is(.mkt, .mkt-over) [data-go='link'] {
-  --go: var(--go-link);
-}
 .mkt .mkt-get[data-go='link'],
 :is(.mkt, .mkt-over) .mkt-b[data-go='link'] {
   background: color-mix(in srgb, var(--go) 13%, transparent);
@@ -727,12 +717,6 @@
 .mkt .mkt-get[data-go='link']:hover,
 :is(.mkt, .mkt-over) .mkt-b[data-go='link']:hover {
   background: color-mix(in srgb, var(--go) 21%, transparent);
-}
-:is(.mkt, .mkt-over) [data-go='new'] {
-  --go: var(--go-new);
-}
-:is(.mkt, .mkt-over) [data-go='warn'] {
-  --go: var(--go-warn);
 }
 :is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go='own'] {
   background: color-mix(in srgb, var(--ink) 7%, transparent);
@@ -750,7 +734,7 @@
 }
 .mkt [data-new],
 .mkt .mkt-status[data-tone='new'] {
-  color: color-mix(in srgb, var(--go-new) 76%, var(--ink));
+  color: color-mix(in srgb, var(--control-on) 76%, var(--ink));
 }
 .mkt-got > svg {
   color: var(--success);

@@ -637,7 +637,7 @@ function RoleHeading({
       {DELIVERY_HEADING.test(textOf(children)) && (
         <>
           {' '}
-          <Pill tone="primary">{t('manage.deliveryTag')}</Pill>
+          <Pill>{t('manage.deliveryTag')}</Pill>
         </>
       )}
     </Tag>

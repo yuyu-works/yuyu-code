@@ -1,3 +1,4 @@
+import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
@@ -144,9 +145,10 @@ test('unmuting in settings preserves sessions added before the first write', asy
   const { store, client, requests, reply } = directLink();
   const gate = holdNotificationWrite(client);
   const failures = [];
+  store.showToast = message => failures.push(message);
   const { HostNotificationsSettingsPage } = load('pages/HostNotificationsSettingsPage.ets', {
     tabComputers, offeredNotificationKinds, SUBSCRIPTION_DATES,
-    toastFailure: request => request.catch(error => failures.push(error.message)),
+    formatAppActionFailure,
   });
   const page = open(HostNotificationsSettingsPage, { store, hostId: 'h1', strings: { language: 'en' } });
   reply(requests[0], true, ['before']);

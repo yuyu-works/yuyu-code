@@ -15,7 +15,7 @@ struct BotChatRoute: Hashable, Codable {
   var revealRequestId: String? = nil
 }
 
-/// 指向某只 Bot 的三段式工作面板（Tasks / Memory / Space）。
+/// Route to one of a Bot's dedicated pages (Tasks, Memory, or Files).
 struct BotPanelRoute: Hashable, Codable {
   enum Tab: String, Hashable, Codable, CaseIterable, Identifiable {
     case tasks
@@ -143,14 +143,14 @@ enum BotV2Labels {
     case .read: (Palette.ink2, Palette.subtle)
     case .write: (Palette.info, Palette.infoTint)
     case .commands: (Palette.primaryInk, Palette.primaryBg)
-    case .full: (Palette.att, Palette.attTint)
+    case .full: (Palette.warning, Palette.warningTint)
     }
   }
 
   static func sshLevelColor(_ level: BotSshGrantLevel) -> (ink: Color, tint: Color) {
     switch level {
     case .read: (Palette.ink2, Palette.subtle)
-    case .exec: (Palette.att, Palette.attTint)
+    case .exec: (Palette.warning, Palette.warningTint)
     }
   }
 
@@ -186,7 +186,7 @@ enum BotV2Labels {
     _ status: BotRequestStatus, of request: BotRequest?
   ) -> (text: String, ink: Color, tint: Color) {
     if status == .waitingUser, request?.isInterruptedWaiting == true {
-      return (String(localized: "Interrupted"), Palette.att, Palette.attTint)
+      return (String(localized: "Interrupted"), Palette.warning, Palette.warningTint)
     }
     if status == .failed, request?.interruptedRoutineId != nil {
       return (String(localized: "Interrupted"), Palette.ink2, Palette.subtle)
@@ -202,9 +202,9 @@ enum BotV2Labels {
     case .waitingUser:
       (String(localized: "Needs you"), Palette.att, Palette.attTint)
     case .approvalTimeout:
-      (String(localized: "Timed out"), Palette.att, Palette.attTint)
+      (String(localized: "Timed out"), Palette.warning, Palette.warningTint)
     case .running:
-      (String(localized: "Running"), Palette.online, Palette.successTint)
+      (String(localized: "Running"), Palette.att, Palette.attTint)
     case .queued, .received:
       (String(localized: "Queued"), Palette.info, Palette.infoTint)
     case .waitingHost:

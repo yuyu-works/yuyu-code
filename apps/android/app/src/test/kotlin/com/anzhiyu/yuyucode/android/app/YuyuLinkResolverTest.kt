@@ -366,13 +366,34 @@ class YuyuLinkResolverTest {
     }
 
     @Test
-    fun `handles invalid kettu paths, oauth callbacks, and session links explicitly`() = runTest {
-        val hostA = FakeHost("h-a", "Mac", sessionIds = setOf("sess_1"))
+    fun `handles invalid kettu paths and session or artifact links containing callback explicitly`() = runTest {
+        val artId = "art_01M8YG41KWYR99RSENN8EMKZHW"
+        val hostA = FakeHost("h-a", "Mac", artifacts = setOf(artId), sessionIds = setOf("sess_1", "callback-debug-1"))
         val hostB = FakeHost("h-b", "Linux", sessionIds = setOf("sess_2"))
 
         assertEquals(
-            YuyuLinkResolution.OAuth("kettu://callback?code=123"),
+            YuyuLinkResolution.Notice("Unsupported Kettu link."),
             resolveYuyuLink("kettu://callback?code=123", hosts = listOf(hostA)),
+        )
+        assertEquals(
+            YuyuLinkResolution.OpenRoute(
+                route = AppRoute.Artifact(
+                    hostId = "h-a",
+                    artifactId = artId,
+                    initialPlace = "section/oauth-callback-handling",
+                ),
+            ),
+            resolveYuyuLink(
+                "kettu://artifact/$artId/section/oauth-callback-handling",
+                hosts = listOf(hostA),
+                preferredHostId = "h-a",
+            ),
+        )
+        assertEquals(
+            YuyuLinkResolution.OpenRoute(
+                route = AppRoute.Session(SessionRef("h-a", "callback-debug-1")),
+            ),
+            resolveYuyuLink("kettu://session/callback-debug-1", hosts = listOf(hostA), preferredHostId = "h-a"),
         )
         assertEquals(
             YuyuLinkResolution.Notice("Invalid artifact link."),

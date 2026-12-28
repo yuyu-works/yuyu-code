@@ -1,9 +1,16 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
+import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
+import { parseDeviceActivityList } from './HostAdminProtocol';
+import { buildSessionsSnapshotParams } from './SwarmProtocol';
 import { activeWorkflow, canStopWorkflowImmediately, workflowNoteSession } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
+  activeProjectOwnerByPath,
+  isActiveBotWork,
+  projectGroupPath,
   PhoneReportLog,
   AGENT_INBOX_DEFAULT_LATER_MS,
   AgentInboxAnswer,
@@ -35,13 +42,13 @@ import {
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
   setShownLanguage,
+  IOS_PARITY_UI,
   AccountComputer,
   AccountError,
   AccountHost,
   X25519KeyPair, AccountPairing, createPairGroup, DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput, outgoingGroupCode,
   AccountPairingFailure,
   AccountPairingStep,
-  AddOwnRelayInput,
   AgentCapabilities,
   AgentDefaultProviderChoice,
   AgentProvidersConfig,
@@ -104,6 +111,7 @@ import {
   BotGrantLabelStore,
   BotGrantLevel,
   BotHandoffView,
+  BotGroupsState,
   BotHostProjectMode,
   BotHostTarget,
   BotJobContext,
@@ -116,6 +124,7 @@ import {
   BotReassignResult,
   BotReassignTarget,
   botReportPlace,
+  BotPinEntry,
   BotRequest,
   BotRoutineSummary,
   BotRoutingMode,
@@ -197,10 +206,17 @@ import {
   wireBotAvatarForHost,
   isPictureAvatar,
   withBotUnread,
+  buildBotPinPayload,
   buildHarmonyHello,
   buildHomeGroups,
   buildPreferMessage,
+  buildProjectPinPayload,
+  buildSessionPinPayload,
+  buildTaskPinPatch,
+  ContainerPinScope,
   countOverviewReady,
+  effectiveContainerPinScope,
+  effectiveSessionPinScope,
   InboxNeedFilter,
   ComputerAppChoice,
   ComputerUseStatus,
@@ -209,7 +225,6 @@ import {
   ConversationBuildContext,
   ConversationRow,
   ConversationRows,
-  ClaudeSettings,
   CloudflareConnectionResult,
   deriveHostRelayCapabilities,
   DeviceAccessChoice,
@@ -231,6 +246,7 @@ import {
   GenUiStateMap,
   GitHubStarState,
   GitPanelStatus,
+  HarmonyChannelCompression,
   HarmonyTransportDialer,
   healPairedHostRelay,
   shownHostName,
@@ -259,6 +275,7 @@ import {
   HostNotificationsState,
   HostRelayCapabilities,
   HostSettings,
+  HostSettingsAgentPatch,
   HostSettingsPatch,
   HostSummary,
   HostRelay,
@@ -292,7 +309,6 @@ import {
   orderedBySequence,
   orderHomeBots,
   OutlineEntry,
-  OwnRelayCheck,
   OwnRelayEndpoint,
   ownRelayDisplayName,
   ownRelayEndpoint,
@@ -314,6 +330,7 @@ import {
   parseRemoteStatus,
   partitionHostSessions,
   PendingPairingCard,
+  PinScope,
   ProblemReportOutcome,
   Project,
   ProjectFolderList,
@@ -323,12 +340,13 @@ import {
   ProjectWorktreeSettings,
   RelayGroup,
   RelayRegionSample,
-  RelayRoutingMode,
   removeFromSequence,
   removePrefixFromSequence,
   ReportExtra,
   ReportRange,
   ReportOwner,
+  ResolvedBotPin,
+  resolveBotPin,
   RichAgentStatus,
   seedSequence,
   SharingStatus,
@@ -355,6 +373,7 @@ import {
   SessionBoardWork,
   RemoteAccessSettingsData,
   RemoteAccessStatusData,
+  RemotePairedDevice,
   ArtifactCommentAnchor,
   ArtifactCommentThread,
   ArtifactCommentThreadFull,
@@ -456,6 +475,7 @@ import {
   SessionViewer,
   SideChatAgent,
   TaskStartInput,
+  TaskStepSummary,
   TaskSummary,
   TaskViewSummary,
   ToolTimes,
@@ -520,6 +540,8 @@ import {
   preferredSystemLanguageTag,
 } from './LanguagePreferenceSync';
 import { themeStore } from './ThemeStore';
+import { runHostHarnessUninstall } from './HostAgentsProtocol';
+import type { HostHarnessUninstallOps } from './HostAgentsProtocol';
 import {
   listAllAgentProviders,
   listModelProviders,
@@ -564,6 +586,7 @@ import {
   buildWorkflowEnabledParams,
   ListingChangePayload,
 } from './MarketplaceProtocol';
+import type { AutoCompactSettings } from './SessionInfoModel';
 import { getAppVersionName } from './AppVersion';
 import type { BotAvatarFetchResult, BotAvatarImageBridge } from './BotAvatarImageCache';
 import { deviceKey } from './DeviceKey';
@@ -577,6 +600,18 @@ import { common } from '@kit.AbilityKit';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { svgToPngDataUrl } from './BotAvatarPixels';
+import {
+  ActionInFlightGate,
+  botActionFailedLead,
+  botPauseActionKey,
+  botRestoreChatActionKey,
+  botUnarchiveTasksActionKey,
+  formatBotActionFailure,
+  formatBotBatchFailure,
+} from './BotActionFeedback';
+import type { BotActionError, BotBatchOutcome } from './BotActionFeedback';
+import { formatAppActionFailure } from './ActionFeedback';
+import type { ActionResult } from './ActionFeedback';
 import {
   pickAttachments, prepareAttachment, prepareSharedFile, attachmentName, isImageAttachment, releaseCameraCapture,
   SharedFileError,
@@ -608,6 +643,8 @@ import {
   artifactLinkSwitchedHostText,
 } from '../yuyu/YuyuArtifactLinkText';
 import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
+import { restoreWelcomeSteps, savedWelcomeSteps, WELCOME_PATH_KEY } from '../yuyu/parity/YuyuWelcomeSteps';
+import type { WelcomeStageStep } from '../yuyu/parity/YuyuWelcomeSteps';
 import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { botActionErrorWords, shareRefusal } from '../yuyu/YuyuBotRefusalText';
 import {
@@ -687,6 +724,7 @@ import {
   buildDeviceInputParams,
   buildDeviceSessionParams,
   buildDeviceSetAppearanceParams,
+  findComputerHolder,
   parseMobileDeviceAllowed,
   parseMobileDeviceAppearance,
   parseMobileDeviceChrome,
@@ -696,6 +734,7 @@ import {
   parseMobileDeviceScreen,
   parseMobileDeviceScreenshot,
 } from './MobileDeviceProtocol';
+import type { ComputerHolder } from './MobileDeviceProtocol';
 import {
   buildAcceptMcpToolsParams,
   legacyMcpEntry,
@@ -746,8 +785,13 @@ import {
   pendingAskReadKey,
   retainPlanDrafts,
 } from './RequestStore';
-import type { NeedItem, PendingSessionAskState } from './RequestStore';
+import type { NeedItem, PendingAskRead, PendingSessionAskState } from './RequestStore';
+import type { AnswerOutcome } from './RequestAnswerFeedback';
+import { formatRequestAnswerError } from './RequestAnswerFeedback';
+import type { WaitingPlace } from './PublishedNotices';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
+import { classifyHostErrorDelivery, friendlyErrorWords } from './ErrorWords';
+import { needWords } from '../yuyu/parity/YuyuNeedText';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import {
   allDiscoveredBotTargets,
@@ -772,6 +816,7 @@ import type { NativeHostCallbacks, StoredHosts } from './LiveHost';
 import { finishInBackground } from './BackgroundWork';
 import type { FileCommand } from './ComposerInput';
 import { withSessionChanges, withThread } from './SessionUpdates';
+import { requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { PreferencesDraftStorage } from './DraftStore';
@@ -817,7 +862,8 @@ import {
   APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
   APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
   APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_RETURN_TO_SEND,
-  APPEARANCE_KEY_RUNNING_SEND_MODE, APPEARANCE_KEY_STAR_RECORD, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
+  APPEARANCE_KEY_RUNNING_SEND_MODE, APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS, APPEARANCE_KEY_STAR_RECORD,
+  APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
   APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, deleteAppearancePref, loadAppearancePrefs, loadHomeFolds,
   loadStoredBooleanPref, loadStoredOptionalBooleanPref, loadStoredStringListPref, loadStoredStringPref,
   saveAppearancePref, writeAppearancePref,
@@ -830,7 +876,7 @@ import {
   resolveEffectiveDeviceName,
 } from './DeviceNameModel';
 import type { DeviceNameStorage } from './DeviceNameModel';
-import { AnswerNotShown, sendAnswer } from '@yuyu/kit';
+import { AnswerNotShown, clockOffsetOf, RequestRounds, sameOpenRequests, sendAnswer } from '@yuyu/kit';
 import { securityLock } from './SecurityLockStore';
 import { notificationController } from './NotificationController';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
@@ -838,8 +884,17 @@ import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { tabComputers } from '../yuyu/parity/YuyuComputersModel';
 import { usageWords } from '../yuyu/parity/YuyuUsageText';
 import type { AnswerCheck } from '@yuyu/kit';
-import { EmptyReplyRetries, hasOpenTurn, resolveRunningSendMode, turnNotice } from '@yuyu/kit';
-import type { RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
+import {
+  EmptyReplyRetries, hasOpenTurn, hostSupportsAttentionEvents, isQuietTurnNotice, resolveRunningSendMode, turnNotice,
+} from '@yuyu/kit';
+import type { HostAttentionNotice, NotificationSoundScenario, RunningSendMode, TurnNoticeKind } from '@yuyu/kit';
+import {
+  decodeProviderModelChoice, isBooleanOption, modelLine, modelWords, namedModelChoices, providerModelWords, ranModel,
+  shownEffortName, subagentRanModel,
+} from '@yuyu/kit';
+import type { AddOwnRelayInput, OwnRelayCheck, RelayRoutingMode, ClaudeSettings, ModelAccount, ModelWords, NamedModelChoice, RanModel, SubagentRawModel } from '@yuyu/kit';
+import { SubagentReadsStore } from './SubagentReads';
+import type { ParentModelMenus, SubSessionDetail } from './SubagentReads';
 import { resolvePlanLimitDisplayMode } from './UsageLimitsModel';
 import type { PlanLimitDisplayMode } from './UsageLimitsModel';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
@@ -854,7 +909,6 @@ import {
   shouldRegisterInstalledAgent,
   takeBackHarnessPatch,
 } from './AgentSettingsModel';
-import type { AutoCompactSettings } from './SessionInfoModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
@@ -864,7 +918,13 @@ import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } fro
 import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
 import { UsageCalendar } from './UsageCalendar';
 import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
-import { createDemoPairedHosts, DemoHostResponder } from './DemoHostResponder';
+import {
+  createDemoPairedHosts,
+  createGlobalPinDemoHosts,
+  DemoHostResponder,
+  GlobalPinDemoResponder,
+  PIN_DEMO_BUILD_ID,
+} from './DemoHostResponder';
 import {
   deriveSwarmSidebarMembers,
   extractSwarmFromHostEvent,
@@ -893,7 +953,14 @@ import {
 import { allowsNotificationKind } from './HostNotificationScope';
 import { i18n } from '@kit.LocalizationKit';
 
+type HomeListState = 'reading' | 'ready' | 'failed' | 'unsupported';
+type HomeListName = 'projects' | 'tasks' | 'bots' | 'routines';
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
+
+interface HostClockOffset {
+  generation: number;
+  offset: number;
+}
 
 interface BotShareClaim {
   item: QueuedBotShare;
@@ -918,6 +985,7 @@ interface AttentionSound {
   items?: Object[];
 }
 
+export type { AnswerOutcome } from './RequestAnswerFeedback';
 export type HostEventListener = (hostId: string, event: HostWireEvent) => void;
 export type HostEventUnsubscribe = () => void;
 type AgentSignInLinkListener = (hostId: string, event: AgentSignInLinkEvent) => void;
@@ -940,6 +1008,7 @@ export interface AppTurnCompletedEvent {
   isBot?: boolean;
   sessionOrigin?: string;
   parentId?: string;
+  soundScenario?: NotificationSoundScenario;
   routineId?: string;
   botId?: string;
   chatId?: string;
@@ -953,6 +1022,10 @@ export interface AppTurnCompletedEvent {
 interface QueueTextPart {
   type: 'text';
   text: string;
+}
+
+interface PinnedProjectOrderPayload {
+  order: string[];
 }
 
 interface SessionQueueTextParams {
@@ -1082,13 +1155,30 @@ interface CommandRead {
   changed: boolean;
 }
 
+type TaskUpdateApplied = (current: () => boolean, before: TaskSummary) => void;
+
+interface TaskUpdateQueue {
+  owned: () => boolean;
+  state: () => boolean;
+  intent: string;
+  tail?: Promise<boolean>;
+  checkRequest?: number;
+}
+
+interface PendingSessionArchive {
+  id: string;
+  hostId: string;
+  checking: boolean;
+}
+
+interface PendingAskOwner {
+  client: HostSessions;
+  scope: string;
+}
+
 interface AgentLogin {
   agent: RichAgentStatus;
   listedOptions?: AgentStartOptions;
-}
-
-interface SessionActionResult {
-  ok: boolean;
 }
 
 interface LiveSessionTarget {
@@ -1245,6 +1335,14 @@ export interface OverviewResolvedRecord extends OverviewResolutionTarget {
   note?: string;
 }
 
+interface SnapshotRequestParams {
+  sessionId: string;
+  from?: number;
+}
+
+/** The computer takes a day at most, so this leaves room for a phone whose clock runs ahead. */
+const VERBOSE_MS: number = 24 * 60 * 60 * 1000 - 10 * 60 * 1000;
+
 @Observed
 export class AppStore implements BotGrantLabelStore, RevisionLookup {
   themePreference: ThemePreference = 'system';
@@ -1252,6 +1350,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
   onboardingFinished: boolean = false;
   onboardingStep: OnboardingStep = 'welcome';
+  welcomeSteps: WelcomeStageStep[] = [];
   // The picked text size step; while textSizeFollowsSystem holds it sits at the neutral step and
   // the fp scale of the system carries the size alone (TextSizeChoice on iOS).
   textSizeIndex: number = 2;
@@ -1287,13 +1386,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private taskSessionsInFlight: Set<string> = new Set();
   noProjectByHost: Record<string, NoProject> = {};
   projectsLoadedHosts: Record<string, boolean> = {};
+  homeListReads: Record<string, HomeListState> = {};
+  private homeListRequests: Map<string, number> = new Map();
   hostOfflineSince: Record<string, number> = {};
   /** When each computer went offline that the user then had tried again. */
   private readonly hostTriedAgain: Map<string, number> = new Map();
   slowHosts: Record<string, boolean> = {};
   homeBotOrder: string = '';
   hostOrder: string[] = [];
-  homeProjectStyle: HomeProjectStyle = 'drilldown';
+  homeProjectStyle: HomeProjectStyle = IOS_PARITY_UI ? 'tree' : 'drilldown';
   homeProjectLayout: HomeProjectLayout = 'computer';
   homeProjectSort: HomeProjectSort = 'custom';
   homeShowEmptyProjects: boolean = true;
@@ -1302,19 +1403,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   pendingAsksBySession: Record<string, PendingSessionAskState> = {};
   dismissedExtensionChangesBySession: Record<string, string[]> = {};
   private extensionUndos: Record<string, ExtensionUndoState> = {};
-  private pendingAskInFlight: Map<string, number> = new Map();
+  private pendingAskInFlight: Map<string, PendingAskOwner> = new Map();
   private pendingAskReads: Map<string, Promise<void>> = new Map();
   private stalledAskReads: WeakSet<Promise<void>> = new WeakSet();
-  private pendingAskRound: number = 0;
   private staleAskThreads: WeakSet<SessionThread> = new WeakSet();
   private pendingAskNeedsDrain: boolean = false;
+  /** Says when the requests of a session may be others, so they are read again. */
+  private requestRounds: RequestRounds = new RequestRounds();
+  /** How many answers were given here in each session: a read that began before one is not taken. */
+  private pendingAskAnswers: Map<string, number> = new Map();
   requestSheetOpen: boolean = false;
+  requestSheetVisit: number = 0;
   requestSheetStartId: string = '';
   requestSheetScopeHostId: string | null = null;
+  requestSheetGroup: Set<string> | null = null;
   requestSheetFilter: InboxNeedFilter = 'all';
   requestBarHeight: number = 0;
   dustHiddenSessionIds: string[] = [];
   dustHiddenTaskIds: string[] = [];
+  private taskUpdates: Map<string, TaskUpdateQueue> = new Map();
+  private sessionArchives: Map<string, PendingSessionArchive> = new Map();
   private dustHeldSessionIds: Set<string> = new Set();
   private dustHeldTaskIds: Set<string> = new Set();
   threads: Record<string, SessionThread> = {};
@@ -1325,6 +1433,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   usageLimitsPhase: UsageLimitsPhase = 'reading';
   usageLimitsFailedHosts: string[] = [];
   bots: BotView[] = [];
+  /** Host-stored Bot pins keyed by hostId -> botId -> BotPinEntry (from bots.groups / bot.groupsChanged). */
+  botPinsByHost: Record<string, Record<string, BotPinEntry>> = {};
+  /** Legacy phone-local Bot pins persisted in BOT_PINS_PREF_KEY (`${hostId}/${botId}`). */
+  localBotPinnedKeys: string[] = [];
+  private pendingLocalBotPins: Set<string> = new Set();
   botRequests: BotRequest[] = [];
   botChannels: BotChannelView[] = [];
   botSessions: SessionSummary[] = [];
@@ -1354,9 +1467,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botListsRead: Set<string> = new Set();
   // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
+  private botListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
+  private sidebarPinsGeneration: WeakMap<HostSessions, string> = new WeakMap();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -1404,10 +1519,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private sessionOutputsStamp: Map<string, number> = new Map();
   private sessionOutputsInFlight: Set<string> = new Set();
   private botAvatarReads: BotAvatarReads = new BotAvatarReads();
+  private botActionGate: ActionInFlightGate | null = null;
+  botActionBusyTick: number = 0;
   private botAskPending: Set<string> = new Set();
   private botRetryPending: Map<string, Promise<BotRequest>> = new Map();
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
+  /** What to add to each computer's times to get this phone's; a computer not in here has told no clock. */
+  clockOffsetByHost: Record<string, HostClockOffset> = {};
+  /** The computers whose clock was measured, or asked for, over the connection they have now. */
+  private clockAsked: Set<string> = new Set();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
   private gitHubWatches: Map<string, GitHubReferenceWatch> = new Map();
   artifacts: ArtifactSummary[] = [];
@@ -1424,9 +1545,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sessionViewers: Record<string, SessionViewer[]> = {};
   appIssues: Record<string, string> = {};
   mutedSessionsByHost: Record<string, string[]> = {};
+  /** Hosts that have already sent a live `attention` wire event on this connection. */
+  private attentionEventHosts: Set<string> = new Set();
   gitStatusByKey: Record<string, GitPanelStatus> = {};
   artifactsRevision: number = 0;
   swarmRevision: number = 0;
+  subagentDetailsRevision: number = 0;
+  showFinishedSubagents: boolean = false;
+  subagentListSessionId: string = '';
+  private subagentReads: SubagentReadsStore | null = null;
+  /** The coordinator each open swarm panel follows, by the panel's token; empty until it is known. */
   pendingSwarmApprovalOpen: SwarmApprovalOpenTarget | null = null;
   swarmFocusById: Record<string, string> = {};
   private panelReads: Map<string, LiveSessionRequest> = new Map();
@@ -1447,6 +1575,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return (): void => {
       this.hostEventListeners.delete(listener);
     };
+  }
+
+  private publishHostEvent(hostId: string, event: HostWireEvent): void {
+    this.hostEventListeners.forEach((listener: HostEventListener): void => {
+      try {
+        listener(hostId, event);
+      } catch {
+        // Keep dispatching to remaining listeners.
+      }
+    });
   }
 
   subscribeAgentSignInLink(hostId: string, listener: (event: AgentSignInLinkEvent) => void): () => void {
@@ -1805,6 +1943,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   hostUpdateErrorByHost: Record<string, string> = {};
   fleetStrategy: FleetUpdateStrategy = 'whenIdle';
   fleetCheckingAll: boolean = false;
+  private fleetAgents?: AgentUpdates;
   private updateForegroundEpoch: number = 0;
   private hostUpdateCalls: Map<string, number> = new Map();
   private fleetInBatchHosts: Map<string, UpdateBatchItem> = new Map();
@@ -1857,7 +1996,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   fileDrafts?: FileDrafts;
   fileDraftRevision: number = 0;
   private demoHosts: Set<string> = new Set();
-  private demoResponders: Map<string, DemoHostResponder> = new Map();
+  /** When true, this store holds in-memory demo data only and never reads/writes disk storage or real paired hosts. */
+  demoOnly: boolean = false;
+  private demoResponders: Map<string, DemoHostResponder | GlobalPinDemoResponder> = new Map();
   private usageFeed: UsageFeed | null = null;
   private usageLimitsFeed: UsageLimitsFeed | null = null;
   private usageHostId: string | undefined;
@@ -1901,6 +2042,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sessionListReads: Record<string, number> = {};
   // The current list request, or zero after a successful full read.
   private listRequests: Map<string, number> = new Map();
+  /** `<host>/<list>` of each list read since the app started. */
+  private listsRead: Set<string> = new Set();
+  private pairedHostsRead: boolean = false;
   activeThread: SessionThread = { sessionId: '', entries: [], queuedMessages: [] };
   conversation: ConversationRow[] = [];
   toolTimes: ToolTimes = new ToolTimes();
@@ -1964,8 +2108,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private sessionIssues: Map<string, string> = new Map();
   private activeRunState: TurnRunState = 'idle';
   private activeConversationContextKey: string = '';
-  private browserTabsUnsupportedHosts: Set<string> = new Set();
   private browserTabReads: Map<string, LiveSessionRequest> = new Map();
+  private browserTabsUnsupportedHosts: Set<string> = new Set();
   private daemonDecisionId: number = 0;
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
@@ -2235,12 +2379,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async requestHost(hostId: string, method: string, params: Object | null = null,
-    onStart?: (cancel: () => void) => void, canSend?: () => boolean, mode?: 'noReplay'): Promise<Object | null> {
+    onStart?: (cancel: () => void) => void, canSend?: () => boolean, mode?: 'noReplay',
+    answering?: () => void): Promise<Object | null> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const request = client.wire.request(method, params);
     onStart?.((): void => client.cancelRequest(request.id));
-    const update = await client.call(request, undefined, canSend, mode);
+    const update = await client.call(request, undefined, canSend, mode, undefined, undefined, answering);
     return update.result as Object | null;
   }
 
@@ -2270,11 +2415,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   get showsOnboarding(): boolean {
-    return !this.onboardingFinished && this.nothingPaired;
+    return !this.onboardingFinished && (this.nothingPaired || this.welcomeSteps[2] === 'computers');
+  }
+
+  rememberWelcomeSteps(steps: WelcomeStageStep[]): void {
+    if (!IOS_PARITY_UI || this.onboardingFinished) return;
+    const path = savedWelcomeSteps(steps);
+    if (path === this.welcomeSteps.join(',')) return;
+    this.welcomeSteps = path ? restoreWelcomeSteps(path) : [];
+    if (path) writeAppearancePref(WELCOME_PATH_KEY, path);
+    else deleteAppearancePref(WELCOME_PATH_KEY);
+  }
+
+  private finishPairingOnboarding(): void {
+    // Account pairing returns to the list. Continue checks what the connected computer can offer.
+    if (this.welcomeSteps[2] !== 'computers') this.finishOnboarding();
   }
 
   finishOnboarding(): void {
     this.onboardingFinished = true;
+    if (this.welcomeSteps.length > 0) {
+      this.welcomeSteps = [];
+      deleteAppearancePref(WELCOME_PATH_KEY);
+    }
     this.onServerChosen?.();
   }
 
@@ -2282,6 +2445,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // at once; loadAppearance restores them before the first frame.
   loadAppearance(): void {
     const prefs = loadAppearancePrefs();
+    if (IOS_PARITY_UI && !this.onboardingFinished) {
+      const path = restoreWelcomeSteps(loadStoredStringPref(WELCOME_PATH_KEY, ''));
+      this.welcomeSteps = path.length > 1 ? path : [];
+    }
     if (prefs.theme === 'light' || prefs.theme === 'dark') {
       this.themePreference = prefs.theme;
     }
@@ -2313,7 +2480,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botOrderUnsentHosts = loadStoredStringListPref(APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT);
     this.hostOrder = loadStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder);
     this.homeProjectStyle = parseHomeProjectStyle(
-      loadStoredStringPref(HOME_DISPLAY_STORAGE_KEYS.projectStyle, 'drilldown'),
+      loadStoredStringPref(HOME_DISPLAY_STORAGE_KEYS.projectStyle, IOS_PARITY_UI ? 'tree' : 'drilldown'),
     );
     this.homeProjectLayout = parseHomeProjectLayout(
       loadStoredStringPref(HOME_DISPLAY_STORAGE_KEYS.projectLayout, 'computer'),
@@ -2324,6 +2491,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.homeShowEmptyProjects = loadStoredBooleanPref(HOME_DISPLAY_STORAGE_KEYS.showEmptyProjects, true);
     this.homeShowBots = loadStoredOptionalBooleanPref(HOME_DISPLAY_STORAGE_KEYS.showBots);
     this.homeFlatProjectOrder = loadStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder);
+    this.localBotPinnedKeys = loadStoredStringListPref('botsTabPinnedKeys');
+    this.showFinishedSubagents = loadStoredBooleanPref(APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS, false);
     if (this.hosts.length > 1) {
       this.hosts = this.applyHostOrder(this.hosts);
     }
@@ -2336,31 +2505,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   setHomeProjectStyle(style: HomeProjectStyle): void {
     if (this.homeProjectStyle === style) return;
     this.homeProjectStyle = style;
-    writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectStyle, style);
+    if (!this.demoOnly) writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectStyle, style);
   }
 
   setHomeProjectLayout(layout: HomeProjectLayout): void {
     if (this.homeProjectLayout === layout) return;
     this.homeProjectLayout = layout;
-    writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectLayout, layout);
+    if (!this.demoOnly) writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectLayout, layout);
   }
 
   setHomeProjectSort(sort: HomeProjectSort): void {
     if (this.homeProjectSort === sort) return;
     this.homeProjectSort = sort;
-    writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectSort, sort);
+    if (!this.demoOnly) writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.projectSort, sort);
   }
 
   setHomeShowEmptyProjects(show: boolean): void {
     if (this.homeShowEmptyProjects === show) return;
     this.homeShowEmptyProjects = show;
-    writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.showEmptyProjects, show);
+    if (!this.demoOnly) writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.showEmptyProjects, show);
   }
 
   setHomeShowBots(show: boolean): void {
     if (this.homeShowBots === show) return;
     this.homeShowBots = show;
-    writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.showBots, show);
+    if (!this.demoOnly) writeAppearancePref(HOME_DISPLAY_STORAGE_KEYS.showBots, show);
   }
 
   moveHosts(fromIndex: number, toIndex: number): void {
@@ -2370,25 +2539,169 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const nextOrder = moveSequence(fromIndex, toIndex, shownIds, this.hostOrder);
     this.hostOrder = nextOrder;
-    writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder, nextOrder);
+    if (!this.demoOnly) writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder, nextOrder);
     this.hosts = this.applyHostOrder(this.hosts);
   }
 
   moveFlatProjects(shownIds: string[], fromIndex: number, toIndex: number): void {
     const nextOrder = moveSequence(fromIndex, toIndex, shownIds, this.homeFlatProjectOrder);
     this.homeFlatProjectOrder = nextOrder;
-    writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextOrder);
+    if (!this.demoOnly) writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextOrder);
   }
 
   seedFlatProjectOrder(shownIds: string[]): void {
     const nextOrder = seedSequence(shownIds, this.homeFlatProjectOrder);
     this.homeFlatProjectOrder = nextOrder;
-    writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextOrder);
+    if (!this.demoOnly) writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextOrder);
   }
 
   /** Shows a global dark-pill toast lifted above the bottom bar and floating RequestBar. */
   showToast(message: string, actionLabel: string = '', onAction?: () => void, icon: string = '', seconds: number = 4): void {
     showAppToast(message, actionLabel, onAction, icon, seconds);
+  }
+
+  private ensureBotActionGate(): ActionInFlightGate {
+    if (this.botActionGate === null) {
+      this.botActionGate = new ActionInFlightGate();
+    }
+    return this.botActionGate;
+  }
+
+  /** Whether a keyed Bot action is currently in flight (reads `botActionBusyTick` for ArkUI observation). */
+  isBotActionBusy(key: string): boolean {
+    return this.botActionBusyTick >= 0 && this.botActionGate !== null && this.botActionGate.isBusy(key);
+  }
+
+  /**
+   * Runs one user-triggered Bot action with in-flight deduplication and localized failure reporting.
+   * Returns `true` when the action succeeded, `false` when it failed or was skipped as a duplicate tap.
+   */
+  async runBotAction(
+    key: string,
+    failureLead: string,
+    language: string,
+    work: () => Promise<void>,
+    onSuccess?: () => void,
+  ): Promise<boolean> {
+    const result = await this.ensureBotActionGate().run(
+      key,
+      work,
+      (error: BotActionError): void => {
+        const message = formatBotActionFailure(failureLead, error, language);
+        this.showToast(message, '', undefined, 'alert', 4.5);
+      },
+      (): void => {
+        this.botActionBusyTick += 1;
+      },
+    );
+    if (result.status === 'ok') {
+      onSuccess?.();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Serializes distinct Bot setting mutations sharing `queueKey` while still deduplicating
+   * repeated taps on the same `actionKey`. `work` runs only when its turn arrives, so callers
+   * read the latest `BotView` after earlier queued updates finish.
+   */
+  async runQueuedBotAction(
+    queueKey: string,
+    actionKey: string,
+    failureLead: string,
+    language: string,
+    work: () => Promise<void>,
+    onSuccess?: () => void,
+  ): Promise<boolean> {
+    const result = await this.ensureBotActionGate().runQueued(
+      queueKey,
+      actionKey,
+      work,
+      (error: BotActionError): void => {
+        const message = formatBotActionFailure(failureLead, error, language);
+        this.showToast(message, '', undefined, 'alert', 4.5);
+      },
+      (): void => {
+        this.botActionBusyTick += 1;
+      },
+    );
+    if (result.status === 'ok') {
+      onSuccess?.();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Runs a batch of Bot actions under one deduplication key and reports a single counted toast
+   * if one or more items fail.
+   */
+  async runBotBatchAction<T>(
+    key: string,
+    items: T[],
+    oneFailureLead: string,
+    manyFailureLead: string,
+    language: string,
+    work: (item: T) => Promise<void>,
+    weightOf?: (item: T) => number,
+  ): Promise<BotBatchOutcome> {
+    const outcome = await this.ensureBotActionGate().runBatch(
+      key,
+      items,
+      work,
+      weightOf,
+      (): void => {
+        this.botActionBusyTick += 1;
+      },
+    );
+    if (!outcome.skipped && outcome.failed > 0) {
+      const message = formatBotBatchFailure(
+        outcome.failed,
+        oneFailureLead,
+        manyFailureLead,
+        outcome.firstError,
+        language,
+      );
+      this.showToast(message, '', undefined, 'alert', 4.5);
+    }
+    return outcome;
+  }
+
+  /** Pauses or resumes a Bot with deduplication and clear failure wording stating the real state. */
+  toggleBotPausedAction(hostId: string, botId: string, paused: boolean, language: string): Promise<boolean> {
+    return this.runBotAction(
+      botPauseActionKey(hostId, botId),
+      botActionFailedLead(paused ? 'bot_pause' : 'bot_resume', language),
+      language,
+      async (): Promise<void> => {
+        await this.setBotPaused(hostId, botId, paused);
+      },
+    );
+  }
+
+  /** Restores an archived Bot chat with deduplication and failure reporting (safe after the sheet/page closes). */
+  restoreBotChatAction(hostId: string, botId: string, chatId: string, language: string): Promise<boolean> {
+    return this.runBotAction(
+      botRestoreChatActionKey(hostId, botId, chatId),
+      botActionFailedLead('bot_restore_chat', language),
+      language,
+      async (): Promise<void> => {
+        await this.restoreBotChat(hostId, botId, chatId);
+      },
+    );
+  }
+
+  /** Unarchives dismissed Bot tasks with deduplication and failure reporting (safe after the sheet closes). */
+  unarchiveBotRequestsAction(hostId: string, requestIds: string[], language: string): Promise<boolean> {
+    return this.runBotAction(
+      botUnarchiveTasksActionKey(hostId, requestIds),
+      botActionFailedLead('bot_unarchive_tasks', language, '', requestIds.length),
+      language,
+      async (): Promise<void> => {
+        await this.unarchiveBotRequests(hostId, requestIds);
+      },
+    );
   }
 
   /** Prompts the user with the global external-link confirmation sheet before opening an http(s) URL. */
@@ -2399,7 +2712,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Selects a computer scope (`null` = All computers), persists it, and returns true if the host needs a Kettu update. */
   pickComputer(hostId: string | null): boolean {
     this.selectedHostId = hostId;
-    writeAppearancePref(APPEARANCE_KEY_HOST_FILTER, hostId ?? '');
+    if (!this.demoOnly) writeAppearancePref(APPEARANCE_KEY_HOST_FILTER, hostId ?? '');
     this.updateUsageHosts();
     if (hostId === null) return false;
     const host = this.hostById(hostId);
@@ -2444,7 +2757,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Updates local Dust-Dissolve hide lists so rows vanish smoothly after particle sweep before/during RPC commit. */
   private syncDustHiddenLists(): void {
-    this.dustHiddenSessionIds = Array.from(this.dustHeldSessionIds);
+    // Keep the live summaries intact. A refused archive only removes its own reason to hide a row.
+    this.dustHiddenSessionIds = Array.from(this.dustHeldSessionIds).concat(Array.from(this.sessionArchives.keys()));
     this.dustHiddenTaskIds = Array.from(this.dustHeldTaskIds);
   }
 
@@ -2483,6 +2797,54 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.syncDustHiddenLists();
   }
 
+  // Observe the existing reads only. An older completion must not clear a failure
+  // or capability result from a different connection or a newer request.
+  private trackHomeList(id: string, client: HostSessions, list: HomeListName): (state: HomeListState) => void {
+    if (!IOS_PARITY_UI) return () => {};
+    const key = id + '/' + list;
+    const request = ++this.listReadSequence;
+    const generation = this.hostConnectionGeneration(id);
+    this.homeListRequests.set(key, request);
+    if (!this.homeListReads[key] || this.homeListReads[key] === 'failed') {
+      this.homeListReads = recordSet(this.homeListReads, key, 'reading');
+    }
+    return (state: HomeListState): void => {
+      if (this.homeListRequests.get(key) !== request || this.clients.get(id) !== client ||
+        generation !== this.hostConnectionGeneration(id)) return;
+      this.homeListRequests.delete(key);
+      if (this.homeListReads[key] !== state) this.homeListReads = recordSet(this.homeListReads, key, state);
+    };
+  }
+
+  private markListRead(hostId: string, list: 'tasks' | 'routines' | 'bots'): void {
+    this.listsRead.add(`${hostId}/${list}`);
+    this.scheduleNotificationSync();
+  }
+
+  /**
+   * Whether this phone knows by now what waits where a notification points: each computer that tells is
+   * connected and has been read, or is no longer paired. `items` is what waits as far as it is known.
+   */
+  waitsKnown(place: WaitingPlace, items: NeedItem[]): boolean {
+    if (!this.pairedHostsRead || this.pendingAskNeedsDrain) return false;
+    for (const hostId of place.hostIds) {
+      if (this.unreadableHostIds.includes(hostId)) return false;
+      if (!this.savedHosts.has(hostId)) continue;
+      if (!this.hostOnline(hostId) || this.listRequests.get(hostId) !== 0) return false;
+      for (const list of ['tasks', 'routines', 'bots']) {
+        if (!this.listsRead.has(`${hostId}/${list}`)) return false;
+      }
+    }
+    if (place.sessionId.length === 0) return true;
+    // The sessions of a task's steps are read one task at a time.
+    const listed = this.findSession(place.sessionId) !== undefined;
+    if (!listed && this.tasks.some((task: TaskSummary): boolean => task.steps.some((step: TaskStepSummary): boolean =>
+      `${task.hostId}/${step.sessionId ?? ''}` === place.sessionId))) return false;
+    if (!items.some((item: NeedItem): boolean => item.sessionId === place.sessionId)) return true;
+    const asks = this.pendingAsksBySession[place.sessionId];
+    return asks !== undefined && !asks.loading && asks.failure === undefined;
+  }
+
   /** App-wide RequestStore: every pending request across all (or specified) paired hosts. */
   globalNeedItems(hostIds?: string[]): NeedItem[] {
     let cachedSnapshots: BotHomeHostSnapshot[] | undefined = undefined;
@@ -2512,7 +2874,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Counts Ready to deliver items across all paired hosts (legacy helper; badge strictly uses blocking). */
   overviewReadyCount(): number {
     const combinedSessions = this.sessions.concat(this.subSessions);
-    const groups = buildHomeGroups(combinedSessions, this.tasks, this.taskSessions, null, this.unlistedSessions());
+    const groups = buildHomeGroups(combinedSessions, this.tasks, this.taskSessions, null, this.hostProjectsByHost, this.unlistedSessions());
     const allNodes = groups.needsYou.concat(groups.running).concat(groups.recent);
     return countOverviewReady(allNodes);
   }
@@ -2858,13 +3220,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.overviewDeferredAt = recordSet(this.overviewDeferredAt, key, Date.now());
   }
 
+  // Old menus and queued input must not target a matching host ID on another server.
+  get hostViewScope(): string {
+    return JSON.stringify([this.workflowOwner(), this.accountConnectionEpoch, this.hostGeneration]);
+  }
+
   // Capture this with the request. A new connection to the same pairing keeps its history.
   overviewResolutionScope(hostId: string): string {
     const account = this.savedHosts.get(hostId)?.account;
     if (!this.hasPairedHost(hostId) || (account && account !== this.signedInAccount)) return '';
-    return JSON.stringify([
-      this.workflowOwner(), this.accountConnectionEpoch, this.hostGeneration, this.hostPairingKey(hostId),
-    ]);
+    return JSON.stringify([this.hostViewScope, this.hostPairingKey(hostId)]);
   }
 
   isCurrentOverviewResolution(target: OverviewResolutionTarget): boolean {
@@ -2932,17 +3297,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  requestSheetKey(hostId: string, id: string): string {
+    return hostId.length + ':' + hostId + id;
+  }
+
   /** Opens the shared RequestSheet modal optionally focused on a specific Inbox request and filter. */
   openRequestSheet(
     startItemId: string = '',
     scopeHostId: string | null = null,
     filter: InboxNeedFilter = 'all',
+    group?: NeedItem[],
   ): void {
+    // Keep only the identities shown on the overview. The pager reads live contents and answers.
+    if (IOS_PARITY_UI) this.requestSheetVisit++;
+    this.requestSheetGroup = group ? new Set<string>(group.map((item: NeedItem): string =>
+      this.requestSheetKey(item.hostId, item.id))) : null;
     this.requestSheetStartId = startItemId;
     this.requestSheetScopeHostId = scopeHostId;
     this.requestSheetFilter = filter;
     this.requestSheetOpen = true;
-    this.refreshPendingAsks();
+    this.requestsCameUp();
   }
 
   /** Closes the shared RequestSheet modal and resets its Inbox targeting state. */
@@ -2950,7 +3324,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.requestSheetOpen = false;
     this.requestSheetStartId = '';
     this.requestSheetScopeHostId = null;
+    this.requestSheetGroup = null;
     this.requestSheetFilter = 'all';
+  }
+
+  /** A page that shows the waiting requests came up: they are read again, and what is shown stays meanwhile. */
+  requestsCameUp(fullSessionId?: string): void {
+    if (fullSessionId !== undefined) {
+      this.requestsMayDiffer(fullSessionId);
+      return;
+    }
+    this.requestRounds.nextAll();
+    this.refreshPendingAsks();
+  }
+
+  /** The requests of a session may be others than those read before, though nothing in the lists says so. */
+  private requestsMayDiffer(fullSessionId: string): void {
+    this.requestRounds.next(fullSessionId);
+    this.refreshPendingAsks([fullSessionId]);
   }
 
   /** Fetches exact pending requests for waiting sessions via `sessions.requests` (with `sessions.snapshot` fallback). */
@@ -3000,6 +3391,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       };
       candidates.push(synthetic);
     }
+    if (targetSessionIds === undefined) {
+      const counts: Map<string, number> = new Map();
+      for (let i = 0; i < candidates.length; i++) counts.set(candidates[i].id, candidates[i].pendingRequestCount);
+      this.requestRounds.counted(counts);
+    }
 
     // Prune stale entries for sessions no longer waiting (full or targeted).
     const nextMap: Record<string, PendingSessionAskState> = {};
@@ -3029,13 +3425,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!this.hostOnline(s.hostId)) continue;
       const resolutionScope = this.overviewResolutionScope(s.hostId);
       if (!resolutionScope) continue;
-      const readKey = pendingAskReadKey(s);
+      const readKey = pendingAskReadKey(s, this.requestRounds.of(s.id));
       const current = this.pendingAsksBySession[s.id];
       if (!force && current !== undefined && current.readKey === readKey && !current.loading && current.failure === undefined) {
         continue;
       }
-      // If we already hold a fresh thread in memory for this session, derive immediately first.
-      if (!force && this.pendingAskInFlight.has(s.id)) continue;
+      // Only the open session's thread is kept up to date, so only that one tells what waits.
       const thread = this.threads[s.id];
       const memThread = force || (thread && this.staleAskThreads.has(thread)) ? undefined : thread;
       if (memThread !== undefined && (s.id === this.activeSessionId && this.readySession === s.id)) {
@@ -3071,6 +3466,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           });
         }
       }
+      const inFlight = this.pendingAskInFlight.get(s.id);
+      if (!force && inFlight?.client === this.clients.get(s.hostId) && inFlight?.scope === resolutionScope) continue;
       if (targetSessionIds === undefined && launched >= 4) {
         remainingSkipped = true;
         break;
@@ -3096,9 +3493,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.scheduleNotificationSync();
   }
 
+  // A background refresh keeps the old rows visible without setting their loading flag.
+  readingPendingAsks(sessionId: string, includePlaceholder: boolean = true): boolean {
+    return this.pendingAskInFlight.has(sessionId) ||
+      (includePlaceholder && this.pendingAsksBySession[sessionId]?.loading === true);
+  }
+
   // Bound only the answer's wait. Other views share the read, and a retry can request a fresh one.
   async waitForPendingAsks(sessionId: string): Promise<string | undefined> {
-    if (!this.pendingAsksBySession[sessionId]?.loading) return undefined;
+    if (!this.readingPendingAsks(sessionId)) return undefined;
     let reading = this.pendingAskReads.get(sessionId);
     if (reading && this.stalledAskReads.has(reading)) this.refreshPendingAsks([sessionId], true);
     let timer = -1;
@@ -3107,7 +3510,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
     try {
       // A forced refresh may replace the read. Keep the same deadline across replacements.
-      while (this.pendingAsksBySession[sessionId]?.loading) {
+      while (this.readingPendingAsks(sessionId)) {
         reading = this.pendingAskReads.get(sessionId);
         if (!reading) throw new Error('Host request failed');
         await Promise.race([reading, deadline]);
@@ -3135,110 +3538,137 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const fullId = session.id;
     const client = this.clients.get(session.hostId);
     if (client === undefined || !this.hostOnline(session.hostId)) return;
-    const rawId = rawSessionIdOf(fullId);
-    // An explicit refresh supersedes an earlier read, even with an identical summary.
-    const round = ++this.pendingAskRound;
-    this.pendingAskInFlight.set(fullId, round);
-    const current = (): boolean => this.pendingAskInFlight.get(fullId) === round &&
-      this.overviewResolutionScope(session.hostId) === resolutionScope;
+    // A forced read supersedes even another read on the same connection.
+    const owner: PendingAskOwner = { client, scope: resolutionScope };
+    this.pendingAskInFlight.set(fullId, owner);
+    const current = (): boolean => this.pendingAskInFlight.get(fullId) === owner &&
+      this.clients.get(session.hostId) === client && this.overviewResolutionScope(session.hostId) === resolutionScope;
+    const round = this.requestRounds.of(fullId);
+    const answers = this.pendingAskAnswers.get(fullId) ?? 0;
     const prev = this.pendingAsksBySession[fullId];
-    const preservedAnswered = prev !== undefined && prev.readKey === readKey ? prev.answeredRequestIds : undefined;
+    // A new summary can reuse the same entry for a different permission. Keep the old rows
+    // visible, but no longer actionable. A new read round alone need not redraw them.
+    const changed = prev !== undefined && prev.readKey !== '' && !prev.readKey.startsWith(pendingAskReadKey(session));
+    if (prev === undefined || changed || (prev.requests.length === 0 && !prev.answeredHere)) {
+      this.setPendingAskState(fullId, {
+        resolutionScope,
+        requests: prev?.requests ?? [],
+        askedAt: prev?.askedAt ?? session.updatedAt,
+        askedAtByEntry: prev?.askedAtByEntry,
+        answeredHere: false,
+        loading: true,
+        readKey,
+      });
+    }
+    let read: PendingAskRead | undefined = undefined;
+    let failure = '';
+    try {
+      read = await this.readPendingAsk(client, session, current);
+    } catch (err) {
+      failure = (err as Error).message;
+    }
+    if (this.pendingAskInFlight.get(fullId) !== owner) return;
+    const active = current();
+    this.pendingAskInFlight.delete(fullId);
+    if (!active) return;
+    const live = this.pendingAsksBySession[fullId];
+    const answeredMeanwhile = (this.pendingAskAnswers.get(fullId) ?? 0) !== answers;
+    if (answeredMeanwhile) {
+      // This read may still hold the request that was answered.
+      if (live !== undefined) live.readKey = '';
+    } else if (read !== undefined) {
+      this.takePendingAsk(fullId, read, readKey, resolutionScope);
+    } else if (live !== undefined && live.requests.length > 0) {
+      // What is shown is still the latest known; the next look asks again.
+      live.loading = false;
+      live.readKey = '';
+    } else {
+      this.setPendingAskState(fullId, {
+        resolutionScope,
+        requests: [],
+        askedAt: live?.askedAt ?? session.updatedAt,
+        askedAtByEntry: live?.askedAtByEntry,
+        answeredHere: false,
+        loading: false,
+        failure,
+        readKey,
+      });
+    }
+    if (this.pendingAskNeedsDrain) {
+      this.pendingAskNeedsDrain = false;
+      this.refreshPendingAsks();
+    } else if (read !== undefined || answeredMeanwhile || this.requestRounds.of(fullId) !== round) {
+      // Reads again when something changed while the computer was asked.
+      this.refreshPendingAsks([fullId]);
+    }
+  }
+
+  private async readPendingAsk(client: HostSessions, session: SessionSummary, current: () => boolean): Promise<PendingAskRead> {
+    const rawId = rawSessionIdOf(session.id);
+    try {
+      const payload = (await client.call(client.wire.sessionRequests(rawId), undefined, current)).sessionRequests;
+      if (payload !== undefined) {
+        if (!current()) throw new Error('Connection changed');
+        if (payload.suggestions.length > 0) {
+          this.workflowSuggestionsBySession = recordSet(this.workflowSuggestionsBySession, session.id, payload.suggestions);
+        }
+        let latestAskedAt: number = session.updatedAt;
+        const askedKeys = Object.keys(payload.askedAt);
+        for (let k = 0; k < askedKeys.length; k++) {
+          const ts = payload.askedAt[askedKeys[k]];
+          if (ts > latestAskedAt || k === 0) {
+            latestAskedAt = ts;
+          }
+        }
+        return {
+          requests: waitingOpenRequests(payload.entries, payload.suggestions),
+          askedAt: latestAskedAt,
+          askedAtByEntry: payload.askedAt,
+        };
+      }
+    } catch {
+      // An older computer does not know the method: its snapshot tells as well.
+    }
+    if (!current()) throw new Error('Connection changed');
+    // A compatibility read must not replace the live summary or drain a concurrent open.
+    const thread = (await client.call(client.wire.readAheadSnapshot(rawId), undefined, current)).readAheadThread;
+    if (thread === undefined) throw new Error('Missing thread in snapshot');
+    return {
+      requests: waitingOpenRequests(thread.entries, this.workflowSuggestionsFor(session.id)),
+      askedAt: session.updatedAt,
+      askedAtByEntry: this.pendingAsksBySession[session.id]?.askedAtByEntry,
+    };
+  }
+
+  /** Shows what was read, and draws nothing anew when it is what was shown. */
+  private takePendingAsk(fullId: string, read: PendingAskRead, readKey: string, resolutionScope: string): void {
+    const live = this.pendingAsksBySession[fullId];
+    const answered = live !== undefined && (live.readKey === readKey || live.readKey === '')
+      ? live.answeredRequestIds : undefined;
+    const requests = this.filterPendingRequests(fullId, read.requests, answered, this.dismissedExtensionChangesFor(fullId));
+    const answeredReqs = answered !== undefined && answered.length > 0
+      ? read.requests.filter((r: OpenRequest): boolean => answered.includes(permissionAnswerKey(fullId, r) ?? r.id))
+      : undefined;
+    const answeredHere = read.requests.length > 0 && requests.length === 0;
+    if (live !== undefined && !live.loading && live.failure === undefined && live.answeredHere === answeredHere &&
+      live.askedAt === read.askedAt && sameOpenRequests(live.requests, requests) &&
+      JSON.stringify(live.askedAtByEntry) === JSON.stringify(read.askedAtByEntry)) {
+      live.readKey = readKey;
+      live.answeredRequestIds = answered;
+      live.answeredRequests = answeredReqs !== undefined && answeredReqs.length > 0 ? answeredReqs : live.answeredRequests;
+      return;
+    }
     this.setPendingAskState(fullId, {
       resolutionScope,
-      requests: prev?.requests ?? [],
-      askedAt: prev?.askedAt ?? session.updatedAt,
-      askedAtByEntry: prev?.askedAtByEntry,
-      answeredHere: prev?.readKey === readKey ? prev.answeredHere : false,
-      answeredRequestIds: preservedAnswered,
-      loading: true,
+      requests,
+      askedAt: read.askedAt,
+      askedAtByEntry: read.askedAtByEntry,
+      answeredHere,
+      answeredRequestIds: answered,
+      answeredRequests: answeredReqs !== undefined && answeredReqs.length > 0 ? answeredReqs : undefined,
+      loading: false,
       readKey,
     });
-    try {
-      try {
-        const res = await client.call(client.wire.sessionRequests(rawId), undefined, current);
-        if (!current()) return;
-        const payload = res.sessionRequests;
-        if (payload !== undefined) {
-          const reqs = waitingOpenRequests(payload.entries, payload.suggestions);
-          if (payload.suggestions.length > 0) {
-            this.workflowSuggestionsBySession = recordSet(this.workflowSuggestionsBySession, fullId, payload.suggestions);
-          }
-          let latestAskedAt: number = session.updatedAt;
-          const askedKeys = Object.keys(payload.askedAt);
-          for (let k = 0; k < askedKeys.length; k++) {
-            const ts = payload.askedAt[askedKeys[k]];
-            if (ts > latestAskedAt || k === 0) {
-              latestAskedAt = ts;
-            }
-          }
-          const livePrev = this.pendingAsksBySession[fullId];
-          const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
-            ? livePrev.answeredRequestIds
-            : undefined;
-          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
-          this.setPendingAskState(fullId, {
-            resolutionScope,
-            requests: filteredReqs,
-            askedAt: latestAskedAt,
-            askedAtByEntry: payload.askedAt,
-            answeredHere: reqs.length > 0 && filteredReqs.length === 0,
-            answeredRequestIds: liveAnswered,
-            loading: false,
-            readKey,
-          });
-          return;
-        }
-      } catch (error) {
-        if (!this.isMethodUnavailable(error as Error)) {
-          // Fall through to snapshot fallback if host failed or is older.
-        }
-      }
-      try {
-        if (!current()) return;
-        // Read without publishing to the live thread before the owner can be checked.
-        const snap = await client.call(client.wire.readAheadSnapshot(rawId), undefined, current);
-        if (!current()) return;
-        const thread = snap.readAheadThread;
-        if (thread !== undefined) {
-          const reqs = waitingOpenRequests(thread.entries, this.workflowSuggestionsFor(fullId));
-          const livePrev = this.pendingAsksBySession[fullId];
-          const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
-            ? livePrev.answeredRequestIds
-            : undefined;
-          const filteredReqs = this.filterPendingRequests(fullId, reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
-          this.setPendingAskState(fullId, {
-            resolutionScope,
-            requests: filteredReqs,
-            askedAt: session.updatedAt,
-            askedAtByEntry: livePrev?.askedAtByEntry,
-            answeredHere: reqs.length > 0 && filteredReqs.length === 0,
-            answeredRequestIds: liveAnswered,
-            loading: false,
-            readKey,
-          });
-        }
-      } catch (err) {
-        if (!current()) return;
-        const latest = this.pendingAsksBySession[fullId];
-        this.setPendingAskState(fullId, {
-          resolutionScope,
-          requests: latest?.requests ?? [],
-          askedAt: latest?.askedAt ?? session.updatedAt,
-          askedAtByEntry: latest?.askedAtByEntry,
-          answeredHere: false,
-          answeredRequestIds: latest?.answeredRequestIds,
-          loading: false,
-          failure: (err as Error).message,
-          readKey,
-        });
-      }
-    } finally {
-      if (this.pendingAskInFlight.get(fullId) === round) this.pendingAskInFlight.delete(fullId);
-      if (this.pendingAskNeedsDrain) {
-        this.pendingAskNeedsDrain = false;
-        this.refreshPendingAsks();
-      }
-    }
   }
 
   /** Optimistically marks a session's pending request as answered so RequestBar/RequestSheet/Inbox advance cleanly. */
@@ -3252,22 +3682,37 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (permissionId !== undefined && (!prev || prev !== original || prev.loading || !openRequestId || !permissionId ||
       !prev.requests.some((r: OpenRequest): boolean => r.id === openRequestId &&
         (r.asks ?? r).entry?.permission?.requestId === permissionId))) return;
+    this.pendingAskAnswers.set(fullSessionId, (this.pendingAskAnswers.get(fullSessionId) ?? 0) + 1);
     const session = this.findSession(fullSessionId);
-    const fallbackKey = session !== undefined ? pendingAskReadKey(session) : '';
+    const fallbackKey = session !== undefined ? pendingAskReadKey(session, this.requestRounds.of(fullSessionId)) : '';
     let nextReqs: OpenRequest[];
+    const newlyAnswered: OpenRequest[] = [];
     if (prev === undefined) {
       nextReqs = [];
     } else if (openRequestId !== undefined && openRequestId.length > 0) {
-      nextReqs = prev.requests.filter((r: OpenRequest): boolean => r.id !== openRequestId ||
-        (permissionId !== undefined && (r.asks ?? r).entry?.permission?.requestId !== permissionId));
+      nextReqs = [];
+      for (let i = 0; i < prev.requests.length; i++) {
+        const req = prev.requests[i];
+        if (req.id === openRequestId &&
+          (permissionId === undefined || (req.asks ?? req).entry?.permission?.requestId === permissionId)) {
+          newlyAnswered.push(req);
+        } else nextReqs.push(req);
+      }
     } else {
+      if (prev.requests.length > 0) newlyAnswered.push(prev.requests[0]);
       nextReqs = prev.requests.length > 1 ? prev.requests.slice(1) : [];
     }
     const nextAnsweredIds: string[] = prev?.answeredRequestIds !== undefined ? prev.answeredRequestIds.slice() : [];
     if (openRequestId) {
-      const answered = prev?.requests.find((r: OpenRequest): boolean => r.id === openRequestId);
-      const key = permissionAnswerKey(fullSessionId, answered) ?? openRequestId;
+      const key = permissionAnswerKey(fullSessionId, newlyAnswered[0]) ?? openRequestId;
       if (!nextAnsweredIds.includes(key)) nextAnsweredIds.push(key);
+    }
+    const nextAnsweredReqs: OpenRequest[] = prev?.answeredRequests !== undefined ? prev.answeredRequests.slice() : [];
+    for (let i = 0; i < newlyAnswered.length; i++) {
+      const req = newlyAnswered[i];
+      if (!nextAnsweredReqs.some((r: OpenRequest): boolean => r.id === req.id)) {
+        nextAnsweredReqs.push(req);
+      }
     }
     this.setPendingAskState(fullSessionId, {
       resolutionScope,
@@ -3276,6 +3721,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       askedAtByEntry: prev?.askedAtByEntry,
       answeredHere: nextReqs.length === 0,
       answeredRequestIds: nextAnsweredIds,
+      answeredRequests: nextAnsweredReqs.length > 0 ? nextAnsweredReqs : undefined,
       loading: false,
       readKey: prev !== undefined && prev.readKey.length > 0 ? prev.readKey : fallbackKey,
     });
@@ -3452,9 +3898,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (client === undefined || !this.hostOnline(hostId)) return;
     await Promise.all([
       (async (): Promise<void> => {
+        const report = this.trackHomeList(hostId, client, 'projects');
         try {
-          await this.readProjectList(hostId, client);
+          const projects = await this.readProjectList(hostId, client);
+          report(projects === undefined ? 'failed' : 'ready');
         } catch (err) {
+          report(this.isMethodUnavailable(err as Error) ? 'unsupported' : 'failed');
           if (this.isMethodUnavailable(err as Error)) {
             this.projectsLoadedHosts = recordSet(this.projectsLoadedHosts, hostId, true);
           }
@@ -3462,10 +3911,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       })(),
       (async (): Promise<void> => {
         try {
+          const generation = this.sidebarPinsConnection(hostId, client);
           const res = await client.call(client.wire.noProject());
-          if (this.clients.get(hostId) === client && res.noProject !== undefined) {
+          if (this.clients.get(hostId) === client && generation === this.sidebarPinsConnection(hostId, client) &&
+            res.noProject !== undefined) {
+            if (res.noProject.sidebarPins === true) this.sidebarPinsGeneration.set(client, generation);
+            else this.sidebarPinsGeneration.delete(client);
             this.noProjectByHost = recordSet(this.noProjectByHost, hostId, res.noProject);
             this.saveListsToCache(hostId);
+            if (res.noProject.sidebarPins === true) {
+              void this.refreshBotGroups(hostId);
+            }
           }
         } catch {
           // Older hosts before projects.noProject omit scratch sort settings.
@@ -3505,12 +3961,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(hostId);
   }
 
+  async setPinnedProjectOrderResult(hostId: string, order: string[]): Promise<ActionResult> {
+    const payload: PinnedProjectOrderPayload = { order };
+    try {
+      await this.requestHost(hostId, 'projects.setPinnedOrder', payload);
+      await this.refreshHostProjects(hostId).catch((): void => {});
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
+    }
+  }
+
   async moveProject(hostId: string, projectPath: string, beforePath: string | null): Promise<boolean> {
+    return (await this.moveProjectResult(hostId, projectPath, beforePath)).ok;
+  }
+
+  async moveProjectResult(hostId: string, projectPath: string, beforePath: string | null): Promise<ActionResult> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return false;
+    if (client === undefined || !this.hostOnline(hostId)) {
+      return { ok: false, error: new Error('offline') };
+    }
     const prev = (this.hostProjectsByHost[hostId] ?? []).slice();
     const movingIdx = prev.findIndex((p: Project): boolean => p.path === projectPath);
-    if (movingIdx < 0) return false;
+    if (movingIdx < 0) return { ok: false, error: new Error('not_found') };
     const reordered = prev.slice();
     const moving = reordered.splice(movingIdx, 1)[0];
     if (beforePath === null) {
@@ -3527,10 +4000,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
       }
       this.saveListsToCache(hostId);
-      return true;
-    } catch {
+      return { ok: true };
+    } catch (error) {
       this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, prev);
-      return false;
+      return { ok: false, error: error as BotActionError };
     }
   }
 
@@ -3640,10 +4113,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     group: SessionSortGroup,
     order?: string[],
   ): Promise<boolean> {
+    return (await this.setProjectSessionSortResult(hostId, sort, group, order)).ok;
+  }
+
+  async setProjectSessionSortResult(
+    hostId: string,
+    sort: SessionSort,
+    group: SessionSortGroup,
+    order?: string[],
+  ): Promise<ActionResult> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return false;
+    if (client === undefined || !this.hostOnline(hostId)) {
+      return { ok: false, error: new Error('offline') };
+    }
     try {
-      const res = await client.call(client.wire.setSessionSort(sort, group, order));
+      const owned = IOS_PARITY_UI && group.kind !== 'pinned' ? this.projectWriteGuard(hostId) : undefined;
+      const path = group.projectPath;
+      const current = owned ? (): boolean => owned() &&
+        (group.kind === 'no_project' || (path !== undefined && this.projectFor(hostId, path) !== undefined)) : undefined;
+      if (current && !current()) return { ok: false, error: new Error('offline') };
+      const res = await client.call(client.wire.setSessionSort(sort, group, order), undefined, current,
+        current ? 'noReplay' : undefined);
+      if (current && !current()) return { ok: false, error: new Error('offline') };
       if (res.projects !== undefined) {
         this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
       }
@@ -3651,9 +4142,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.noProjectByHost = recordSet(this.noProjectByHost, hostId, res.noProject);
       }
       this.saveListsToCache(hostId);
-      return true;
-    } catch {
-      return false;
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
     }
   }
 
@@ -3702,10 +4193,571 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return `${hostId}/${res.summary.id}`;
   }
 
+  // A resumed link can keep its generation even though the client disconnected.
+  private sidebarPinsConnection(hostId: string, client: HostSessions): string {
+    return `${this.hostConnectionGeneration(hostId)}/${client.disconnectCount}`;
+  }
+
+  /** True when the computer advertises NoProject.sidebarPins === true. */
+  hostSupportsSidebarPins(hostId: string): boolean {
+    // Cached projects are display data. Only a live announcement on this connection enables scoped pins.
+    if (this.noProjectByHost[hostId]?.sidebarPins !== true) return false;
+    const client = this.clients.get(hostId);
+    return this.demoOnly || (client !== undefined &&
+      this.hostOnline(hostId) && this.sidebarPinsGeneration.get(client) === this.sidebarPinsConnection(hostId, client));
+  }
+
+  /** True only when Home lists projects by computer with several computers shown. */
+  showsComputerPinPlace(): boolean {
+    return this.selectedHostId === null && this.hosts.length > 1 && this.homeProjectLayout === 'computer';
+  }
+
+  // Keep pending keys in every preference write, but hide them during optimistic updates.
+  visibleLocalBotPins(): string[] {
+    return this.pendingLocalBotPins.size === 0 ? this.localBotPinnedKeys :
+      this.localBotPinnedKeys.filter((key: string): boolean => !this.pendingLocalBotPins.has(key));
+  }
+
+  /** Resolves a Bot's effective pin, combining host BotGroupsState.pins with phone-local legacy pins. */
+  botPinOf(hostId: string, botId: string): ResolvedBotPin | null {
+    return resolveBotPin(hostId, botId, this.botPinsByHost[hostId], this.visibleLocalBotPins());
+  }
+
+  /** Effective pin scope for a Bot ('global' | 'sidebar' | null). */
+  effectiveBotPinScope(hostId: string, botId: string): ContainerPinScope | null {
+    return this.botPinOf(hostId, botId)?.scope ?? null;
+  }
+
+  async refreshBotGroups(hostId: string): Promise<void> {
+    if (!this.hostSupportsSidebarPins(hostId)) return;
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    try {
+      const res = await client.call(client.wire.getBotGroups());
+      if (this.clients.get(hostId) === client && res.botGroups !== undefined) {
+        this.botPinsByHost = recordSet(this.botPinsByHost, hostId, res.botGroups.pins ?? {});
+        this.saveListsToCache(hostId);
+      }
+    } catch {
+      // Ignore transient errors or hosts that do not support bots.groups yet.
+    }
+  }
+
+  /**
+   * Pins or unpins a project (or No project when projectPath === null) optimistically with rollback on refusal.
+   * Enforces the sidebarPins capability gate so older hosts never receive `scope`.
+   */
+  private cloneProjectWithPin(
+    p: LiveProject,
+    pinned: boolean,
+    pinnedAt: number | undefined,
+    pinScope: 'sidebar' | undefined,
+  ): LiveProject {
+    const out: LiveProject = {
+      path: p.path,
+      name: p.name,
+      customName: p.customName,
+      icon: p.icon,
+      folders: p.folders,
+      missing: p.missing,
+      lastOpenedAt: p.lastOpenedAt,
+      archivedAt: p.archivedAt,
+      order: p.order,
+      movable: p.movable,
+      sessionSort: p.sessionSort,
+      sessionOrder: p.sessionOrder,
+      repositories: p.repositories,
+      ignoreRepositories: p.ignoreRepositories,
+      isRepository: p.isRepository,
+    };
+    if (pinned && pinnedAt !== undefined) {
+      out.pinnedAt = pinnedAt;
+      if (pinScope === 'sidebar') out.pinScope = 'sidebar';
+    }
+    return out;
+  }
+
+  private cloneNoProjectWithPin(
+    np: NoProject | undefined,
+    pinned: boolean,
+    pinnedAt: number | undefined,
+    pinScope: 'sidebar' | undefined,
+  ): NoProject {
+    const out: NoProject = {
+      sidebarPins: np?.sidebarPins,
+      sessionSort: np?.sessionSort,
+      sessionOrder: np?.sessionOrder,
+      pinnedSessionSort: np?.pinnedSessionSort,
+      pinnedSessionOrder: np?.pinnedSessionOrder,
+      pinnedProjectOrder: np?.pinnedProjectOrder,
+      pinnedBotOrder: np?.pinnedBotOrder,
+      pinnedProjectSort: np?.pinnedProjectSort,
+    };
+    if (pinned && pinnedAt !== undefined) {
+      out.pinnedAt = pinnedAt;
+      if (pinScope === 'sidebar') out.pinScope = 'sidebar';
+    }
+    return out;
+  }
+
+  private cloneTaskWithPin(
+    t: TaskSummary,
+    pinned: boolean,
+    pinnedAt: number | undefined,
+    pinScope: PinScope | undefined,
+    archivedAt?: number,
+  ): TaskSummary {
+    const out: TaskSummary = {
+      id: t.id,
+      hostId: t.hostId,
+      hostName: t.hostName,
+      projectPath: t.projectPath,
+      projectName: t.projectName,
+      title: t.title,
+      workflowId: t.workflowId,
+      workflowName: t.workflowName,
+      status: t.status,
+      end: t.end,
+      steps: t.steps,
+      at: t.at,
+      needsYou: t.needsYou,
+      needKinds: t.needKinds,
+      error: t.error,
+      running: t.running,
+      branch: t.branch,
+      worktreePath: t.worktreePath,
+      agents: t.agents,
+      archivedAt: archivedAt !== undefined ? archivedAt : t.archivedAt,
+      unread: t.unread,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+      endedAt: t.endedAt,
+      from: t.from,
+    };
+    if (pinned && pinnedAt !== undefined) {
+      out.pinnedAt = pinnedAt;
+      if (pinScope !== undefined) out.pinScope = pinScope;
+    }
+    return out;
+  }
+
+  private cloneTaskViewWithSummary(view: TaskViewSummary, summary: TaskSummary): TaskViewSummary {
+    return {
+      summary,
+      workflow: view.workflow,
+      fullWorkflow: view.fullWorkflow,
+      text: view.text,
+      pace: view.pace,
+      paceReason: view.paceReason,
+      workflowHash: view.workflowHash,
+      pins: view.pins,
+      notes: view.notes,
+      rounds: view.rounds,
+      fullRounds: view.fullRounds,
+      waiting: view.waiting,
+      arrows: view.arrows,
+      needs: view.needs,
+      from: view.from,
+      deliverables: view.deliverables,
+      keptWorktrees: view.keptWorktrees,
+    };
+  }
+
+  projectConnectionGuard(hostId: string): () => boolean {
+    const client = this.clients.get(hostId);
+    const pairing = this.hostPairingKey(hostId);
+    const generation = this.hostConnectionGeneration(hostId);
+    return (): boolean => this.clients.get(hostId) === client && this.hostPairingKey(hostId) === pairing &&
+      this.hostConnectionGeneration(hostId) === generation;
+  }
+
+  projectWriteGuard(hostId: string): () => boolean {
+    if (!this.clients.has(hostId) || !this.hostOnline(hostId)) return (): boolean => false;
+    const allowed = this.hostWriteGuard(hostId);
+    const pairing = this.hostPairingKey(hostId);
+    return (): boolean => allowed() && this.hostPairingKey(hostId) === pairing;
+  }
+
+  projectEditGuard(hostId: string, path: string): () => boolean {
+    const allowed = this.projectWriteGuard(hostId);
+    const owner = this.workflowOwner();
+    const project = this.projectFor(hostId, path);
+    if (!project) return (): boolean => false;
+    const archived = project.archivedAt;
+    return (): boolean => {
+      const live = this.projectFor(hostId, path);
+      return allowed() && owner === this.workflowOwner() && live !== undefined && live.archivedAt === archived;
+    };
+  }
+
+  // Project cards display the owning project for linked folders. Keep the actual folder for writes.
+  private matchesProjectFolder(hostId: string, folder: string, shown: string): boolean {
+    return folder === shown ||
+      projectGroupPath(activeProjectOwnerByPath(this.projectsForHost(hostId)), folder) === shown;
+  }
+
+  private archiveProjectPath(hostId: string, folder: string, scratch?: boolean): string | null {
+    return projectGroupPath(activeProjectOwnerByPath(this.projectsForHost(hostId)), folder, scratch);
+  }
+
+  private archiveProjectChanged(hostId: string): boolean {
+    this.showToast(needWords(this.effectiveAppLanguage()).archiveMoved, '', undefined, 'alert');
+    void this.refreshHostProjects(hostId);
+    return false;
+  }
+
+  canEditSession(session: SessionSummary): boolean {
+    if (session.origin !== 'bot_work') return true;
+    const visibility = session.bot?.visibility;
+    if (visibility !== undefined) return visibility === 'project';
+    return this.resolveBotForSession(session.hostId, session.bot)?.showWorkInProjects === true;
+  }
+
+  sessionWriteGuard(id: string, requireEditable: boolean = false, shown?: SessionSummary): () => boolean {
+    const session = this.findSession(id);
+    if (!session || !id.startsWith(session.hostId + '/') || (shown && (shown.hostId !== session.hostId ||
+      shown.id !== id || shown.createdAt !== session.createdAt || shown.scratch !== session.scratch))) {
+      return (): boolean => false;
+    }
+    const allowed = this.projectWriteGuard(session.hostId);
+    const path = session.projectPath;
+    const scratch = session.scratch;
+    const created = session.createdAt;
+    const displayed = shown?.projectPath ?? path;
+    return (): boolean => {
+      const live = this.findSession(id);
+      return allowed() && live !== undefined && live.hostId === session.hostId && live.archivedAt === undefined &&
+        live.projectPath === path && live.scratch === scratch && live.createdAt === created &&
+        this.matchesProjectFolder(live.hostId, path, displayed) && (!requireEditable || this.canEditSession(live));
+    };
+  }
+
+  projectPinGuard(hostId: string, path: string | null): () => boolean {
+    const allowed = this.projectWriteGuard(hostId);
+    const project = path === null ? undefined : this.projectFor(hostId, path);
+    const pin = path === null ? this.noProjectByHost[hostId] : project;
+    const at = pin?.pinnedAt;
+    const scope = pin?.pinScope;
+    return (): boolean => {
+      const live = path === null ? this.noProjectByHost[hostId] : this.projectFor(hostId, path);
+      return allowed() && (path === null || (project !== undefined && live !== undefined)) &&
+        live?.pinnedAt === at && live?.pinScope === scope;
+    };
+  }
+
+  sessionPinGuard(id: string): () => boolean {
+    const allowed = this.sessionWriteGuard(id, true);
+    const session = this.findSession(id);
+    const at = session?.pinnedAt;
+    const scope = session?.pinScope;
+    return (): boolean => {
+      const live = this.findSession(id);
+      return allowed() && live !== undefined && live.pinnedAt === at && live.pinScope === scope;
+    };
+  }
+
+  async pinProject(
+    hostId: string,
+    projectPath: string | null,
+    pinned: boolean,
+    scope?: ContainerPinScope,
+  ): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return false;
+    const sidebarPins = this.hostSupportsSidebarPins(hostId);
+    const payload = buildProjectPinPayload(projectPath, pinned, scope, sidebarPins);
+    if (payload === null) return false;
+
+    if (IOS_PARITY_UI) {
+      // Wait for the host. A refusal must not put back a snapshot from another list or account.
+      const owned = this.projectWriteGuard(hostId);
+      const current = this.projectPinGuard(hostId, projectPath);
+      if (!current()) return false;
+      try {
+        const res = await client.call(client.wire.pinProject(payload.path, payload.pinned, payload.scope),
+          undefined, current, 'noReplay');
+        if (!current()) {
+          // A change event can publish the host timestamp before its acknowledgement.
+          const live = projectPath === null ? this.noProjectByHost[hostId] : this.projectFor(hostId, projectPath);
+          return owned() && live !== undefined &&
+            effectiveContainerPinScope(live.pinnedAt, live.pinScope) === (pinned ? payload.scope ?? 'global' : null);
+        }
+        const reply = projectPath === null ? res.noProject :
+          res.updatedProject ?? res.projects?.find((p: LiveProject): boolean => p.path === projectPath);
+        const at = pinned ? reply?.pinnedAt ?? Date.now() : undefined;
+        const place = pinned && (reply ? reply.pinScope === 'sidebar' : payload.scope === 'sidebar') ? 'sidebar' : undefined;
+        if (projectPath === null) {
+          this.noProjectByHost = recordSet(this.noProjectByHost, hostId,
+            this.cloneNoProjectWithPin(this.noProjectByHost[hostId], pinned, at, place));
+        } else {
+          const rows = this.hostProjectsByHost[hostId].map((p: LiveProject): LiveProject =>
+            p.path === projectPath ? this.cloneProjectWithPin(p, pinned, at, place) : p);
+          this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, rows);
+        }
+        this.onSessionCardChange?.();
+        this.saveListsToCache(hostId);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const prevProjects = this.hostProjectsByHost[hostId];
+    const prevNoProject = this.noProjectByHost[hostId];
+    const now = Date.now();
+    const nextPinScope: 'sidebar' | undefined = payload.scope === 'sidebar' ? 'sidebar' : undefined;
+    if (projectPath !== null) {
+      const list = prevProjects ?? [];
+      const nextList: LiveProject[] = list.map((p: LiveProject): LiveProject => {
+        if (p.path !== projectPath) return p;
+        return this.cloneProjectWithPin(p, pinned, pinned ? now : undefined, nextPinScope);
+      });
+      this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, nextList);
+    } else {
+      const nextNp: NoProject = this.cloneNoProjectWithPin(
+        prevNoProject,
+        pinned,
+        pinned ? now : undefined,
+        nextPinScope,
+      );
+      this.noProjectByHost = recordSet(this.noProjectByHost, hostId, nextNp);
+    }
+
+    try {
+      const res = await client.call(client.wire.pinProject(payload.path, payload.pinned, payload.scope));
+      if (res.projects !== undefined) {
+        this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, res.projects);
+      }
+      if (res.updatedProject !== undefined) {
+        this.upsertHostProject(hostId, res.updatedProject);
+      }
+      if (res.noProject !== undefined) {
+        this.noProjectByHost = recordSet(this.noProjectByHost, hostId, res.noProject);
+      }
+      this.saveListsToCache(hostId);
+      return true;
+    } catch {
+      if (projectPath !== null) {
+        if (prevProjects !== undefined) {
+          this.hostProjectsByHost = recordSet(this.hostProjectsByHost, hostId, prevProjects);
+        }
+      } else if (prevNoProject !== undefined) {
+        this.noProjectByHost = recordSet(this.noProjectByHost, hostId, prevNoProject);
+      } else {
+        this.noProjectByHost = recordDropKey(this.noProjectByHost, hostId);
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Pins or unpins a Bot:
+   * - On a host with sidebarPins: show the change now and retire the local pin only after the reply.
+   * - On a host without sidebarPins: never calls `bots.pin`; keeps phone-local marks for `'global'`/Unpin
+   *   and refuses `'sidebar'`.
+   */
+  async pinBot(
+    hostId: string,
+    botId: string,
+    pinned: boolean,
+    scope?: ContainerPinScope,
+  ): Promise<boolean> {
+    const sidebarPins = this.hostSupportsSidebarPins(hostId);
+    const localKey = `${hostId}/${botId}`;
+    if (!sidebarPins) {
+      if (pinned && scope === 'sidebar') return false;
+      const hadLocal = this.localBotPinnedKeys.includes(localKey);
+      if (pinned && !hadLocal) {
+        this.localBotPinnedKeys = [localKey].concat(this.localBotPinnedKeys);
+        if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
+      } else if (!pinned && hadLocal) {
+        this.localBotPinnedKeys = this.localBotPinnedKeys.filter((k: string): boolean => k !== localKey);
+        if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
+      }
+      return true;
+    }
+
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return false;
+    const payload = buildBotPinPayload(botId, pinned, scope, true);
+    if (payload === null) return false;
+
+    const pins: Record<string, BotPinEntry> = this.botPinsByHost[hostId] ?? {};
+    const previous = pins[botId];
+    const next = recordDropKey(pins, botId);
+    if (pinned) {
+      next[botId] = payload.scope === 'sidebar'
+        ? { pinnedAt: Date.now(), pinScope: 'sidebar' }
+        : { pinnedAt: Date.now() };
+    }
+    const hadLocal = this.localBotPinnedKeys.includes(localKey);
+    if (hadLocal) this.pendingLocalBotPins.add(localKey);
+    this.botPinsByHost = recordSet(this.botPinsByHost, hostId, next);
+
+    let res: LiveSessionUpdate;
+    try {
+      res = await client.call(client.wire.pinBot(payload.botId, payload.pinned, payload.scope));
+    } catch {
+      this.pendingLocalBotPins.delete(localKey);
+      const current: Record<string, BotPinEntry> = this.botPinsByHost[hostId] ?? {};
+      const restored = previous === undefined ? recordDropKey(current, botId) : recordSet(current, botId, previous);
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, restored);
+      if (hadLocal && !this.localBotPinnedKeys.includes(localKey)) {
+        this.localBotPinnedKeys = [localKey].concat(this.localBotPinnedKeys);
+        if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
+      }
+      return false;
+    }
+    this.pendingLocalBotPins.delete(localKey);
+    if (hadLocal) {
+      this.localBotPinnedKeys = this.localBotPinnedKeys.filter((key: string): boolean => key !== localKey);
+      if (!this.demoOnly) writeStoredStringListPref('botsTabPinnedKeys', this.localBotPinnedKeys);
+    }
+    if (res.botGroups !== undefined) {
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, res.botGroups.pins ?? {});
+    }
+    this.saveListsToCache(hostId);
+    return true;
+  }
+
+  async pinTask(hostId: string, taskId: string, pinned: boolean, pinScope?: PinScope,
+    onApplied?: (current: () => boolean) => void): Promise<boolean> {
+    const sidebarPins = this.hostSupportsSidebarPins(hostId);
+    const patch = buildTaskPinPatch(pinned, pinScope, sidebarPins);
+    if (patch === null) return false;
+    if (IOS_PARITY_UI) return this.updateTask(hostId, taskId, patch, onApplied);
+    const prevTask = this.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    const viewKey = `${hostId}/${taskId}`;
+    const prevView = this.taskViews[viewKey];
+    const now = Date.now();
+    if (prevTask !== undefined) {
+      this.tasks = this.tasks.map((t: TaskSummary): TaskSummary => {
+        if (t.hostId !== hostId || t.id !== taskId) return t;
+        return this.cloneTaskWithPin(t, pinned, pinned ? now : undefined, patch.pinScope);
+      });
+    }
+    if (prevView !== undefined) {
+      const summaryCopy: TaskSummary = this.cloneTaskWithPin(
+        prevView.summary,
+        pinned,
+        pinned ? now : undefined,
+        patch.pinScope,
+      );
+      this.taskViews = recordSet(this.taskViews, viewKey, this.cloneTaskViewWithSummary(prevView, summaryCopy));
+    }
+    const ok = await this.updateTask(hostId, taskId, patch);
+    if (!ok) {
+      if (prevTask !== undefined) {
+        this.tasks = this.tasks.map((t: TaskSummary): TaskSummary => {
+          if (t.hostId !== hostId || t.id !== taskId) return t;
+          return withSessionChanges(t, { pinnedAt: prevTask.pinnedAt, pinScope: prevTask.pinScope });
+        });
+      }
+      const view = this.taskViews[viewKey];
+      if (prevView !== undefined && view !== undefined) {
+        const summary = withSessionChanges(view.summary, {
+          pinnedAt: prevView.summary.pinnedAt, pinScope: prevView.summary.pinScope,
+        });
+        this.taskViews = recordSet(this.taskViews, viewKey, this.cloneTaskViewWithSummary(view, summary));
+      }
+      return false;
+    }
+    return true;
+  }
+
+  async archiveTaskClearingPin(hostId: string, taskId: string,
+    onApplied?: (current: () => boolean) => void): Promise<PinScope | null | undefined> {
+    const prevTask = this.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    let prevPinScope: PinScope | null = prevTask !== undefined
+      ? effectiveSessionPinScope(prevTask.pinnedAt, prevTask.pinScope)
+      : null;
+    if (IOS_PARITY_UI) {
+      if (!prevTask || prevTask.archivedAt !== undefined) {
+        this.taskUpdateFailed(true);
+        return undefined;
+      }
+      const archived = await this.updateTask(hostId, taskId, { archived: true, pinned: false },
+        (current: () => boolean, before: TaskSummary): void => {
+          prevPinScope = effectiveSessionPinScope(before.pinnedAt, before.pinScope);
+          onApplied?.(current);
+        });
+      return archived ? prevPinScope : undefined;
+    }
+    const prevTasks = this.tasks;
+    if (prevTask !== undefined) {
+      this.tasks = this.tasks.map((t: TaskSummary): TaskSummary => {
+        if (t.hostId !== hostId || t.id !== taskId) return t;
+        return this.cloneTaskWithPin(t, false, undefined, undefined, Date.now());
+      });
+    }
+    const ok = await this.updateTask(hostId, taskId, { archived: true });
+    if (!ok) {
+      this.tasks = prevTasks;
+      return undefined;
+    }
+    return prevPinScope;
+  }
+
+  async unarchiveTaskRestoringPin(hostId: string, taskId: string, prevPinScope: PinScope | null): Promise<boolean> {
+    if (IOS_PARITY_UI) {
+      if (this.taskRow(hostId, taskId)?.archivedAt === undefined) return false;
+      const patch: TaskUpdatePatch = { archived: false };
+      if (prevPinScope !== null) {
+        const pin = buildTaskPinPatch(true, prevPinScope, this.hostSupportsSidebarPins(hostId));
+        if (!pin) return false;
+        patch.pinned = true;
+        patch.pinScope = pin.pinScope;
+      }
+      return this.updateTask(hostId, taskId, patch);
+    }
+    const ok = await this.updateTask(hostId, taskId, { archived: false });
+    if (ok && prevPinScope !== null) {
+      await this.pinTask(hostId, taskId, true, prevPinScope);
+    }
+    return ok;
+  }
+
   async unarchiveSession(fullSessionId: string): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
     return this.call(fullSessionId, target, target.client.wire.unarchiveSession(target.id));
+  }
+
+  async unarchiveSessionRestoringPin(fullSessionId: string, prevPinScope: PinScope | null,
+    canSend?: () => boolean): Promise<boolean> {
+    if (IOS_PARITY_UI) {
+      const target = this.target(fullSessionId);
+      if (!target) return false;
+      const hostId = fullSessionId.split('/')[0];
+      const owned = this.projectWriteGuard(hostId);
+      const current = (): boolean => owned() && (!canSend || canSend());
+      if (!current()) return false;
+      try {
+        await target.client.call(target.client.wire.unarchiveSession(target.id), undefined, current, 'noReplay');
+      } catch {
+        if (current()) this.issue(fullSessionId, 'action');
+        return false;
+      }
+      if (prevPinScope === null) return owned();
+      if (!current()) return false;
+      // The unarchive acknowledgement can precede the first live summary.
+      const live = this.findSession(fullSessionId);
+      if (live && live.archivedAt === undefined) return this.pinSession(fullSessionId, true, prevPinScope, current);
+      const payload = buildSessionPinPayload(target.id, true, prevPinScope, this.hostSupportsSidebarPins(hostId));
+      if (!payload) return false;
+      try {
+        await target.client.call(target.client.wire.pinSession(target.id, true, payload.scope), undefined, current, 'noReplay');
+        return owned();
+      } catch {
+        if (current()) this.issue(fullSessionId, 'action');
+        return false;
+      }
+    }
+    const ok = await this.unarchiveSession(fullSessionId);
+    if (ok && prevPinScope !== null) {
+      await this.pinSession(fullSessionId, true, prevPinScope);
+    }
+    return ok;
   }
 
   async fetchRunningWork(hostId: string, fullSessionIds: string[]): Promise<RunningWork[]> {
@@ -3726,11 +4778,184 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async updateTask(hostId: string, taskId: string, patch: TaskUpdatePatch): Promise<boolean> {
-    const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return false;
+  private taskRow(hostId: string, taskId: string): TaskSummary | undefined {
+    return this.tasks.find((row: TaskSummary): boolean => row.hostId === hostId && row.id === taskId);
+  }
+
+  private taskStamp(task: TaskSummary, state: boolean, path: string = task.projectPath): string {
+    return JSON.stringify([task.hostId, task.id, path, task.workflowId, task.createdAt,
+      state ? task.pinnedAt : undefined, state ? task.pinScope : undefined, state ? task.archivedAt : undefined]);
+  }
+
+  taskWriteGuard(hostId: string, taskId: string, shown?: TaskSummary): () => boolean {
+    const task = this.taskRow(hostId, taskId);
+    if (!task) return (): boolean => false;
+    const owned = this.projectWriteGuard(hostId);
+    const stamp = this.taskStamp(task, true);
+    if (shown && this.taskStamp(shown, true, task.projectPath) !== stamp) return (): boolean => false;
+    const displayed = shown?.projectPath ?? task.projectPath;
+    return (): boolean => {
+      const live = this.taskRow(hostId, taskId);
+      return owned() && live !== undefined && this.taskStamp(live, true) === stamp &&
+        this.matchesProjectFolder(hostId, live.projectPath, displayed);
+    };
+  }
+
+  private mergeTaskPatch(row: TaskSummary, patch: TaskUpdatePatch, reply: TaskSummary | undefined,
+    now: number): TaskSummary {
+    const next = withSessionChanges(row, {});
+    if (patch.pinned !== undefined) {
+      next.pinnedAt = patch.pinned ? reply?.pinnedAt ?? now : undefined;
+      next.pinScope = patch.pinned ? reply?.pinScope ?? patch.pinScope : undefined;
+    }
+    if (patch.archived !== undefined) next.archivedAt = patch.archived ? reply?.archivedAt ?? now : undefined;
+    if (patch.unread !== undefined) next.unread = reply?.unread ?? patch.unread;
+    if (patch.title !== undefined) next.title = reply?.title ?? patch.title;
+    if (reply && reply.updatedAt > next.updatedAt) next.updatedAt = reply.updatedAt;
+    return next;
+  }
+
+  private async updateListedTask(client: HostSessions, hostId: string, taskId: string,
+    patch: TaskUpdatePatch, onApplied?: TaskUpdateApplied): Promise<boolean> {
+    const task = this.taskRow(hostId, taskId);
+    const key = hostId + '/' + taskId;
+    const owner = this.projectWriteGuard(hostId);
+    if (!task || !owner()) return this.taskUpdateFailed(true);
+    const stamp = this.taskStamp(task, false);
+    const existing = this.taskUpdates.get(key);
+    // Capture the project before waiting behind another write. Its linked folder can move independently.
+    const project = patch.archived === true ? this.archiveProjectPath(hostId, task.projectPath) : undefined;
+    const intent = JSON.stringify([patch, project]);
+    // Only adjacent identical writes share a result. Read, unread, read must keep all three.
+    const queue: TaskUpdateQueue = existing && existing.owned() ? existing : {
+      owned: (): boolean => {
+        const row = this.taskRow(hostId, taskId);
+        return owner() && row !== undefined && this.taskStamp(row, false) === stamp;
+      },
+      state: this.taskWriteGuard(hostId, taskId, task), intent,
+    };
+    const previous = queue.tail;
+    if (previous && queue.intent === intent) return previous;
+    this.taskUpdates.set(key, queue);
+    const send = (): Promise<boolean> => this.sendTaskUpdate(client, task, patch, queue, project, onApplied);
+    const result = previous ? previous.then(send) : send();
+    queue.intent = intent;
+    queue.tail = result;
     try {
-      const res = await client.call(client.wire.updateTask(taskId, patch));
+      return await result;
+    } finally {
+      if (queue.tail === result && this.taskUpdates.get(key) === queue) this.taskUpdates.delete(key);
+    }
+  }
+
+  private taskUpdateFailed(changed: boolean): boolean {
+    const words = needWords(this.effectiveAppLanguage());
+    this.showToast(changed ? words.taskChanged : words.writeFailed, '', undefined, 'alert');
+    return false;
+  }
+
+  private taskValuesConflict(row: TaskSummary, patch: TaskUpdatePatch, reply?: TaskSummary): boolean {
+    return (patch.title !== undefined && row.title !== (reply?.title ?? patch.title)) ||
+      (patch.unread !== undefined && row.unread !== (reply?.unread ?? patch.unread));
+  }
+
+  private async checkTaskValues(client: HostSessions, queue: TaskUpdateQueue, taskId: string,
+    current: () => boolean): Promise<TaskSummary | undefined> {
+    const request = client.wire.getTask(taskId);
+    queue.checkRequest = request.id;
+    try {
+      const read = await client.call(request, undefined, current, 'noReplay');
+      return read.taskChanged ?? read.taskView?.summary;
+    } finally {
+      queue.checkRequest = undefined;
+    }
+  }
+
+  private async sendTaskUpdate(client: HostSessions, task: TaskSummary, patch: TaskUpdatePatch,
+    queue: TaskUpdateQueue, project: string | null | undefined, onApplied?: TaskUpdateApplied): Promise<boolean> {
+    const hostId = task.hostId;
+    const taskId = task.id;
+    const key = hostId + '/' + taskId;
+    const stamp = this.taskStamp(task, false);
+    const owned = (): boolean => this.taskUpdates.get(key) === queue && queue.owned();
+    const bound = queue.state;
+    const current = (): boolean => owned() && bound();
+    const sameProject = (): boolean => project === undefined || this.archiveProjectPath(hostId, task.projectPath) === project;
+    const canSend = (): boolean => current() && sameProject();
+    const before = this.taskRow(hostId, taskId);
+    const beforeDetail = this.taskViews[key]?.summary;
+    if (!before || !current() || (before.archivedAt !== task.archivedAt && patch.archived !== false)) {
+      return this.taskUpdateFailed(true);
+    }
+    if (!sameProject()) return this.archiveProjectChanged(hostId);
+    try {
+      const update = await client.call(client.wire.updateTask(taskId, patch), undefined, canSend, 'noReplay');
+      const live = this.taskRow(hostId, taskId);
+      const reply = update.taskChanged ?? update.taskView?.summary;
+      if (!owned() || !live || (reply && this.taskStamp(reply, false) !== stamp)) return this.taskUpdateFailed(true);
+      // A task event can reach the list before the reply. Never overwrite a later pin or archive.
+      if (!bound()) {
+        if (!reply || this.taskStamp(live, true) !== this.taskStamp(reply, true)) return this.taskUpdateFailed(true);
+        queue.state = this.taskWriteGuard(hostId, taskId, live);
+        onApplied?.(queue.state, before);
+        return true;
+      }
+      const view = this.taskViews[key];
+      const detail = view && this.taskStamp(view.summary, false) === stamp ? view.summary : undefined;
+      let values = reply;
+      if (patch.title !== undefined || patch.unread !== undefined) {
+        // A summary-only event can lead the detail or vice versa. Use the most recent version
+        // for just the edited fields. A tie with a concurrent edit needs an authoritative read.
+        const latest = detail && detail.updatedAt > live.updatedAt ? detail : live;
+        const ambiguous = (live !== before && this.taskValuesConflict(live, patch, reply)) ||
+          (detail && detail !== beforeDetail && this.taskValuesConflict(detail, patch, reply));
+        if (reply && reply.updatedAt > 0 && latest.updatedAt > reply.updatedAt) {
+          values = latest;
+        } else if (ambiguous && (!reply || !reply.updatedAt || !latest.updatedAt || latest.updatedAt === reply.updatedAt)) {
+          const checked = await this.checkTaskValues(client, queue, taskId, current);
+          if (!current()) return this.taskUpdateFailed(true);
+          if (!checked || this.taskStamp(checked, false) !== stamp) return this.taskUpdateFailed(false);
+          // An event arriving during the read has already refreshed the live task.
+          if (this.taskRow(hostId, taskId) !== live || this.taskViews[key] !== view) return true;
+          if (checked.updatedAt < latest.updatedAt) return this.taskUpdateFailed(false);
+          values = checked;
+        }
+      }
+      const now = Date.now();
+      const applied = this.mergeTaskPatch(live, patch, values, now);
+      this.upsertTask(applied);
+      queue.state = this.taskWriteGuard(hostId, taskId, applied);
+      onApplied?.(queue.state, before);
+      if (view && detail) {
+        this.taskViews = recordSet(this.taskViews, key, withSessionChanges(view, {
+          summary: this.mergeTaskPatch(detail, patch, values, now),
+        }));
+      }
+      this.scheduleNotificationSync();
+      return true;
+    } catch (err) {
+      if ((err instanceof HostRequestNotStarted || isUnsentHostRequest(err as Error)) && owned() && !sameProject()) {
+        return this.archiveProjectChanged(hostId);
+      }
+      return this.taskUpdateFailed(!current());
+    }
+  }
+
+  async updateTask(hostId: string, taskId: string, patch: TaskUpdatePatch,
+    onApplied?: TaskUpdateApplied): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return IOS_PARITY_UI ? this.taskUpdateFailed(true) : false;
+    const safePatch: TaskUpdatePatch = {};
+    if (patch.title !== undefined) safePatch.title = patch.title;
+    if (patch.pinned !== undefined) safePatch.pinned = patch.pinned;
+    if (patch.archived !== undefined) safePatch.archived = patch.archived;
+    if (patch.unread !== undefined) safePatch.unread = patch.unread;
+    if (patch.pinScope !== undefined && this.hostSupportsSidebarPins(hostId) && patch.pinned === true) {
+      safePatch.pinScope = patch.pinScope;
+    }
+    if (IOS_PARITY_UI) return this.updateListedTask(client, hostId, taskId, safePatch, onApplied);
+    try {
+      const res = await client.call(client.wire.updateTask(taskId, safePatch));
       if (res.taskChanged !== undefined) this.upsertTask(res.taskChanged);
       return true;
     } catch {
@@ -3738,12 +4963,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async deleteTask(hostId: string, taskId: string): Promise<boolean> {
+  async deleteTask(hostId: string, taskId: string, current?: () => boolean): Promise<boolean> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return false;
+    if (client === undefined || !this.hostOnline(hostId) || (current && !current())) return false;
     try {
-      await client.call(client.wire.deleteTask(taskId));
-      this.removeTaskLocal(hostId, taskId);
+      await client.call(client.wire.deleteTask(taskId, current), undefined, current, current ? 'noReplay' : undefined);
+      if (!current || current()) this.removeTaskLocal(hostId, taskId);
       return true;
     } catch {
       return false;
@@ -3771,7 +4996,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.homeFoldOrder = trimmedOrder;
     this.homeFolds = next;
-    writeHomeFolds(this.homeFoldOrder, next);
+    if (!this.demoOnly) writeHomeFolds(this.homeFoldOrder, next);
   }
 
   private setHomeFoldsBatch(keys: string[], open: boolean): void {
@@ -3802,7 +5027,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.homeFoldOrder = trimmedOrder;
     this.homeFolds = next;
-    writeHomeFolds(this.homeFoldOrder, next);
+    if (!this.demoOnly) writeHomeFolds(this.homeFoldOrder, next);
   }
 
   setHomeHostFolds(hostIds: string[], open: boolean): void {
@@ -3846,18 +5071,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async refreshTasks(hostId: string): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
+    const report = this.trackHomeList(hostId, client, 'tasks');
     try {
       const update = await client.call(client.wire.listTasks());
       if (this.clients.get(hostId) !== client) return;
+      report(update.tasks === undefined ? 'failed' : 'ready');
       if (update.tasks !== undefined) {
         this.dropGoneTaskViews(hostId, update.tasks);
         this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId).concat(update.tasks);
         this.saveListsToCache(hostId);
         this.prefetchTasksMeta(hostId, update.tasks);
-        this.scheduleNotificationSync();
+        this.markListRead(hostId, 'tasks');
       }
     } catch (error) {
-      if (this.isMethodUnavailable(error)) return;
+      report(this.isMethodUnavailable(error as Error) ? 'unsupported' : 'failed');
+      if (this.isMethodUnavailable(error)) this.markListRead(hostId, 'tasks');
     }
   }
 
@@ -3932,6 +5160,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       // Older hosts or deleted tasks simply omit step session metadata.
     } finally {
       this.taskSessionsInFlight.delete(key);
+      this.scheduleNotificationSync();
     }
   }
 
@@ -4116,6 +5345,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const generation = this.hostConnectionGeneration(hostId);
     const changed = new Set<string>();
     this.routineReads.set(hostId, changed);
+    const report = this.trackHomeList(hostId, client, 'routines');
     const valid = (): boolean => this.routineReads.get(hostId) === changed && this.clients.get(hostId) === client &&
       this.hostConnectionGeneration(hostId) === generation && (!current || current());
     try {
@@ -4126,12 +5356,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (res.fullRoutines === undefined) throw new Error('Missing routines');
       const fresh = res.fullRoutines.filter((row: Routine): boolean => !changed.has(row.id));
       const newer = this.routines.filter((row: Routine): boolean => row.hostId === hostId && changed.has(row.id));
+      report('ready');
       this.installRoutineList(hostId, fresh.concat(newer));
       this.refreshPendingAsks();
       // A row touched during this read needs its own fresh check before a write.
       return fresh;
     } catch (error) {
       if (!valid()) return undefined;
+      report(this.isMethodUnavailable(error as Error) ? 'unsupported' : 'failed');
       throw error as Error;
     } finally {
       if (this.routineReads.get(hostId) === changed) this.routineReads.delete(hostId);
@@ -4142,7 +5374,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) return;
     try {
-      await this.readRoutineList(hostId, client, current, onStart);
+      if (await this.readRoutineList(hostId, client, current, onStart)) this.markListRead(hostId, 'routines');
     } catch (error) {
       if (current && !current()) return;
       if (this.isMethodUnavailable(error)) {
@@ -4150,6 +5382,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.routinesLoadedByHost = recordDropKey(this.routinesLoadedByHost, hostId);
         this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
         this.routinesFallbackErrorByHost.delete(hostId);
+        this.markListRead(hostId, 'routines');
         return;
       }
       this.routinesUnsupportedByHost = recordDropKey(this.routinesUnsupportedByHost, hostId);
@@ -4302,7 +5535,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const rawId = rawSessionIdOf(fullSessionId);
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    await client.call(client.wire.answerRoutineChange(rawId, entryId, decision));
+    await this.sendSessionAnswer(fullSessionId, { client, id: rawId,
+      generation: this.hostConnectionGeneration(hostId) }, client.wire.answerRoutineChange(rawId, entryId, decision));
   }
 
   // MARK: Full Workflow Task actions (mirroring iOS TaskPageModel & HostClient+Tasks)
@@ -4322,11 +5556,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.taskView;
   }
 
-  async reviewTaskRound(hostId: string, taskId: string, roundId: string, approve: boolean, note?: string): Promise<TaskViewSummary> {
+  async reviewTaskRound(hostId: string, taskId: string, roundId: string, approve: boolean, note?: string,
+    current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.reviewTaskRound(taskId, roundId, approve, note));
+    const res = await client.call(client.wire.reviewTaskRound(taskId, roundId, approve, note), undefined,
+      current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -4334,11 +5571,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  async answerTaskStep(hostId: string, taskId: string, roundId: string, outcome: string, note?: string): Promise<TaskViewSummary> {
+  async answerTaskStep(hostId: string, taskId: string, roundId: string, outcome: string, note?: string,
+    current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.answerTaskStep(taskId, roundId, outcome, note));
+    const res = await client.call(client.wire.answerTaskStep(taskId, roundId, outcome, note), undefined,
+      current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -4797,11 +6037,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   setThemePreference(pref: ThemePreference): void {
     this.themePreference = pref;
-    writeAppearancePref(APPEARANCE_KEY_THEME, pref);
+    if (!this.demoOnly) writeAppearancePref(APPEARANCE_KEY_THEME, pref);
   }
 
   setLanguagePreference(pref: LanguagePreference): void {
     this.languagePreference = pref;
+    if (this.demoOnly) return;
     writeAppearancePref(APPEARANCE_KEY_LANGUAGE, pref);
     this.applyPreferredSystemLanguage(pref);
     this.syncLanguageDerivedState();
@@ -5011,15 +6252,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.textSizeIndex = Math.max(0, Math.min(steps - 1, Math.round(stepIndex)));
     this.textSizeFollowsSystem = false;
     setTextSizePinned(true);
-    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_INDEX, this.textSizeIndex);
-    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, false);
+    if (!this.demoOnly) {
+      writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_INDEX, this.textSizeIndex);
+      writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, false);
+    }
   }
 
   followSystemTextSize(): void {
     this.textSizeFollowsSystem = true;
     this.textSizeIndex = 2;
     setTextSizePinned(false);
-    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, true);
+    if (!this.demoOnly) {
+      writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, true);
+    }
   }
 
   setReduceMotion(on: boolean): void {
@@ -5320,8 +6565,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setHostPromptSuggestions(hostId: string, enabled: boolean): Promise<boolean> {
+    return (await this.setHostPromptSuggestionsResult(hostId, enabled)).ok;
+  }
+
+  async setHostPromptSuggestionsResult(hostId: string, enabled: boolean): Promise<ActionResult> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return false;
+    if (client === undefined || !this.hostOnline(hostId)) {
+      return { ok: false, error: new Error('offline') };
+    }
     const previous = this.hostPromptSuggestionsEnabled(hostId);
     this.promptSuggestionsByHost = recordSet(this.promptSuggestionsByHost, hostId, enabled);
     try {
@@ -5332,10 +6583,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (update.cloudEnabled !== undefined) {
         this.setHostCloudEnabled(hostId, update.cloudEnabled);
       }
-      return true;
-    } catch {
+      return { ok: true };
+    } catch (error) {
       this.promptSuggestionsByHost = recordSet(this.promptSuggestionsByHost, hostId, previous);
-      return false;
+      return { ok: false, error: error as BotActionError };
     }
   }
 
@@ -5603,16 +6854,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const request = target.client.wire.browserTabs(target.id);
     this.browserTabReads.set(sessionId, request);
-    const current = (): boolean => this.browserTabReads.get(sessionId) === request &&
-      this.sameSessionConnection(sessionId, target);
     try {
       const update = await target.client.call(request);
-      if (!current()) return this.browserTabsForSession(sessionId);
+      if (!this.sameSessionConnection(sessionId, target)) return [];
+      // A newer read or a live event takes precedence over this snapshot.
+      if (this.browserTabReads.get(sessionId) !== request) return this.browserTabsForSession(sessionId);
       const tabs = update.browserTabs ?? [];
       this.browserTabsBySession = recordSet(this.browserTabsBySession, sessionId, tabs);
       return tabs;
     } catch (error) {
-      if (current() && error instanceof HostCallError && error.code === 'unknown_method') {
+      if (!this.sameSessionConnection(sessionId, target)) return [];
+      if (this.browserTabReads.get(sessionId) === request && error instanceof HostCallError &&
+        error.code === 'unknown_method') {
         this.browserTabsUnsupportedHosts.add(hostId);
       }
       return this.browserTabsForSession(sessionId);
@@ -5629,8 +6882,201 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.subSessionIndex().stats(fullParentId);
   }
 
+  /** All unarchived sub-agents under `fullParentId` at any depth (nested sub-agents included). */
+  allSubagentsOf(fullParentId: string): SessionSummary[] {
+    return this.subSessionIndex().allSubagents(fullParentId);
+  }
+
+  /**
+   * How many sub-agents under `fullParentId` run now (running, starting, or awaiting approval),
+   * nested sub-agents included, non-subagent sub-sessions and archived ones excluded.
+   */
+  runningSubagentCount(fullParentId: string): number {
+    return this.subSessionIndex().runningSubagentCount(fullParentId, this.findSession(fullParentId));
+  }
+
+  setShowFinishedSubagents(show: boolean): void {
+    if (this.showFinishedSubagents === show) return;
+    this.showFinishedSubagents = show;
+    if (!this.demoOnly) writeAppearancePref(APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS, show);
+  }
+
+  openSubagentList(fullSessionId: string): void {
+    this.subagentListSessionId = fullSessionId;
+  }
+
+  closeSubagentList(): void {
+    this.subagentListSessionId = '';
+  }
+
+  /** Account dot hex color for an agent when the host assigned one (multiple accounts of one agent). */
+  agentDotColor(hostId: string, agentId: string): string {
+    if (hostId.length === 0 || agentId.length === 0) return '';
+    const rich = (this.hostRichAgentsByHost[hostId] ?? []).find((a: RichAgentStatus): boolean => a.id === agentId);
+    if (rich?.color !== undefined && rich.color.length > 0) return rich.color;
+    const live = (this.hostAgentsByHost[hostId] ?? []).find((a: LiveAgent): boolean => a.id === agentId);
+    return live?.color ?? '';
+  }
+
+  /** Walks up `parentId` past intermediate sub-agents to the non-subagent session they work for. */
+  sessionAboveSubagent(fullSessionId: string): string {
+    const seen: Set<string> = new Set<string>();
+    let current = this.findSession(fullSessionId);
+    let currentId = fullSessionId;
+    let steps = 0;
+    while (steps < 8 && !seen.has(currentId)) {
+      seen.add(currentId);
+      steps += 1;
+      const origin = current?.origin ?? this.threads[currentId]?.origin;
+      if (origin !== 'subagent') return currentId;
+      const parentRaw = current?.parentId ?? this.threads[currentId]?.parentId;
+      if (parentRaw === undefined || parentRaw.length === 0) return '';
+      const hostId = current?.hostId ?? currentId.slice(0, Math.max(0, currentId.indexOf('/')));
+      const parentFull = hostId.length > 0 && !parentRaw.startsWith(hostId + '/') ? `${hostId}/${parentRaw}` : parentRaw;
+      const parentSummary = this.findSession(parentFull);
+      if (parentSummary === undefined) return parentFull;
+      current = parentSummary;
+      currentId = parentSummary.id;
+    }
+    return currentId;
+  }
+
+  private ensureSubagentReads(): SubagentReadsStore {
+    if (this.subagentReads === null) {
+      this.subagentReads = new SubagentReadsStore({
+        isHostOnline: (hostId: string): boolean => this.hostOnline(hostId),
+        requestSnapshot: (hostId: string, rawSessionId: string, from?: number): Promise<Object | null> => {
+          const params: SnapshotRequestParams = from !== undefined
+            ? { sessionId: rawSessionId, from }
+            : { sessionId: rawSessionId };
+          return this.requestHost(hostId, 'sessions.snapshot', params);
+        },
+        parentAbove: (fullSessionId: string): string => this.sessionAboveSubagent(fullSessionId),
+        loadedParentMenus: (parentFullId: string): ParentModelMenus | null => {
+          const thread = this.threads[parentFullId];
+          if (thread !== undefined && thread.config !== undefined && thread.config.length > 0) {
+            return {
+              config: thread.config,
+              provider: this.effectiveSessionProvider(parentFullId),
+              loaded: true,
+            };
+          }
+          return null;
+        },
+        onPhoneClock: (hostId: string, hostMs: number): number => this.onPhoneClock(hostId, hostMs),
+        onChanged: (): void => {
+          this.subagentDetailsRevision += 1;
+        },
+      });
+    }
+    return this.subagentReads;
+  }
+
+  subagentDetailOf(fullSessionId: string): SubSessionDetail | undefined {
+    const _rev = this.subagentDetailsRevision;
+    void _rev;
+    return this.subagentReads?.getDetail(fullSessionId);
+  }
+
+  followSubagentDetail(summary: SessionSummary): void {
+    this.ensureSubagentReads().follow(summary);
+  }
+
+  refreshSubagentDetail(summary: SessionSummary): void {
+    this.ensureSubagentReads().refresh(summary);
+  }
+
+  cancelPendingSubagentRead(fullSessionId: string): void {
+    this.subagentReads?.cancelPending(fullSessionId);
+  }
+
+  markSubagentAskAnswered(fullSessionId: string): void {
+    this.subagentReads?.markAnswered(fullSessionId);
+  }
+
+  parentModelMenusOf(parentFullId: string): ParentModelMenus | null {
+    const _rev = this.subagentDetailsRevision;
+    void _rev;
+    if (parentFullId.length === 0) return null;
+    const thread = this.threads[parentFullId];
+    if (thread !== undefined && thread.config !== undefined && thread.config.length > 0) {
+      return {
+        config: thread.config,
+        provider: this.effectiveSessionProvider(parentFullId),
+        loaded: true,
+      };
+    }
+    return this.subagentReads?.getMenus(parentFullId) ?? null;
+  }
+
+  ensureParentModelMenus(parentFullId: string): void {
+    if (parentFullId.length === 0) return;
+    void this.ensureSubagentReads().ensureParentMenus(parentFullId);
+  }
+
+  /**
+   * Names a sub-agent's own reported model & effort using its parent session's options AND provider.
+   * Returns `null` while the parent's menus have not been read yet (avoiding a raw model ID flash)
+   * or when the sub-agent reported no model.
+   */
+  subagentRanModelOf(subagentFullId: string, raw: SubagentRawModel | undefined): RanModel | null {
+    const _rev = this.subagentDetailsRevision;
+    const _provRev = this.providersRevision;
+    void _rev;
+    void _provRev;
+    if (raw === undefined) return null;
+    const aboveId = this.sessionAboveSubagent(subagentFullId);
+    const menus = aboveId.length > 0 ? this.parentModelMenusOf(aboveId) : null;
+    if (aboveId.length > 0 && menus === null) {
+      this.ensureParentModelMenus(aboveId);
+      return null;
+    }
+    const slash = subagentFullId.indexOf('/');
+    const hostId = slash > 0 ? subagentFullId.substring(0, slash) : '';
+    const parentSummary = aboveId.length > 0 ? this.findSession(aboveId) : undefined;
+    const subSummary = this.findSession(subagentFullId);
+    const agentId = parentSummary?.agentId ?? subSummary?.agentId ?? '';
+    const config = menus?.config ?? [];
+    const choicesOf = (category: string): ConfigChoice[] | undefined =>
+      config.find((c: SessionConfig): boolean => c.category === category && !isBooleanOption(c))?.choices;
+    const providerId = menus?.provider?.providerId ?? (aboveId.length > 0 ? (this.effectiveSessionProvider(aboveId)?.providerId ?? '') : '');
+    const modelChoices = choicesOf('model');
+    return subagentRanModel(raw, {
+      choices: modelChoices !== undefined && modelChoices.length > 0 ? modelChoices : this.startModelChoices(hostId, agentId),
+      efforts: choicesOf('thought_level') ?? [],
+      providerId,
+      providers: this.menuProviders(hostId, agentId, providerId),
+      account: this.agentAccount(hostId, agentId),
+    });
+  }
+
+  /** Names either a sub-agent's or a user child sub-session's model and effort. */
+  subSessionModelOf(summary: SessionSummary, detail: SubSessionDetail | undefined): RanModel | null {
+    const _rev = this.subagentDetailsRevision;
+    const _provRev = this.providersRevision;
+    void _rev;
+    void _provRev;
+    if (summary.origin === 'subagent') {
+      const loaded = this.threads[summary.id];
+      const raw: SubagentRawModel | undefined = detail?.rawModel ??
+        ((loaded?.subagentModel !== undefined || loaded?.subagentEffort !== undefined || loaded?.subagentSwarmModel !== undefined)
+          ? { model: loaded.subagentModel, effort: loaded.subagentEffort, swarmMemberModel: loaded.subagentSwarmModel }
+          : undefined);
+      return this.subagentRanModelOf(summary.id, raw);
+    }
+    const loaded = this.threads[summary.id];
+    const config = (loaded?.config !== undefined && loaded.config.length > 0) ? loaded.config : (detail?.ownConfig ?? []);
+    if (config.length === 0) return null;
+    const provider = loaded?.provider !== undefined ? loaded.provider : (detail?.ownProvider ?? summary.provider ?? null);
+    const words = this.chosenModelWords(summary.hostId, summary.agentId, provider, config);
+    if (words === null) return null;
+    const effortOpt = config.find((c: SessionConfig): boolean => c.category === 'thought_level' && !isBooleanOption(c));
+    const effort = effortOpt !== undefined ? (shownEffortName(effortOpt) ?? '') : '';
+    return { words, effort };
+  }
+
   get needsYouTotal(): number {
-    return buildHomeGroups(this.sessions.concat(this.subSessions), this.tasks, this.taskSessions, null).totalNeedsYou;
+    return buildHomeGroups(this.sessions.concat(this.subSessions), this.tasks, this.taskSessions, null, this.hostProjectsByHost, this.unlistedSessions()).totalNeedsYou;
   }
 
   /** Conversations without a row in the list that a workflow may have come from. */
@@ -5969,8 +7415,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(hostId);
   }
 
+  private olderBotRequest(current: BotRequest | undefined, incoming: BotRequest): boolean {
+    return current !== undefined && incoming.updatedAt < current.updatedAt;
+  }
+
   private upsertBotRequest(req: BotRequest): void {
     const prev = this.botRequests.find((r: BotRequest): boolean => r.hostId === req.hostId && r.id === req.id);
+    if (this.olderBotRequest(prev, req)) return;
     const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === req.hostId && r.id === req.id));
     this.botRequests = filtered.concat([req]).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
     this.maybeNotifyBotRequestDelivered(prev, req);
@@ -6934,10 +8385,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
     if (updated.length === 0) return;
-    const ids = new Set<string>();
-    for (let i = 0; i < updated.length; i++) ids.add(updated[i].id);
-    const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && ids.has(r.id)));
-    this.botRequests = filtered.concat(updated).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+    const incoming = new Map<string, BotRequest>();
+    for (let i = 0; i < updated.length; i++) {
+      const req = updated[i];
+      if (!this.olderBotRequest(incoming.get(req.id), req)) incoming.set(req.id, req);
+    }
+    const kept = this.botRequests.filter((current: BotRequest): boolean => {
+      if (current.hostId !== hostId) return true;
+      const next = incoming.get(current.id);
+      if (next === undefined) return true;
+      if (!this.olderBotRequest(current, next)) return false;
+      incoming.delete(current.id);
+      return true;
+    });
+    if (incoming.size === 0) return;
+    this.botRequests = kept.concat(Array.from(incoming.values()))
+      .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
     this.saveListsToCache(hostId);
   }
 
@@ -6951,6 +8414,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(channel.hostId);
   }
 
+  hasCurrentBotList(hostId: string): boolean {
+    const client = this.clients.get(hostId);
+    return client !== undefined && this.botListGeneration.get(client) === this.hostConnectionGeneration(hostId);
+  }
+
   async refreshBots(hostId?: string): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
@@ -6960,14 +8428,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!client || !this.hostOnline(id)) return;
       await Promise.all([
         (async (): Promise<void> => {
+          const report = this.trackHomeList(id, client, 'bots');
           try {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
             const request = ++this.listReadSequence;
+            const generation = this.hostConnectionGeneration(id);
             const update = await client.call(client.wire.listBots());
+            report(update.botList === undefined ? 'failed' : 'ready');
             if (this.clients.get(id) !== client || update.botList === undefined ||
               request < (this.lastBotList.get(client) ?? 0)) return;
             this.lastBotList.set(client, request);
+            this.botListGeneration.set(client, generation);
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
@@ -7014,17 +8486,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             }
             this.saveListsToCache(id);
             this.settleBotOrder(id);
+            this.markListRead(id, 'bots');
             this.botAvatarReads.forget(`${id}/`);
             void this.loadBotAvatars(id, normalizedBots.map((b: BotView): string => b.id));
           } catch (error) {
+            report(this.isMethodUnavailable(error as Error) ? 'unsupported' : 'failed');
             if (!this.isMethodUnavailable(error as Error)) {
               console.warn('bots.list failed:', (error as Error).message);
+            } else {
+              this.markListRead(id, 'bots');
             }
           }
           // After the list, so that nothing is uploaded for a Bot that is gone.
           void this.flushOfflineBotShares(id);
         })(),
         this.refreshBotTargets(id),
+        this.refreshBotGroups(id),
         this.refreshHostBotMeta(id),
       ]);
     }));
@@ -7603,7 +9080,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
     const entry = this.approvalEntry(fullSessionId, entryId)?.botChange;
-    let canSend = current;
+    let canSend: HostSendCheck | undefined = current;
     let verified = createdBotId !== undefined && current !== undefined;
     if (decision === 'confirm' && createdBotId === undefined && entry?.action !== 'delete') {
       const before = JSON.stringify(entry);
@@ -7618,9 +9095,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     check?.(entryId);
+    const card = this.cardCurrent(check, entryId);
+    const guard: HostSendCheck | undefined = card ?
+      (retry?: boolean): boolean => card() && (!canSend || canSend(retry)) : canSend;
     await target.client.call(
       target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions, createdBotId, shown),
-      undefined, canSend, canSend ? 'noReplay' : undefined, undefined, verified ? VERIFIED_BOT_CHANGE : undefined,
+      undefined, guard, guard ? 'noReplay' : undefined, undefined, verified ? VERIFIED_BOT_CHANGE : undefined,
     );
   }
 
@@ -7651,6 +9131,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     check?.(entryId);
+    const card = this.cardCurrent(check, entryId);
+    const guard: HostSendCheck | undefined = card ?
+      (retry?: boolean): boolean => card() && (!canSend || canSend(retry)) : canSend;
     await target.client.call(
       target.client.wire.answerBotTargetAccess(
         target.id,
@@ -7662,7 +9145,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         registerProject,
         shown,
       ),
-      undefined, canSend, canSend ? 'noReplay' : undefined, undefined,
+      undefined, guard, guard ? 'noReplay' : undefined, undefined,
       canSend ? VERIFIED_BOT_TARGET : undefined,
     );
   }
@@ -7675,8 +9158,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    await target.client.call(
-      target.client.wire.answerBotSshAccess(target.id, entryId, decision, level),
+    await this.sendSessionAnswer(
+      fullSessionId, target, target.client.wire.answerBotSshAccess(target.id, entryId, decision, level),
     );
   }
 
@@ -7688,8 +9171,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    await target.client.call(
-      target.client.wire.answerSshAccess(target.id, entryId, decision, durationMinutes),
+    await this.sendSessionAnswer(
+      fullSessionId, target, target.client.wire.answerSshAccess(target.id, entryId, decision, durationMinutes),
     );
   }
 
@@ -7702,8 +9185,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    await target.client.call(
-      target.client.wire.answerSshExec(target.id, entryId, decision, canary, canaryAlias),
+    await this.sendSessionAnswer(
+      fullSessionId, target, target.client.wire.answerSshExec(target.id, entryId, decision, canary, canaryAlias),
     );
   }
 
@@ -7714,8 +9197,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
-    await target.client.call(
-      target.client.wire.answerSshRollout(target.id, entryId, decision),
+    await this.sendSessionAnswer(
+      fullSessionId, target, target.client.wire.answerSshRollout(target.id, entryId, decision),
     );
   }
 
@@ -8566,7 +10049,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const optionId = overrideOptionId !== undefined && overrideOptionId.length > 0
         ? overrideOptionId
         : (approve ? ask.approveOptionId : ask.declineOptionId);
-      if (optionId === undefined) return;
+      if (optionId === undefined) throw new Error(this.fallbackError('request_failed'));
       let targetFullSessionId = ask.fullSessionId;
       if (ask.kind === 'bot_work_request' && ask.botWorkRequest !== undefined) {
         const wr = ask.botWorkRequest;
@@ -8574,8 +10057,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const wHost = rawHost !== null && rawHost !== undefined && rawHost.length > 0 ? rawHost : ask.hostId;
         targetFullSessionId = `${wHost}/${wr.workSessionId}`;
       }
-      await this.resolvePermission(targetFullSessionId, ask.requestId, optionId, undefined, check);
-      this.clearPendingBotAsk(ask.fullSessionId);
+      const outcome = await this.resolvePermission(targetFullSessionId, ask.requestId, optionId, undefined, check);
+      if (outcome.failure !== undefined) throw new Error(outcome.failure);
     } else if (ask.kind === 'bot_change') {
       await this.answerBotChange(
         ask.fullSessionId,
@@ -8584,7 +10067,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         ask.botChange?.bot.keepSessions,
         undefined, undefined, check,
       );
-      this.clearPendingBotAsk(ask.fullSessionId);
     } else if (ask.kind === 'bot_target_access' && ask.botTargetAccess !== undefined) {
       const ta = ask.botTargetAccess;
       if (approve && ta.unregisterProjectOnly === true) throw new AnswerNotShown(ask.requestId);
@@ -8608,8 +10090,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         approve && registerOnly ? true : undefined,
         undefined, check,
       );
-      this.clearPendingBotAsk(ask.fullSessionId);
+    } else {
+      throw new Error(this.fallbackError('request_failed'));
     }
+    // A later question can replace the one whose answer just arrived.
+    if (this.botPendingAsks[ask.fullSessionId] === ask) this.clearPendingBotAsk(ask.fullSessionId);
   }
 
   findRoutineSession(sessionId: string): SessionSummary | undefined {
@@ -8829,28 +10314,96 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (id === this.activeSessionId) this.sessionIssue = code;
   }
 
-  private async call(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest): Promise<boolean> {
+  /** Clears the generic session action error when the active request surface already displays it. */
+  clearActionIssue(sessionId: string): void {
+    if (this.sessionIssues.get(sessionId) === 'action') {
+      this.clearIssue(sessionId);
+    }
+  }
+
+  private failureOutcomeFor(error: Object | null | undefined): AnswerOutcome {
+    const code = (error as HostCallError)?.code;
+    const msg = (error as Error)?.message;
+    const raw = (msg !== undefined && msg.length > 0)
+      ? msg
+      : (code !== undefined && code.length > 0 ? code : 'Request failed');
+    if (code !== undefined && code.length > 0) {
+      return { failure: raw, failureCode: code };
+    }
+    return { failure: raw };
+  }
+
+  private async call(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest,
+    current?: () => boolean): Promise<boolean> {
+    if (current && !current()) return false;
     this.clearIssue(sessionId);
     try {
-      await target.client.call(request);
-      return true;
+      await target.client.call(request, undefined, current, current ? 'noReplay' : undefined);
+      return !current || current();
     } catch {
-      this.issue(sessionId, 'action');
+      if (!current || current()) this.issue(sessionId, 'action');
       return false;
     }
   }
 
-  private async callSessionRequest(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest): Promise<boolean> {
-    this.clearIssue(sessionId);
+  /** An answer came too late: says so, and reads what waits now. */
+  private requestWasGone(sessionId: string): void {
+    this.requestsMayDiffer(sessionId);
+    this.showToast(this.requestsGoneText());
+  }
+
+  /** What to say when `count` requests answered here were gone by then. */
+  requestsGoneText(count: number = 1): string {
+    const strings = requestStrings(this.relayLanguage() === 'zh-cn' ? 'zh-CN' : 'en');
+    return count === 1 ? strings.requestGone : strings.requestsGone.replace('{n}', String(count));
+  }
+
+  /** Sends an answer whose card shows by itself why it failed. */
+  private async sendSessionAnswer(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest): Promise<void> {
     try {
       await target.client.call(request);
-      return true;
+    } catch (error) {
+      if ((error as HostCallError)?.code === 'not_found') this.requestsMayDiffer(sessionId);
+      throw error as Error;
+    }
+  }
+
+  // A card can be dismissed while its answer waits for the connection or a system prompt.
+  private cardCurrent(check: AnswerCheck | undefined, id: string): HostSendCheck | undefined {
+    if (!IOS_PARITY_UI || !check) return undefined;
+    return (): boolean => {
+      try {
+        check(id);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  private async callSessionRequestOutcome(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest,
+    answers: boolean = true, current?: HostSendCheck): Promise<AnswerOutcome> {
+    this.clearIssue(sessionId);
+    try {
+      await target.client.call(request, undefined, current, current ? 'noReplay' : undefined);
+      return {};
     } catch (error) {
       const code = (error as HostCallError)?.code;
-      if (code === 'not_found') return true;
+      if (code === 'not_found') {
+        if (answers) this.requestWasGone(sessionId);
+        return { gone: true };
+      }
       this.issue(sessionId, 'action');
-      throw error instanceof Error ? error : new Error('action_failed');
+      return this.failureOutcomeFor(error as Error);
     }
+  }
+
+  /** `answers` is false for a call that takes back what was allowed: that is no request that waits. */
+  private async callSessionRequest(sessionId: string, target: LiveSessionTarget, request: LiveSessionRequest,
+    answers: boolean = true): Promise<boolean> {
+    const outcome = await this.callSessionRequestOutcome(sessionId, target, request, answers);
+    if (outcome.failure !== undefined) throw new Error(outcome.failure);
+    return true;
   }
 
   isBotWorkDirectRestricted(fullSessionId: string): boolean {
@@ -8889,55 +10442,62 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const botRef = summary?.bot;
     const botHomeHostId = this.resolveBotHomeHost(workHostId, botRef);
     const homePaired = this.hasPairedHost(botHomeHostId);
-    const bot = homePaired && botRef?.botId !== undefined && botRef.botId.length > 0
-      ? this.botById(botHomeHostId, botRef.botId)
-      : undefined;
-    const hostRequests = !homePaired
-      ? []
-      : (bot !== undefined
-        ? this.requestsForBot(botHomeHostId, bot.id)
-        : this.botRequests.filter((r: BotRequest): boolean => r.hostId === botHomeHostId));
-    const workReq = homePaired ? findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId) : undefined;
-    const resolvedBot = homePaired
-      ? (bot ?? (workReq !== undefined ? this.botById(workReq.hostId, workReq.botId) : undefined))
-      : undefined;
-    const resolvedHomeHostId = resolvedBot !== undefined ? resolvedBot.hostId : botHomeHostId;
-    const botMainSessionId = resolvedBot !== undefined
-      ? (defaultBotChat(resolvedBot)?.sessionId ?? resolvedBot.mainSessionId)
-      : undefined;
+    const botId = botRef?.botId ?? '';
+    const hostRequests = homePaired && botId.length > 0 ? this.requestsForBot(botHomeHostId, botId) : [];
+    const workReq = findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId, workHostId);
+    const bot = workReq === undefined ? undefined : this.botById(botHomeHostId, botId);
+    const botMainSessionId = bot === undefined ? undefined : (defaultBotChat(bot)?.sessionId ?? bot.mainSessionId);
     const routeInput: BotWorkApprovalRouteInput = {
       isBotWorkSession: isBotWork,
       requestKind,
       workHostId,
       workSessionId,
       workRequest: workReq,
-      botHomeHostId: resolvedHomeHostId,
-      botHomeHostOnline: homePaired && this.hostOnline(resolvedHomeHostId),
+      botHomeHostId,
+      botHomeHostPaired: homePaired,
+      botHomeHostOnline: homePaired && this.hostOnline(botHomeHostId),
       botMainSessionId,
       directRestrictedByHost: this.isBotWorkDirectRestricted(fullSessionId),
     };
     return resolveBotWorkApprovalRoute(routeInput);
   }
 
-  private approvalRecipient(sessionId: string): () => boolean {
+  private approvalRecipient(sessionId: string): (resume?: boolean) => boolean {
     const hostId = sessionId.split('/')[0];
     const target = this.target(sessionId);
     if (!target || !this.hostOnline(hostId)) return (): boolean => false;
     const allowed = this.botWriteGuard(hostId);
-    return (): boolean => allowed() && this.sameSessionConnection(sessionId, target);
+    const recipient = this.hostWriteOwner(hostId, false, true);
+    const pairing = this.hostPairingKey(hostId);
+    const epoch = this.approvalEpoch;
+    const locks = securityLock.lockCount;
+    return (resume?: boolean): boolean => {
+      if (!resume) return allowed() && this.sameSessionConnection(sessionId, target);
+      return recipient() && this.hostPairingKey(hostId) === pairing && this.approvalEpoch === epoch &&
+        this.foreground && !this.isAppLocked() && securityLock.lockCount === locks;
+    };
   }
 
   // One prompt can cover both attempts only while the original recipients and request still match.
   private approvalRouteGuard(sessionId: string, kind: OpenRequestKind, pending: () => boolean):
     PermissionGuard {
-    const shown = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, kind));
+    const route = this.botWorkApprovalRouteFor(sessionId, kind);
+    const shown = botWorkApprovalRecipients(sessionId, route);
+    const epoch = this.accountConnectionEpoch;
     const source = this.approvalRecipient(sessionId);
     const primary = shown.primary === sessionId ? source : this.approvalRecipient(shown.primary);
     const alternate = shown.fallback === undefined ? undefined : this.approvalRecipient(shown.fallback);
     return (fallback: boolean, resending?: boolean): boolean => {
-      const current = botWorkApprovalRecipients(sessionId, this.botWorkApprovalRouteFor(sessionId, kind));
-      return !resending && source() && primary() && current.primary === shown.primary &&
-        (!fallback || (current.fallback === shown.fallback && alternate !== undefined && alternate())) && pending();
+      const now = this.botWorkApprovalRouteFor(sessionId, kind);
+      if (epoch !== this.accountConnectionEpoch || now?.kind === 'fallback_banner' ||
+        route?.kind === 'fallback_banner' || now?.workKey !== route?.workKey) return false;
+      const current = botWorkApprovalRecipients(sessionId, now);
+      // Only the connection that received an unread Bot permission can advance.
+      // The work session and, on fallback, the first attempt stay bound to the original connection.
+      const recipient = fallback ? shown.fallback : shown.primary;
+      if (resending && (kind !== 'permission' || !route?.workKey || !recipient || recipient === sessionId)) return false;
+      return source() && primary(!fallback && resending) && current.primary === shown.primary &&
+        (!fallback || (current.fallback === shown.fallback && alternate !== undefined && alternate(resending))) && pending();
     };
   }
 
@@ -8955,7 +10515,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     commandGuard?: PermissionGuard,
   ): Promise<PermissionResolveResult> {
     const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
+    if (route?.kind === 'fallback_banner') {
+      return { status: 'failed', failureCode: 'restricted', error: this.fallbackError('request_failed') };
+    }
     const recipients = botWorkApprovalRecipients(sessionId, route);
+    const alternate = recipients.fallback === undefined ? undefined : this.target(recipients.fallback);
     const primaryFullId = recipients.primary;
     if (batchCurrent && (primaryFullId !== sessionId || !batchCurrent())) throw new AnswerNotShown(requestId);
     const primaryTarget = this.target(primaryFullId);
@@ -8963,7 +10527,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const primaryHostId = slash > 0 ? primaryFullId.substring(0, slash) : '';
     if (batchCurrent && primaryTarget?.client !== this.clients.get(primaryHostId)) throw new AnswerNotShown(requestId);
     if (primaryTarget === undefined || (primaryHostId.length > 0 && !this.hostOnline(primaryHostId))) {
-      return { status: 'failed', error: this.fallbackError('computer_offline') };
+      return { status: 'failed', failureCode: 'offline', error: this.fallbackError('computer_offline') };
     }
     if (requestKind === 'mcp_ask' && (recipients.fallback !== undefined || primaryFullId !== sessionId) &&
       this.requiresApprovalVerification()) {
@@ -8975,21 +10539,39 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return { status: 'failed', verificationFailed: true, error: copy.verificationRequired };
       }
     }
-    // A command can require a current review without having passed an authentication prompt.
-    const current = verified ?? commandGuard;
+    const reviewGuard = verified ?? commandGuard;
+    const card = this.cardCurrent(check, requestId);
+    // A queued answer or a restricted retry can outlive the selected job, even without a prompt.
+    const maySend = (fallback: boolean, resending?: boolean): boolean => {
+      // Verification checks the original job and connections too, including an unread recipient's resume.
+      if (card && !card()) return false;
+      if (reviewGuard !== undefined) return reviewGuard(fallback, resending);
+      const currentRoute = this.botWorkApprovalRouteFor(sessionId, requestKind);
+      if (currentRoute?.kind === 'fallback_banner' || currentRoute?.workKey !== route?.workKey) return false;
+      const current = botWorkApprovalRecipients(sessionId, currentRoute);
+      if (current.primary !== primaryFullId || !this.sameSessionConnection(primaryFullId, primaryTarget)) return false;
+      return !fallback || (alternate !== undefined && recipients.fallback !== undefined &&
+        recipients.fallback === current.fallback && this.sameSessionConnection(recipients.fallback, alternate));
+    };
+    const resumeBot = requestKind === 'permission' && !!route?.workKey && !!verified && !batchCurrent;
     this.clearIssue(sessionId);
     try {
       const guard = (resending?: boolean): boolean =>
-        (!batchCurrent || (!resending && batchCurrent())) && (!current || current(false, resending));
+        (!batchCurrent || (!resending && batchCurrent())) && maySend(false, resending);
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id), undefined,
-          current || batchCurrent ? guard : undefined, current || batchCurrent ? 'noReplay' : undefined,
+          guard, resumeBot && primaryFullId !== sessionId ? 'resumeBotAnswer' :
+            reviewGuard || batchCurrent ? 'noReplay' : undefined,
           undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
+      if (requestKind === 'permission' && !batchCurrent && (error instanceof HostRequestNotStarted ||
+        (reviewGuard && isUnsentHostRequest(error as Error)))) {
+        return { status: 'failed', notStarted: true, error: (error as Error).message };
+      }
       if (requestKind === 'mcp_ask' && error instanceof HostRequestNotStarted) {
         return { status: 'failed', verificationFailed: true, error: error.message };
       }
@@ -9006,8 +10588,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!batchCurrent && shouldFallbackFromBotWorkDirectError(code)) {
         const fallbackFullId = recipients.fallback;
         if (fallbackFullId !== undefined && route?.fallbackHostId !== undefined) {
-          const fallbackCheck = current;
-          if (fallbackCheck !== undefined && !fallbackCheck(true)) {
+          if (!maySend(true)) {
             return { status: 'failed', verificationFailed: true,
               error: yuyuSecurityText(this.effectiveAppLanguage()).verificationRequired };
           }
@@ -9016,11 +10597,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             try {
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id), undefined,
-                  fallbackCheck === undefined ? undefined : (resending?: boolean): boolean => fallbackCheck(true, resending),
-                  fallbackCheck ? 'noReplay' : undefined, undefined, verified ? VERIFIED_PERMISSION : undefined));
+                  (resending?: boolean): boolean => maySend(true, resending),
+                  resumeBot && fallbackFullId !== sessionId ? 'resumeBotAnswer' : reviewGuard ? 'noReplay' : undefined,
+                  undefined, verified ? VERIFIED_PERMISSION : undefined));
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
+              if (requestKind === 'permission' && (fallbackErr instanceof HostRequestNotStarted ||
+                (reviewGuard && isUnsentHostRequest(fallbackErr as Error)))) {
+                return { status: 'failed', notStarted: true, error: (fallbackErr as Error).message };
+              }
               const fbCode = (fallbackErr as HostCallError)?.code;
               if (fbCode === 'not_found') {
                 refused?.(fallbackErr as Error);
@@ -9033,7 +10619,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               this.issue(sessionId, 'action');
               const fbMsg = (fallbackErr as Error)?.message;
               return {
-                status: 'failed',
+                status: 'failed', failureCode: fbCode,
                 error: fbMsg !== undefined && fbMsg.length > 0 ? fbMsg : this.fallbackError('request_failed'),
               };
             }
@@ -9045,7 +10631,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.issue(sessionId, 'action');
       const msg = (error as Error)?.message;
       return {
-        status: 'failed',
+        status: 'failed', failureCode: code,
         error: msg !== undefined && msg.length > 0 ? msg : this.fallbackError('request_failed'),
       };
     }
@@ -9174,13 +10760,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.sendPermissionChoice(sessionId, requestId, optionId, undefined, undefined, current, active);
   }
 
-  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
-    check?: AnswerCheck): Promise<void> {
-    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
-    if (res.status === 'failed' && res.error !== undefined &&
-      (res.verificationFailed || !this.isBotWorkDirectRestricted(sessionId))) {
-      throw new Error(res.error);
+  private approvalOutcome(sessionId: string, result: PermissionResolveResult): AnswerOutcome {
+    if (result.status === 'answered') return {};
+    if (result.status === 'already_answered') {
+      this.requestWasGone(sessionId);
+      return { gone: true };
     }
+    return { failure: result.error || this.fallbackError('request_failed'), failureCode: result.failureCode };
+  }
+
+  async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string,
+    check?: AnswerCheck): Promise<AnswerOutcome> {
+    const result = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    // The transcript awaits rejection when a review changes before the first frame.
+    if (result.notStarted) throw new HostRequestNotStarted(result.error);
+    return this.approvalOutcome(sessionId, result);
   }
 
   /** Sends a permission response and distinguishes answered, already-answered elsewhere, and failure. */
@@ -9191,20 +10785,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     note?: string,
     check?: AnswerCheck,
   ): Promise<PermissionResolveResult> {
-    return this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
-  }
-
-  /** Other callers also advance their session's request bar on a settled answer. */
-  async resolvePermissionWithReason(
-    sessionId: string,
-    requestId: string,
-    optionId: string,
-    note?: string,
-    check?: AnswerCheck,
-  ): Promise<string | undefined> {
-    const res = await this.resolvePermissionOutcome(sessionId, requestId, optionId, note, check);
-    if (res.status !== 'failed') {
-      this.markRequestAnsweredOptimistically(sessionId);
+    const original = this.pendingAsksBySession[sessionId];
+    const scope = this.pendingAskScope(sessionId);
+    const res = await this.sendPermissionChoice(sessionId, requestId, optionId, note, check);
+    if (scope !== this.pendingAskScope(sessionId)) return res;
+    if (res.status === 'failed') {
+      // The notification and overview display the failure directly. A lost receipt is not a refusal.
+      if (!res.verificationFailed) {
+        this.clearActionIssue(sessionId);
+        if (res.failureCode === 'timeout' || res.failureCode === 'host_restarted') {
+          res.error = formatRequestAnswerError({ code: res.failureCode, message: res.error }, this.effectiveAppLanguage());
+        }
+      }
+    } else {
+      const requests = original?.requests ?? [];
+      const answered = requests.find((request: OpenRequest): boolean =>
+        (request.asks?.entry?.permission ?? request.entry?.permission ?? request.entry?.botWorkRequest?.permission)?.requestId === requestId);
+      if (answered !== undefined && original === this.pendingAsksBySession[sessionId] && !original?.loading) {
+        const permission = (answered.asks ?? answered).entry?.permission;
+        this.markRequestAnsweredOptimistically(sessionId, answered.id, permission?.requestId, original);
+      }
+      if (res.status === 'already_answered') this.requestRounds.next(sessionId);
       const slash = sessionId.indexOf('/');
       const hostId = slash > 0 ? sessionId.slice(0, slash) : '';
       if (hostId.length > 0 && this.demoHosts.has(hostId)) {
@@ -9220,6 +10821,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.refreshPendingAsks([sessionId]);
       this.swarmRevision++;
     }
+    return res;
+  }
+
+  /** Sends a permission response and returns the failure reason when the host rejects or is offline. */
+  async resolvePermissionWithReason(
+    sessionId: string,
+    requestId: string,
+    optionId: string,
+    note?: string,
+    check?: AnswerCheck,
+  ): Promise<string | undefined> {
+    const res = await this.resolvePermissionOutcome(sessionId, requestId, optionId, note, check);
+    if (res.status === 'already_answered') return this.requestsGoneText();
     return res.status === 'failed' ? res.error : undefined;
   }
 
@@ -9368,6 +10982,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (client === undefined || !this.hostOnline(hostId)) return null;
     const fullId = hostId + '/' + rawId;
     const before = swarmFullSnapshotOf(fullId);
+    const memberBefore = swarmMemberInfoOf(fullId);
+    const generation = this.hostConnectionGeneration(hostId);
     const request = client.wire.panelSnapshot(rawId);
     this.panelReads.set(fullId, request);
     let update: LiveSessionUpdate;
@@ -9378,15 +10994,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       latest = this.panelReads.get(fullId) === request;
       if (latest) this.panelReads.delete(fullId);
     }
-    if (this.clients.get(hostId) !== client) return null;
+    if (!latest || this.clients.get(hostId) !== client || generation !== this.hostConnectionGeneration(hostId)) return null;
     const raw = update.result as Object | null;
     const state = parseSwarmFromSessionSnapshot(raw, rawId);
-    if (state.memberInfo !== null && (latest || swarmMemberInfoOf(fullId) === undefined)) {
+    if (state.memberInfo !== null && swarmMemberInfoOf(fullId) === memberBefore) {
       registerSwarmMemberInfo(rawId, state.memberInfo);
       registerSwarmMemberInfo(fullId, state.memberInfo);
     }
     // A live update may already have overtaken this snapshot.
-    if (latest && state.snapshot !== null && swarmFullSnapshotOf(fullId) === before) {
+    if (state.snapshot !== null && swarmFullSnapshotOf(fullId) === before) {
       registerSwarmFullSnapshot(rawId, state.snapshot);
       registerSwarmFullSnapshot(fullId, state.snapshot);
       this.swarmRevision++;
@@ -9531,7 +11147,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async submitQuestion(sessionId: string, requestId: string, answers: QuestionAnswer[],
-    check?: AnswerCheck): Promise<void> {
+    check?: AnswerCheck): Promise<AnswerOutcome> {
     const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'questions',
@@ -9539,9 +11155,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       requestId,
       check,
     );
-    if (res.status === 'failed' && res.error !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
-      throw new Error(res.error);
-    }
+    return this.approvalOutcome(sessionId, res);
   }
 
   /**
@@ -9549,7 +11163,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * request, which the computer takes once. False when it was not taken, or nobody knows.
    */
   async submitTypedReply(sessionId: string, requestId: string, text: string): Promise<boolean> {
-    const answers: QuestionAnswer[] = [{ question: 0, choices: [], text }];
+    return this.submitNoticeAnswer(sessionId, requestId, [{ question: 0, choices: [], text }]);
+  }
+
+  /** The same for a choice on the notification. */
+  async submitNoticeAnswer(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<boolean> {
     const refusals: Error[] = [];
     const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
@@ -9559,12 +11177,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       undefined,
       (error: Error): void => { refusals.push(error); },
     );
+    if (res.status === 'already_answered') this.requestWasGone(sessionId);
     if (refusals.some(mayHaveArrived)) this.issue(sessionId, 'delivery');
     return res.status === 'answered' && refusals.length === 0;
   }
 
   async submitElicitationForm(sessionId: string, requestId: string, values: Record<string, ElicitationFormValue>,
-    check?: AnswerCheck): Promise<void> {
+    check?: AnswerCheck): Promise<AnswerOutcome> {
     const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'mcp_ask',
@@ -9572,38 +11191,36 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       requestId,
       check,
     );
-    if (res.status === 'failed') {
-      if (res.verificationFailed) throw new HostRequestNotStarted(res.error);
-      throw new Error(res.error ?? this.fallbackError('request_failed'));
-    }
+    if (res.status === 'failed' && res.verificationFailed) throw new HostRequestNotStarted(res.error);
+    return this.approvalOutcome(sessionId, res);
   }
 
-  async answerDeviceAccess(sessionId: string, entryId: string, decision: DeviceAccessChoice): Promise<void> {
+  async answerDeviceAccess(sessionId: string, entryId: string, decision: DeviceAccessChoice,
+    check?: AnswerCheck): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerDeviceAccess(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerDeviceAccess(target.id, entryId, decision),
+      true, this.cardCurrent(check, entryId));
   }
 
   async revokeDeviceAccess(sessionId: string, deviceId: string): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.revokeDeviceAccess(target.id, deviceId));
+      await this.callSessionRequest(sessionId, target, target.client.wire.revokeDeviceAccess(target.id, deviceId), false);
     }
   }
 
-  async answerProjectMcp(sessionId: string, entryId: string, decision: ProjectMcpChoice, shown?: string[]): Promise<void> {
+  async answerProjectMcp(sessionId: string, entryId: string, decision: ProjectMcpChoice,
+    shown?: string[]): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerProjectMcp(target.id, entryId, decision, shown));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerProjectMcp(target.id, entryId, decision, shown));
   }
 
-  async answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): Promise<void> {
+  async answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerProjectHooks(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerProjectHooks(target.id, entryId, decision));
   }
 
   async answerExtensionChange(
@@ -9717,60 +11334,54 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): Promise<void> {
+  async answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerMcpChange(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerMcpChange(target.id, entryId, decision));
   }
 
   async undoMcpChange(sessionId: string, entryId: string): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.undoMcpChange(target.id, entryId));
+      await this.callSessionRequest(sessionId, target, target.client.wire.undoMcpChange(target.id, entryId), false);
     }
   }
 
-  async answerMemory(sessionId: string, entryId: string, remember: boolean): Promise<void> {
+  async answerMemory(sessionId: string, entryId: string, remember: boolean): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerMemory(target.id, entryId, remember));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerMemory(target.id, entryId, remember));
   }
 
   async undoMemory(sessionId: string, entryId: string): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.undoMemory(target.id, entryId));
+      await this.callSessionRequest(sessionId, target, target.client.wire.undoMemory(target.id, entryId), false);
     }
   }
 
-  async answerControlAsk(sessionId: string, entryId: string, outcome: ControlAskAnswer): Promise<void> {
+  async answerControlAsk(sessionId: string, entryId: string, outcome: ControlAskAnswer): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerControlAsk(target.id, entryId, outcome));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerControlAsk(target.id, entryId, outcome));
   }
 
-  async answerComputerApp(sessionId: string, entryId: string, decision: ComputerAppChoice): Promise<void> {
+  async answerComputerApp(sessionId: string, entryId: string, decision: ComputerAppChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerComputerApp(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerComputerApp(target.id, entryId, decision));
   }
 
-  async declineComputerSetup(sessionId: string, entryId: string): Promise<void> {
+  async declineComputerSetup(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.declineComputerSetup(target.id, entryId));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.declineComputerSetup(target.id, entryId));
   }
 
-  async declineFileAccess(sessionId: string, entryId: string): Promise<void> {
+  async declineFileAccess(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.declineFileAccess(target.id, entryId));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.declineFileAccess(target.id, entryId));
   }
 
   async dismissFileAccessFallback(sessionId: string, entryId: string): Promise<void> {
@@ -9780,38 +11391,39 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  async answerBrowserOrigin(sessionId: string, entryId: string, decision: SiteAccessChoice): Promise<void> {
+  async answerBrowserOrigin(sessionId: string, entryId: string, decision: SiteAccessChoice): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerBrowserOrigin(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerBrowserOrigin(target.id, entryId, decision));
   }
 
-  async answerSettingsChange(sessionId: string, entryId: string, decision: SettingsChangeDecision): Promise<void> {
+  async answerSettingsChange(sessionId: string, entryId: string, decision: SettingsChangeDecision,
+    check?: AnswerCheck): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerSettingsChange(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerSettingsChange(target.id, entryId, decision),
+      true, this.cardCurrent(check, entryId));
   }
 
   async undoSettingsChange(sessionId: string, entryId: string): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.undoSettingsChange(target.id, entryId));
+      await this.callSessionRequest(sessionId, target, target.client.wire.undoSettingsChange(target.id, entryId), false);
     }
   }
 
-  async answerSurfaceAccess(sessionId: string, entryId: string, decision: SurfaceAccessChoice): Promise<void> {
+  async answerSurfaceAccess(sessionId: string, entryId: string, decision: SurfaceAccessChoice,
+    check?: AnswerCheck): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerSurfaceAccess(target.id, entryId, decision));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerSurfaceAccess(target.id, entryId, decision),
+      true, this.cardCurrent(check, entryId));
   }
 
   async revokeTerminalAccess(sessionId: string, terminalId: string): Promise<void> {
     const target = this.target(sessionId);
     if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId));
+      await this.callSessionRequest(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId), false);
     }
   }
 
@@ -9835,18 +11447,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (cloud) {
       const submitted = await target.client.call(target.client.wire.submitReport(ref));
       const reportId = submitted.submittedReport?.id ?? '';
-      await this.answerReportOutcome(sessionId, entryId, { kind: 'sent', reportId });
+      const outcome = await this.answerReportOutcome(sessionId, entryId, { kind: 'sent', reportId });
+      if (outcome.failure !== undefined && outcome.failure.length > 0) {
+        throw new HostCallError(outcome.failureCode ?? 'request_failed', outcome.failure);
+      }
       return reportId;
     }
-    await this.answerReportOutcome(sessionId, entryId, { kind: 'saved' });
+    const outcome = await this.answerReportOutcome(sessionId, entryId, { kind: 'saved' });
+    if (outcome.failure !== undefined && outcome.failure.length > 0) {
+      throw new HostCallError(outcome.failureCode ?? 'request_failed', outcome.failure);
+    }
     return '';
   }
 
-  async answerReportOutcome(sessionId: string, entryId: string, outcome: ProblemReportOutcome): Promise<void> {
+  async answerReportOutcome(sessionId: string, entryId: string, outcome: ProblemReportOutcome): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.answerReport(target.id, entryId, outcome));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.answerReport(target.id, entryId, outcome));
   }
 
   async answerPublish(
@@ -9863,7 +11480,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await target.client.call(target.client.wire.answerPublish(target.id, entryId, decision, visibility, notes, handle));
     } catch (error) {
       const code = (error as HostCallError)?.code;
-      if (code === 'not_found') return;
+      if (code === 'not_found') {
+        this.requestWasGone(sessionId);
+        return;
+      }
       throw error as Error;
     }
   }
@@ -9890,9 +11510,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } catch { /* Older hosts throw unknown_method. */ }
   }
 
-  async answerWorkflowSuggestion(sessionId: string, cardId: string, reply: WorkflowSuggestionReply): Promise<void> {
+  async answerWorkflowSuggestion(sessionId: string, cardId: string, reply: WorkflowSuggestionReply): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target === undefined) return;
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
     const options: Record<string, string | boolean> = {};
     if (reply === 'start') {
       const config = this.getThread(sessionId).config ?? [];
@@ -9901,6 +11521,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     const agentId = this.findSession(sessionId)?.agentId ?? this.getThread(sessionId).agentId;
+    this.clearIssue(sessionId);
     try {
       const res = await target.client.call(target.client.wire.answerWorkflowSuggestion(cardId, reply, agentId, options));
       if (res.workflowSuggestion !== undefined) {
@@ -9908,11 +11529,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const hostId = slash > 0 ? sessionId.substring(0, slash) : (this.findSession(sessionId)?.hostId ?? '');
         if (hostId.length > 0) this.upsertWorkflowSuggestion(hostId, res.workflowSuggestion);
       }
+      return {};
     } catch (error) {
       const code = (error as HostCallError)?.code;
-      if (code === 'not_found') return;
+      if (code === 'not_found') {
+        this.requestWasGone(sessionId);
+        return { gone: true };
+      }
       this.issue(sessionId, 'action');
-      throw error instanceof Error ? error : new Error('action_failed');
+      return this.failureOutcomeFor(error as Error);
     }
   }
 
@@ -9939,19 +11564,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     label?: string,
     summary?: string,
     payload?: GenUiStateMap,
-  ): Promise<void> {
+  ): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(
-        sessionId, target, target.client.wire.genUiSubmit(target.id, entryId, action, state, label, summary, payload));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(
+      sessionId, target, target.client.wire.genUiSubmit(target.id, entryId, action, state, label, summary, payload));
   }
 
-  async genUiDismiss(sessionId: string, entryId: string): Promise<void> {
+  async genUiDismiss(sessionId: string, entryId: string): Promise<AnswerOutcome> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.genUiDismiss(target.id, entryId));
-    }
+    if (target === undefined) return { failure: this.fallbackError('computer_offline'), failureCode: 'offline' };
+    return this.callSessionRequestOutcome(sessionId, target, target.client.wire.genUiDismiss(target.id, entryId));
   }
 
   async genUiPromote(sessionId: string, entryId: string): Promise<string | undefined> {
@@ -10843,7 +12466,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Why a message was not sent, or that nobody knows. */
   sendFailureWords(hostId: string, error: Error, language: AppLanguage): string {
-    if (!mayHaveArrived(error)) return error.message;
+    if (!mayHaveArrived(error)) return friendlyErrorWords(error, language);
     const name = this.hosts.find((host: HostSummary): boolean => host.id === hostId)?.name ?? '';
     return sessionStrings(language).maybeArrived.replace('{host}', name);
   }
@@ -11255,6 +12878,75 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return boundProvidersFor(agentId, this.agentProviderConfig(hostId, agentId), this.providersForHost(hostId));
   }
 
+  agentAccount(hostId: string, agentId: string): ModelAccount | undefined {
+    return (this.hostAgentsByHost[hostId] ?? []).find((a: LiveAgent): boolean => a.id === agentId)?.account;
+  }
+
+  private startModelChoices(hostId: string, agentId: string): ConfigChoice[] {
+    return (this.agentOptionsByHost[hostId] ?? []).find((o: AgentStartOptions): boolean => o.agentId === agentId)
+      ?.config.find((c: SessionConfig): boolean => c.category === 'model')?.choices ?? [];
+  }
+
+  /** The providers in an agent's menu, and `providerId` also when it is not in it any more. */
+  private menuProviders(hostId: string, agentId: string, providerId: string): HostModelProvider[] {
+    const bound = this.boundProviders(hostId, agentId).map((b: BoundModelProvider): HostModelProvider => b.provider);
+    const own = this.providerForHost(hostId, providerId);
+    const listed = bound.some((p: HostModelProvider): boolean => p.id === providerId);
+    return own === undefined || listed ? bound : bound.concat([own]);
+  }
+
+  /** The words for the models an agent starts with, in its order. */
+  startModelWords(hostId: string, agentId: string): NamedModelChoice[] {
+    return namedModelChoices(this.startModelChoices(hostId, agentId), this.agentAccount(hostId, agentId));
+  }
+
+  /** The words for a model kept by its value, such as a Bot's or a workflow step's. */
+  modelWordsFor(hostId: string, agentId: string, value: string): ModelWords {
+    const providerId = decodeProviderModelChoice(value)?.providerId;
+    return modelWords(value, this.startModelChoices(hostId, agentId),
+      providerId === undefined ? [] : this.menuProviders(hostId, agentId, providerId), this.agentAccount(hostId, agentId));
+  }
+
+  /** `modelWordsFor` as text: source, upstream and name. */
+  modelLineFor(hostId: string, agentId: string, value: string): string {
+    return modelLine(this.modelWordsFor(hostId, agentId, value));
+  }
+
+  /** The words for the model a session runs on, by its provider or else its options; null while unknown. */
+  chosenModelWords(
+    hostId: string,
+    agentId: string,
+    provider: SessionProviderView | null,
+    config: SessionConfig[],
+  ): ModelWords | null {
+    const option = config.find((c: SessionConfig): boolean => c.category === 'model' && !isBooleanOption(c));
+    const choices = option?.choices ?? [];
+    if (provider !== null) {
+      return providerModelWords(provider.providerId, provider.model,
+        this.menuProviders(hostId, agentId, provider.providerId), choices);
+    }
+    if (typeof option?.value !== 'string' || option.value.length === 0) return null;
+    return modelWords(option.value, choices, [], this.agentAccount(hostId, agentId));
+  }
+
+  /** Names a model that ran for a session, a turn's, a sub-agent's or a swarm member's, by that session's menus. */
+  ranModelOf(sessionId: string, id: string): RanModel {
+    const hostId = sessionId.slice(0, Math.max(0, sessionId.indexOf('/')));
+    const agentId = this.findSession(sessionId)?.agentId ?? '';
+    const menus = this.parentModelMenusOf(sessionId);
+    const config = menus?.config ?? this.getThread(sessionId).config ?? [];
+    const choicesOf = (category: string): ConfigChoice[] | undefined =>
+      config.find((c: SessionConfig): boolean => c.category === category && !isBooleanOption(c))?.choices;
+    const providerId = menus?.provider?.providerId ?? this.effectiveSessionProvider(sessionId)?.providerId ?? '';
+    return ranModel(id, {
+      choices: choicesOf('model') ?? this.startModelChoices(hostId, agentId),
+      efforts: choicesOf('thought_level') ?? [],
+      providerId,
+      providers: this.menuProviders(hostId, agentId, providerId),
+      account: this.agentAccount(hostId, agentId),
+    });
+  }
+
   isOfficialDisabled(hostId: string, agentId: string): boolean {
     return isOfficialDisabledFor(agentId, this.agentProviderConfig(hostId, agentId));
   }
@@ -11435,20 +13127,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     );
   }
 
-  // Home and device previews can stop a running turn without opening its thread.
-  async sessionActionResult(id: string, action: 'cancel', current?: () => boolean): Promise<SessionActionResult> {
-    const session = this.findSession(id);
-    if (session === undefined || !this.isHostConnected(session.hostId)) return { ok: false };
+  async sessionActionResult(id: string, action: 'cancel' | 'resumeQueue' | 'retry', valid?: () => boolean): Promise<ActionResult> {
+    // A job in the overview may belong to a session that is not open on this phone.
+    const hostId = id.substring(0, id.indexOf('/'));
+    if (!this.hostOnline(hostId) || (action !== 'cancel' && !this.isLive(id))) {
+      return { ok: false, error: new Error('offline') };
+    }
+    if (this.isAppLocked()) {
+      return { ok: false, error: new Error(yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst) };
+    }
+    if (action === 'retry' && this.isRetryBlockedForLegacyPausedQueue(id)) {
+      return { ok: false, error: new Error('Queue paused') };
+    }
     const target = this.target(id);
-    if (target === undefined) return { ok: false };
-    const request = target.client.wire.sessionAction(action, target.id);
-    if (!current) return { ok: await this.call(id, target, request) };
-    // A preview owns its own failure message. A late refusal must not mark the thread.
+    if (target === undefined) return { ok: false, error: new Error('offline') };
     try {
-      await target.client.call(request, undefined, current, 'noReplay');
+      const current = (): boolean => (!valid || valid()) && !this.isAppLocked() && this.hostOnline(hostId) &&
+        this.sameSessionConnection(id, target);
+      if (!current()) return { ok: false, error: new Error('offline') };
+      await target.client.call(target.client.wire.sessionAction(action, target.id), undefined, current,
+        valid ? 'noReplay' : undefined);
       return { ok: true };
-    } catch {
-      return { ok: false };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
     }
   }
 
@@ -11457,7 +13158,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (action === 'retry' && this.isRetryBlockedForLegacyPausedQueue(id)) return false;
     const target = this.target(id);
     if (target === undefined) return false;
-    return await this.call(id, target, target.client.wire.sessionAction(action, target.id));
+    return await this.call(id, target, target.client.wire.sessionAction(action, target.id),
+      IOS_PARITY_UI && action === 'cancel' ? this.sessionWriteGuard(id) : undefined);
   }
 
   /**
@@ -11679,6 +13381,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.desktopLocked || securityLock.isLocked;
   }
 
+  // An entry target can wait for layout, but never across a lock or a change of owner.
+  pageEntryGuard(): () => boolean {
+    const owner = this.workflowOwner();
+    const hostId = this.selectedHostId;
+    const session = accountSession.sessionGeneration;
+    const locks = securityLock.lockCount;
+    const allowed = this.foreground && !this.isAppLocked();
+    return (): boolean => allowed && this.foreground && !this.isAppLocked() && locks === securityLock.lockCount &&
+      session === accountSession.sessionGeneration && owner === this.workflowOwner() && hostId === this.selectedHostId;
+  }
+
   setDesktopLocked(locked: boolean): void {
     if (this.desktopLocked === locked) {
       if (!locked) {
@@ -11752,6 +13465,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (this.hostOnline(id)) this.readChangingLists(id);
       }
       if (this.activeSessionId !== null) void this.refreshBrowserTabs(this.activeSessionId);
+      this.requestsCameUp();
     }
     const active = this.activeSessionId;
     this.scheduleNotificationSync();
@@ -11863,10 +13577,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.notifSyncTimer = -1;
     this.closeUsage();
     this.closePairingSheet();
+    this.closeSubagentList();
+    this.subagentReads?.clearAll();
     this.clearAllPairingRequests();
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.closeSession();
+    this.pendingAskInFlight.clear();
+    this.pendingAskAnswers.clear();
     this.dismissedExtensionChangesBySession = {};
     this.extensionUndos = {};
     this.sendCoordinator.disposeAll();
@@ -11889,6 +13607,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostNotificationsByHost = {};
     this.pendingHostSwitches = {};
     this.hostSettingsByHost = {};
+    this.attentionEventHosts.clear();
     this.failedSettings.clear();
     this.marketInstalledByHost.clear();
     this.clearMcpInstalls();
@@ -11905,10 +13624,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.promptSuggestionsByHost = {};
     this.starStateByHost = {};
     this.browserTabsBySession = {};
-    this.browserTabReads.clear();
     this.pluginRefsByHost = {};
     this.pluginRefRequests.clear();
     this.pluginLinksUnsupported.clear();
+    this.browserTabReads.clear();
     this.browserTabsUnsupportedHosts.clear();
     this.remoteAccessRevision++;
     this.hostDeviceIds.clear();
@@ -11926,6 +13645,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sponsorPreferSent.clear();
     this.legacyBotAvatarHosts.clear();
     this.listRequests.clear();
+    this.taskUpdates.clear();
+    if (this.sessionArchives.size > 0) {
+      this.sessionArchives.clear();
+      this.syncDustHiddenLists();
+    }
+    this.listsRead.clear();
+    this.homeListReads = {};
+    this.homeListRequests.clear();
+    this.pairedHostsRead = false;
     this.sessionListReads = {};
     this.failedListHosts = [];
     this.hostStorageError = false;
@@ -11941,6 +13669,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): Promise<void> {
+    if (IOS_PARITY_UI && !this.demoOnly) forgetHomeModes();
     this.refreshFileDraftOwner();
     const switchingToPrivate = currentHostStorageScope() !== 'official';
     if (switchingToPrivate && this.hosts.length > 0) {
@@ -12057,6 +13786,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // lazily when the debounced cache write runs, so a list or thread that keeps changing is not
   // serialized for every batch.
   private saveListsToCache(hostId: string): void {
+    if (this.demoOnly || this.demoHosts.has(hostId)) return;
     this.deviceCache?.saveLists(hostId, () => ({
       savedAt: Date.now(),
       sessions: this.sessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
@@ -12068,6 +13798,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       taskSessions: this.taskSessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
       artifacts: this.artifacts.filter(a => a.hostId === hostId),
       bots: this.bots.filter((b: BotView): boolean => b.hostId === hostId),
+      botPins: this.botPinsByHost[hostId],
       botRequests: this.botRequests.filter((r: BotRequest): boolean => r.hostId === hostId),
       botChannels: this.botChannels.filter((c: BotChannelView): boolean => c.hostId === hostId),
       personalBotId: this.personalBotIdByHost[hostId] ?? null,
@@ -12269,6 +14000,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.isSessionArchivedOnHost(hostId, sessionId) || this.isSessionDeletedOnHost(hostId, sessionId)) {
       return;
     }
+    if (this.demoOnly || this.demoHosts.has(hostId)) return;
     const id = hostId + '/' + sessionId;
     this.deviceCache?.saveThread(hostId, sessionId, () => {
       if (this.isSessionArchivedOnHost(hostId, sessionId) || this.isSessionDeletedOnHost(hostId, sessionId)) {
@@ -12280,6 +14012,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
+    // These callers merge only the requested fields, after checking for newer events.
+    if (IOS_PARITY_UI && (update.ack?.method === 'projects.pin' || update.ack?.method === 'tasks.update')) return;
+    if (IOS_PARITY_UI && update.ack?.method === 'tasks.get') {
+      const task = update.taskChanged ?? update.taskView?.summary;
+      if (task && this.taskUpdates.get(hostId + '/' + task.id)?.checkRequest === update.ack.requestId) return;
+    }
     if (update.sessionListRemovedIds !== undefined) {
       for (const sessionId of update.sessionListRemovedIds) this.discardSessionDraft(hostId + '/' + sessionId);
       this.deviceCache?.pictures?.of(hostId).forget(update.sessionListRemovedIds);
@@ -12347,9 +14085,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.updatedProject !== undefined) {
       this.upsertHostProject(hostId, update.updatedProject);
     }
-    if (update.noProject !== undefined) {
+    // The awaiting caller checks the connection that requested projects.noProject.
+    if (update.noProject !== undefined && update.ack?.method !== 'projects.noProject') {
+      const hadSidebarPins = this.hostSupportsSidebarPins(hostId);
+      const client = this.clients.get(hostId);
+      if (client && update.ack === undefined) {
+        if (update.noProject.sidebarPins === true) {
+          this.sidebarPinsGeneration.set(client, this.sidebarPinsConnection(hostId, client));
+        } else {
+          this.sidebarPinsGeneration.delete(client);
+        }
+      }
       this.noProjectByHost = recordSet(this.noProjectByHost, hostId, update.noProject);
       this.saveListsToCache(hostId);
+      if (!hadSidebarPins && update.noProject.sidebarPins === true) {
+        void this.refreshBotGroups(hostId);
+      }
     }
     if (update.workflowSuggestion !== undefined) {
       this.upsertWorkflowSuggestion(hostId, update.workflowSuggestion);
@@ -12385,6 +14136,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
     if (update.botPersonalState !== undefined) this.applyPersonalState(hostId, update.botPersonalState);
     if (update.botOrder !== undefined) this.applyBotOrder(hostId, update.botOrder);
+    if (update.botGroups !== undefined) {
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, update.botGroups.pins ?? {});
+      this.saveListsToCache(hostId);
+    }
     if (update.botRequest !== undefined) this.upsertBotRequest(update.botRequest);
     if (update.botRequests !== undefined) this.upsertBotRequests(hostId, update.botRequests);
     if (update.botMemoryProposals !== undefined) {
@@ -12590,9 +14345,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           // Keep dispatching to remaining listeners.
         }
       });
+  }
+
+    if (update.hostAttention !== undefined) {
+      this.attentionEventHosts.add(hostId);
+      this.emitHostAttentionTurn(hostId, update.hostAttention);
     }
     if (update.hostEvent !== undefined) {
       const ev = update.hostEvent;
+      if (ev.type === 'attention') {
+        this.attentionEventHosts.add(hostId);
+      }
       if (ev.type === 'devices.restarted') {
         this.deviceListWatchersByHost.get(hostId)?.onDevicesRestarted();
       }
@@ -12644,13 +14407,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           }
         }
       }
-      this.hostEventListeners.forEach((listener: HostEventListener): void => {
-        try {
-          listener(hostId, ev);
-        } catch {
-          // Keep dispatching to remaining listeners.
-        }
-      });
+      this.publishHostEvent(hostId, ev);
     }
     if (update.archivedSessions !== undefined) {
       this.archivedSessions = this.archivedSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId)
@@ -12674,6 +14431,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.refreshPendingAsks();
       this.swarmRevision++;
     }
+    if (update.hostNow !== undefined) this.takeHostClock(hostId, update.hostNow);
+    else if (listsDirty) this.measureHostClock(hostId);
     const thread = update.thread;
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
@@ -12727,6 +14486,59 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
+  private hostUsesAttentionEvents(hostId: string): boolean {
+    const version = this.hostById(hostId)?.version;
+    return hostSupportsAttentionEvents(version, this.attentionEventHosts.has(hostId));
+  }
+
+  private emitHostAttentionTurn(hostId: string, attention: HostAttentionNotice): void {
+    if (attention.kind !== 'turn-ended' && attention.kind !== 'error' && attention.kind !== 'routine-ended') {
+      return;
+    }
+    const hook = this.onTurnCompleted;
+    if (hook === null) return;
+    const fullSessionId = attention.sessionId.length > 0 ? `${hostId}/${attention.sessionId}` : '';
+    if (fullSessionId.length > 0 && this.isSessionMuted(fullSessionId)) return;
+    const isError = attention.kind === 'error';
+    const isRoutineNotice = attention.kind === 'routine-ended';
+    const choices = this.hostNotificationsByHost[hostId]?.choices;
+    if (choices !== undefined) {
+      if (isError && choices.errors === false) return;
+      if (isRoutineNotice && choices.routines === false) return;
+      if (!isError && !isRoutineNotice && choices.turnEnded === false) return;
+    }
+    const session = fullSessionId.length > 0 ? this.findSession(fullSessionId) : undefined;
+    const hostName = this.hostById(hostId)?.name ?? hostId;
+    const notice: TurnNoticeKind = isError
+      ? 'failed'
+      : (session?.phase === 'background' ? 'replied' : 'finished');
+    const isSubtask = session !== undefined
+      ? (session.origin === 'subagent' || session.origin === 'task' || session.origin === 'routine' ||
+        session.origin === 'bot_work' || (session.parentId !== undefined && session.parentId.length > 0))
+      : isRoutineNotice;
+    const isBot = session !== undefined
+      ? (session.origin === 'bot_main' || session.bot !== undefined)
+      : attention.soundScenario === 'bot';
+    hook({
+      hostId,
+      hostName,
+      sessionId: fullSessionId,
+      sessionTitle: attention.title.length > 0 ? attention.title : (session?.title ?? ''),
+      agentName: session?.agentName,
+      summaryText: attention.body.length > 0 ? attention.body : (session?.description ?? ''),
+      isError,
+      notice,
+      backgroundTasks: session?.backgroundTasks,
+      isRoutine: isRoutineNotice || session?.origin === 'routine' || session?.routine !== undefined,
+      isSubtask,
+      isBot,
+      sessionOrigin: session?.origin ?? (isRoutineNotice ? 'routine' : undefined),
+      parentId: session?.parentId,
+      soundScenario: attention.soundScenario,
+      routineId: session?.routine?.routineId,
+    }, this.foreground, this.activeSessionId);
+  }
+
   private emitTurnCompletions(
     hostId: string,
     prevList: ReadonlyArray<SessionSummary>,
@@ -12734,6 +14546,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): void {
     const hook = this.onTurnCompleted;
     if (hook === null) return;
+    const usesAttention = this.hostUsesAttentionEvents(hostId);
     const prevById: Map<string, SessionSummary> = new Map();
     for (let i = 0; i < prevList.length; i++) {
       if (prevList[i].hostId === hostId) prevById.set(prevList[i].id, prevList[i]);
@@ -12752,6 +14565,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (prev === undefined) continue;
       const notice = turnNotice(prev, next);
       if (notice === null) continue;
+      // Hosts with attention support decide via filtered `attention` events which finished/failed turns alert;
+      // keep quiet background-task updates (`left`/`allDone`/`resumed`) so already-shown notices update in place.
+      if (usesAttention && !isQuietTurnNotice(notice)) continue;
+      if (!isQuietTurnNotice(notice) && this.isSessionMuted(next.id)) continue;
       const isError = notice === 'failed';
       const kind: NotificationKindKey = next.origin === 'routine' || next.routine !== undefined ? 'routines' :
         next.origin === 'task' ? 'tasks' : isError ? 'errors' : 'turnEnded';
@@ -13223,48 +15040,198 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
     const trimmed = title.trim();
-    return this.call(fullSessionId, target, target.client.wire.renameSession(target.id, trimmed.length > 0 ? trimmed : null));
+    return this.call(fullSessionId, target, target.client.wire.renameSession(target.id, trimmed.length > 0 ? trimmed : null),
+      IOS_PARITY_UI && this.findSession(fullSessionId) ? this.sessionWriteGuard(fullSessionId, true) : undefined);
   }
 
-  async pinSession(fullSessionId: string, pinned: boolean): Promise<boolean> {
+  async pinSession(fullSessionId: string, pinned: boolean, scope?: PinScope, canSend?: () => boolean): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.pinSession(target.id, pinned));
+    const slash = fullSessionId.indexOf('/');
+    const hostId = slash > 0 ? fullSessionId.substring(0, slash) : '';
+    const sidebarPins = hostId.length > 0 && this.hostSupportsSidebarPins(hostId);
+    const prevSession = this.findSession(fullSessionId);
+    const isScratch = prevSession !== undefined && (prevSession.scratch === true || prevSession.projectPath.length === 0);
+    const payload = buildSessionPinPayload(target.id, pinned, scope, sidebarPins, isScratch);
+    if (payload === null) return false;
+
+    // A direct session may open before it appears on the computer's list.
+    if (IOS_PARITY_UI && (prevSession !== undefined || canSend !== undefined)) {
+      const current = this.sessionPinGuard(fullSessionId);
+      const allowed = (): boolean => current() && (!canSend || canSend());
+      if (!allowed()) return false;
+      const owned = this.sessionWriteGuard(fullSessionId);
+      try {
+        await target.client.call(target.client.wire.pinSession(payload.sessionId, payload.pinned, payload.scope),
+          undefined, allowed, 'noReplay');
+        if (!current()) {
+          const live = this.findSession(fullSessionId);
+          return owned() && live !== undefined &&
+            effectiveSessionPinScope(live.pinnedAt, live.pinScope) === (pinned ? payload.scope ?? 'global' : null);
+        }
+        this.sessions = this.sessions.map((s: SessionSummary): SessionSummary => s.id !== fullSessionId ? s :
+          withSessionChanges(s, { pinned, pinnedAt: pinned ? Date.now() : undefined, pinScope: payload.scope }));
+        this.syncSelection();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const now = Date.now();
+    if (prevSession !== undefined) {
+      this.sessions = this.sessions.map((s: SessionSummary): SessionSummary => {
+        if (s.id !== fullSessionId) return s;
+        if (pinned) {
+          return withSessionChanges(s, {
+            pinned: true,
+            pinnedAt: now,
+            pinScope: payload.scope,
+          });
+        }
+        return withSessionChanges(s, {
+          pinned: false,
+          pinnedAt: undefined,
+          pinScope: undefined,
+        });
+      });
+      this.syncSelection();
+    }
+
+    const ok = await this.call(fullSessionId, target, target.client.wire.pinSession(payload.sessionId, payload.pinned, payload.scope));
+    if (!ok && prevSession !== undefined) {
+      this.sessions = this.sessions.map((s: SessionSummary): SessionSummary => {
+        if (s.id !== fullSessionId) return s;
+        return withSessionChanges(s, {
+          pinned: prevSession.pinned,
+          pinnedAt: prevSession.pinnedAt,
+          pinScope: prevSession.pinScope,
+        });
+      });
+      this.syncSelection();
+    }
+    return ok;
   }
 
   async markSessionUnread(fullSessionId: string, unread: boolean): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.markSessionUnread(target.id, unread));
+    return this.call(fullSessionId, target, target.client.wire.markSessionUnread(target.id, unread),
+      IOS_PARITY_UI ? this.sessionWriteGuard(fullSessionId, true) : undefined);
   }
 
   async forkSession(fullSessionId: string): Promise<string | null> {
     const target = this.target(fullSessionId);
     if (target === undefined) return null;
+    const current = IOS_PARITY_UI ? this.sessionWriteGuard(fullSessionId, true) : undefined;
+    if (current && !current()) return null;
     this.clearIssue(fullSessionId);
     try {
-      const update = await target.client.call(target.client.wire.forkSession(target.id));
-      if (!update.summary) return null;
+      const update = await target.client.call(target.client.wire.forkSession(target.id), undefined, current,
+        current ? 'noReplay' : undefined);
+      if (!update.summary || (current && !current())) return null;
       const slash = fullSessionId.indexOf('/');
       const hostId = slash > 0 ? fullSessionId.substring(0, slash) : update.summary.hostId;
       return hostId + '/' + update.summary.id;
     } catch {
-      this.issue(fullSessionId, 'action');
+      if (!current || current()) this.issue(fullSessionId, 'action');
       return null;
     }
   }
 
-  async archiveSession(fullSessionId: string): Promise<boolean> {
-    const target = this.target(fullSessionId);
-    if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.archiveSession(target.id));
+  private finishSessionArchive(archive: PendingSessionArchive): void {
+    if (this.sessionArchives.get(archive.id) !== archive) return;
+    this.sessionArchives.delete(archive.id);
+    this.syncDustHiddenLists();
   }
 
-  async deleteSession(fullSessionId: string): Promise<boolean> {
+  private archivesToCheck(hostId: string): PendingSessionArchive[] {
+    return Array.from(this.sessionArchives.values()).filter((a: PendingSessionArchive): boolean =>
+      a.hostId === hostId && a.checking);
+  }
+
+  private async archiveListedSession(id: string, target: LiveSessionTarget, subSessions: boolean,
+    guard?: () => boolean): Promise<boolean> {
+    const session = this.findSession(id);
+    if (!session || isActiveBotWork(session) || session.archivedAt !== undefined || this.sessionArchives.has(id) ||
+      !this.hostOnline(session.hostId)) return false;
+    const hostId = session.hostId;
+    const pairing = this.hostPairingKey(hostId);
+    const owned = this.hostWriteGuard(hostId);
+    const archive: PendingSessionArchive = { id, hostId, checking: false };
+    const current = (): boolean => this.sessionArchives.get(id) === archive && this.hostPairingKey(hostId) === pairing;
+    const sameRow = this.sessionWriteGuard(id, false, session);
+    const project = this.archiveProjectPath(hostId, session.projectPath, session.scratch);
+    const sameProject = (): boolean => this.archiveProjectPath(hostId, session.projectPath, session.scratch) === project;
+    const canSend = (): boolean => {
+      const live = this.findSession(id);
+      return current() && sameRow() && sameProject() && live !== undefined && !isActiveBotWork(live) &&
+        (!guard || guard());
+    };
+    this.sessionArchives.set(id, archive);
+    this.syncDustHiddenLists();
+    this.clearIssue(id);
+    let failure: Error | undefined;
+    try {
+      await target.client.call(target.client.wire.archiveSession(target.id, subSessions), undefined, canSend, 'noReplay');
+    } catch (err) {
+      failure = err as Error;
+    }
+    if (!current()) {
+      this.finishSessionArchive(archive);
+      return false;
+    }
+    if (failure !== undefined) {
+      if (failure instanceof HostRequestNotStarted || isUnsentHostRequest(failure) ||
+        (failure instanceof HostCallError && classifyHostErrorDelivery(failure) === 'definite')) {
+        this.finishSessionArchive(archive);
+        if (owned() && !sameProject()) return this.archiveProjectChanged(hostId);
+        this.issue(id, 'action');
+        return false;
+      }
+      this.showToast(needWords(this.effectiveAppLanguage()).writeFailed, '', undefined, 'alert');
+    }
+    const latest = this.findSession(id);
+    if (failure === undefined && (!latest || latest.archivedAt !== undefined)) {
+      this.finishSessionArchive(archive);
+    } else {
+      // A dropped reply can follow a committed archive. Only a subsequent list can settle it.
+      archive.checking = true;
+      const client = this.clients.get(hostId);
+      if (client && this.hostOnline(hostId)) void this.loadHostList(hostId, client);
+    }
+    return failure === undefined && owned();
+  }
+
+  async archiveSession(fullSessionId: string, subSessions: boolean = true, canSend?: () => boolean): Promise<boolean> {
     const target = this.target(fullSessionId);
     if (target === undefined) return false;
-    const deleted = await this.call(fullSessionId, target, target.client.wire.deleteSession(target.id));
-    if (deleted) {
+    if (IOS_PARITY_UI) return this.archiveListedSession(fullSessionId, target, subSessions, canSend);
+    const prevSessions = this.sessions;
+    const prevSession = this.findSession(fullSessionId);
+    if (prevSession !== undefined && prevSession.pinnedAt !== undefined) {
+      this.sessions = this.sessions.map((s: SessionSummary): SessionSummary =>
+        s.id === fullSessionId
+          ? withSessionChanges(s, { pinned: false, pinnedAt: undefined, pinScope: undefined })
+          : s);
+      this.syncSelection();
+    }
+    const ok = await this.call(fullSessionId, target, target.client.wire.archiveSession(target.id, subSessions));
+    if (!ok) {
+      this.sessions = prevSessions;
+      this.syncSelection();
+      return false;
+    }
+    return true;
+  }
+
+  async deleteSession(fullSessionId: string, current?: () => boolean): Promise<boolean> {
+    const target = this.target(fullSessionId);
+    if (target === undefined || (current && !current())) return false;
+    const request = target.client.wire.deleteSession(target.id);
+    const deleted = current ? await target.client.call(request, undefined, current, 'noReplay')
+      .then((): boolean => true, (): boolean => false) : await this.call(fullSessionId, target, request);
+    if (deleted && (!current || current())) {
       this.discardSessionDraft(fullSessionId);
       const slash = fullSessionId.indexOf('/');
       if (slash > 0) this.deleteSavedThreads(fullSessionId.substring(0, slash), [target.id]);
@@ -13273,32 +15240,55 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setSessionMuted(fullSessionId: string, muted: boolean): Promise<boolean> {
-    const target = this.target(fullSessionId);
+    return (await this.setSessionMutedResult(fullSessionId, muted)).ok;
+  }
+
+  async setSessionMutedResult(fullSessionId: string, muted: boolean): Promise<ActionResult> {
     const slash = fullSessionId.indexOf('/');
-    if (target === undefined || slash <= 0) return false;
+    if (slash <= 0) return { ok: false, error: new Error('invalid_params') };
+    const target = this.target(fullSessionId);
+    if (target === undefined) return { ok: false, error: new Error('offline') };
     const hostId = fullSessionId.substring(0, slash);
     const rawId = fullSessionId.substring(slash + 1);
-    const owner = (): boolean => this.sameSessionConnection(fullSessionId, target) && this.hostOnline(hostId);
+    const row = IOS_PARITY_UI && this.findSession(fullSessionId) ? this.sessionWriteGuard(fullSessionId) : undefined;
+    const owner = (): boolean => this.sameSessionConnection(fullSessionId, target) && this.hostOnline(hostId) &&
+      (!row || row());
     // The whole list is sent, so one the computer has not told yet must not be taken for an empty one.
     if (!this.canMuteHost(hostId)) await this.refreshHostNotifications(hostId);
-    if (!owner()) return false;
+    if (!owner()) return { ok: false, error: new Error('offline') };
     const current = this.mutedSessionsByHost[hostId];
     if (current === undefined) {
       this.issue(fullSessionId, 'action');
-      return false;
+      return { ok: false, error: new Error('Missing muted sessions') };
     }
     const next = muted
       ? (current.includes(rawId) ? current.slice() : current.concat([rawId]))
       : current.filter((id: string): boolean => id !== rawId);
     try {
       const res = await target.client.call(target.client.wire.setMutedSessions(next), undefined,
-        (): boolean => this.mutedSessionsByHost[hostId] === current);
+        (): boolean => owner() && this.mutedSessionsByHost[hostId] === current);
       // An older reply can be acknowledged without a snapshot. Never put the sent list back.
-      return owner() && res.mutedSessions !== undefined && this.isSessionMuted(fullSessionId) === muted;
-    } catch {
+      return { ok: owner() && res.mutedSessions !== undefined && this.isSessionMuted(fullSessionId) === muted };
+    } catch (error) {
       if (owner()) this.issue(fullSessionId, 'action');
+      return { ok: false, error: error as BotActionError };
+    }
+  }
+
+  /** Mutes or unmutes a session and shows a localized failure toast if the computer refuses or disconnects. */
+  async toggleSessionMutedAction(fullSessionId: string, muted: boolean, language: string): Promise<boolean> {
+    const res = await this.setSessionMutedResult(fullSessionId, muted);
+    if (!res.ok) {
+      this.showToast(
+        formatAppActionFailure(muted ? 'session_mute' : 'session_unmute', res.error, language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
       return false;
     }
+    return true;
   }
 
   async createSubSession(parentFullId: string, agentId: string, options: Record<string, string | boolean>,
@@ -13326,31 +15316,52 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async sideAsk(fullSessionId: string, question: string, quote?: string, agentId?: string): Promise<boolean> {
+    return (await this.sideAskResult(fullSessionId, question, quote, agentId)).ok;
+  }
+
+  async sideAskResult(fullSessionId: string, question: string, quote?: string, agentId?: string): Promise<ActionResult> {
     const target = this.target(fullSessionId);
-    if (target === undefined) return false;
+    if (target === undefined) return { ok: false, error: new Error('offline') };
     this.clearIssue(fullSessionId);
     try {
       await this.sendOnce(fullSessionId.split('/')[0], 'side', target.id, [question, quote ?? '', agentId ?? ''],
         async (requestId: string): Promise<void> => {
           await target.client.call(target.client.wire.sideAsk(target.id, question, quote, agentId, requestId));
         });
-      return true;
-    } catch {
-      this.issue(fullSessionId, 'action');
-      return false;
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
     }
   }
 
   async sideStop(fullSessionId: string): Promise<boolean> {
+    return (await this.sideStopResult(fullSessionId)).ok;
+  }
+
+  async sideStopResult(fullSessionId: string): Promise<ActionResult> {
     const target = this.target(fullSessionId);
-    if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.sideStop(target.id));
+    if (target === undefined) return { ok: false, error: new Error('offline') };
+    try {
+      await target.client.call(target.client.wire.sideStop(target.id));
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
+    }
   }
 
   async sideClear(fullSessionId: string, undo: boolean = false): Promise<boolean> {
+    return (await this.sideClearResult(fullSessionId, undo)).ok;
+  }
+
+  async sideClearResult(fullSessionId: string, undo: boolean = false): Promise<ActionResult> {
     const target = this.target(fullSessionId);
-    if (target === undefined) return false;
-    return this.call(fullSessionId, target, target.client.wire.sideClear(target.id, undo));
+    if (target === undefined) return { ok: false, error: new Error('offline') };
+    try {
+      await target.client.call(target.client.wire.sideClear(target.id, undo));
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error as BotActionError };
+    }
   }
 
   async sideAgents(fullSessionId: string): Promise<SideChatAgent[]> {
@@ -13976,10 +15987,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.accountConnectionEpoch * 1_048_576 + (this.connections.get(hostId)?.connectionGeneration ?? 0);
   }
 
-  hostClockNow(hostId: string): number {
-    return this.clients.get(hostId)?.wire.hostClockNow() ?? Date.now();
-  }
-
   sessionComputerState(fullSessionId: string): SessionComputerUseState | null {
     const thread = this.threads[fullSessionId];
     if (thread !== undefined && thread.computer !== undefined) {
@@ -14047,6 +16054,40 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
   }
 
+  /** A computer's time by this phone's clock, for a time that runs on from it. */
+  onPhoneClock(hostId: string, at: number): number {
+    const sample = this.clockOffsetByHost[hostId];
+    return sample !== undefined && sample.generation === this.hostConnectionGeneration(hostId) ? at + sample.offset : at;
+  }
+
+  /** What a computer's clock says now. */
+  hostClockNow(hostId: string): number {
+    return Date.now() - this.onPhoneClock(hostId, 0);
+  }
+
+  private takeHostClock(hostId: string, hostNow: number): void {
+    this.clockAsked.add(hostId);
+    const offset = clockOffsetOf(hostNow, Date.now());
+    const generation = this.hostConnectionGeneration(hostId);
+    const previous = this.clockOffsetByHost[hostId];
+    if (previous?.generation === generation && previous.offset === offset) return;
+    const sample: HostClockOffset = { generation, offset };
+    this.clockOffsetByHost = recordSet(this.clockOffsetByHost, hostId, sample);
+  }
+
+  /** Lists show how long a session runs before any was opened: asks one that runs for the clock, once a connection. */
+  private measureHostClock(hostId: string): void {
+    const client = this.clients.get(hostId);
+    if (client === undefined || this.clockAsked.has(hostId) || !this.hostOnline(hostId)) return;
+    const running = [this.sessions, this.subSessions, this.taskSessions, this.botSessions]
+      .map((list: SessionSummary[]): SessionSummary | undefined =>
+        list.find((s: SessionSummary): boolean => s.hostId === hostId && s.phase === 'running'))
+      .find((s: SessionSummary | undefined): boolean => s !== undefined);
+    if (running === undefined) return;
+    this.clockAsked.add(hostId);
+    void client.call(client.wire.readClock(rawSessionIdOf(running.id))).catch((): void => {});
+  }
+
   hostOnline(id: string): boolean {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
@@ -14061,7 +16102,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const link = this.connections.get(id);
     const deltaSupported = link?.sessionListDeltaSupported === true;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const since = attempt === 0 && deltaSupported ? client.wire.listRevision : undefined;
+      const checking = this.archivesToCheck(id);
+      const since = attempt === 0 && deltaSupported && !checking.length ? client.wire.listRevision : undefined;
       const request = client.wire.listSessions(since);
       const generation = this.hostConnectionGeneration(id);
       this.listRequests.set(id, request.id);
@@ -14083,12 +16125,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
       this.listRequests.set(id, 0);
-      if (update?.sessions !== undefined && client.wire.sessionListReady && generation === this.hostConnectionGeneration(id)) {
-        this.sessionListReads = recordSet(this.sessionListReads, id, (this.sessionListReads[id] ?? 0) + 1);
+      if (update?.sessions !== undefined && client.wire.sessionListReady &&
+        generation === this.hostConnectionGeneration(id)) {
+        for (const archive of checking) this.finishSessionArchive(archive);
+        if (IOS_PARITY_UI) {
+          this.sessionListReads = recordSet(this.sessionListReads, id, (this.sessionListReads[id] ?? 0) + 1);
+        }
       }
+      this.scheduleNotificationSync();
       this.readAheads.get(id)?.synced();
       return;
     }
+  }
+
+  get pairingRevision(): number {
+    return this.pairingGeneration;
   }
 
   openPairingSheet(): void {
@@ -14406,7 +16457,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           return;
         }
         this.accountPairingStep(round, member, step, key.privateKey);
-      }, group);
+      }, group, new HarmonyChannelCompression());
       member.pairing = pairing;
       void pairing.run();
     } catch {
@@ -14669,7 +16720,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (healed.changed) {
         this.savedHosts.set(matched.id, healed.host);
         healedAnyRelay = true;
-        void LiveHost.updatePairedHost(healed.host).catch((): void => {});
+        if (!this.demoOnly && !this.demoHosts.has(matched.id)) {
+          void LiveHost.updatePairedHost(healed.host).catch((): void => {});
+        }
       }
       const link = this.connections.get(matched.id);
       if (link !== undefined) {
@@ -14927,7 +16980,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.savedHosts.set(hostId, updated);
     relayRegions.setHostRoutePreference(hostId, normalized);
-    void LiveHost.updatePairedHost(updated).catch((): void => {});
+    if (!this.demoOnly && !this.demoHosts.has(hostId)) {
+      void LiveHost.updatePairedHost(updated).catch((): void => {});
+    }
     const current = this.hosts.find((row: HostSummary): boolean => row.id === hostId);
     if (current !== undefined) {
       this.showHost(updated, this.signal(current), current.connectionReason);
@@ -15078,14 +17133,32 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.onSessionCardChange?.();
   }
 
+  // Page-only events must not flush the frame of pending session patches.
+  private publishUsageEvent(hostId: string, value: Record<string, Object>): boolean {
+    const raw = value['type'] === 'event' ? value['event'] : value;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const type = (raw as Record<string, Object>)['type'];
+    if (type !== 'usage.changed' && type !== 'usage.status') return false;
+    this.publishHostEvent(hostId, { type: type as string, raw });
+    return true;
+  }
+
+  private receiveUsage(hostId: string, value: Record<string, Object>): boolean {
+    const consumed = this.usageFeed?.receive(hostId, value) === true;
+    if (!consumed) this.usageLimitsFeed?.receive(hostId, value);
+    return (IOS_PARITY_UI && this.publishUsageEvent(hostId, value)) || consumed;
+  }
+
   private newLink(id: string): LiveHost {
     const model = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
     const callbacks: NativeHostCallbacks = {
+      onAnswering: (requestId: number): void => {
+        if (this.connections.get(id) === link) this.clients.get(id)?.answering(requestId);
+      },
       onReceive: (raw: string): void => {
         if (this.connections.get(id) !== link) return;
         const value = JSON.parse(raw) as Record<string, Object>;
-        if (this.usageFeed?.receive(id, value)) return;
-        this.usageLimitsFeed?.receive(id, value);
+        if (this.receiveUsage(id, value)) return;
         if (value['type'] === 'relay.own') {
           const savedHost = this.savedHosts.get(id);
           const parsedOwn = parseRelayOwnMessage(value, RELAY_URL);
@@ -15194,7 +17267,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             this.requestResync(id + '/' + sessionId, seq);
           }
         } else {
-          this.clients.get(id)?.receive(value);
+          this.clients.get(id)?.receive(value, IOS_PARITY_UI);
         }
       },
       onDisconnect: (): void => {
@@ -15214,6 +17287,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.hostDeviceIds.delete(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
+        this.subagentReads?.clearHost(id);
         this.clearHostPairingRequests(id);
         this.markHostUpdateDisconnected(id);
         this.stopHostLoadTimerOnly(id);
@@ -15242,6 +17316,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
         this.deviceListWatchersByHost.get(id)?.disconnected();
+        this.subagentReads?.clearHost(id);
         this.clearHostPairingRequests(id);
         if (this.usageFeed !== null) this.clients.get(id)?.cancelCalls('usage.');
         if (signal === 'unreachable' || signal === 'offline') {
@@ -15386,6 +17461,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.refreshAgentOptions(host.id);
       this.notifyHostConnectionChanged(host.id);
     }
+    this.clockAsked.delete(host.id);
+    this.subagentReads?.clearHost(host.id);
+    this.measureHostClock(host.id);
+    this.requestRounds.nextHost(host.id);
+    this.refreshPendingAsks();
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
     }
@@ -15425,7 +17505,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.scheduleHeld(active);
       }
     }
-    const needsListLoad = !resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
+    const needsListLoad = !resumed || this.archivesToCheck(host.id).length > 0 || (!wasOnline && !this.listRequests.has(host.id)) ||
       (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0);
     if (needsListLoad) {
       void this.loadHostList(host.id, client);
@@ -15519,6 +17599,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
       }
     }
+    if (cached.botPins && this.botPinsByHost[hostId] === undefined) {
+      this.botPinsByHost = recordSet(this.botPinsByHost, hostId, cached.botPins);
+    }
     if (cached.botRequests && !this.botRequests.some((r: BotRequest): boolean => r.hostId === hostId)) {
       this.botRequests = this.botRequests.concat(cached.botRequests)
         .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
@@ -15546,6 +17629,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async restoreHosts(): Promise<void> {
+    if (this.demoOnly) return;
     const generation = this.hostGeneration;
     // Region or timing changes resend `relay.prefer` to every connected host.
     if (relayRegions.onStateChange === null) {
@@ -15647,6 +17731,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Removes the unreadable records there is a copy of, and nothing else. Returns why it did not work, or null. */
   async removeUnreadableHosts(): Promise<string | null> {
     if (this.isAppLocked()) return yuyuSecurityText(this.effectiveAppLanguage()).unlockFirst;
+    if (this.demoOnly) return null;
     for (const id of this.removableHostIds.slice()) {
       // Paired again meanwhile, so the record is a good one now.
       if (this.savedHosts.has(id)) { continue; }
@@ -15654,6 +17739,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const choicesKey = this.notificationChoicesKey(id);
         if (!await this.forgetPairing(id, (): boolean => !this.savedHosts.has(id))) continue;
         this.clearMcpInstalls(id);
+        if (IOS_PARITY_UI && choicesKey === this.notificationChoicesKey(id)) forgetHomeModes(this.workflowOwner(), id);
         deleteAppearancePref(choicesKey);
       } catch (error) {
         return (error as Error).message;
@@ -15953,7 +18039,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.deviceListWatchersByHost.get(host.id)?.disconnected();
       this.savedHosts.set(host.id, host);
       this.showHost(host, 'connecting');
-      this.finishOnboarding();
+      this.finishPairingOnboarding();
       const failure = previous?.relayPreference === 'own' ? '' : await this.offerDaemonAdd(link, host, wasKnown);
       if (this.pendingPair === link) {
         this.pendingPair = null;
@@ -16002,22 +18088,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async removeHost(hostId: string, samePairing?: () => boolean): Promise<void> {
     if (this.isAppLocked() || (samePairing && !samePairing())) return;
-    const scope = currentHostStorageScope();
-    const choicesKey = this.notificationChoicesKey(hostId);
-    const cache = this.deviceCache;
-    const drafts = this.fileDrafts;
-    try {
-      if (!await this.forgetPairing(hostId, samePairing)) return;
-    } catch {
+    const localOnly = this.demoOnly || this.demoHosts.has(hostId);
+    if (!localOnly) {
+      const scope = currentHostStorageScope();
+      const choicesKey = this.notificationChoicesKey(hostId);
+      const cache = this.deviceCache;
+      const drafts = this.fileDrafts;
+      try {
+        if (!await this.forgetPairing(hostId, samePairing)) return;
+      } catch {
+        if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
+        this.hostStorageError = true;
+        return;
+      }
+      // The completed write belongs to the original server even if the visible list has changed.
+      deleteAppearancePref(choicesKey);
+      drafts?.forgetHost(hostId, scope);
+      cache?.remove(hostId);
       if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
-      this.hostStorageError = true;
-      return;
     }
-    // The completed write belongs to the original server even if the visible list has changed.
-    deleteAppearancePref(choicesKey);
-    drafts?.forgetHost(hostId, scope);
-    cache?.remove(hostId);
-    if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
     this.clearMcpInstalls(hostId);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
     this.stopReadAhead(hostId);
@@ -16037,6 +18126,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.appIssues = recordDropKey(this.appIssues, hostId);
     this.sessionBlobsByKey = recordDropPrefix(this.sessionBlobsByKey, hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
+    this.attentionEventHosts.delete(hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');
     this.sessionTerminalsByHost = recordDropKey(this.sessionTerminalsByHost, hostId);
     this.sessionDevicesByHost = recordDropKey(this.sessionDevicesByHost, hostId);
@@ -16053,6 +18143,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.pluginRefsByHost = recordDropKey(this.pluginRefsByHost, hostId);
     this.pluginRefRequests.delete(hostId);
     this.pluginLinksUnsupported.delete(hostId);
+    this.browserTabReads.forEach((_: LiveSessionRequest, id: string): void => {
+      if (id.startsWith(hostId + '/')) this.browserTabReads.delete(id);
+    });
     this.browserTabsUnsupportedHosts.delete(hostId);
     this.remoteAccessRevision++;
     this.hostDeviceIds.delete(hostId);
@@ -16072,6 +18165,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.agentInboxUnsupportedHosts.delete(hostId);
     this.agentInboxRevision++;
     this.listRequests.delete(hostId);
+    this.sessionArchives.forEach((archive: PendingSessionArchive): void => {
+      if (archive.hostId === hostId) this.finishSessionArchive(archive);
+    });
+    for (const list of ['projects', 'tasks', 'routines', 'bots']) {
+      const key = hostId + '/' + list;
+      this.homeListRequests.delete(key);
+      if (this.homeListReads[key]) this.homeListReads = recordDropKey(this.homeListReads, key);
+    }
+    for (const list of ['tasks', 'routines', 'bots']) this.listsRead.delete(`${hostId}/${list}`);
     this.sessionListReads = recordDropKey(this.sessionListReads, hostId);
     this.clearLegacyBotAvatarHost(hostId);
     this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
@@ -16079,7 +18181,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     this.forgetRequestScope(hostId);
-    relayRegions.setHostRoutePreference(hostId, 'auto');
+    this.clockAsked.delete(hostId);
+    this.subagentReads?.clearHost(hostId);
+    this.clockOffsetByHost = recordDropKey(this.clockOffsetByHost, hostId);
+    if (!this.demoOnly && !this.demoHosts.has(hostId)) {
+      relayRegions.setHostRoutePreference(hostId, 'auto');
+    }
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);
     this.closeClient(hostId);
@@ -16095,14 +18202,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const nextHostOrder = removeFromSequence(hostId, this.hostOrder);
     if (nextHostOrder.length !== this.hostOrder.length) {
       this.hostOrder = nextHostOrder;
-      writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder, nextHostOrder);
+      if (!this.demoOnly) writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder, nextHostOrder);
     }
     const nextFlatOrder = removePrefixFromSequence(`${hostId}/`, this.homeFlatProjectOrder);
     if (nextFlatOrder.length !== this.homeFlatProjectOrder.length) {
       this.homeFlatProjectOrder = nextFlatOrder;
-      writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextFlatOrder);
+      if (!this.demoOnly) writeStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.flatProjectOrder, nextFlatOrder);
     }
     const foldKey = homeHostFoldKey(hostId);
+    if (IOS_PARITY_UI && !localOnly) forgetHomeModes(this.workflowOwner(), hostId);
     const projectFoldPrefix = `project:${hostId}/`;
     let foldChanged = false;
     let nextFolds = this.homeFolds;
@@ -16120,7 +18228,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         (k: string): boolean => k !== foldKey && !k.startsWith(projectFoldPrefix),
       );
       this.homeFolds = nextFolds;
-      writeHomeFolds(this.homeFoldOrder, this.homeFolds);
+      if (!this.demoOnly) writeHomeFolds(this.homeFoldOrder, this.homeFolds);
     }
     this.sessions = this.sessions.filter((s) => s.hostId !== hostId);
     this.subSessions = this.subSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
@@ -16197,7 +18305,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.onSessionCardChange?.();
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;
-      writeAppearancePref(APPEARANCE_KEY_HOST_FILTER, '');
+      if (!this.demoOnly) writeAppearancePref(APPEARANCE_KEY_HOST_FILTER, '');
     }
     void this.refreshDevices();
   }
@@ -16329,10 +18437,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               if (reply !== null) {
                 try {
                   const parsed = JSON.parse(reply) as Record<string, Object>;
-                  if (!this.usageFeed?.receive(host.id, parsed)) {
-                    this.usageLimitsFeed?.receive(host.id, parsed);
-                    activeClient.receive(parsed);
-                  }
+                  if (!this.receiveUsage(host.id, parsed)) activeClient.receive(parsed, IOS_PARITY_UI);
                 } catch {
                   // Ignore malformed demo payload.
                 }
@@ -16340,7 +18445,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               for (let j = 0; j < pushes.length; j++) {
                 try {
                   const eventParsed = JSON.parse(pushes[j]) as Record<string, Object>;
-                  activeClient.receive(eventParsed);
+                  if (IOS_PARITY_UI && this.publishUsageEvent(host.id, eventParsed)) continue;
+                  activeClient.receive(eventParsed, IOS_PARITY_UI);
                 } catch {
                   // Ignore malformed demo push payload.
                 }
@@ -16355,6 +18461,179 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         (slow: boolean): void => this.setHostSlow(host.id, slow),
       );
       this.installApprovalCheck(host.id, client);
+      this.clients.set(host.id, client);
+      this.connected(host, false, 'demo-harmony-phone');
+    }
+  }
+
+  /**
+   * Debug-only helper mounting the neutral, personal-data-free three-host fixture strictly in memory
+   * (online modern host with sidebarPins, online older host without sidebarPins, offline cached host).
+   * Runs on a detached in-memory AppStore (`demoOnly = true`, `deviceCache = null`);
+   * never touches real paired hosts, preferences, or device cache on disk.
+   */
+  loadGlobalPinDemoHosts(): void {
+    this.demoOnly = true;
+    this.deviceCache = null;
+    this.resetForDemoOnboarding();
+    this.hostProjectsByHost = {};
+    this.noProjectByHost = {};
+    this.hostOfflineSince = {};
+    this.tasks = [];
+    this.taskViews = {};
+    this.subSessions = [];
+    this.botRequests = [];
+    this.botPendingAsks = {};
+    this.pendingAsksBySession = {};
+    this.botChannels = [];
+    this.botSessions = [];
+    this.localBotPinnedKeys = [];
+    this.threads = {};
+    const seeds = createGlobalPinDemoHosts();
+    this.onboardingFinished = true;
+    this.hostStorageError = false;
+    const now = Date.now();
+    for (let i = 0; i < seeds.length; i++) {
+      const seed = seeds[i];
+      const host: PairedHost = {
+        id: seed.id,
+        hostKey: seed.hostKey,
+        name: seed.name,
+        platform: seed.platform,
+        version: seed.version,
+        route: seed.route,
+        addresses: seed.addresses,
+        relay: seed.relay,
+      };
+      this.demoHosts.add(host.id);
+      this.savedHosts.set(host.id, host);
+
+      if (host.id === PIN_DEMO_BUILD_ID) {
+        const offlineSummary: HostSummary = {
+          id: host.id,
+          name: host.name,
+          platform: 'linux',
+          version: host.version,
+          connection: 'offline',
+          signal: 'offline',
+          latencyMs: null,
+          addresses: [],
+          activeSessions: 0,
+          needsYouCount: 0,
+          pairedAt: now - 864000000,
+        };
+        this.hosts = this.hosts.concat([offlineSummary]);
+        const nextOffline: Record<string, number> = {};
+        const offKeys = Object.keys(this.hostOfflineSince);
+        for (let k = 0; k < offKeys.length; k++) nextOffline[offKeys[k]] = this.hostOfflineSince[offKeys[k]];
+        nextOffline[host.id] = now - 86400000;
+        this.hostOfflineSince = nextOffline;
+
+        const nextNp: Record<string, NoProject> = {};
+        const npKeys = Object.keys(this.noProjectByHost);
+        for (let k = 0; k < npKeys.length; k++) nextNp[npKeys[k]] = this.noProjectByHost[npKeys[k]];
+        nextNp[host.id] = { sidebarPins: true };
+        this.noProjectByHost = nextNp;
+
+        const nextProjs: Record<string, Project[]> = {};
+        const pKeys = Object.keys(this.hostProjectsByHost);
+        for (let k = 0; k < pKeys.length; k++) nextProjs[pKeys[k]] = this.hostProjectsByHost[pKeys[k]];
+        nextProjs[host.id] = [{
+          name: 'ci-images',
+          path: '/srv/demo/ci-images',
+          folders: ['/srv/demo/ci-images'],
+          isRepository: true,
+          missing: false,
+          movable: true,
+          lastOpenedAt: now - 172800000,
+          icon: { kind: 'icon', value: 'terminal', color: 'slate' },
+        }];
+        this.hostProjectsByHost = nextProjs;
+
+        const offlineSession: SessionSummary = {
+          id: `${host.id}/sess-slim-image`,
+          hostId: host.id,
+          hostName: host.name,
+          agentId: 'codex',
+          agentName: 'Codex',
+          model: 'gpt-5.3-codex',
+          effort: 'medium',
+          permissionMode: 'default',
+          title: 'Trim build container image',
+          projectPath: '/srv/demo/ci-images',
+          projectName: 'ci-images',
+          phase: 'idle',
+          pendingRequestCount: 0,
+          contextPercent: 0,
+          unread: false,
+          pinned: false,
+          updatedAt: now - 172800000,
+          createdAt: now - 259200000,
+        };
+        this.sessions = this.sessions.concat([offlineSession]);
+
+        const offlineBot: BotView = {
+          id: 'bot-logs',
+          hostId: host.id,
+          name: 'Log Watch',
+          handle: 'log-watch',
+          description: 'Aggregates build logs overnight',
+          avatar: { kind: 'preset', preset: 'penguin', palette: 'slate' },
+          agentId: 'claude-code',
+          targets: [],
+          status: 'idle',
+          paused: false,
+          activeCount: 0,
+          needsYouCount: 0,
+          pendingHostCount: 0,
+          todayCount: 1,
+          memoryCount: 0,
+          unread: false,
+          createdAt: now - 864000000,
+          updatedAt: now - 86400000,
+          lastActivityAt: now - 86400000,
+          roleMarkdown: '',
+          scope: { level: 'read', web: false },
+          limits: { maxConcurrent: 4, maxDaily: 40, timeLimitMinutes: 20, maxUnattendedRounds: 6 },
+          chats: [],
+          authorizedHosts: [],
+          webhooks: [],
+        };
+        this.bots = this.bots.concat([offlineBot]);
+
+        const nextBotPins: Record<string, Record<string, BotPinEntry>> = {};
+        const bpKeys = Object.keys(this.botPinsByHost);
+        for (let k = 0; k < bpKeys.length; k++) nextBotPins[bpKeys[k]] = this.botPinsByHost[bpKeys[k]];
+        nextBotPins[host.id] = {
+          'bot-logs': { pinnedAt: now - 290000, pinScope: 'sidebar' },
+        };
+        this.botPinsByHost = nextBotPins;
+        continue;
+      }
+
+      const responder = new GlobalPinDemoResponder(host.id);
+      this.demoResponders.set(host.id, responder);
+      const client = new HostSessions(
+        host.id,
+        host.name,
+        async (raw: string, _upload?: Uint8Array): Promise<void> => {
+          const reply = responder.handle(raw);
+          if (reply !== null) {
+            setTimeout((): void => {
+              const activeClient = this.clients.get(host.id);
+              if (activeClient !== client) return;
+              try {
+                const parsed = JSON.parse(reply) as Record<string, Object>;
+                activeClient.receive(parsed);
+              } catch {
+                // Ignore malformed demo payload.
+              }
+            }, 0);
+          }
+        },
+        (update: LiveSessionUpdate): void => this.receiveUpdate(host.id, update),
+      );
+      client.isAppLocked = (): boolean => this.isAppLocked();
       this.clients.set(host.id, client);
       this.connected(host, false, 'demo-harmony-phone');
     }
@@ -16375,6 +18654,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.routineSessions = new Map();
     this.bots = [];
     this.botChatsOrder.keepOnly(this.bots);
+    this.botPinsByHost = {};
     this.artifacts = [];
     this.routines = [];
     this.agentInboxState = createEmptyAgentInboxState();
@@ -16610,7 +18890,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return (): boolean => this.foreground && !this.isAppLocked() && securityLock.lockCount === locks && current();
   }
 
-  private hostWriteOwner(hostId: string, sharing: boolean = false): () => boolean {
+  private hostWriteOwner(hostId: string, sharing: boolean = false, recipientResume: boolean = false): () => boolean {
     const client = this.requireHostClient(hostId);
     const connection = this.hostConnectionGeneration(hostId);
     const scope = currentHostStorageScope();
@@ -16619,7 +18899,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const status = accountSession.state.status;
     const pairedOwner = this.savedHosts.get(hostId)?.account;
     return (): boolean => this.hostOnline(hostId) && this.clients.get(hostId) === client &&
-      this.hostConnectionGeneration(hostId) === connection &&
+      (recipientResume || this.hostConnectionGeneration(hostId) === connection) &&
       scope === currentHostStorageScope() && session === accountSession.sessionGeneration &&
       accountSession.state.status === status && accountSession.state.reading?.account.id === owner &&
       this.savedHosts.get(hostId)?.account === pairedOwner &&
@@ -16671,7 +18951,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.hostSettingsByHost[hostId];
   }
 
+  /** Empty goes back to the computer's own shell. */
   async setHostShellPath(hostId: string, shellPath: string): Promise<void> {
+    if (shellPath.length === 0) {
+      await this.updateHostSettingsPatch(hostId, { terminal: { shellPath: null } });
+      return;
+    }
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.setShellPath(shellPath));
     await client.call(client.wire.getHostSettings()).catch((): void => {});
@@ -16702,25 +18987,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.diagnosticsStatus;
   }
 
-  async stopDiagnosticsRecording(hostId: string): Promise<DiagnosticsStopRecordingResult | undefined> {
+  async stopDiagnosticsRecording(hostId: string, canSend?: () => boolean): Promise<DiagnosticsStopRecordingResult | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.diagnosticsStopRecording());
+    const res = await client.call(client.wire.diagnosticsStopRecording(), undefined, canSend, canSend ? 'noReplay' : undefined);
     return res.diagnosticsStopResult;
   }
 
+  /** Deletes the detailed records the computer has kept. It refuses while it still keeps them. */
   async clearDiagnosticsVerbose(hostId: string): Promise<HostDiagnosticsStatus | undefined> {
     const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.diagnosticsClearVerbose());
-    return res.diagnosticsStatus;
+    return (await client.call(client.wire.diagnosticsClearVerbose())).diagnosticsStatus;
   }
 
   async setDiagnosticsVerbose(hostId: string, verbose: boolean): Promise<void> {
-    if (verbose) {
-      await this.updateHostSettingsPatch(hostId, { diagnostics: { verbose: true } });
-    } else {
-      await this.clearDiagnosticsVerbose(hostId);
-    }
-    await this.refreshHostDiagnostics(hostId).catch((): void => {});
+    await this.updateHostSettingsPatch(hostId, { diagnostics: { verboseUntil: verbose ? Date.now() + VERBOSE_MS : null } });
   }
 
   async restartHostNormally(hostId: string): Promise<void> {
@@ -16778,6 +19058,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.computerStop(sessionId));
     await this.refreshHostComputerUse(hostId).catch((): void => {});
+  }
+
+  /** The session that uses this computer now. Only one does at a time, and only while it works. */
+  async computerHolder(hostId: string): Promise<ComputerHolder | undefined> {
+    const atWork = this.allHostSessions(hostId)
+      .filter((s: SessionSummary): boolean => s.archivedAt === undefined && hasOpenTurn(s))
+      .map((s: SessionSummary): string => rawSessionIdOf(s.id));
+    return findComputerHolder(atWork, (id: string): Promise<Object | null> =>
+      this.requestHost(hostId, 'sessions.snapshot', buildSessionsSnapshotParams(id)));
   }
 
   // Host Live Load Lease Watcher (iOS PR #1)
@@ -17154,6 +19443,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.updateAction(hostId, 'cancel')();
   }
 
+  canDismissHostUpdate(hostId: string): boolean {
+    const status = this.hostUpdateTrackersByHost[hostId]?.status;
+    if (!status || (status.stateKind !== 'ready' && status.stateKind !== 'available')) return false;
+    const version = updateTargetVersion(status);
+    return !!version && status.dismissed !== version;
+  }
+
   dismissHostUpdate(hostId: string, completed: boolean): () => Promise<void> {
     const owner = this.updateOwner(hostId);
     const tracker = this.hostUpdateTrackersByHost[hostId];
@@ -17163,7 +19459,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const current = (): boolean => {
       const latest = this.hostUpdateTrackersByHost[hostId]?.status;
       return owner() && sameUpdateTarget(shown, latest) && (completed ?
-        matchesCompletedUpdate(latest, notice) : latest?.stateKind === 'ready' && !!latest.readyVersion);
+        matchesCompletedUpdate(latest, notice) : this.canDismissHostUpdate(hostId));
     };
     return async (): Promise<void> => {
       if (completed) {
@@ -17179,6 +19475,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       try {
         const client = this.requireHostClient(hostId);
         await client.call(client.wire.updatesDismiss(), undefined, (): boolean => active() && current(), 'noReplay');
+        // The reply is null. The status event can arrive on either side of it.
+        if (!completed && active() && current()) {
+          const status = this.hostUpdateTrackersByHost[hostId]?.status;
+          if (status) status.dismissed = updateTargetVersion(status);
+        }
       } catch (err) {
         if (!completed && active() && current()) throw err as Error;
       } finally {
@@ -17418,13 +19719,36 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Remote Activity & Own Relay
-  async fetchHostDeviceActivity(hostId: string, deviceId: string): Promise<DeviceActivityEntry[]> {
-    const client = this.requireHostClient(hostId);
-    const res = await client.call(client.wire.remoteActivity(deviceId));
-    if (res.deviceActivity === undefined) {
-      throw new Error(this.fallbackError('request_failed'));
+  async fetchHostDeviceActivity(hostId: string, deviceId?: string): Promise<DeviceActivityEntry[]> {
+    if (deviceId !== undefined) {
+      const client = this.requireHostClient(hostId);
+      const res = await client.call(client.wire.remoteActivity(deviceId));
+      if (res.deviceActivity === undefined) {
+        throw new Error(this.fallbackError('request_failed'));
+      }
+      return res.deviceActivity;
     }
-    return res.deviceActivity;
+    const devices = this.remoteStatusForHost(hostId)?.devices ?? [];
+    let failed = 0;
+    const lists = await Promise.all(devices.map(async (device: RemotePairedDevice): Promise<DeviceActivityEntry[]> => {
+      const payload: RemoteDeviceIdParams = { id: device.id };
+      try {
+        const entries = parseDeviceActivityList(await this.requestHost(hostId, 'remote.activity', payload));
+        if (entries === undefined) throw new Error('activity unavailable');
+        for (const entry of entries) {
+          entry.deviceId = device.id;
+          entry.deviceName = device.name;
+        }
+        return entries;
+      } catch {
+        failed++;
+        return [];
+      }
+    }));
+    if (devices.length > 0 && failed === devices.length) throw new Error('activity unavailable');
+    const all: DeviceActivityEntry[] = [];
+    lists.forEach((list: DeviceActivityEntry[]): void => list.forEach((entry: DeviceActivityEntry): void => { all.push(entry); }));
+    return all.sort((a: DeviceActivityEntry, b: DeviceActivityEntry): number => b.at - a.at);
   }
 
   async addHostOwnRelay(hostId: string, input: AddOwnRelayInput): Promise<OwnRelayCheck> {
@@ -17630,8 +19954,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         sameHostAccount(target, this.hostRichAgent(hostId, agentId))));
   }
 
-  async setHostDefaultAgent(hostId: string, agentId: string, current?: () => boolean): Promise<void> {
-    await this.changeHostAccount(hostId, agentId, 'default', current);
+  async setHostDefaultAgent(hostId: string, agentId: string, current?: () => boolean,
+    unset?: 'ask' | 'last'): Promise<void> {
+    await this.changeHostAccount(hostId, agentId, 'default', current, unset);
   }
 
   async setHostAgentEnabled(hostId: string, agentId: string, enabled: boolean, current?: () => boolean): Promise<void> {
@@ -17644,7 +19969,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async changeHostAccount(hostId: string, agentId: string,
-    action: 'enable' | 'disable' | 'default' | 'remove', current?: () => boolean): Promise<void> {
+    action: 'enable' | 'disable' | 'default' | 'remove', current?: () => boolean,
+    unset?: 'ask' | 'last'): Promise<void> {
     const client = this.requireHostClient(hostId);
     const connected = this.hostWriteGuard(hostId);
     const valid = this.hostAccountGuard(hostId, agentId, current ?? ((): boolean => true));
@@ -17676,7 +20002,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         await client.call(client.wire.getHostSettings());
       } else {
         if (action === 'default' && settings.general.defaultAgent === undefined) throw new Error('unsupported');
-        const patch: HostSettingsPatch = action === 'default' ? { general: { defaultAgent: agentId } } :
+        if (unset !== undefined && (agentId !== '' || settings.general.defaultAgentUnset === undefined)) {
+          throw new Error('unsupported');
+        }
+        const patch: HostSettingsPatch = action === 'default' ?
+          { general: { defaultAgent: agentId, defaultAgentUnset: unset } } :
           { disabledAgents: disabledAgentsWith(settings, agentId, action === 'enable') };
         await client.call(client.wire.updateHostSettings(patch), undefined, ready, 'noReplay');
       }
@@ -17685,7 +20015,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!connected() || actual === settings || actual?.disabledAgents === undefined ||
         (settings.general.defaultAgent !== undefined && actual.general.defaultAgent === undefined)) throw new Error('stale');
       if (action === 'default') {
-        if (actual.general.defaultAgent !== agentId) throw new Error('stale');
+        if (actual.general.defaultAgent !== agentId ||
+          (unset !== undefined && actual.general.defaultAgentUnset !== unset)) throw new Error('stale');
         return;
       }
       if (actual.disabledAgents.includes(agentId) !== (action === 'disable') ||
@@ -17720,7 +20051,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async setHostAgentColor(hostId: string, agentId: string, color: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.setAgentColor(agentId, color));
-    await this.refreshHostAgents(hostId).catch((): void => {});
+    await this.refreshHostAgents(hostId);
+  }
+
+  async setHostAgentStartMode(hostId: string, agentId: string, mode: string | null): Promise<void> {
+    const startModes: Record<string, string | null> = {};
+    startModes[agentId] = mode;
+    await this.updateHostSettingsPatch(hostId, { startModes });
   }
 
   async addHostAgent(hostId: string, harnessId: string, name: string, folder?: string): Promise<void> {
@@ -17775,22 +20112,71 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await this.refreshHostAgents(hostId).catch((): void => {});
   }
 
-  async uninstallHostAgent(hostId: string, agentId: string): Promise<void> {
+  async uninstallHostAgent(
+    hostId: string,
+    agentId: string,
+    removeProgram: boolean = false,
+  ): Promise<string | undefined> {
     const client = this.requireHostClient(hostId);
-    await client.call(client.wire.uninstallAgent(agentId));
-    await this.refreshHostAgents(hostId).catch((): void => {});
-  }
-
-  async updateHostAgent(hostId: string, agentId: string): Promise<void> {
-    const client = this.requireHostClient(hostId);
-    await client.call(client.wire.updateAgent(agentId));
-    await this.refreshHostAgents(hostId).catch((): void => {});
+    const current = this.hostWriteGuard(hostId);
+    const allAgents = this.allAgentsByHost[hostId] ?? [];
+    const status = findLiveAgentStatus(allAgents, agentId);
+    const harnessId = this.hostRichAgent(hostId, agentId)?.harnessId ?? harnessKeyForAgent(agentId, status);
+    // Keep all three writes on the connection and account that confirmed the uninstall.
+    const ops: HostHarnessUninstallOps = {
+      uninstall: async (id: string, removeCli: boolean): Promise<string | undefined> => {
+        const res = await client.call(client.wire.uninstallAgent(id, removeCli), undefined, current, 'noReplay');
+        return res.agentUninstallError;
+      },
+      removeAgent: async (id: string): Promise<void> => {
+        await client.call(client.wire.removeCustomAgent(id), undefined, current, 'noReplay');
+      },
+      markUninstalled: async (id: string): Promise<void> => {
+        const entry: HostSettingsAgentPatch = { uninstalled: true, enabled: false };
+        const agents = recordSet<HostSettingsAgentPatch>({}, id, entry);
+        await client.call(client.wire.updateHostSettings({ agents }), undefined, current, 'noReplay');
+      },
+    };
+    try {
+      return await runHostHarnessUninstall(harnessId, allAgents, ops, removeProgram);
+    } finally {
+      if (current()) await this.refreshHostAgents(hostId);
+    }
   }
 
   async updateHostAgentCli(hostId: string, agentId: string): Promise<void> {
     const client = this.requireHostClient(hostId);
     await client.call(client.wire.updateAgentCli(agentId));
     await this.refreshHostAgents(hostId).catch((): void => {});
+  }
+
+  agentUpdates(): AgentUpdates {
+    if (!this.fleetAgents) {
+      this.fleetAgents = new AgentUpdates(this, (): string => {
+        if (!this.foreground || this.isAppLocked()) return '';
+        return JSON.stringify([this.workflowOwner(), accountSession.sessionGeneration, securityLock.lockCount,
+          this.updateForegroundEpoch]);
+      }, (): void => { this.hostAdminRevision++; });
+    }
+    return this.fleetAgents;
+  }
+
+  async updateHostAgent(hostId: string, agentId: string, current?: () => boolean): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    const agent = this.hostRichAgents(hostId).find((a: RichAgentStatus): boolean => a.id === agentId);
+    try {
+      const request = agent?.updateRoute === 'cli' ? client.wire.updateAgentCli(agentId) : client.wire.updateAgent(agentId);
+      if (current) await client.call(request, undefined, (resending?: boolean): boolean => !resending && current());
+      else await client.call(request);
+    } catch (error) {
+      if (current) throw error as Error;
+      const reason = (error as Error).message;
+      if (reason.length > 0) this.showToast(reason, '', undefined, 'alert');
+    } finally {
+      if (!current || this.clients.get(hostId) === client) {
+        await this.refreshHostAgents(hostId).catch((): void => {});
+      }
+    }
   }
 
   async retryHostAgent(hostId: string, agentId: string): Promise<void> {
@@ -18348,8 +20734,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return parseTerminalInfoFull(raw);
   }
 
-  async terminalAttach(hostId: string, terminalId: string): Promise<string> {
-    const raw = await this.requestHost(hostId, 'terminals.attach', buildTerminalsAttachParams(terminalId));
+  /** The output so far; what the terminal prints after `answering` is told is not in it. */
+  async terminalAttach(hostId: string, terminalId: string, answering?: () => void): Promise<string> {
+    const raw = await this.requestHost(hostId, 'terminals.attach', buildTerminalsAttachParams(terminalId),
+      undefined, undefined, undefined, answering);
     return parseTerminalAttachReplay(raw);
   }
 

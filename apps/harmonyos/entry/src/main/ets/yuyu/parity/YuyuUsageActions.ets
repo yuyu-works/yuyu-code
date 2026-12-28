@@ -198,7 +198,8 @@ export struct UsageRecordsSheet {
           .backgroundColor(this.palette.subtle).fontColor(this.palette.ink).layoutWeight(1).enabled(!this.busy)
           .onClick(this.confirmationTap(false));
         Button(this.clear ? this.words().clear : this.words().reimport).fontSize(scaledFont(14, this.textSizeIndex))
-          .backgroundColor(this.clear ? this.palette.dangerStrong : this.palette.control).fontColor('#FFFFFF')
+          .backgroundColor(this.clear ? this.palette.dangerStrong : this.palette.control)
+          .fontColor(this.clear ? '#FFFFFF' : this.palette.onFill)
           .layoutWeight(1).enabled(!this.busy && this.canConfirm()).onClick(this.confirmationTap(true));
       }.width('100%');
     }.padding(14).backgroundColor(this.clear ? this.palette.dangerTint : this.palette.card).borderRadius(14);

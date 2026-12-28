@@ -486,6 +486,7 @@ export class LiveHost {
       const peers = new LibDataChannelPeerSystem((): ReadonlyArray<string> => relayRegions.stunServers());
       const link = new HostLink(regionPinningDialer(), options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
+        onAnswering: (requestId: number): void => this.callbacks.onAnswering?.(requestId),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
           this.callbacks.onConnected(next, resumed, deviceId);

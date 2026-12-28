@@ -69,7 +69,7 @@ export function pickerSubscriptionTag(
     date.source === 'estimated'
       ? t('subscriptionState.estimated', { count })
       : t('subscriptionState.ends', { count })
-  return { ...base, subscription: 'soon', text, tone: 'attention' }
+  return { ...base, subscription: 'soon', text, tone: 'warning' }
 }
 
 export interface PickerAlternative {

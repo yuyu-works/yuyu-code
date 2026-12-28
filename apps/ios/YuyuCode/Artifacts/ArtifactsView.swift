@@ -770,7 +770,9 @@ private struct ArtifactsChrome: ViewModifier {
     } else {
       content
         .deskGround()
-        .yuyuNavigationTitle(selecting ? selectionNavTitle : Text("Artifacts"), subtitle: selecting ? nil : counts)
+        .yuyuNavigationTitle(
+          selecting ? selectionNavTitle : Text("Artifacts"), subtitle: selecting ? nil : counts, ground: Palette.desk
+        )
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(selecting)
         .toolbar { selectionToolbarItems }

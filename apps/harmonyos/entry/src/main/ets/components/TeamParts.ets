@@ -251,12 +251,12 @@ export struct TeamNote {
 
   private tint(): string {
     return this.tone === 'danger' ? this.palette.danger :
-      this.tone === 'warning' ? this.palette.warning : this.palette.control;
+      this.tone === 'warning' ? this.palette.warning : this.palette.ink2;
   }
 
   private ground(): string {
     return this.tone === 'danger' ? this.palette.dangerTint :
-      this.tone === 'warning' ? this.palette.warningTint : this.palette.controlTint;
+      this.tone === 'warning' ? this.palette.warningTint : this.palette.subtle;
   }
 
   build() {

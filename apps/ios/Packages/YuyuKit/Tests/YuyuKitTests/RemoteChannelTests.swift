@@ -165,6 +165,9 @@ actor TestHost {
     case encoded(Data, String)
     /// A `response.stream` in parts of these bytes, each a message of its own.
     case streamed([Data], deflated: Bool = false)
+    /// This text whole or, `split`, as a `response.stream` in two parts, with these messages before
+    /// it, between its header and its end, and after it.
+    case among(String, split: Bool, before: [JSONValue], during: [JSONValue], after: [JSONValue])
   }
   var rawAnswer: (@Sendable (_ method: String) -> RawAnswer?)?
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
@@ -871,6 +874,22 @@ actor TestHost {
       try send(.object(header), on: transport)
       for part in sent { try sendBytes(stream, part, on: transport) }
       try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+    case .among(let result, let split, let before, let during, let after):
+      for value in before { try send(value, on: transport) }
+      if split {
+        let data = Data(result.utf8)
+        let stream = takeStream()
+        try send(
+          ["type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count)], on: transport)
+        try sendBytes(stream, Data(data.prefix(data.count / 2)), on: transport)
+        for value in during { try send(value, on: transport) }
+        try sendBytes(stream, Data(data.dropFirst(data.count / 2)), on: transport)
+        try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+      } else {
+        try answer(.inline(result), to: id, on: transport)
+        for value in during { try send(value, on: transport) }
+      }
+      for value in after { try send(value, on: transport) }
     }
   }
 
@@ -967,6 +986,9 @@ final class Recorder: Sendable {
   var terminal: [Bool] {
     all.compactMap { if case .terminal(let allowed) = $0 { allowed } else { nil } }
   }
+
+  /// Everything the channel said, in order.
+  var messagesSoFar: [ChannelMessage] { all }
 
   var restarted: [[String]] {
     all.compactMap { if case .terminalsRestarted(let ids) = $0 { ids } else { nil } }
@@ -1808,11 +1830,12 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let setup = await Setup(addresses: [primary, alt])
     await setup.host.advertise([primary, alt])
     await setup.host.speak(3)
+    // Freeze the path clock between pings. A late dial cannot spend any of the cooldown
+    // between the start of the comparison and the probe we observe.
+    let clock = Mutex(ContinuousClock.now)
     var timing = fastTiming
-    timing.quiet = .milliseconds(30)
-    // Keep answer well below `patience` while leaving ample headroom above delayPong.
-    timing.answer = .milliseconds(500)
-    // 使用 800ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
+    timing.now = { clock.withLock { $0 } }
+    timing.quiet = .seconds(60)
     timing.slowCompareGap = .milliseconds(800)
     timing.worseCompareGap = timing.slowCompareGap
     let altProbes = Mutex<[ContinuousClock.Instant]>([])
@@ -1827,16 +1850,23 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 主动比较不占用慢 ping 的冷却：之后出现的慢 ping 立即触发比较
+    // A manual comparison leaves the first slow ping free to compare immediately.
     await channel.comparePaths()
     let before = altProbes.withLock { $0.count }
-    await setup.host.delayPong(.milliseconds(200))
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(10) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before }
+    try await waitFor { await channel.comparisonWaiters == nil }
 
-    // 再出现的慢 ping 在冷却期间不立即探测，满 800ms 后自动触发比较
+    // Start a new ping after that comparison. Keep it slow against the new median.
+    clock.withLock { $0 = $0 + .milliseconds(1) }
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(25) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before + 1 }
     let probes = altProbes.withLock { $0 }
-    #expect(probes[before + 1] - probes[before] > .milliseconds(700))
+    let second = try #require(probes.dropFirst(before + 1).first)
+    // The ping and its check use at most 51 ms of the gap. The timer waits out the rest.
+    #expect(second - probes[before] > .milliseconds(700))
     await channel.stop()
   }
 

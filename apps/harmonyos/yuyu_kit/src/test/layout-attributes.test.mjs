@@ -1,3 +1,4 @@
+import { SettingsScroll } from '../../../entry/src/main/ets/state/SettingsScroll.ts';
 // ArkUI attributes that compile and do nothing, or not what they seem to, found on screen (#408).
 
 import test from 'node:test';
@@ -72,7 +73,7 @@ test('no Button sets its corner radius before its border, which would draw it sq
 test('the title of a Bot\'s chat gives way to what stands beside it', () => {
   const page = readFileSync(new URL('pages/BotChatPage.ets', ets), 'utf8');
   // The innermost row of the title. Without a width it grows with the title, under the button on the right.
-  const row = [...components(page, 'Row')].filter(({ inside }) => inside.includes('this.chatDisplayTitle(bot)')).at(-1);
+  const row = [...components(page, 'Row')].filter(({ inside }) => inside.includes('this.currentChatDisplayTitle()')).at(-1);
   assert.deepEqual(row.set.find(([name]) => name === 'width'), ['width', "'100%'"]);
 });
 
@@ -128,7 +129,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
   let pickerProps = null;
   const parts = {
     ...kit,
-    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
+    SettingsScroll, devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     $r: (k) => k,
     MONO_FONT_FAMILY: 'mono',
     BOTTOM_INSET_KEY: 'bottom',

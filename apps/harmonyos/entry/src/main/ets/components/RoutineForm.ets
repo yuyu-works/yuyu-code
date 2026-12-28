@@ -8,11 +8,16 @@
 import {
   isDefaultChoice,
   providerEffortOptionId,
+  modelLine,
+  modelNameOnly,
+  originText,
   showingConfigOptions,
 } from '@yuyu/kit';
 import type {
   ConfigChoice,
   HostSummary,
+  ModelWords,
+  NamedModelChoice,
   PermissionScope,
   PermissionScopeLevel,
   Project,
@@ -33,6 +38,7 @@ import {
 import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
+import { ModelNameLine } from './ComposerParts';
 
 export interface RoutineWhereSelection {
   hostId: string;
@@ -134,7 +140,7 @@ export struct RoutineWhereRows {
   @Prop projectPath: string | null = null;
   @Prop agentId: string = '';
   @Prop options: RoutineOption[] = [];
-  @Prop disabled: boolean = false;
+  @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   onChange?: (sel: RoutineWhereSelection) => void;
@@ -196,6 +202,23 @@ export struct RoutineWhereRows {
     return list.find((cfg: SessionConfig): boolean => cfg.category === 'thought_level' && cfg.choices.length > 0);
   }
 
+  private pickedModelWords(): ModelWords {
+    const picked = optionValue(this.options, this.modelConfig()?.id ?? '');
+    if (picked.length === 0) return modelNameOnly(routineCopy(this.lang).fieldDefault);
+    return this.store.modelWordsFor(this.hostId, this.agentId, picked);
+  }
+
+  /** The rows of a list of choices; only a model has an origin. */
+  private choiceWords(cfg: SessionConfig): NamedModelChoice[] {
+    return this.choicesBelowDefault(cfg).map((ch: ConfigChoice): NamedModelChoice => {
+      const words = cfg.category === 'model'
+        ? this.store.modelWordsFor(this.hostId, this.agentId, ch.value)
+        : modelNameOnly(ch.name);
+      const row: NamedModelChoice = { value: ch.value, words };
+      return row;
+    });
+  }
+
   private choiceLabel(cfg: SessionConfig, rawVal: string): string {
     if (rawVal.length === 0) return routineCopy(this.lang).fieldDefault;
     if (cfg.category === 'model') {
@@ -210,7 +233,14 @@ export struct RoutineWhereRows {
     return found !== undefined ? found.name : rawVal;
   }
 
+  onDisabledChanged(): void {
+    if (this.disabled && this.expandedPicker.length > 0) {
+      this.expandedPicker = '';
+    }
+  }
+
   private emit(nextHost: string, nextProj: string | null, nextAgent: string, nextOpts: RoutineOption[]): void {
+    if (this.disabled) return;
     if (this.onChange !== undefined) {
       this.onChange({
         hostId: nextHost,
@@ -434,11 +464,12 @@ export struct RoutineWhereRows {
             .fontSize(14)
             .fontColor(this.palette.ink);
           Column().layoutWeight(1);
-          Text(this.choiceLabel(this.modelConfig()!, optionValue(this.options, this.modelConfig()!.id)))
-            .fontSize(14)
-            .fontColor(this.palette.ink2)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          ModelNameLine({
+            words: this.pickedModelWords(),
+            textSize: 14,
+            nameColor: this.palette.ink2,
+            originColor: this.palette.ink3,
+          }).constraintSize({ maxWidth: '66%' });
           YuyuIcon({
             icon: this.expandedPicker === 'model' ? 'chevron-up' : 'chevron-down',
             iconSize: 14,
@@ -535,20 +566,31 @@ export struct RoutineWhereRows {
       });
 
       ForEach(
-        this.choicesBelowDefault(cfg),
-        (ch: ConfigChoice) => {
+        this.choiceWords(cfg),
+        (ch: NamedModelChoice) => {
           Row({ space: 10 }) {
-            Text(ch.name)
+            Text(ch.words.name)
               .fontSize(13.5)
               .fontWeight(this.pickedValue(cfg) === ch.value ? 600 : 400)
               .fontColor(this.pickedValue(cfg) === ch.value ? this.palette.control : this.palette.ink)
               .layoutWeight(1);
+            if (originText(ch.words).length > 0) {
+              Text(originText(ch.words))
+                .fontSize(12)
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '45%' });
+            }
             if (this.pickedValue(cfg) === ch.value) {
               YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
             }
           }
           .width('100%')
           .padding({ left: 40, right: 14, top: 9, bottom: 9 })
+          .accessibilityGroup(true)
+          .accessibilityText(modelLine(ch.words))
+          .accessibilitySelected(this.pickedValue(cfg) === ch.value)
           .onClick((): void => {
             let nextOpts = withRoutineOption(this.options, cfg.id, ch.value);
             if (clearsIncompatibleEffort) {
@@ -573,7 +615,7 @@ export struct RoutineWhereRows {
             this.emit(this.hostId, this.projectPath, this.agentId, nextOpts);
           });
         },
-        (ch: ConfigChoice): string => ch.value,
+        (ch: NamedModelChoice): string => `${ch.value}:${modelLine(ch.words)}`,
       );
     }
     .width('100%')
@@ -600,7 +642,7 @@ export struct RoutineScopeRows {
   }
 
   private setWeb(web: boolean): void {
-    if (this.disabled) return;
+    if (this.disabled || web === this.scope.web) return;
     if (this.onChange !== undefined) {
       this.onChange({ level: this.scope.level, web });
     }

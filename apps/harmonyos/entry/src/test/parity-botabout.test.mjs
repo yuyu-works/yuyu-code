@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuBotAboutModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuBotAboutText.ts';
 import * as motion from '../main/ets/theme/PopMotion.ts';
@@ -132,10 +132,39 @@ test('empty pages in both languages update through reading, failed and offline w
   }
 });
 
+test('More groups chat, job and pause in order and the tiles follow the profile', () => {
+  const page = pageFixture();
+  assert.deepEqual(page.menu().map(item => item.name), ['New chat', 'Give it a job', 'Pause', 'All chats']);
+  assert.doesNotMatch(textOn(page), /New chat|Give it a job/);
+  page.store.isHostConnected = () => false;
+  textOn(page);
+  assert.ok(page.menu().slice(0, 3).every(item => item.disabled));
+});
+
+test('pulling down refreshes the displayed Bot only when online', () => {
+  const requests = [];
+  const page = pageFixture({ onRefresh: (...args) => requests.push(args) });
+  all(page, 'Refresh')[0].onRefreshing[0]();
+  page.store.isHostConnected = () => false;
+  all(page, 'Refresh')[0].onRefreshing[0]();
+  assert.deepEqual(requests, [['b', 'same']]);
+});
+
+test('the Workspace setting opens its own access row while Files opens the space panel', () => {
+  const events = [];
+  const page = pageFixture({
+    onOpenSettings: (...args) => events.push(['settings', ...args]),
+    onOpenPanel: (...args) => events.push(['panel', ...args]),
+  });
+  press(page, 'Workspace');
+  press(page, 'Files');
+  assert.deepEqual(events, [['settings', 'b', 'same', 'access', 'workspace'], ['panel', 'b', 'same', 'space']]);
+});
+
 test('the full page keeps the profile, panels and settings in order in both languages at large sizes', () => {
   const page = pageFixture();
   const en = textOn(page);
-  assert.match(en, /Maple @maps .*Laptop .*Plan routes\. .*New chat .*Give it a job/);
+  assert.match(en, /Maple @maps .*Laptop .*Plan routes\. .*Tasks/);
   assert.match(en, /Tasks 1 working .*Memory 5 · 1 to check .*Files 2/);
   assert.match(en, /Who it is .*Identity Role, 2 lines .*Agent Atlas · high .*What it can touch/);
   assert.match(en, /Workspace 4.0 KB .*Who can give it work .*Channels Off, private .*Webhooks 1 .*Routines 1 on/);
@@ -145,7 +174,8 @@ test('the full page keeps the profile, panels and settings in order in both lang
   page.palette = DARK_PALETTE;
   page.textSizeIndex = 5;
   const zh = textOn(page);
-  assert.match(zh, /新对话 .*派活给它 .*任务 1 个执行中 .*记忆 5 · 1 待核对 .*文件 2/);
+  assert.deepEqual(page.menu().slice(0, 2).map(item => item.name), ['新对话', '派活给它']);
+  assert.match(zh, /任务 1 个执行中 .*记忆 5 · 1 待核对 .*文件 2/);
   assert.match(zh, /它是谁 .*它能动什么 .*谁能给它派活 .*怎么跑 .*限额 已设 2 项/);
   const name = textNodes(page).find(node => node.text === 'Maple');
   assert.equal(name.set.fontSize[0], scope.TypeSize.tabTitle * 2);
@@ -168,38 +198,72 @@ test('actions use the displayed computer and Bot, including the existing authori
     onOpenSettings: capture('settings'), onOpenHub: capture('hub'), onSetPaused: capture('pause'),
     onOpenPausedCalls: capture('calls'),
   });
-  for (const title of ['New chat', 'Give it a job', 'Tasks', 'Memory', 'Files', 'Identity',
+  for (const action of page.menu().slice(0, 2)) action.action();
+  for (const title of ['Tasks', 'Memory', 'Files', 'Identity',
     'SSH Servers', 'Workspace', 'Channels', 'Limits']) press(page, title);
   page.menu().find(item => item.name === 'All chats').action();
   page.menu().find(item => item.name === 'Pause').action();
   assert.deepEqual(events, [
     ['chat'], ['job'], ['panel', 'tasks'], ['panel', 'memory'], ['panel', 'space'], ['settings', 'brain', 'identity'],
-    ['settings', 'access', 'servers'], ['panel', 'space'], ['settings', 'triggers', 'channels'],
+    ['settings', 'access', 'servers'], ['settings', 'access', 'workspace'], ['settings', 'triggers', 'channels'],
     ['settings', 'system', 'limits'], ['hub'], ['pause', true],
   ].map(([action, ...rest]) => [action, 'b', 'same', ...rest]));
   assert.equal(bot.paused, false);
   page.store.bots = [{ ...bot, paused: true, pausedCalls: [{}] }];
   press(page, 'calls turned away');
   assert.deepEqual(events.at(-1), ['calls', 'b', 'same']);
-  assert.ok(!controls(page).some(item => /New chat|Give it a job/.test(item.label)));
+  assert.deepEqual(page.menu().slice(0, 2).map(item => item.disabled), [false, true]);
   page.menu().find(item => item.name === 'Resume').action();
   assert.deepEqual(events.at(-1), ['pause', 'b', 'same', false]);
   assert.equal(page.store.selectedHostId, 'a');
+});
+
+test('a paused Bot can open a chat but cannot take a job until resumed', () => {
+  for (const language of ['en', 'zh-CN']) {
+    const events = [];
+    const page = pageFixture({ language, onNewChat: (...args) => events.push(['chat', ...args]),
+      onDispatch: (...args) => events.push(['job', ...args]) });
+    textOn(page);
+    const previousJob = page.menu()[1];
+    page.store.bots = [{ ...bot, paused: true }];
+    textOn(page);
+    const [chat, job] = page.menu();
+    assert.equal(chat.name, language === 'en' ? 'New chat' : '新对话');
+    assert.equal(chat.disabled, false);
+    assert.equal(job.disabled, true);
+    previousJob.action();
+    job.action();
+    chat.action();
+    assert.deepEqual(events, [['chat', 'b', 'same']]);
+    page.store.isHostConnected = () => false;
+    textOn(page);
+    assert.ok(page.menu().slice(0, 2).every(item => item.disabled));
+    chat.action();
+    page.store.isHostConnected = () => true;
+    page.store.bots = [bot];
+    textOn(page);
+    const resumed = page.menu()[1];
+    assert.equal(resumed.disabled, false);
+    resumed.action();
+    assert.deepEqual(events, [['chat', 'b', 'same'], ['job', 'b', 'same']]);
+  }
 });
 
 test('moving between two computers updates old-host actions and removes stale files on the same page', () => {
   const page = pageFixture();
   assert.match(textOn(page), /Maple .*Workspace 4.0 KB/);
   page.hostId = 'a';
-  assert.match(textOn(page), /Couldn’t read Bot details Ash .*Desk .*New chat/);
+  assert.match(textOn(page), /Couldn’t read Bot details Ash .*Desk/);
+  assert.deepEqual(page.menu().filter(item => /New chat|Give it a job/.test(item.name)).map(item => item.name), ['New chat']);
   assert.doesNotMatch(textOn(page), /Maple|4.0 KB|Give it a job|Files 2/);
   page.store.isHostConnected = () => false;
   assert.match(textOn(page), /Offline · Desk/);
-  assert.ok(!controls(page).some(item => item.label.includes('New chat')));
+  assert.ok(page.menu().find(item => item.name === 'New chat').disabled);
   page.hostId = 'b';
   page.store.isHostConnected = () => true;
   page.readings = [{ ...reads[1], missing: ['sshVault.get', 'bots.channelsList', 'bots.setPaused'] }];
-  assert.match(textOn(page), /Maple .*Give it a job/);
+  assert.match(textOn(page), /Maple/);
+  assert.ok(!page.menu().find(item => item.name === 'Give it a job').disabled);
   assert.doesNotMatch(textOn(page), /SSH Servers|Channels|Pause and delete/);
   assert.equal(page.store.selectedHostId, 'a');
 });
@@ -217,7 +281,7 @@ test('memory review failures and confirmed counts replace the stale cached count
 test('old chat and menu controls do not follow a target or connection change', () => {
   const events = [];
   const page = pageFixture({ onNewChat: () => events.push('chat'), onSetPaused: () => events.push('pause') });
-  const chat = controls(page).find(item => item.label.includes('New chat')).press;
+  const chat = page.menu().find(item => item.name === 'New chat').action;
   const pause = page.menu().find(item => item.name === 'Pause').action;
   page.actionEpoch++;
   chat();

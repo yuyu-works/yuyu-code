@@ -3,6 +3,7 @@
 
 import {
   archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
+  DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
   RoundView,
@@ -24,12 +25,10 @@ import { WorkflowStepOver } from '../state/WorkflowNote';
 import type { WorkflowNote } from '../state/WorkflowNote';
 import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
-import { botV2Strings } from '../theme/BotV2Strings';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
 import type { PopAnchor } from '../theme/PopPlace';
 import { withAlpha } from '../theme/PullColors';
-import { projectStrings } from '../theme/ProjectStrings';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -39,7 +38,10 @@ import { YuyuSegmented } from '../components/ComposerParts';
 import { GlassButton } from '../components/GlassParts';
 import { KeptWorktrees } from '../components/KeptWorktrees';
 import { PopEntry, PopMenu, popSections } from '../components/PopMenu';
+import { pinStrings } from '../theme/PinStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { PinPlaceSheet, archiveTaskWithPinUndo } from '../components/PinPlaceSheet';
+import type { PinTarget } from '../components/PinPlaceSheet';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
 import { TaskDock, taskNeedKey } from '../components/TaskDock';
@@ -89,6 +91,12 @@ export struct TaskScreen {
   @ObjectLink @Watch('follow') store: AppStore;
   @Prop hostId: string = '';
   @Prop taskId: string = '';
+  @Prop @Watch('showInitialActions') initialActions: number = 0;
+  takeActions: (host: string, task: string, request: number) => boolean = () => false;
+  private showInitialActions(): void {
+    if (!this.initialActions || !this.summary() || this.showsLost()) return;
+    if (this.takeActions(this.hostId, this.taskId, this.initialActions)) this.openMenu(MORE);
+  }
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -124,6 +132,10 @@ export struct TaskScreen {
   @State showDocsSheet: boolean = false;
   @State showRenameModal: boolean = false;
   @State renameDraft: string = '';
+  @State pinTarget: PinTarget | null = null;
+  private dockPlace: DockPlace = new DockPlace();
+  private writing: boolean = false;
+
   @State deleting: boolean = false;
   @State stopping: boolean = false;
   @State now: number = Date.now();
@@ -142,7 +154,14 @@ export struct TaskScreen {
   /** The line without an answer its computer is asked about, by the id of its send. */
   private asking: string = '';
 
+  private syncDockPlace(): void {
+    const view = this.taskView();
+    this.dockPlace.update(this.needs().length > 0, view !== undefined, this.writing);
+  }
+
   aboutToAppear(): void {
+    this.dockPlace.open();
+    this.syncDockPlace();
     this.online = this.hostOnline();
     this.listed = this.isListed();
     this.clock = setInterval((): void => { this.now = Date.now(); }, 30000);
@@ -161,6 +180,8 @@ export struct TaskScreen {
 
   /** What was read before its computer went away may be old, and what was not can be read now. */
   follow(): void {
+    this.syncDockPlace();
+    this.showInitialActions();
     this.watchFolder();
     this.tellLost();
     const online = this.hostOnline();
@@ -610,13 +631,10 @@ export struct TaskScreen {
     const hostId = this.hostId;
     const taskId = this.taskId;
     void this.runAction(async (): Promise<void> => {
-      if (!await store.updateTask(hostId, taskId, { archived: true })) {
+      if (!await archiveTaskWithPinUndo(store, hostId, taskId, this.lang)) {
         store.showToast(pendingErrorMessage(undefined, false, this.lang), '', undefined, 'alert');
         return;
       }
-      store.showToast(botV2Strings(this.lang).archivedToast.replace('{title}', this.taskTitle()),
-        projectStrings(this.lang).undo,
-        (): void => { void store.updateTask(hostId, taskId, { archived: false }); }, 'undo');
       this.onBack();
     });
   }
@@ -637,9 +655,13 @@ export struct TaskScreen {
     const usable = this.hostOnline() && !this.actionBusy;
     const archived = task.archivedAt !== undefined;
     return [[
-      PopEntry.row(task.pinnedAt === undefined ? words.pinTask : words.unpinTask,
-        task.pinnedAt === undefined ? 'pin' : 'unpin',
-        (): void => this.update({ pinned: task.pinnedAt === undefined })).enabled(usable),
+      PopEntry.row(pinStrings(this.lang).pinAction, 'pin', (): void => {
+        this.pinTarget = {
+          kind: 'task', hostId: this.hostId, hostName: this.store.hostById(this.hostId)?.name ?? task.hostName,
+          title: task.title, taskId: this.taskId, currentScope: effectiveSessionPinScope(task.pinnedAt, task.pinScope),
+          outOfView: true,
+        };
+      }).enabled(usable),
       PopEntry.row(task.unread ? words.markRead : words.markUnread, 'circle',
         (): void => this.update({ unread: !task.unread })).enabled(usable),
       PopEntry.row(words.renameTask, 'edit', (): void => {
@@ -787,7 +809,7 @@ export struct TaskScreen {
   @Builder
   private Waiting(tall: number) {
     Column() {
-      TurnDots({ phase: 'think', color: this.palette.fox, dotGridSize: 20, reduceMotion: this.quiet() });
+      TurnDots({ phase: 'think', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.quiet() });
     }
     .width('100%')
     .height(tall > 0 ? tall : '100%')
@@ -839,6 +861,7 @@ export struct TaskScreen {
       this.Waiting(220);
     } else {
       TaskFlowchart({
+        store: this.store, hostId: this.hostId,
         taskView: this.taskView()!,
         rows: this.rows(),
         source: this.source(),
@@ -973,6 +996,7 @@ export struct TaskScreen {
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,
+            arrival: this.dockPlace.entry,
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
@@ -1011,6 +1035,7 @@ export struct TaskScreen {
           lang: this.lang,
           isDark: this.isDark,
           textSizeIndex: this.store.textSizeIndex,
+          onWriting: (focused: boolean): void => { this.writing = focused; },
           onEdit: (text: string): void => this.editDraft(text),
           onSend: (): void => { void this.sendNote(); },
         });
@@ -1061,6 +1086,17 @@ export struct TaskScreen {
       }
 
       // Step pick sheet modal
+      if (this.pinTarget !== null) {
+        PinPlaceSheet({
+          store: this.store,
+          target: this.pinTarget,
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          onDismiss: (): void => { this.pinTarget = null; },
+        });
+      }
+
       if (this.pickingStep !== undefined) {
         StepPickSheet({
           store: this.store,
@@ -1123,7 +1159,7 @@ export struct TaskScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(this.showsLost() ? this.palette.app : this.palette.desk)
-    .onSizeChange((): void => { if (this.menuOpen) this.openMenu(this.menuAt); });
+    .onSizeChange((): void => { if (this.menuOpen) this.openMenu(this.menuAt); else this.showInitialActions(); });
   }
 
   @Builder
@@ -1156,7 +1192,7 @@ export struct TaskScreen {
                     Column() {
                       if (idx > 0) Divider().color(this.palette.lineSubtle).margin({ left: 40 });
                       Row({ space: 10 }) {
-                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.control });
+                        YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.iconInk });
                         Column({ space: 2 }) {
                           Text(doc.title)
                             .fontSize(14)

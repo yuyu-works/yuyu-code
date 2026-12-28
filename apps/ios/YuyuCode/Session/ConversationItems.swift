@@ -25,6 +25,9 @@ indirect enum ConversationItem: Identifiable, Equatable {
   /// How a turn ended other than on its own, in place of its closing line; on the right under the
   /// message when nothing came between.
   case turnEnd(TurnEndEntry, afterUser: Bool)
+  /// Under a turn that ended normally with nothing, keyed by its `turn_end`. `retryable` says the
+  /// turn itself allows Retry, which shows only while no later message starts another.
+  case emptyReply(endId: String, promptId: String, retryable: Bool)
   case git(GitEntry)
   case artifact(ArtifactEntry)
   case compaction(CompactionEntry)
@@ -100,6 +103,7 @@ indirect enum ConversationItem: Identifiable, Equatable {
     case .subagent(let e): e.id
     case .notice(let e): e.id
     case .turnEnd(let e, _): e.id
+    case .emptyReply(let endId, _, _): "emptyReply:" + endId
     case .git(let e): e.id
     case .artifact(let e): e.id
     case .compaction(let e): e.id
@@ -204,6 +208,11 @@ indirect enum ConversationItem: Identifiable, Equatable {
       case .subagent(let e): items.append(.subagent(e))
       case .notice(let e): items.append(.notice(e))
       case .turnEnd(let e):
+        // The latest turn stays open while its background work runs, and can go on with a reply.
+        if runState != .waitingBackground, let prompt = EmptyReply.prompt(endingAt: e.id, in: entries) {
+          let retryable = EmptyReply.retryPrompt(endingAt: e.id, in: entries, origin: nil) != nil
+          items.append(.emptyReply(endId: e.id, promptId: prompt.id, retryable: retryable))
+        }
         if allowsClosing {
           endTurn(e, &items)
         } else if e.stopReason != .endTurn {

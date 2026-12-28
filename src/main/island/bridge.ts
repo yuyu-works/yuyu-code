@@ -13,6 +13,7 @@ import {
 } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
+import type { PendingRequest } from '@shared/pending-requests'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import type { IslandStyle, ReduceMotion } from '@shared/settings'
@@ -30,6 +31,7 @@ import {
   type IslandHostMethod,
 } from './host-feed'
 import {
+  DENY_DURING_REFRESH,
   ISLAND_PROTOCOL,
   islandLine,
   LineReader,
@@ -57,9 +59,11 @@ import {
   buildView,
   collapsedViewChanged,
   diffView,
+  matchesPendingRequest,
   mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type BuiltView,
+  type HostAnswer,
   type HostState,
 } from './view'
 import { limitPhrase } from './windows'
@@ -123,6 +127,8 @@ export interface IslandBridgeDeps {
   reduceMotion?: () => ReduceMotion
   /** Cutout presentation preference (`auto` / `notch` / `pill`); defaults to `'auto'` when omitted. */
   style?: () => IslandStyle
+  /** Whether grant buttons are available on the island. */
+  allowApprovals?: () => boolean
   version: string
   locale(): string
   strings(): Record<string, string>
@@ -174,6 +180,36 @@ interface Host {
   host: IslandHost | null
   feed: HostFeed
   request: HostRequest
+}
+
+interface PendingAnswer {
+  id: string
+  host: Host
+  /** Only a grant still waiting for a fresh read can be replaced. */
+  refreshing: HostAnswer | null
+}
+
+/** An entry can be reused for a new permission, and a question choice is not a denial. */
+function deniesGrant(grant: HostAnswer, answer: HostAnswer, current: PendingRequest): boolean {
+  if (answer.params.sessionId !== grant.params.sessionId) return false
+  if (grant.method === 'permissions.respond') {
+    if (
+      answer.method !== grant.method ||
+      current.kind !== 'tool' ||
+      current.permission.requestId !== grant.params.requestId ||
+      answer.params.requestId !== grant.params.requestId
+    ) {
+      return false
+    }
+    const option = current.permission.options.find((o) => o.id === answer.params.optionId)
+    return option?.kind === 'reject_once' || option?.kind === 'reject_always'
+  }
+  return (
+    answer.method === grant.method &&
+    current.entryId === grant.params.entryId &&
+    answer.params.decision === 'deny' &&
+    (answer.method === 'browser.answerOrigin' ? current.kind === 'origin' : current.kind === 'app')
+  )
 }
 
 const LOCAL = 'local'
@@ -254,7 +290,7 @@ export class IslandBridge {
   private expanded = false
   /** True when expanded-only changes were deferred while collapsed and must flush on open or pop. */
   private dirtyWhileCollapsed = false
-  private readonly answering = new Set<string>()
+  private readonly answering = new Map<string, PendingAnswer>()
   private readonly popActions = new Map<string, PopAction>()
   private popSeq = 0
   private limitsReadAt = -Infinity
@@ -275,6 +311,7 @@ export class IslandBridge {
   private reduceMotion: ReduceMotion
   private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
   private style: IslandStyle
+  private allowApprovals: boolean
   private limitView: LimitView
   private quitting = false
   private readonly snapshot: IslandSnapshotWriter | null
@@ -287,6 +324,7 @@ export class IslandBridge {
     this.colorMode = deps.colorMode()
     this.reduceMotion = deps.reduceMotion?.() ?? 'system'
     this.style = deps.style?.() ?? 'auto'
+    this.allowApprovals = deps.allowApprovals?.() ?? true
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
     this.localPlatform = deps.localPlatform ?? process.platform
@@ -341,7 +379,7 @@ export class IslandBridge {
     }
   }
 
-  /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
+  /** Refresh the helper when the island's settings change. */
   settingsChanged(): void {
     this.apply()
     this.followLines(true)
@@ -349,6 +387,12 @@ export class IslandBridge {
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
     this.limitView = limitView
+    const allowApprovals = this.deps.allowApprovals?.() ?? true
+    const approvalsChanged = allowApprovals !== this.allowApprovals
+    if (approvalsChanged) {
+      this.allowApprovals = allowApprovals
+      if (!allowApprovals) this.cancelRefreshingGrants()
+    }
     const style = this.deps.style?.() ?? 'auto'
     if (style !== this.style) {
       this.style = style
@@ -360,6 +404,8 @@ export class IslandBridge {
         this.send({ type: 'strings', locale, strings: this.deps.strings() })
         this.sendView()
       }
+    } else if (approvalsChanged) {
+      this.flushNow(true)
     } else if (limitViewChanged) {
       this.changed()
     }
@@ -415,7 +461,23 @@ export class IslandBridge {
     const host = this.hosts.get(hostId)
     if (!host?.host || host.host.offline) return
     host.host = { ...host.host, offline: true }
+    // A read from the old connection can finish after this host reconnects.
+    this.cancelRefreshingGrants(host)
     this.changed()
+  }
+
+  /** Invalidate clicks still waiting on a read, leaving answers already sent alone. */
+  private cancelRefreshingGrants(host?: Host): void {
+    for (const [key, attempt] of this.answering) {
+      if (!attempt.refreshing || (host && attempt.host !== host)) continue
+      this.answering.delete(key)
+      this.send({
+        type: 'answered',
+        id: attempt.id,
+        result: 'failed',
+        message: t('island.openToAllow'),
+      })
+    }
   }
 
   /** Another host lost what it kept for this computer, so it is read whole again. */
@@ -674,6 +736,7 @@ export class IslandBridge {
     this.helloAppearance = { colorMode: this.colorMode, reduceMotion: this.reduceMotion }
     this.send({
       type: 'hello',
+      features: [DENY_DURING_REFRESH],
       protocol: ISLAND_PROTOCOL,
       version: this.deps.version,
       locale: this.locale,
@@ -893,7 +956,7 @@ export class IslandBridge {
         this.placed.collapsed()
         return
       case 'answer':
-        void this.answer(message.id, message.request, message.option, message.seen)
+        void this.answer(message)
     }
   }
 
@@ -969,41 +1032,74 @@ export class IslandBridge {
    * Answers a request the helper was sent and that still waits, with one of the options it was
    * sent; anything else is refused without reaching a host.
    */
-  private async answer(
-    id: string,
-    requestKey: string,
-    optionId: string,
-    seen: string | undefined,
-  ): Promise<void> {
-    const reply = (result: AnswerResult) => this.send({ type: 'answered', id, ...result })
+  private async answer(message: Extract<IslandToMain, { type: 'answer' }>): Promise<void> {
+    const { id, request: requestKey, option: optionId, seen } = message
+    // A new helper starts numbering clicks from the beginning.
+    const helper = this.helper
+    const reply = (result: AnswerResult) => {
+      if (this.helper === helper) this.send({ type: 'answered', id, ...result })
+    }
+    const stale = () =>
+      reply({
+        result: 'failed',
+        message:
+          message.requestId === undefined
+            ? islandT('helper.answerInKettu')
+            : t('island.notWaiting'),
+      })
     const sent = this.sent.requests.get(requestKey)
     const call = sent?.answers.get(optionId)
     if (!sent || !call) {
       this.deps.log.warn(
         !sent
           ? `The island answered a request it was not sent (key length ${requestKey.length})`
-          : `The island answered an option it was not sent (option "${optionId.slice(0, 32)}")`,
+          : `The island answered a stale or unknown option (key length ${optionId.length})`,
       )
-      reply({ result: 'failed', message: t('island.notWaiting') })
+      stale()
       return
     }
     const host = this.hosts.get(sent.hostKey)
     const cached = host?.feed.requests
       .get(sent.sessionId)
       ?.requests.find((request) => request.entryId === sent.entryId)
-    if (!host || !cached) {
+    if (!host || host.host?.offline || !cached) {
       reply({ result: 'elsewhere' })
       return
     }
-    if (this.answering.has(requestKey) || this.answering.size >= MAX_ANSWERS) {
+    // The helper reuses the entry key when a tool asks for another permission.
+    const requestId = call.method === 'permissions.respond' ? call.params.requestId : null
+    if (
+      (message.requestId !== undefined && message.requestId !== requestId) ||
+      !matchesPendingRequest(call, cached)
+    ) {
+      stale()
+      return
+    }
+    const answerKey = JSON.stringify([requestKey, requestId])
+    const active = this.answering.get(answerKey)
+    const granting = sent.granting.has(optionId)
+    if (granting && !this.allowApprovals) {
+      stale()
+      return
+    }
+    if (
+      active
+        ? !active.refreshing ||
+          active.host !== host ||
+          granting ||
+          !deniesGrant(active.refreshing, call, cached)
+        : this.answering.size >= MAX_ANSWERS
+    ) {
       reply({ result: 'failed', message: t('island.answerPending') })
       return
     }
-    this.answering.add(requestKey)
+    const attempt: PendingAnswer = { id, host, refreshing: granting ? call : null }
     try {
       let current = cached
-      if (sent.granting.has(optionId)) {
+      if (granting) {
+        this.answering.set(answerKey, attempt)
         const freshList = await host.feed.refreshRequests(sent.sessionId, 3_000)
+        if (this.answering.get(answerKey) !== attempt) return
         if (freshList === null) {
           this.deps.log.warn('Could not refresh the island request before allowing')
           reply({ result: 'failed', message: t('island.openToAllow') })
@@ -1021,6 +1117,9 @@ export class IslandBridge {
         reply({ result: 'failed', message: t('island.openToAllow') })
         return
       }
+      attempt.refreshing = null
+      this.answering.set(answerKey, attempt)
+      if (active) this.send({ type: 'answered', id: active.id, result: 'elsewhere' })
       await host.request(call.method, call.params as never)
       reply({ result: 'answered' })
     } catch (error) {
@@ -1033,7 +1132,7 @@ export class IslandBridge {
         reply({ result: 'failed', message: errorText(error) })
       }
     } finally {
-      this.answering.delete(requestKey)
+      if (this.answering.get(answerKey) === attempt) this.answering.delete(answerKey)
     }
   }
 
@@ -1274,6 +1373,7 @@ export class IslandBridge {
         this.lines,
         this.wholeText,
         this.deps.hostOfDevice,
+        this.allowApprovals,
       )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)

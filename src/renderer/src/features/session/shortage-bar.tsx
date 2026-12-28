@@ -68,7 +68,7 @@ export const ShortageBar = memo(function ShortageBar({
   const clean = disk && (
     <button
       type="button"
-      className="ks-tray-btn ks-tray-btn--amber"
+      className="ks-tray-btn ks-tray-btn--primary"
       onClick={() => {
         onOpenChange(false)
         openHostSettingsItem(hostId, 'storage', null)

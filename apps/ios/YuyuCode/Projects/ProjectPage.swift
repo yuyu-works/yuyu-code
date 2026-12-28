@@ -308,9 +308,13 @@ struct ProjectPage: View {
   @ViewBuilder private var titleControl: some View {
     let choices = switcherChoices
     if choices.count > 1 {
-      PopButton(items: { switcher(choices) }) { titleLabel(caret: true) }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Switch project"))
+      PickButton(
+        title: Text("Switch project"), prompt: Text("Search projects"), items: switcher(choices)
+      ) {
+        titleLabel(caret: true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text("Switch project"))
     } else {
       titleLabel(caret: false)
     }
@@ -356,6 +360,7 @@ struct ProjectPage: View {
       .truncationMode(.middle)
     }
     .lineLimit(1)
+    .modifier(TitleGround())
     .frame(maxWidth: 238)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)

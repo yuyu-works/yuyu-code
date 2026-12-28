@@ -2,7 +2,7 @@ import { util } from '@kit.ArkTS';
 import type { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  ACCOUNT_ORIGIN, AccountError, formatDiskBytes, isOutboundUrlAllowed, makePhoneReport, OFFICIAL_INSTANCE_ID,
+  ACCOUNT_ORIGIN, AccountError, formatDiskBytes, IOS_PARITY_UI, isOutboundUrlAllowed, makePhoneReport, OFFICIAL_INSTANCE_ID,
   REPORT_MAX_SHOTS, REPORT_PATH, safeReportText, sameReportOwner, validReportId,
 } from '@yuyu/kit';
 import type {
@@ -16,7 +16,6 @@ import type {
   ReportExtra,
   ReportRange,
   ReportRangeKind,
-  SubmittedReport,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -37,10 +36,20 @@ import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { PhoneReportWords } from '../yuyu/YuyuReportText';
+import { YuyuReportRange } from '../yuyu/parity/YuyuReportRange';
+import { settingsGuard } from '../yuyu/parity/YuyuSettingsGuard';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
+interface ComputerBundle {
+  hostId: string;
+  name: string;
+  pairing: string;
+  report: DeviceReport;
+  receipt: string;
+}
+
 interface ReportSubmission {
-  computerReceipt: string;
+  computer: ComputerBundle | null;
   receipt: string;
   checkFeedback: boolean;
   errorText: string;
@@ -53,6 +62,8 @@ interface ReportDraft {
   selectedHostId: string;
   description: string;
   rangeKind: ReportRangeKind;
+  phoneRangeKind?: ReportRangeKind;
+  previewAt?: number;
   extras: ReportExtra;
   includeLog: boolean;
   includeComputer: boolean;
@@ -60,10 +71,12 @@ interface ReportDraft {
   approved: ReportShot[];
   checking: number;
   candidate: string;
+  draftGuard?: () => boolean;
+  previewGuard?: () => boolean;
   draftError: string;
   phone: PhoneReport | null;
-  builtReport: DeviceReport | null;
-  computerReceipt: string;
+  computer: ComputerBundle | null;
+  keptForPairing?: string | null;
   checkFeedback: boolean;
   saved: boolean;
   errorText: string;
@@ -113,15 +126,18 @@ export struct HostReportPage {
   reportRoute: () => ReportRoute | undefined = () => undefined;
 
   @State description: string = '';
-  @State rangeKind: ReportRangeKind = 'hour';
+  @State rangeKind: ReportRangeKind = IOS_PARITY_UI ? 'today' : 'hour';
+  @State private phoneRangeKind: ReportRangeKind = 'hour';
+  @State private previewAt: number = 0;
   @State extraTitles: boolean = true;
   @State extraMessages: boolean = false;
   @State extraVerbose: boolean = true;
   @State extraDumps: boolean = true;
   @State building: boolean = false;
   @State sending: boolean = false;
-  @State builtReport: DeviceReport | null = null;
-  @State submitted: SubmittedReport | null = null;
+  @State private computer: ComputerBundle | null = null;
+  @State private keptForPairing: string | null = null;
+  @State submitted: ReportReceipt | null = null;
   @State errorText: string = '';
   @State selectedHostId: string = '';
 
@@ -135,7 +151,6 @@ export struct HostReportPage {
   @State candidate: string = '';
   @State draftError: string = '';
   @State drafting: boolean = false;
-  @State computerReceipt: string = '';
   @State assistantAvailable: boolean = false;
   @State assistantConsent: boolean = false;
   @State checkFeedback: boolean = false;
@@ -145,6 +160,8 @@ export struct HostReportPage {
   private owner: ReportOwner = { scope: '', generation: -1 };
   private revision: number = 0;
   private draftRevision: number = 0;
+  private draftGuard?: () => boolean;
+  private previewGuard?: () => boolean;
   private approved: ReportShot[] = [];
   private pending: ReportSubmission | undefined = undefined;
   private imageHeight: number = 0;
@@ -159,14 +176,20 @@ export struct HostReportPage {
       route.reportReceipt = undefined;
     }
     if (receipt && receipt.hostId === this.hostId && sameReportOwner(receipt.owner, this.owner)) {
-      this.computerReceipt = receipt.computerReceipt;
-      this.finishSubmission(receipt.id);
+      this.finishSubmission(receipt.id, receipt.computerReceipt);
       return;
     }
     if (draft && draft.hostId === this.hostId && sameReportOwner(draft.owner, this.owner)) {
       this.selectedHostId = draft.selectedHostId;
       this.description = draft.description;
       this.rangeKind = draft.rangeKind;
+      if (IOS_PARITY_UI) {
+        this.phoneRangeKind = draft.phoneRangeKind ?? 'hour';
+        this.previewAt = draft.previewAt ?? 0;
+        this.draftGuard = draft.draftGuard;
+        this.previewGuard = draft.previewGuard;
+        this.keptForPairing = draft.keptForPairing ?? null;
+      }
       this.extraTitles = draft.extras.titles;
       this.extraMessages = draft.extras.messages;
       this.extraVerbose = draft.extras.verbose;
@@ -176,11 +199,10 @@ export struct HostReportPage {
       this.shots = draft.shots;
       this.approved = draft.approved;
       this.checking = draft.checking;
-      this.candidate = draft.candidate;
+      this.candidate = !IOS_PARITY_UI || this.draftGuard?.() ? draft.candidate : '';
       this.draftError = draft.draftError;
       this.phone = draft.phone;
-      this.builtReport = draft.builtReport;
-      this.computerReceipt = draft.computerReceipt;
+      this.computer = draft.computer;
       this.checkFeedback = draft.checkFeedback;
       this.saved = draft.saved;
       this.errorText = draft.errorText;
@@ -194,22 +216,27 @@ export struct HostReportPage {
           this.pending = undefined;
           this.sending = false;
           if (!this.current() || revision !== this.revision) return;
-          this.computerReceipt = pending.computerReceipt;
+          this.computer = pending.computer;
           this.checkFeedback = pending.checkFeedback;
           this.errorText = pending.errorText;
-          if (pending.receipt) this.finishSubmission(pending.receipt);
+          if (pending.receipt) this.finishSubmission(pending.receipt, this.computerReceipt());
         };
       }
       return;
     }
-    if (this.hasRecordedSpan()) this.rangeKind = 'span';
+    if (this.hasRecordedSpan()) {
+      this.rangeKind = 'span';
+      if (IOS_PARITY_UI) this.phoneRangeKind = 'span';
+    }
     if (this.hostId.length > 0) {
       if (this.store.isHostConnected(this.hostId)) {
         this.selectedHostId = this.hostId;
-        this.includeComputer = this.mayContactHost();
+        this.includeComputer = !IOS_PARITY_UI && this.mayContactHost();
       }
     } else {
-      this.selectedHostId = this.onlineHosts()[0]?.id ?? '';
+      const online = this.onlineHosts();
+      const preferred = IOS_PARITY_UI ? online.find(h => h.id === this.store.selectedHostId) : undefined;
+      this.selectedHostId = preferred?.id ?? online[0]?.id ?? '';
     }
   }
 
@@ -219,33 +246,40 @@ export struct HostReportPage {
     if (pending) pending.finish = undefined;
     if (route && this.submitted !== null) {
       route.reportDraft = undefined;
-      route.reportReceipt = {
-        owner: this.owner, hostId: this.hostId, id: this.submitted.id, computerReceipt: this.computerReceipt,
-      };
+      route.reportReceipt = this.submitted;
     } else if (route) {
-      route.reportDraft = {
+      const savedDraft: ReportDraft = {
         owner: this.owner, hostId: this.hostId, selectedHostId: this.selectedHostId,
         description: this.description, rangeKind: this.rangeKind, extras: this.selectedExtras(),
         includeLog: this.includeLog, includeComputer: this.includeComputer,
         shots: this.shots.slice(), approved: this.approved.slice(), checking: this.checking,
         candidate: this.candidate, draftError: this.draftError,
-        phone: this.phone, builtReport: this.builtReport, computerReceipt: this.computerReceipt,
+        phone: this.phone, computer: this.computer,
         checkFeedback: this.checkFeedback, saved: this.saved, errorText: this.errorText, pending,
       };
-      // Hand off the receipt only. A covered page cannot start the next upload.
+      if (IOS_PARITY_UI) {
+        savedDraft.phoneRangeKind = this.phoneRangeKind;
+        savedDraft.previewAt = this.previewAt;
+        savedDraft.draftGuard = this.draftGuard;
+        savedDraft.previewGuard = this.previewGuard;
+        savedDraft.keptForPairing = this.keptForPairing;
+      }
+      route.reportDraft = savedDraft;
+      // A late receipt still belongs to the bundle sent before this route was covered.
       if (pending) {
         pending.finish = (): void => {
           const draft = route.reportDraft;
           if (!draft || draft.pending !== pending) return;
           if (pending.receipt) {
             route.reportReceipt = {
-              owner: draft.owner, hostId: draft.hostId, id: pending.receipt, computerReceipt: pending.computerReceipt,
+              owner: draft.owner, hostId: draft.hostId, id: pending.receipt,
+              computerReceipt: pending.computer?.receipt ?? '',
             };
             route.reportDraft = undefined;
             return;
           }
           draft.pending = undefined;
-          draft.computerReceipt = pending.computerReceipt;
+          draft.computer = pending.computer;
           draft.checkFeedback = pending.checkFeedback;
           draft.errorText = pending.errorText;
         };
@@ -293,6 +327,42 @@ export struct HostReportPage {
     return safeReportText(this.store.hostById(this.selectedHostId)?.name ?? '');
   }
 
+  private builtReport(): DeviceReport | null {
+    return this.computer?.report ?? null;
+  }
+
+  private computerReceipt(): string {
+    return this.computer?.receipt ?? this.submitted?.computerReceipt ?? '';
+  }
+
+  private bundleName(): string {
+    return IOS_PARITY_UI && this.computer !== null ? this.computer.name : this.hostName();
+  }
+
+  private previousPairing(): boolean {
+    const bundle = this.computer;
+    return IOS_PARITY_UI && bundle !== null && bundle.receipt.length > 0 &&
+      bundle.pairing !== this.store.hostPairingKey(bundle.hostId);
+  }
+
+  private needsReferenceChoice(): boolean {
+    return this.previousPairing() && this.keptForPairing !== this.store.hostPairingKey(this.selectedHostId);
+  }
+
+  private chooseReference(keep: boolean): void {
+    if (this.busy() || !this.current() || !this.previousPairing()) return;
+    const valid = this.guard(this.selectedHostId);
+    if (!valid()) return;
+    if (keep) {
+      // Confirm only the link to the original receipt, never a new source for the bundle.
+      this.keptForPairing = this.store.hostPairingKey(this.selectedHostId);
+      if (this.phone !== null && !this.previewGuard?.()) this.invalidatePhone();
+    } else {
+      this.includeComputer = false;
+      this.invalidate();
+    }
+  }
+
   private selectHost(id: string): void {
     if (this.busy() || !this.current() || this.selectedHostId === id) return;
     this.invalidate();
@@ -320,7 +390,7 @@ export struct HostReportPage {
   private cloudEnabled(): boolean {
     return this.permitted() && accountSession.state.status === 'signedIn' &&
       (this.accountState === undefined || this.accountState.status === 'signedIn') &&
-      (!this.includeComputer || (this.computerReceipt.length > 0
+      (!this.includeComputer || (this.computerReceipt().length > 0
         ? this.store.hostById(this.selectedHostId) !== undefined : this.mayContactHost()));
   }
 
@@ -329,26 +399,37 @@ export struct HostReportPage {
   }
 
   private invalidate(): void {
-    this.computerReceipt = '';
+    this.computer = null;
+    this.keptForPairing = null;
     this.invalidatePhone();
   }
 
   private invalidatePhone(): void {
+    this.previewGuard = undefined;
+    this.previewAt = 0;
     this.assistantAvailable = false;
     this.assistantConsent = false;
     this.revision++;
     this.phone = null;
-    if (this.computerReceipt.length === 0) this.builtReport = null;
+    if (this.computerReceipt().length === 0) this.computer = null;
     this.errorText = '';
     this.saved = false;
   }
 
+  private guard(id: string): () => boolean {
+    if (IOS_PARITY_UI) return settingsGuard(this.store, id);
+    return (): boolean => true;
+  }
+
   private async draft(): Promise<void> {
     if (!this.current() || this.drafting || this.busy() || !this.mayContactHost()) return;
-    const request = ++this.draftRevision;
     const id = this.selectedHostId;
+    const valid = this.guard(id);
+    if (!valid()) return;
+    if (IOS_PARITY_UI) this.draftGuard = valid;
+    const request = ++this.draftRevision;
     const allowed = (): boolean => this.current() && this.draftRevision === request &&
-      this.selectedHostId === id && this.mayContactHost();
+      this.selectedHostId === id && valid() && this.mayContactHost();
     this.candidate = '';
     this.errorText = '';
     this.drafting = true;
@@ -367,9 +448,15 @@ export struct HostReportPage {
 
   private adoptDraft(): void {
     if (this.busy() || !this.current() || !this.mayContactHost() || this.candidate.length === 0) return;
+    if (IOS_PARITY_UI && !this.draftGuard?.()) {
+      this.candidate = '';
+      this.errorText = this.words().noDraft;
+      return;
+    }
     this.description = this.description.trim().length > 0 ? this.description + '\n\n' + this.candidate : this.candidate;
     this.candidate = '';
-    this.invalidate();
+    if (this.previousPairing()) this.invalidatePhone();
+    else this.invalidate();
   }
 
   private async addShots(): Promise<void> {
@@ -436,15 +523,30 @@ export struct HostReportPage {
     this.checking = this.shots.findIndex((s: ReportShot): boolean => !this.approved.includes(s));
   }
 
-  private selectedRange(): ReportRange {
-    if (this.rangeKind === 'span' && this.hasRecordedSpan()) {
+  private chooseRange(kind: ReportRangeKind, phone: boolean): void {
+    if (!this.current() || this.busy() || (kind === 'span' && !this.hasRecordedSpan())) return;
+    if (phone) {
+      if (!this.includeLog || this.phoneRangeKind === kind) return;
+      this.phoneRangeKind = kind;
+      this.invalidatePhone();
+    } else {
+      if (!this.includeComputer || this.previousPairing() || this.rangeKind === kind) return;
+      this.rangeKind = kind;
+      this.invalidate();
+    }
+  }
+
+  private selectedRange(phone: boolean = false): ReportRange {
+    const kind = IOS_PARITY_UI && phone ? this.phoneRangeKind : this.rangeKind;
+    if (kind === 'span' && this.hasRecordedSpan()) {
       const span: RecordedSpan = { from: this.recordedFrom, to: this.recordedTo };
       return { kind: 'span', from: span.from, to: span.to };
     }
-    return { kind: this.rangeKind === 'twoDays' ? 'twoDays' : this.rangeKind === 'today' ? 'today' : 'hour' };
+    return { kind: kind === 'twoDays' || kind === 'today' ? kind : 'hour' };
   }
 
   private selectedExtras(): ReportExtra {
+    if (IOS_PARITY_UI) return { titles: false, messages: false, verbose: false, dumps: false };
     return {
       titles: this.extraTitles,
       messages: this.extraMessages,
@@ -467,27 +569,36 @@ export struct HostReportPage {
       this.errorText = this.words().review;
       return;
     }
+    const valid = this.guard(this.includeComputer ? this.selectedHostId : '');
+    if (!valid()) return;
     this.invalidatePhone();
     this.building = true;
     const revision = this.revision;
     const id = this.selectedHostId;
     const current = (): boolean => this.current() && this.revision === revision && this.selectedHostId === id;
-    const allowed = (): boolean => current() && this.includeComputer && this.mayContactHost();
+    const allowed = (): boolean => current() && valid() && this.includeComputer && this.mayContactHost();
     try {
       const range = this.selectedRange();
-      const log = this.includeLog ? this.store.phoneReportLog.text(this.owner, range) : '';
+      const now = Date.now();
+      const log = this.includeLog ? this.store.phoneReportLog.text(this.owner, this.selectedRange(true), now) : '';
       const phone = makePhoneReport(this.description, log, this.shots.map((shot: ReportShot): Uint8Array => shot.bytes));
-      if (this.includeComputer && this.computerReceipt.length === 0) {
+      if (this.includeComputer && this.computerReceipt().length === 0) {
         if (phone.description.length > 9979) {
           this.errorText = this.words().tooLong;
           return;
         }
         if (!allowed()) throw new Error('offline');
+        const pairing = IOS_PARITY_UI ? this.store.hostPairingKey(id) : '';
+        const name = IOS_PARITY_UI ? this.hostName() : '';
         const host = await this.store.buildHostProblemReport(id, phone.description, range, this.selectedExtras(), undefined, allowed);
         if (!allowed() || !host.ref || host.ref.length > 100) throw new Error('offline');
-        this.builtReport = host;
+        this.computer = { hostId: id, name, pairing, report: host, receipt: '' };
       }
-      if (current()) {
+      if (current() && valid()) {
+        if (IOS_PARITY_UI) {
+          this.previewAt = now;
+          this.previewGuard = valid;
+        }
         this.phone = phone;
         void this.checkAssistant();
       }
@@ -522,35 +633,49 @@ export struct HostReportPage {
   private async submitBundle(): Promise<void> {
     if (this.busy() || !this.current() || this.checkFeedback || !this.cloudEnabled() ||
       this.phone === null || this.submitted !== null) return;
+    const valid = this.guard(this.includeComputer ? this.selectedHostId : '');
+    if (IOS_PARITY_UI && (!this.previewGuard?.() || !valid())) {
+      this.invalidatePhone();
+      this.errorText = this.words().previewAgain;
+      return;
+    }
+    if (this.needsReferenceChoice()) return;
     const phone = this.phone;
     const id = this.selectedHostId;
     const revision = this.revision;
     const current = (): boolean => this.current() && revision === this.revision && id === this.selectedHostId;
-    const allowed = (): boolean => current() && this.cloudEnabled();
+    const allowed = (): boolean => current() && valid() && this.cloudEnabled() && !this.needsReferenceChoice();
     const language = this.strings.language;
     const assistantConsent = this.assistantAvailable && this.assistantConsent;
     const pending: ReportSubmission = {
-      computerReceipt: this.computerReceipt, receipt: '', checkFeedback: false, errorText: '',
+      computer: this.computer, receipt: '', checkFeedback: false, errorText: '',
     };
     this.pending = pending;
     this.sending = true;
     this.errorText = '';
     try {
-      if (this.includeComputer && this.computerReceipt.length === 0) {
-        const ref = this.builtReport?.ref;
-        if (!ref || !allowed()) return;
-        const sent = await this.store.submitHostProblemReport(id, ref, allowed);
+      if (this.includeComputer && this.computerReceipt().length === 0) {
+        const bundle = this.computer;
+        if (!bundle?.report.ref || !allowed()) return;
+        const sent = await this.store.submitHostProblemReport(id, bundle.report.ref, allowed);
         if (!validReportId(sent.id)) throw new Error('invalid_request');
-        pending.computerReceipt = sent.id;
+        pending.computer = {
+          hostId: bundle.hostId, name: bundle.name, pairing: bundle.pairing, report: bundle.report, receipt: sent.id,
+        };
         if (!current()) return;
-        this.computerReceipt = sent.id;
+        this.computer = pending.computer;
+        if (!valid()) {
+          this.invalidatePhone();
+          this.errorText = this.words().previewAgain;
+          return;
+        }
       }
       if (!allowed()) return;
-      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt, allowed,
+      const receipt = await accountSession.submitReport(phone, getAppVersionName(), this.computerReceipt(), allowed,
         assistantConsent, this.assistantAvailable ? util.generateRandomUUID().toLowerCase() : '');
       if (typeof receipt !== 'string' || !validReportId(receipt)) throw new AccountError('report_unconfirmed');
       pending.receipt = receipt;
-      if (current()) this.finishSubmission(receipt);
+      if (current()) this.finishSubmission(receipt, this.computerReceipt());
     } catch (err) {
       pending.checkFeedback = err instanceof AccountError && err.code === 'report_unconfirmed';
       if (!pending.checkFeedback) {
@@ -569,15 +694,16 @@ export struct HostReportPage {
     }
   }
 
-  private finishSubmission(receipt: string): void {
-    this.submitted = { id: receipt };
+  private finishSubmission(receipt: string, computerReceipt: string): void {
+    this.submitted = { owner: this.owner, hostId: this.hostId, id: receipt, computerReceipt };
     this.draftRevision++;
     this.drafting = false;
     this.description = '';
     this.draftError = '';
     this.candidate = '';
     this.phone = null;
-    this.builtReport = null;
+    this.computer = null;
+    this.keptForPairing = null;
     this.shots = [];
     this.approved = [];
     this.checking = -1;
@@ -709,9 +835,59 @@ export struct HostReportPage {
             .onClick((): void => { this.candidate = ''; })
         }
       }
-      this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.hostName()), (): boolean => this.includeComputer,
-        (v: boolean): void => { this.includeComputer = v; });
+      if (!IOS_PARITY_UI) {
+        this.ComputerLogToggle();
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private ComputerLogToggle() {
+    this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.bundleName()),
+      (): boolean => this.includeComputer, (v: boolean): void => { this.includeComputer = v; });
+  }
+
+  @Builder
+  private PreviousComputer() {
+    Column({ space: 8 }) {
+      Text(this.words().previousPairing.replace('{host}', this.bundleName()))
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+      Text(this.words().receipt + ' · ' + this.computerReceipt())
+        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+      if (this.needsReferenceChoice()) {
+        Button(this.words().keepReference).width('100%').constraintSize({ minHeight: 44 })
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint).onClick((): void => this.chooseReference(true))
+      }
+      Button(this.words().removeReference).width('100%').constraintSize({ minHeight: 44 })
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+        .backgroundColor(this.palette.subtle).onClick((): void => this.chooseReference(false))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private LogRanges() {
+    if (this.includeLog) {
+      YuyuReportRange({
+        language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+        phone: true, recorded: this.hasRecordedSpan(), range: this.selectedRange(true), previewAt: this.previewAt,
+        onChoose: (kind: ReportRangeKind): void => this.chooseRange(kind, true),
+      })
+    }
+    if (this.previousPairing()) {
+      this.PreviousComputer()
+    } else {
+      if (this.mayContactHost() || this.includeComputer) {
+        this.ComputerLogToggle();
+      }
+      if (this.includeComputer) {
+        YuyuReportRange({
+          language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          recorded: this.hasRecordedSpan(), range: this.selectedRange(),
+          onChoose: (kind: ReportRangeKind): void => this.chooseRange(kind, false),
+        })
+      }
+    }
   }
 
   @Builder
@@ -730,11 +906,11 @@ export struct HostReportPage {
           Text(this.phone.log.length > 0 ? this.phone.log : this.words().logUnavailable)
             .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink2)
         }
-        if (this.builtReport !== null) {
+        if (this.builtReport() !== null) {
           Divider().color(this.palette.lineSubtle)
-          Text(this.words().computer + ' · ' + this.hostName() + ' · ' + formatDiskBytes(this.builtReport.size))
+          Text(this.words().computer + ' · ' + this.bundleName() + ' · ' + formatDiskBytes(this.builtReport()!.size))
             .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
-          ForEach(this.builtReport.files, (file: DeviceReportFile) => {
+          ForEach(this.builtReport()!.files, (file: DeviceReportFile) => {
             Row({ space: 6 }) {
               Text(safeReportText(file.name)).layoutWeight(1).maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -742,8 +918,8 @@ export struct HostReportPage {
               Text(formatDiskBytes(file.size)).fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
             }.width('100%')
           }, (_file: DeviceReportFile, i: number): string => i.toString())
-          if (this.computerReceipt.length > 0) {
-            Text(this.words().receipt + ' · ' + this.computerReceipt)
+          if (this.computerReceipt().length > 0) {
+            Text(this.words().receipt + ' · ' + this.computerReceipt())
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
             if (!this.checkFeedback) {
               Text(this.words().partial).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
@@ -766,7 +942,7 @@ export struct HostReportPage {
               this.assistantConsent = false;
               this.checkFeedback = false;
             })
-        } else if (this.cloudEnabled()) {
+        } else if (this.cloudEnabled() && !this.needsReferenceChoice()) {
           if (this.assistantAvailable) {
             Row({ space: 8 }) {
               Text(this.words().assistant)
@@ -780,7 +956,7 @@ export struct HostReportPage {
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
           }
           Text(this.words().destination).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
-          Button(this.computerReceipt.length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
+          Button(this.computerReceipt().length > 0 ? this.words().retry : hostAdminStrings(this.strings.language).reportSendAction)
             .width('100%').height(44).borderRadius(12)
             .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
             .fontColor('#FFFFFF').backgroundColor(this.palette.control).enabled(!this.busy())
@@ -827,8 +1003,8 @@ export struct HostReportPage {
               .backgroundColor(this.palette.controlTint)
               .onClick((): void => this.copyText(this.submitted?.id ?? ''));
 
-              if (this.computerReceipt.length > 0) {
-                Text(this.words().receipt + ' · ' + this.computerReceipt)
+              if (this.computerReceipt().length > 0) {
+                Text(this.words().receipt + ' · ' + this.computerReceipt())
                   .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
               }
               Button(hostAdminStrings(this.strings.language).done)
@@ -859,9 +1035,10 @@ export struct HostReportPage {
             }
 
             Column({ space: 16 }) {
-              if (this.onlineHosts().length > 0 || this.selectedHostId.length > 0) {
+              if ((!IOS_PARITY_UI || this.permitted()) &&
+                (this.onlineHosts().length > 0 || this.selectedHostId.length > 0)) {
                 Column({ space: 6 }) {
-                  Text(this.strings.navHosts)
+                  Text(IOS_PARITY_UI ? this.words().draftComputer : this.strings.navHosts)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink3)
@@ -924,7 +1101,8 @@ export struct HostReportPage {
                   .onChange((val: string): void => {
                     if (val === this.description) return;
                     this.description = val;
-                    this.invalidate();
+                    if (this.previousPairing()) this.invalidatePhone();
+                    else this.invalidate();
                   });
               }
               .alignItems(HorizontalAlign.Start)
@@ -932,40 +1110,43 @@ export struct HostReportPage {
 
               if (this.mayContactHost()) {
                 this.DraftControls()
-              } else if (this.includeComputer) {
-                this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.hostName()), (): boolean => this.includeComputer,
-                  (v: boolean): void => { this.includeComputer = v; });
+              } else if (!IOS_PARITY_UI && this.includeComputer) {
+                this.ComputerLogToggle();
               }
               this.Photos()
               this.ExtraToggle((): string => this.words().log, (): boolean => this.includeLog,
                 (v: boolean): void => { this.includeLog = v; }, true);
 
-              // Log time range
-              Column({ space: 8 }) {
-                Text(hostAdminStrings(this.strings.language).reportTimeRangeLabel)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(600)
-                  .fontColor(this.palette.ink3)
-                  .padding({ left: 4 });
+              if (IOS_PARITY_UI) {
+                this.LogRanges();
+              } else {
+                // Log time range
+                Column({ space: 8 }) {
+                  Text(hostAdminStrings(this.strings.language).reportTimeRangeLabel)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.ink3)
+                    .padding({ left: 4 });
 
-                Scroll() {
-                  Row({ space: 8 }) {
-                    if (this.hasRecordedSpan()) {
-                      this.RangePill('span', (): string => hostAdminStrings(this.strings.language).reportRangeRecorded);
+                  Scroll() {
+                    Row({ space: 8 }) {
+                      if (this.hasRecordedSpan()) {
+                        this.RangePill('span', (): string => hostAdminStrings(this.strings.language).reportRangeRecorded);
+                      }
+                      this.RangePill('hour', (): string => hostAdminStrings(this.strings.language).reportRangeHour);
+                      this.RangePill('today', (): string => hostAdminStrings(this.strings.language).reportRangeToday);
+                      this.RangePill('twoDays', (): string => hostAdminStrings(this.strings.language).reportRangeTwoDays);
                     }
-                    this.RangePill('hour', (): string => hostAdminStrings(this.strings.language).reportRangeHour);
-                    this.RangePill('today', (): string => hostAdminStrings(this.strings.language).reportRangeToday);
-                    this.RangePill('twoDays', (): string => hostAdminStrings(this.strings.language).reportRangeTwoDays);
                   }
+                  .scrollable(ScrollDirection.Horizontal)
+                  .scrollBar(BarState.Off)
+                  .width('100%');
                 }
-                .scrollable(ScrollDirection.Horizontal)
-                .scrollBar(BarState.Off)
+                .alignItems(HorizontalAlign.Start)
                 .width('100%');
               }
-              .alignItems(HorizontalAlign.Start)
-              .width('100%');
 
-              if (this.includeComputer) {
+              if (!IOS_PARITY_UI && this.includeComputer) {
                 Column({ space: 8 }) {
                   Text(hostAdminStrings(this.strings.language).reportExtrasLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -1017,7 +1198,7 @@ export struct HostReportPage {
 
             if (this.busy()) {
               Row() {
-                TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+                TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
               }
               .justifyContent(FlexAlign.Center)
               .width('100%');

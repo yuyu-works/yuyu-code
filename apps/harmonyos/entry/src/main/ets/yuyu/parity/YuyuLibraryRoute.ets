@@ -7,6 +7,7 @@ import type { AppStore } from '../../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { parseMarketWireEvent } from '../../state/McpProtocol';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { parseTaskList } from '../../state/WorkflowProtocol';
 import { marketplaceStrings } from '../../theme/MarketplaceStrings';
 import { BarSize, TypeSize } from '../../theme/Metrics';
@@ -75,6 +76,7 @@ export struct YuyuLibraryRoute {
   @Prop bottomInset: number = 0;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('sync') account: AccountViewState = initialAccountState();
   @StorageProp(INSTANCE_STATE_KEY) @Watch('sync') instance: InstanceViewSnapshot = emptyInstanceSnapshot();
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('lockChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   onBack: () => void = () => {};
   onCreate: () => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
@@ -87,7 +89,7 @@ export struct YuyuLibraryRoute {
 
   @State private reads: LibraryRead[] = [];
   @State private loading: boolean = false;
-  @State private target?: LibraryRetry;
+  @State private target: LibraryRetry | undefined = undefined;
   @State private note: string = '';
   @State private retryBusy: boolean = false;
   private lastPairTap: number = 0;
@@ -95,12 +97,19 @@ export struct YuyuLibraryRoute {
   private batch?: LibraryBatch[];
   private marketLoads: Map<string, Promise<void>> = new Map();
   private hosts: Map<string, CatalogHost> = new Map();
+  private subscribed?: AppStore;
   private stopEvents?: () => void;
   private stopConnections?: () => void;
   @State private restoration: number = 0;
   private owner: string = '';
 
   aboutToAppear(): void {
+    this.subscribe();
+    this.sync();
+  }
+
+  private subscribe(): void {
+    this.subscribed = this.store;
     this.stopConnections = this.store.onHostConnectionChange(() => this.sync());
     this.stopEvents = this.store.onHostEvent((id, event) => {
       const host = this.hosts.get(id);
@@ -108,10 +117,14 @@ export struct YuyuLibraryRoute {
       if (event.type === 'artifacts.changed') this.artifacts(host, true);
       if (this.marketAllowed() && marketChanged(event)) this.market(host);
     });
-    this.sync();
   }
 
   aboutToDisappear(): void {
+    this.unsubscribe();
+  }
+
+  private unsubscribe(): void {
+    this.subscribed = undefined;
     this.stopEvents?.();
     this.stopConnections?.();
     this.stopEvents = undefined;
@@ -143,6 +156,11 @@ export struct YuyuLibraryRoute {
   private sync(): void {
     if (!this.stopConnections) return;
     const store = this.store;
+    // A new demo can reuse every computer ID and connection generation on a visited tab.
+    if (this.subscribed !== store) {
+      this.unsubscribe();
+      this.subscribe();
+    }
     if (this.owner !== libraryOwner(store)) {
       this.owner = libraryOwner(store);
       this.lastPairTap = 0;
@@ -207,7 +225,11 @@ export struct YuyuLibraryRoute {
   }
 
   private artifacts(host: CatalogHost, force: boolean): void {
-    this.update(host.id, r => { r.artifacts = 'ready'; });
+    // An existing read belongs to the store. Its completion will trigger sync again.
+    if (this.store.artifactLoading.includes(host.id)) return;
+    if (!force && this.store.artifacts.some(art => art.hostId === host.id)) {
+      this.update(host.id, r => { r.artifacts = 'ready'; });
+    }
     host.artifacts(force, state => this.update(host.id, r => { r.artifacts = state; }));
   }
 
@@ -298,7 +320,7 @@ export struct YuyuLibraryRoute {
   }
 
   private offerRetry(id: string, task: string, step: string): void {
-    if (this.retryBusy) return;
+    if (this.retryBusy || this.security.locked) return;
     const target = libraryRetry(this.store, this.activeRead(id), task, step);
     if (!target || target.key === this.target?.key) return;
     this.note = '';
@@ -306,8 +328,12 @@ export struct YuyuLibraryRoute {
   }
 
   private retryCurrent(target: LibraryRetry): boolean {
-    return this.target?.key === target.key &&
+    return !this.security.locked && this.target?.key === target.key &&
       libraryRetry(this.store, this.activeRead(target.hostId), target.taskId, target.stepId)?.key === target.key;
+  }
+
+  private lockChanged(): void {
+    if (this.target && !this.retryCurrent(this.target)) this.clearRetry();
   }
 
   private clearRetry(): void {
@@ -419,10 +445,12 @@ export struct YuyuLibraryRoute {
         TextInput({ text: this.note, placeholder: workflowCopy(this.strings.language).blockedNotePlaceholder })
           .placeholderColor(this.palette.faint)
           .fontColor(this.palette.ink).enabled(!this.retryBusy)
-          .onChange((value: string): void => { this.note = value; });
+          .onChange((value: string): void => { if (!this.retryBusy && this.retryCurrent(target)) this.note = value; });
       }
       Row({ space: BarSize.gap }) {
-        Button(this.strings.actionCancel).enabled(!this.retryBusy).onClick((): void => this.clearRetry());
+        Button(this.strings.actionCancel).enabled(!this.retryBusy).onClick((): void => {
+          if (!this.retryBusy && this.target?.key === target.key) this.clearRetry();
+        });
         Button(target.need.kind === 'blocked' ? workflowCopy(this.strings.language).blockedRetry :
           workflowCopy(this.strings.language).stuckRetry)
           .backgroundColor(this.palette.control).enabled(!this.retryBusy)

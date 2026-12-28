@@ -8,6 +8,7 @@ import type {
   RemoteDesktopVideoStreamDecoder,
 } from '@shared/remote-desktop'
 import type { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
+import type { ControlWrites } from './control-writes'
 import type { RemoteDesktopCaller } from './host-service'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopPluginViewerStreams } from './plugin-bridge'
@@ -61,8 +62,8 @@ export interface ViewerRecord {
   dataLaneNeedsConfig: boolean
   /** Latest `avcC` config packet cached for fallback replay before recovery keyframes. */
   lastConfigPacket: RemoteDesktopVideoPacket | null
-  /** True until the viewer acks a frame at or after `lastConfigPacket.seq`, or on keyframe request. */
-  needsConfigReplay: boolean
+  /** An explicit request survives a late ack for a config discarded before confirmation. */
+  needsConfigReplay: boolean | 'requested'
   /** Avoids emitting a duplicate `config` when the previous RPC packet was already `config`. */
   lastDeliveredWasConfig: boolean
   /** Start after the RPC reply or the standalone video lane acknowledgement. */
@@ -70,10 +71,9 @@ export interface ViewerRecord {
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
   inputGeneration: number
-  /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
-  controlWriteBarrier: Promise<void> | null
-  /** In-flight plugin control writes awaited before closing the plugin stream. */
-  readonly pendingControlWrites: Set<Promise<void>>
+  inputTarget: { paste?: Promise<void> }
+  displayId?: number
+  readonly writes: ControlWrites
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean

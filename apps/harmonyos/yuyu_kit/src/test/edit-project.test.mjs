@@ -7,6 +7,7 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import { discoveredRepositories, repositoryKey } from '../../../entry/src/main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { controls, load, open } from './ets-page.mjs';
 
 const APP = '/code/app';
@@ -30,6 +31,7 @@ function sheet(raw, { fail } = {}) {
   const copy = new Proxy({}, { get: (_, key) => String(key) });
   const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
     ...kit, rpcFailureWords, scaledFont: (size) => size, projectStrings: () => copy, homeNewSessionStrings: () => copy,
+    discoveredRepositories, repositoryKey,
     ProjectIconPickerSheet: (props) => { shown.icons = props; }, HostFolderBrowser: (props) => { shown.folders = props; },
   });
   const page = open(EditProjectSheet, {

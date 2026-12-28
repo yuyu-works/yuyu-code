@@ -184,7 +184,7 @@ const STALE_APP_KEYS = [
 // for the desktop. A phone does not say which version a computer runs, so it gives every name.
 export const MAC_CONTROL = {
   en: 'Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)',
-  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
 }
 export const MAC_SCREEN = { en: 'Screen & System Audio Recording', zh: '录屏与系统录音' }
 
@@ -252,6 +252,11 @@ export const MOBILE_ACCOUNT_TEXT = [
 ]
 const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
 
+function englishPlural(one, other) {
+  const form = (value) => ({ stringUnit: { state: 'translated', value } })
+  return { variations: { plural: { one: form(one), other: form(other) } } }
+}
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
   ['Subscription plan', 'Account limits'],
@@ -280,7 +285,10 @@ const OWN_IOS_EN = new Map([
   ['Paused near plan limit', 'On hold near the plan limit'],
   [
     'Skipped %lld times · Paused near plan limit',
-    'Skipped %lld times · On hold near the plan limit',
+    englishPlural(
+      'Skipped %lld time · On hold near the plan limit',
+      'Skipped %lld times · On hold near the plan limit',
+    ),
   ],
   ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
   ['Routines paused', 'Routines on hold'],
@@ -586,7 +594,10 @@ function brandEntry(key, entry, chinese) {
   }
   const iosEnglish = OWN_IOS_EN.get(key)
   if (iosEnglish) {
-    localizations.en = { stringUnit: { state: 'translated', value: iosEnglish } }
+    localizations.en =
+      typeof iosEnglish === 'string'
+        ? { stringUnit: { state: 'translated', value: iosEnglish } }
+        : iosEnglish
   } else {
     const english = brand(key)
     if (!localizations.en && english !== key) {

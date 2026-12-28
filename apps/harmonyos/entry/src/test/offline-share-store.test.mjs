@@ -465,7 +465,7 @@ for (const initial of ['not_saved', 'waiting_host']) {
         /cancellation wasn’t saved.*may be sent automatically.*app restarts.*Tap Remove again/i);
       assert.equal(fs.existsSync(path), true);
       assert.equal(retry.mock.callCount(), 0);
-      press(lang === 'zh' ? '再发一次' : 'Send again');
+      press(lang === 'zh' ? '重试' : 'Retry');
       assert.deepEqual(retry.mock.calls[0].arguments, [share.id]);
       assert.equal(cancel.mock.callCount(), 1);
 

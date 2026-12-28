@@ -1,12 +1,15 @@
 import SwiftUI
 import YuyuKit
 
-/// What a Bot is and can do, opened from its picture: its tasks, memory and files, then every
-/// setting on one page, each row opening one page of its own. Beside its chat on a wide screen it
-/// stands in the third column, where `close` puts the column away.
+/// What a Bot is and can do, opened from its picture: its tasks, memory, files and the chat's
+/// terminals, then every setting on one page, each row opening one page of its own. Beside its chat
+/// on a wide screen it stands in the third column, where `close` puts the column away.
 struct BotAboutView: View {
   let host: HostModel
   let botId: String
+  /// The session of the chat it was opened from; nil for a chat that has not started, and where no
+  /// chat led here.
+  var chatSessionId: String?
   var close: (() -> Void)?
 
   @Environment(AppModel.self) private var app
@@ -20,6 +23,10 @@ struct BotAboutView: View {
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
+  /// The session whose terminals the Terminal tile opens; nil without the tile.
+  private var terminalsOf: String? {
+    BotChatTerminals.session(ofChat: chatSessionId, allowed: host.terminalAllowed, online: online)
+  }
 
   var body: some View {
     Group {
@@ -142,7 +149,8 @@ struct BotAboutView: View {
     .formBareRow()
   }
 
-  /// Tasks, Memory and Files (`.tg`), each saying what waits in it.
+  /// Tasks, Memory and Files (`.tg`), each saying what waits in it, and Terminal for a chat that can
+  /// have one. Four stand two by two where a row has no room for them.
   private func tiles(_ bot: BotView) -> some View {
     let waiting = BotDisplay.waitingCount(bot, on: host)
     let working = BotDisplay.workingCount(bot, on: host)
@@ -152,11 +160,30 @@ struct BotAboutView: View {
       ? String(localized: "\(bot.memoryCount) · \(check) to check") : bot.memoryCount.formatted(.number)
     return ViewThatFits(in: .horizontal) {
       HStack(alignment: .top, spacing: 9) { tileList(waiting: waiting, working: working, memory: memory) }
+      if terminalsOf != nil {
+        VStack(spacing: 9) {
+          HStack(alignment: .top, spacing: 9) {
+            tasksTile(waiting: waiting, working: working)
+            memoryTile(memory)
+          }
+          HStack(alignment: .top, spacing: 9) {
+            filesTile
+            terminalTile
+          }
+        }
+      }
       VStack(spacing: 9) { tileList(waiting: waiting, working: working, memory: memory) }
     }
   }
 
   @ViewBuilder private func tileList(waiting: Int, working: Int, memory: String) -> some View {
+    tasksTile(waiting: waiting, working: working)
+    memoryTile(memory)
+    filesTile
+    terminalTile
+  }
+
+  private func tasksTile(waiting: Int, working: Int) -> some View {
     tile(
       "Tasks", .taskDaily,
       waiting > 0
@@ -168,17 +195,35 @@ struct BotAboutView: View {
               + host.handedOut(by: $0).todayCount()
             return String(localized: "\(today) today")
           },
-      warm: waiting > 0, .tasks)
-    tile("Memory", .idea, memory, warm: false, .memory)
-    tile("Files", .folder, space.map { $0.totalFileCount.formatted(.number) }, warm: false, .space)
+      warm: waiting > 0, panel(.tasks))
+  }
+
+  private func memoryTile(_ note: String) -> some View {
+    tile("Memory", .idea, note, warm: false, panel(.memory))
+  }
+
+  private var filesTile: some View {
+    tile("Files", .folder, space.map { $0.totalFileCount.formatted(.number) }, warm: false, panel(.space))
+  }
+
+  @ViewBuilder private var terminalTile: some View {
+    if let terminalsOf {
+      tile(
+        "Terminal", .terminal, nil, warm: false,
+        .botTerminals(SessionRef(hostId: host.id, sessionId: terminalsOf)))
+    }
+  }
+
+  private func panel(_ tab: BotPanelRoute.Tab) -> AppRoute {
+    .botPanel(BotPanelRoute(hostId: host.id, botId: botId, tab: tab))
   }
 
   private func tile(
-    _ name: LocalizedStringKey, _ icon: ImageResource, _ note: String?, warm: Bool, _ tab: BotPanelRoute.Tab
+    _ name: LocalizedStringKey, _ icon: ImageResource, _ note: String?, warm: Bool, _ route: AppRoute
   ) -> some View {
     let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
     return Button {
-      go(.botPanel(BotPanelRoute(hostId: host.id, botId: botId, tab: tab)))
+      go(route)
     } label: {
       VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .top) {

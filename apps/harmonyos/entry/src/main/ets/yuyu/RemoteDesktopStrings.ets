@@ -79,6 +79,7 @@ export interface DesktopStrings {
   codec: string;
   zoom: string;
   limited: string;
+  displayWaiting: string;
   asleep: string;
   privacyUncovered: string;
   compatibility: string;
@@ -165,6 +166,7 @@ const EN_DESKTOP: DesktopStrings = {
   codec: 'Video',
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
+  displayWaiting: 'Waiting for a picture from this display…',
   asleep: 'Wake the display on the computer.',
   privacyUncovered: 'Couldn’t cover %s’s screen. People nearby can still see it.',
   compatibility: 'Using compatibility video mode.',
@@ -204,7 +206,7 @@ const ZH_DESKTOP: DesktopStrings = {
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），然后重试。',
+  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
   reconnecting: '正在重连…',
@@ -251,6 +253,7 @@ const ZH_DESKTOP: DesktopStrings = {
   codec: '画面',
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
+  displayWaiting: '正在等待这块显示器的画面…',
   asleep: '请唤醒电脑显示器。',
   privacyUncovered: '没能盖住 %s 的屏幕，旁边的人还看得到。',
   compatibility: '已切换到兼容视频模式。',

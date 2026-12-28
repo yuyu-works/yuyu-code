@@ -7,29 +7,36 @@ struct HomeBotChats: View {
   let dispatch: HomeDispatch
   let workRunning: Int
   let showWork: () -> Void
-  let shortened: Bool
-  let toggle: () -> Void
   let actions: BotChatActions
   let showAll: () -> Void
   let selected: (BotChat) -> Bool
 
   var body: some View {
-    let shown = list.shown(shortened: shortened)
+    let shown = list.order.prefix(5).compactMap { list.rows[$0] }
+    let count = max(item.bot.openChatCount, list.rows.count)
     ForEach(shown) { chat in
       HomeBotChatRow(
         item: item, chat: chat, main: chat.id == item.bot.defaultChat?.id, selected: selected(chat), actions: actions
       )
       .transition(.identity).zIndex(-1).homeListRow()
     }
-    HomePreviewTail(
-      preview: list, title: Text("All \(list.rows.count) chats", tableName: "Yuyu"), shortened: shortened,
-      dim: item.host.isOffline, dispatch: dispatch, workRunning: workRunning,
-      agent: { chat in
-        let id = chat.sessionId.flatMap { item.host.summary($0)?.agentId }
-        return id?.isEmpty == false ? id : item.bot.agentId
-      },
-      name: { $0.shownTitle(in: item.bot, on: item.host) }, toggle: toggle,
-      open: list.stack(shortened: shortened) == nil ? showWork : showAll)
+    if count > 5 {
+      let hidden = list.order.dropFirst(5).count { id in
+        list.rows[id]?.homeItem(on: item.host).state == .run
+      }
+      HomeMoreRow(count: count, dim: item.host.isOffline, hiddenRunningCount: hidden, open: showAll)
+        .accessibilityLabel(Text("All \(count) chats with \(item.bot.name)"))
+        .accessibilityValue(Text("\(hidden) more running", tableName: "Yuyu"), isEnabled: hidden > 0)
+        .homeListRow()
+    } else if dispatch.count > 0 {
+      HomeCardStack(
+        mark: .grid(dispatch.agents), title: Text("\(dispatch.count) dispatched sessions", tableName: "Yuyu"),
+        detail: HomeCardStatus.activity(running: workRunning, waiting: dispatch.waiting)
+          ?? Text(verbatim: dispatch.names.prefix(3).joined(separator: " · ")),
+        dim: item.host.isOffline, open: showWork
+      )
+      .homeCardPile().homeCardInsets(bottom: 13).homeListRow()
+    }
   }
 }
 
@@ -45,6 +52,7 @@ struct HomeBotChatRow: View {
   var body: some View {
     let target = BotChatTarget(item: item, chat: chat)
     Button {
+      guard item.currentHomeBot(in: app) != nil else { return }
       if main {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
       } else {
@@ -70,19 +78,24 @@ struct BotChatRowActions: ViewModifier {
   let actions: BotChatActions
   @Environment(AppModel.self) private var app
 
+  private var canAct: Bool {
+    !actions.busy && target.item.currentHomeBot(in: app) != nil
+      && target.current?.chat.createdAt == target.chat.createdAt
+  }
+
   func body(content: Content) -> some View {
     content
       .homeCardPreview()
       .contextMenu { commands }
       .accessibilityActions { commands }
       .swipeActions(edge: .trailing) {
-        if target.canRemove && target.host.state.isConnected && !actions.busy {
-          HomeSwipeButton(.archive) { actions.remove(target, permanently: false, in: app) }
+        if target.canRemove && target.host.state.isConnected && canAct {
+          if !target.chat.archived { HomeSwipeButton(.archive) { actions.remove(target, permanently: false, in: app) } }
           HomeSwipeButton(.delete) { actions.deleting = target }
         }
       }
       .swipeActions(edge: .leading) {
-        if let id = target.chat.sessionId, !id.isEmpty, target.host.state.isConnected, !actions.busy {
+        if let id = target.chat.sessionId, !id.isEmpty, target.host.state.isConnected, canAct {
           let unread = target.host.summary(id)?.attention == .unread
           HomeSwipeButton(unread ? .read : .unread) { target.host.markUnread(id, !unread) }
         }

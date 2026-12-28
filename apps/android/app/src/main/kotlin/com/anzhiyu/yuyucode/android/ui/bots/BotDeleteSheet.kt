@@ -51,8 +51,11 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
+import com.anzhiyu.yuyucode.android.ui.common.sanitizeExportFileName
+import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotView
 import java.io.File
@@ -115,18 +118,32 @@ fun BotDeleteSheet(
         if (exporting || deleting || !host.isOnline) return
         exporting = true
         error = null
+        val fallbackStem = bot.handle.ifBlank { bot.id }.ifBlank { "bot-backup" }
         scope.launch {
             host.exportBot(bot.id)
                 .onSuccess { result ->
+                    val safeName = sanitizeExportFileName(
+                        rawName = result.fileName,
+                        extension = "zip",
+                        defaultStem = fallbackStem,
+                        lastSegmentOnly = true,
+                    )
                     pendingExport = result
                     runCatching {
-                        saveLauncher.launch(result.fileName.ifBlank { "${bot.handle.ifBlank { bot.id }}.zip" })
+                        saveLauncher.launch(safeName)
                     }.onFailure {
                         pendingExport = null
-                        shareBotExportZip(context, result)
-                        exported = true
+                        shareBotExportZip(context, result, fallbackStem = fallbackStem)
+                            .onSuccess {
+                                exported = true
+                                haptics.confirm()
+                                onToast(YuyuStrings.t("Backup ready to share"))
+                            }
+                            .onFailure { err ->
+                                haptics.reject()
+                                error = err.message ?: YuyuStrings.t("Couldn't save it")
+                            }
                         exporting = false
-                        onToast(YuyuStrings.t("Backup ready to share"))
                     }
                 }
                 .onFailure { err ->
@@ -228,7 +245,10 @@ fun BotDeleteSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { keepSessions = !keepSessions }
+                        .kettuSwitchRow(
+                            checked = keepSessions,
+                            onCheckedChange = { keepSessions = it },
+                        )
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -245,7 +265,7 @@ fun BotDeleteSheet(
                             color = colors.ink3,
                         )
                     }
-                    YuyuSwitch(checked = keepSessions, onCheckedChange = { keepSessions = it })
+                    YuyuSwitch(checked = keepSessions, onCheckedChange = { keepSessions = it }, decorative = true)
                 }
             }
 
@@ -319,17 +339,34 @@ private fun DeleteImpactRow(
     }
 }
 
-internal fun shareBotExportZip(context: Context, export: BotExportResult) {
-    runCatching {
-        val dir = File(context.serverCacheDir, "bot_exports").apply { mkdirs() }
-        val file = File(dir, export.fileName.ifBlank { "bot-backup.zip" })
-        file.writeBytes(export.bytes)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/zip"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, export.fileName))
+internal fun writeBotExportZipFile(
+    dir: File,
+    fileName: String,
+    bytes: ByteArray,
+    fallbackStem: String = "bot-backup",
+): File = writeExportFileSafely(
+    dir = dir,
+    rawName = fileName,
+    extension = "zip",
+    defaultStem = fallbackStem,
+    bytes = bytes,
+    lastSegmentOnly = true,
+)
+
+internal suspend fun shareBotExportZip(
+    context: Context,
+    export: BotExportResult,
+    fallbackStem: String = "bot-backup",
+): Result<Unit> = runCatching {
+    val file = withContext(Dispatchers.IO) {
+        val dir = File(context.serverCacheDir, "bot_exports")
+        writeBotExportZipFile(dir, export.fileName, export.bytes, fallbackStem = fallbackStem)
     }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/zip"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, file.name))
 }

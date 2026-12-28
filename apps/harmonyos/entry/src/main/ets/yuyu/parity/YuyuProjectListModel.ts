@@ -1,18 +1,18 @@
 import {
-  buildHomeGroups, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, homeProjectFoldKey,
+  buildHomeGroups, canPinHomeNode, canPinSessionSummary, effectiveSessionPinScope, isActiveBotWork, computeDateBucket, homeNodeMatchesQuery, homeNodeTitle, homeNodeUnseen, homeProjectFoldKey,
   orderProjectTreeNodes, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { BotView, HomeNode, SessionSummary, TaskSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { SessionSort, BotView, HomeNode, SessionSummary, TaskSummary } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { searchRecord, workflowRecords } from '../YuyuWorkflowRecord';
 import type { RecordedWorkflow } from '../YuyuWorkflowRecord';
-import { attachListChildren, isProjectListed, workflowPairs } from './YuyuHomeModel';
+import { attachListChildren, isProjectListed, workflowPairs, projectRoots } from './YuyuHomeModel';
 import type { HomeInput, HomeLine } from './YuyuHomeModel';
 
 export type ListPhase = 'reading' | 'failed' | 'offline' | 'ready';
 export type ListState = ListPhase | 'empty';
 export type ListAction = 'archive' | 'confirmDelete' | 'pin' | 'unpin' | 'read' | 'unread' | 'restore';
 export type ProjectPanel = 'files' | 'changes' | 'terminal' | 'routines';
-export type GroupKind = 'main' | 'waiting' | 'running' | 'today' | 'yesterday' | 'this_week' | 'month' | 'project';
+export type GroupKind = 'main' | 'waiting' | 'running' | 'pinned' | 'all' | 'today' | 'yesterday' | 'this_week' | 'month' | 'project';
 
 export interface ListSource {
   hostId: string;
@@ -37,6 +37,8 @@ export interface ListRow extends HomeLine {
   kind: 'task' | 'session' | 'batch' | 'chat';
   activity?: string;
   main?: boolean;
+  pinnable?: boolean;
+  editable?: boolean;
   chatBotId?: string;
   project?: string;
 }
@@ -93,12 +95,18 @@ export function sessionActions(source: ListSource, row: ListRow): ListAction[] {
   if (row.kind === 'batch' || row.kind === 'chat' || row.hostId !== source.hostId) return [];
   const actions: ListAction[] = [];
   const task = row.kind === 'task';
-  if (listCan(source, task ? 'tasks.update' : 'sessions.markUnread')) actions.push(row.fresh ? 'read' : 'unread');
-  if (!row.session?.parentId && listCan(source, task ? 'tasks.update' : 'sessions.pin')) {
+  if (row.editable !== false && listCan(source, task ? 'tasks.update' : 'sessions.markUnread')) {
+    actions.push(row.fresh ? 'read' : 'unread');
+  }
+  if ((row.pinnable ?? !row.session?.parentId) && listCan(source, task ? 'tasks.update' : 'sessions.pin')) {
     actions.push(row.session?.pinned || row.node?.pinnedAt !== undefined ? 'unpin' : 'pin');
   }
-  if (listCan(source, task ? 'tasks.delete' : 'sessions.delete')) actions.push('confirmDelete');
-  if (!row.session?.parentId && (task ? listCan(source, 'tasks.update') :
+  // Work can only be deleted from the archive, never from an active project or the sent list.
+  if (row.session?.origin !== 'bot_work' && listCan(source, task ? 'tasks.delete' : 'sessions.delete')) {
+    actions.push('confirmDelete');
+  }
+  const busy = row.session && isActiveBotWork(row.session);
+  if (!busy && !row.session?.parentId && (task ? listCan(source, 'tasks.update') :
     listCan(source, 'sessions.archive') && listCan(source, 'sessions.unarchive'))) actions.push('archive');
   return actions;
 }
@@ -107,6 +115,7 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
   const session = node.session;
   return {
     key: node.id, hostId: node.hostId, id: node.task?.id ?? node.id, kind: node.kind, node, session,
+    pinnable: canPinHomeNode(node),
     activity: session ? home.detailBySession?.[session.id] : undefined,
     members: session ? home.swarmBySession?.[session.id] : undefined,
     title: homeNodeTitle(node), updatedAt: node.updatedAt, agentId: session?.agentId ?? node.task?.agents[0] ?? '',
@@ -116,10 +125,14 @@ function nodeRow(node: HomeNode, home: HomeInput): ListRow {
 }
 
 export function workRow(session: SessionSummary, home: HomeInput): ListRow {
+  const visibility = home.visibilityBySession?.[session.id] ?? session.bot?.visibility;
+  const owner = session.bot?.homeHostId || session.hostId;
+  const shared = home.shownBotIds?.includes(owner + '/' + session.bot?.botId) === true;
   const waiting = Math.max(session.pendingRequestCount, session.phase === 'needs_you' ? 1 : 0);
   return {
     key: session.id, hostId: session.hostId, id: session.id, kind: 'session', title: session.title,
     updatedAt: session.updatedAt, agentId: session.agentId, session, fresh: session.unread,
+    editable: session.origin !== 'bot_work' || (visibility === undefined ? shared : visibility === 'project'),
     activity: home.detailBySession?.[session.id],
     failed: session.phase === 'error', waiting,
     running: !waiting && session.phase === 'running' ? 1 : 0,
@@ -160,6 +173,11 @@ function projectWorkSnapshot(home: HomeInput, hostId: string, path: string): Pro
   return { sessions: Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt), listed };
 }
 
+function projectPin(row: ListRow): boolean {
+  return effectiveSessionPinScope(row.session?.pinnedAt ?? row.node?.pinnedAt,
+    row.session?.pinScope ?? row.node?.pinScope) === 'project';
+}
+
 function workRows(input: ProjectListInput, sessions: SessionSummary[], query: string): ListRow[] {
   if (input.path === null) return [];
   const bots = new Map<string, BotView>();
@@ -172,11 +190,13 @@ function workRows(input: ProjectListInput, sessions: SessionSummary[], query: st
   for (const row of rows) {
     const session = row.session;
     if (!session) continue;
+    row.pinnable = canPinSessionSummary(session);
     const key = JSON.stringify([session.bot?.homeHostId || input.hostId, session.bot?.botId]);
     const bot = bots.get(key);
     row.dispatchedBy = bot;
+    row.ownerPending = !bot;
     // A search opens the individual match, even if it normally sits inside a batch.
-    if (!bot || query.trim()) {
+    if (!bot || query.trim() || projectPin(row)) {
       if (listMatches(row, query)) result.push(row);
       continue;
     }
@@ -219,11 +239,11 @@ export function listMatches(row: ListRow, query: string): boolean {
 }
 
 function groupRank(kind: GroupKind): number {
-  return ['main', 'waiting', 'running', 'today', 'yesterday', 'this_week', 'month', 'project'].indexOf(kind);
+  return ['main', 'waiting', 'running', 'pinned', 'all', 'today', 'yesterday', 'this_week', 'month', 'project'].indexOf(kind);
 }
 
 export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = false,
-  byCreated: boolean = false): ListGroup[] {
+  projectSort?: SessionSort): ListGroup[] {
   const groups = new Map<string, ListGroup>();
   const pairs = workflowPairs(rows);
   // A conversation and the workflows below it share the more pressing group of theirs.
@@ -236,8 +256,9 @@ export function listGroups(rows: ListRow[], nowMs: number, byProject: boolean = 
   }
   for (const row of pairs.place(pairs.rest)) {
     const paired = together.get(row.key);
-    const bucket = computeDateBucket(byCreated ? row.node?.createdAt ?? row.updatedAt : row.updatedAt, nowMs);
+    const bucket = computeDateBucket(projectSort === 'created' ? row.node?.createdAt ?? row.updatedAt : row.updatedAt, nowMs);
     const kind: GroupKind = row.main ? 'main' : paired ? paired : row.waiting ? 'waiting' : row.running ? 'running' :
+      projectSort !== undefined && projectPin(row) ? 'pinned' : projectSort === 'name' ? 'all' :
       byProject && bucket.kind !== 'today' ? 'project' : bucket.kind;
     const key = kind === 'project' ? JSON.stringify(['project', row.hostId, row.session?.scratch ? '' : row.session?.projectPath]) :
       kind === 'month' ? bucket.key : kind;
@@ -265,7 +286,7 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
     s.archivedAt === undefined && s.bot?.role !== 'main');
   const tasks = (home.tasks ?? []).filter(task => !task.archivedAt && !hiddenTasks.has(task.hostId + '/task/' + task.id));
   const others = home.sessions.concat(home.subSessions ?? [], home.botSessions ?? [], home.archivedSessions ?? []);
-  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId, others);
+  const tree = buildHomeGroups(sessions, tasks, home.taskSessions ?? [], input.hostId, home.projectsByHost, others);
   // A child of a Bot session would otherwise look like a root because
   // HomeTree leaves out the parent. Keep it under its own card only.
   const botRoots = new Set<string>((home.botSessions ?? []).map(s => s.id));
@@ -284,9 +305,18 @@ export function projectListView(input: ProjectListInput, query: string, nowMs: n
   const work = workRows(input, sent?.sessions ?? [], query);
   const total = nodes.length + (sent?.listed ?? 0);
   const shown = rows.filter(row => listMatches(row, query)).concat(work);
-  if (work.length && sort === 'activity') shown.sort((a, b) => b.updatedAt - a.updatedAt);
-  if (work.length && sort === 'name') shown.sort((a, b) => a.title.localeCompare(b.title));
-  const groups = listGroups(shown, nowMs, false, sort === 'created');
+  const groups = listGroups(shown, nowMs, false, sort);
+  // Interleave Bot work without replacing the independent order of project pins.
+  if (work.length) {
+    for (const group of groups) {
+      if (group.kind === 'pinned') continue;
+      if (sort === 'activity') group.rows.sort((a, b) => b.updatedAt - a.updatedAt);
+      if (sort === 'name') {
+        group.rows.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }) ||
+          b.updatedAt - a.updatedAt);
+      }
+    }
+  }
   const empty = !nodes.length && !sent?.sessions.length;
   const record = workflowRecords(home.tasks ?? [], new WorkflowSources(sessions, others))
     .get(homeProjectFoldKey(input.hostId, input.path));

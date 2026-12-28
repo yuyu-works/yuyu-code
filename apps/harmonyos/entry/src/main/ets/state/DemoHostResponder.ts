@@ -12,6 +12,12 @@ export const DEMO_HERO_SESSION_RAW_ID: string = 'sess-hifi-polish';
 export const DEMO_HERO_SESSION_ID: string = `${DEMO_MAC_HOST_ID}/${DEMO_HERO_SESSION_RAW_ID}`;
 export const DEMO_SWARM_DONE_SESSION_RAW_ID: string = 'sess-swarm-done';
 export const DEMO_SWARM_DONE_SESSION_ID: string = `${DEMO_MAC_HOST_ID}/${DEMO_SWARM_DONE_SESSION_RAW_ID}`;
+export const DEMO_SUBAGENT_PARENT_RAW_ID: string = 'sess-search-page';
+export const DEMO_SUBAGENT_PARENT_ID: string = `${DEMO_MAC_HOST_ID}/${DEMO_SUBAGENT_PARENT_RAW_ID}`;
+export const DEMO_SUBAGENT_GATEWAY_RAW_ID: string = 'sess-gateway-models';
+export const DEMO_SUBAGENT_GATEWAY_ID: string = `${DEMO_MAC_HOST_ID}/${DEMO_SUBAGENT_GATEWAY_RAW_ID}`;
+export const DEMO_SUBAGENT_MANY_RAW_ID: string = 'sess-many-subagents';
+export const DEMO_SUBAGENT_MANY_ID: string = `${DEMO_MAC_HOST_ID}/${DEMO_SUBAGENT_MANY_RAW_ID}`;
 export const DEMO_BOT_PRIMARY_ID: string = 'bot-fox-ops';
 
 type JsonObj = Record<string, unknown>;
@@ -171,9 +177,11 @@ export class DemoHostResponder {
   private decisionAnswer: JsonObj | null = null;
   private decisionStatus: string = 'waiting';
   private verifierApprovalState: 'pending' | 'approved' | 'rejected' = 'pending';
+  private readmeApprovalState: 'pending' | 'approved' | 'rejected' = 'pending';
   private activeThemeId: string = 'kettu-default';
   private installedThemes: JsonObj[];
   private routinesState: JsonObj[];
+  private readonly botsState: JsonObj;
   private syncEnabled: boolean = true;
   private syncLastAt: number;
   private memoryEnabled: boolean = true;
@@ -195,6 +203,7 @@ export class DemoHostResponder {
     this.fileTexts['entry/src/main/ets/components/BottomNavDock.ets'] = DEMO_SOURCE_FILE_BOTTOM_DOCK;
     this.installedThemes = this.buildInitialThemes();
     this.routinesState = this.buildInitialRoutines();
+    this.botsState = this.buildInitialBots();
     this.providers = this.buildInitialProviders();
     this.agentProviders = this.buildInitialAgentProviders();
   }
@@ -221,6 +230,8 @@ export class DemoHostResponder {
         return this.hostSettings();
       case 'settings.update':
         return this.hostSettings();
+      case 'remote.overview':
+        return this.remoteOverview();
       case 'remote.status':
         return this.remoteStatus();
       case 'remote.activity':
@@ -325,7 +336,9 @@ export class DemoHostResponder {
       case 'projects.list':
         return this.projectsList();
       case 'projects.noProject':
-        return { count: this.isMac ? 1 : 0 };
+        return this.isMac ? { count: 1, sidebarPins: true } : { count: 0 };
+      case 'projects.pin':
+        return { ok: true };
       case 'sessions.list':
         return this.sessionsList();
       case 'sessions.archived':
@@ -340,6 +353,11 @@ export class DemoHostResponder {
       case 'sessions.send':
       case 'sessions.config':
       case 'sessions.read':
+      case 'sessions.pin':
+      case 'sessions.archive':
+      case 'sessions.unarchive':
+        return { ok: true };
+      case 'tasks.update':
         return { ok: true };
       case 'sessions.queue':
         return this.enqueueDemoMessage(params);
@@ -360,7 +378,14 @@ export class DemoHostResponder {
       case 'sessions.viewers':
         return { viewers: [{ id: 'demo-mac-ui', name: 'Demo Mac Studio', kind: 'desktop' }] };
       case 'sessions.modelRequestsOverview':
+      case 'sessions.modelRequestsOverview': {
+        const sid = String(params['sessionId'] ?? '');
+        if (sid === 'sub-just-started') return { source: 'live', requests: 0 };
+        if (sid === 'sub-plan-search') return { source: 'live', requests: 14, costUsd: 0.18, input: 42100, cacheRead: 27800, cacheWrite: 1700, output: 3820 };
+        if (sid === 'sub-compare-api') return { source: 'live', requests: 6, costUsd: 0.04, input: 24600, cacheRead: 18000, cacheWrite: 800, output: 1940 };
+        if (sid === 'sub-review-utils') return { source: 'live', requests: 19, costUsd: 0.31, input: 247000, cacheRead: 196000, cacheWrite: 6400, output: 8120 };
         return { source: 'live', requests: 14, costUsd: 0.42, input: 184200, cacheRead: 162100, cacheWrite: 18400, output: 11840 };
+      }
       case 'sessions.modelRequests':
         return { source: 'live', turns: [] };
       case 'decisions.answer':
@@ -370,7 +395,13 @@ export class DemoHostResponder {
         this.decisionStatus = 'waiting';
         return { undone: true };
       case 'bots.list':
-        return this.botsList();
+        return this.botsState;
+      case 'bots.newChat':
+        return this.newBotChat(String(params['botId'] ?? ''));
+      case 'bots.groups':
+        return { pins: {} };
+      case 'bots.pin':
+        return { pins: {} };
       case 'bots.get':
         return this.botById(String(params['botId'] ?? DEMO_BOT_PRIMARY_ID));
       case 'bots.channelsList':
@@ -410,8 +441,8 @@ export class DemoHostResponder {
       case 'routines.runs':
         return {
           runs: [
-            { id: 'run-1', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'completed', startedAt: this.baseNow - 3600000, endedAt: this.baseNow - 3542000, summary: 'Reviewed 6 PRs, zero blockers' },
-            { id: 'run-2', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'completed', startedAt: this.baseNow - 90000000, endedAt: this.baseNow - 89910000, summary: 'Reviewed 4 PRs, flagged 1 lint warning' },
+            { id: 'run-1', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'succeeded', startedAt: this.baseNow - 3600000, endedAt: this.baseNow - 3542000, output: 'Reviewed 6 PRs, zero blockers' },
+            { id: 'run-2', routineId: String(params['routineId'] ?? 'rt-daily-pr'), status: 'succeeded', startedAt: this.baseNow - 90000000, endedAt: this.baseNow - 89910000, output: 'Reviewed 4 PRs, flagged 1 lint warning' },
           ],
           hasMore: false,
         };
@@ -578,7 +609,7 @@ export class DemoHostResponder {
       case 'ssh.listForwards':
         return [];
       case 'sshVault.queryAudit':
-        return { records: [], hasMore: false };
+        return [];
       case 'sync.status':
         return this.cloudSyncState();
       case 'sync.now':
@@ -739,6 +770,14 @@ export class DemoHostResponder {
     };
   }
 
+  private remoteOverview(): JsonObj {
+    return {
+      status: this.remoteStatus(),
+      activeSessions: this.isMac ? 4 : 2,
+      activeClients: 1,
+    };
+  }
+
   private remoteActivity(thisDevice: boolean): JsonObj[] {
     const now = this.baseNow;
     if (!thisDevice) {
@@ -828,7 +867,9 @@ export class DemoHostResponder {
     return [
       {
         id: 'claude-code',
+        harnessId: 'claude-code',
         name: 'Claude Code',
+        color: 'teal',
         state: 'ready',
         registered: true,
         cliInstalled: true,
@@ -845,7 +886,25 @@ export class DemoHostResponder {
         ],
       },
       {
+        id: 'claude-code~work',
+        harnessId: 'claude-code',
+        name: 'Claude Code (Work)',
+        color: 'violet',
+        state: 'ready',
+        registered: true,
+        cliInstalled: true,
+        forkSession: true,
+        version: '2.1.8',
+        capabilities: { rewind: true, reports: true, forkSession: true },
+        account: { kind: 'account', label: 'Work Team', email: 'work@example.test', tier: 'Team' },
+        limits: [
+          { window: 'five_hour', label: '5-hour', usedPercent: 18, resetsAt: now + 9600000, state: 'ok', observedAt: now },
+        ],
+        balances: [],
+      },
+      {
         id: 'codex',
+        harnessId: 'codex',
         name: 'Codex',
         state: 'ready',
         registered: true,
@@ -861,6 +920,7 @@ export class DemoHostResponder {
       },
       {
         id: 'gemini',
+        harnessId: 'gemini',
         name: 'Gemini CLI',
         state: 'ready',
         registered: true,
@@ -875,6 +935,7 @@ export class DemoHostResponder {
       },
       {
         id: 'opencode',
+        harnessId: 'opencode',
         name: 'OpenCode',
         state: 'ready',
         registered: true,
@@ -884,53 +945,80 @@ export class DemoHostResponder {
         limits: [],
         balances: [],
       },
+      {
+        id: 'pi',
+        harnessId: 'pi',
+        name: 'Pi',
+        state: 'ready',
+        registered: true,
+        cliInstalled: true,
+        version: '0.8.0',
+        capabilities: { rewind: true },
+        limits: [],
+        balances: [],
+      },
     ];
   }
 
   private agentsOptions(): JsonObj[] {
-    return [
+    const claudeConfig: JsonObj[] = [
       {
-        agentId: 'claude-code',
-        config: [
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'claude-opus-5-6',
+        choices: [
+          { value: 'claude-opus-5-6', name: 'Opus 5.6', description: 'Deepest reasoning & architecture' },
+          { value: 'claude-sonnet-5-6', name: 'Sonnet 5.6', description: 'Fast everyday coding' },
+          { value: 'claude-haiku-5-5', name: 'Haiku 5.5', description: 'Quick searches & edits' },
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6', description: 'Deepest reasoning & architecture' },
+          { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', description: 'Fast everyday coding' },
+          { value: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', description: 'Quick searches & edits' },
+        ],
+      },
+      {
+        id: 'thought_level',
+        name: 'Reasoning effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Xhigh' },
+        ],
+      },
+      {
+        id: 'mode',
+        name: 'Mode',
+        nameTemplate: { key: 'claude.option.mode' },
+        category: 'mode',
+        type: 'select',
+        value: 'acceptEdits',
+        choices: [
           {
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            type: 'select',
-            value: 'claude-opus-4-6',
-            choices: [
-              { value: 'claude-opus-4-6', name: 'Claude Opus 4.6', description: 'Deepest reasoning & architecture' },
-              { value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', description: 'Fast everyday coding' },
-              { value: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', description: 'Quick searches & edits' },
-            ],
+            value: 'default', name: 'Ask before edits', nameTemplate: { key: 'claude.mode.default.name' },
+            description: 'Asks before it changes a file or runs a command',
+            descriptionTemplate: { key: 'claude.mode.default.description' },
           },
           {
-            id: 'mode',
-            name: 'Mode',
-            nameTemplate: { key: 'claude.option.mode' },
-            category: 'mode',
-            type: 'select',
-            value: 'acceptEdits',
-            choices: [
-              {
-                value: 'default', name: 'Ask before edits', nameTemplate: { key: 'claude.mode.default.name' },
-                description: 'Asks before it changes a file or runs a command',
-                descriptionTemplate: { key: 'claude.mode.default.description' },
-              },
-              {
-                value: 'acceptEdits', name: 'Accept edits', nameTemplate: { key: 'claude.mode.acceptEdits.name' },
-                description: 'Edits files freely; still asks before commands',
-                descriptionTemplate: { key: 'claude.mode.acceptEdits.description' },
-              },
-              {
-                value: 'plan', name: 'Plan only', nameTemplate: { key: 'claude.mode.plan.name' },
-                description: 'Reads and plans. Changes nothing',
-                descriptionTemplate: { key: 'claude.mode.plan.description' },
-              },
-            ],
+            value: 'acceptEdits', name: 'Accept edits', nameTemplate: { key: 'claude.mode.acceptEdits.name' },
+            description: 'Edits files freely; still asks before commands',
+            descriptionTemplate: { key: 'claude.mode.acceptEdits.description' },
+          },
+          {
+            value: 'plan', name: 'Plan only', nameTemplate: { key: 'claude.mode.plan.name' },
+            description: 'Reads and plans. Changes nothing',
+            descriptionTemplate: { key: 'claude.mode.plan.description' },
           },
         ],
       },
+    ];
+    return [
+      { agentId: 'claude-code', config: claudeConfig },
+      { agentId: 'claude-code~work', config: claudeConfig },
       {
         agentId: 'codex',
         config: [
@@ -939,10 +1027,23 @@ export class DemoHostResponder {
             name: 'Model',
             category: 'model',
             type: 'select',
-            value: 'gpt-5.3-codex',
+            value: 'gpt-5.5',
             choices: [
+              { value: 'gpt-5.5', name: 'GPT-5.5', description: 'High-throughput engineering' },
               { value: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', description: 'High-throughput engineering' },
               { value: 'o4-mini', name: 'o4-mini', description: 'Rapid verification' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Reasoning effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'high',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
             ],
           },
         ],
@@ -958,6 +1059,49 @@ export class DemoHostResponder {
             value: 'gemini-3-pro',
             choices: [
               { value: 'gemini-3-pro', name: 'Gemini 3 Pro', description: 'Large-context codebase reasoning' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Reasoning effort',
+            category: 'thought_level',
+            type: 'select',
+            value: 'xhigh',
+            choices: [
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Xhigh' },
+            ],
+          },
+        ],
+      },
+      {
+        agentId: 'opencode',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'opencode/deepseek-v4.1-flash',
+            choices: [
+              { value: 'opencode/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+              { value: 'workbuddy/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+            ],
+          },
+        ],
+      },
+      {
+        agentId: 'pi',
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'openai/gpt-5.5',
+            choices: [
+              { value: 'openai/gpt-5.5', name: 'GPT-5.5' },
             ],
           },
         ],
@@ -1026,8 +1170,8 @@ export class DemoHostResponder {
   private sessionsList(): JsonObj[] {
     const now = this.baseNow;
     if (this.isMac) {
-      // 10 sessions on Mac Studio (9 awaiting_permission + 1 running; combined with 5 awaiting on HK -> 14 Overview badge!)
-      return [
+      // Showcase sessions for sub-agents, plus existing Mac Studio sessions
+      return this.subagentShowcaseParentSessions().concat(this.subagentShowcaseSubSessions()).concat([
         {
           id: DEMO_HERO_SESSION_RAW_ID,
           title: 'Refactor ACP stream parser',
@@ -1316,7 +1460,7 @@ export class DemoHostResponder {
           createdAt: now - 43200000,
           updatedAt: now - 6400000,
         },
-      ];
+      ]);
     }
 
     // 5 sessions on HK Build Server (4 awaiting_permission + 1 unread ready -> total 13 + 1 bot = 14!)
@@ -1388,7 +1532,7 @@ export class DemoHostResponder {
   private subSessionsList(): JsonObj[] {
     if (!this.isMac) return [];
     const now = this.baseNow;
-    return [
+    return this.subagentShowcaseSubSessions().concat([
       {
         id: 'sess-sub-parser',
         parentSessionId: DEMO_HERO_SESSION_RAW_ID,
@@ -1490,7 +1634,359 @@ export class DemoHostResponder {
           },
         },
       },
+    ]);
+  }
+
+  private subagentShowcaseParentSessions(): JsonObj[] {
+    const now = this.baseNow;
+    return [
+      {
+        id: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Build search page',
+        agentId: 'claude-code',
+        model: 'claude-opus-5-6',
+        projectPath: DEMO_PROJECT_HARMONY,
+        branch: 'feat/search',
+        status: 'running',
+        permissionCount: 0,
+        attention: 'none',
+        pinnedAt: now - 1800000,
+        pinScope: 'sidebar',
+        turnStartedAt: now - 134000,
+        createdAt: now - 900000,
+        updatedAt: now - 5000,
+      },
+      {
+        id: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+        title: 'Compare gateway routes',
+        agentId: 'opencode',
+        model: 'opencode/deepseek-v4.1-flash',
+        provider: { providerId: 'prov-magpie', model: 'opencode/deepseek-v4.1-flash' },
+        projectPath: DEMO_PROJECT_HARMONY,
+        branch: 'feat/gateway-eval',
+        status: 'running',
+        permissionCount: 0,
+        attention: 'none',
+        turnStartedAt: now - 74000,
+        createdAt: now - 780000,
+        updatedAt: now - 8000,
+      },
+      {
+        id: DEMO_SUBAGENT_MANY_RAW_ID,
+        title: 'Audit 40 modules',
+        agentId: 'claude-code~work',
+        model: 'claude-sonnet-5-6',
+        projectPath: DEMO_PROJECT_HARMONY,
+        branch: 'chore/module-audit',
+        status: 'running',
+        permissionCount: 0,
+        attention: 'none',
+        turnStartedAt: now - 190000,
+        createdAt: now - 1200000,
+        updatedAt: now - 9000,
+      },
+      {
+        id: 'sess-user-sub-parent',
+        title: 'Polish onboarding copy',
+        agentId: 'claude-code',
+        model: 'claude-sonnet-5-6',
+        projectPath: DEMO_PROJECT_HARMONY,
+        branch: 'docs/onboarding-copy',
+        status: 'ready',
+        permissionCount: 0,
+        attention: 'none',
+        createdAt: now - 1500000,
+        updatedAt: now - 25000,
+      },
     ];
+  }
+
+  private subagentShowcaseSubSessions(): JsonObj[] {
+    const now = this.baseNow;
+    const readmePending = this.readmeApprovalState === 'pending';
+    const readmeApproved = this.readmeApprovalState === 'approved';
+    const list: JsonObj[] = [
+      {
+        id: 'sub-user-only-run',
+        origin: 'user',
+        parentId: 'sess-user-sub-parent',
+        parentSessionId: 'sess-user-sub-parent',
+        title: 'Check error wording',
+        agentId: 'codex',
+        agentName: 'Codex',
+        model: 'gpt-5.5',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 62000,
+        createdAt: now - 90000,
+        updatedAt: now - 4000,
+      },
+      {
+        id: 'sub-plan-search',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Plan search page',
+        description: 'general-purpose',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 130000,
+        createdAt: now - 135000,
+        updatedAt: now - 3000,
+      },
+      {
+        id: 'sub-nested-tokens',
+        origin: 'subagent',
+        parentId: 'sub-plan-search',
+        parentSessionId: 'sub-plan-search',
+        title: 'Inspect token helpers',
+        description: 'Explore',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 42000,
+        createdAt: now - 45000,
+        updatedAt: now - 4000,
+      },
+      {
+        id: 'sub-check-readme',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Check README examples',
+        description: 'doc-writer',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: readmePending ? 'awaiting_permission' : (readmeApproved ? 'running' : 'ready'),
+        permissionCount: readmePending ? 1 : 0,
+        attention: readmePending ? 'permission' : 'none',
+        turnStartedAt: readmePending || readmeApproved ? now - 81000 : undefined,
+        createdAt: now - 90000,
+        updatedAt: now - 6000,
+      },
+      {
+        id: 'sub-review-utils',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Review helper utilities',
+        description: 'code-reviewer',
+        agentId: 'claude-code~work',
+        agentName: 'Claude Code (Work)',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 108000,
+        createdAt: now - 110000,
+        updatedAt: now - 4000,
+      },
+      {
+        id: 'sub-just-started',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Sketch empty states',
+        description: 'Explore',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 4000,
+        createdAt: now - 5000,
+        updatedAt: now - 2000,
+      },
+      {
+        id: 'sub-no-model',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Scan icon assets',
+        description: 'Explore',
+        agentId: 'opencode',
+        agentName: 'OpenCode',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 40000,
+        createdAt: now - 42000,
+        updatedAt: now - 7000,
+      },
+      {
+        id: 'sub-compare-api',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Compare legacy endpoints',
+        description: 'Explore',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'ready',
+        permissionCount: 0,
+        createdAt: now - 300000,
+        updatedAt: now - 252000,
+      },
+      {
+        id: 'sub-check-dates',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'List date formatting sites',
+        description: 'code-reviewer',
+        agentId: 'claude-code~work',
+        agentName: 'Claude Code (Work)',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'failed',
+        attention: 'error',
+        permissionCount: 0,
+        createdAt: now - 360000,
+        updatedAt: now - 296000,
+        lastTurn: { reason: 'failed', endedAt: now - 296000 },
+      },
+      {
+        id: 'sub-audit-layout',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Check export formatting',
+        description: 'Explore',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'ready',
+        permissionCount: 0,
+        createdAt: now - 420000,
+        updatedAt: now - 290000,
+        lastTurn: { reason: 'cancelled', endedAt: now - 290000 },
+      },
+      {
+        id: 'sub-pi-check',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Verify keyboard shortcuts',
+        description: 'Explore',
+        agentId: 'claude-code',
+        agentName: 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'ready',
+        permissionCount: 0,
+        createdAt: now - 480000,
+        updatedAt: now - 448000,
+      },
+      // Non-subagent sub-sessions beside them
+      {
+        id: 'sub-user-csv',
+        origin: 'user',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Add CSV export',
+        agentId: 'codex',
+        agentName: 'Codex',
+        model: 'gpt-5.5',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 185000,
+        createdAt: now - 240000,
+        updatedAt: now - 10000,
+      },
+      {
+        id: 'sub-csv-worker',
+        origin: 'subagent',
+        parentId: 'sub-user-csv',
+        parentSessionId: 'sub-user-csv',
+        title: 'Parse column headers',
+        description: 'Explore',
+        agentId: 'codex',
+        agentName: 'Codex',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 52000,
+        createdAt: now - 55000,
+        updatedAt: now - 8000,
+      },
+      {
+        id: 'sub-agent-empty',
+        origin: 'user',
+        parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID,
+        title: 'Compare two empty states',
+        agentId: 'gemini',
+        agentName: 'Gemini CLI',
+        model: 'gemini-3-pro',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'ready',
+        permissionCount: 0,
+        createdAt: now - 310000,
+        updatedAt: now - 238000,
+      },
+      // Two upstreams of one model under sess-gateway-models
+      {
+        id: 'sub-gw-opencode',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+        title: 'Benchmark opencode route',
+        description: 'Explore',
+        agentId: 'opencode',
+        agentName: 'OpenCode',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 64000,
+        createdAt: now - 70000,
+        updatedAt: now - 4000,
+      },
+      {
+        id: 'sub-gw-workbuddy',
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+        title: 'Benchmark workbuddy route',
+        description: 'Explore',
+        agentId: 'opencode',
+        agentName: 'OpenCode',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: 'running',
+        permissionCount: 0,
+        turnStartedAt: now - 49000,
+        createdAt: now - 55000,
+        updatedAt: now - 5000,
+      },
+    ];
+
+    // 40 sub-agents under sess-many-subagents (4 running + 36 finished) for scroll & read-throttle checks
+    for (let i = 1; i <= 40; i++) {
+      const padded = i < 10 ? `0${i}` : `${i}`;
+      const running = i <= 4;
+      list.push({
+        id: `sub-mod-${padded}`,
+        origin: 'subagent',
+        parentId: DEMO_SUBAGENT_MANY_RAW_ID,
+        parentSessionId: DEMO_SUBAGENT_MANY_RAW_ID,
+        title: `Audit module ${padded}`,
+        description: 'Explore',
+        agentId: i % 2 === 0 ? 'claude-code~work' : 'claude-code',
+        agentName: i % 2 === 0 ? 'Claude Code (Work)' : 'Claude Code',
+        projectPath: DEMO_PROJECT_HARMONY,
+        status: running ? 'running' : 'ready',
+        permissionCount: 0,
+        turnStartedAt: running ? now - (20000 + i * 7000) : undefined,
+        createdAt: now - (600000 - i * 8000),
+        updatedAt: running ? now - 3000 : now - (400000 - i * 6000),
+      });
+    }
+    return list;
   }
 
   private respondPermission(params: JsonObj): JsonObj {
@@ -1499,6 +1995,9 @@ export class DemoHostResponder {
     const optId = String(params['optionId'] ?? '');
     if (rawId === 'sess-sub-verifier' || reqId === 'perm-verifier-suite') {
       this.verifierApprovalState = optId.startsWith('allow') ? 'approved' : 'rejected';
+    }
+    if (rawId === 'sub-check-readme' || reqId === 'perm-readme-build') {
+      this.readmeApprovalState = optId.startsWith('allow') ? 'approved' : 'rejected';
     }
     return { ok: true };
   }
@@ -1768,6 +2267,31 @@ export class DemoHostResponder {
 
   private sessionRequests(rawSessionId: string): JsonObj {
     const now = this.baseNow;
+    if (this.isMac && rawSessionId === 'sub-check-readme' && this.readmeApprovalState === 'pending') {
+      return {
+        entries: [
+          {
+            id: 'req-perm-readme',
+            kind: 'tool',
+            at: now - 81000,
+            title: 'Bash',
+            toolKind: 'execute',
+            status: 'pending',
+            rawInput: JSON.stringify({ command: 'pnpm build' }),
+            permission: {
+              requestId: 'perm-readme-build',
+              risk: 'low',
+              options: [
+                { optionId: 'allow_once', id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'reject_once', id: 'reject_once', name: 'Deny', kind: 'reject_once' },
+              ],
+            },
+          },
+        ],
+        askedAt: { 'req-perm-readme': now - 81000 },
+        suggestions: [],
+      };
+    }
     if (this.isMac && rawSessionId === 'sess-sub-verifier' && this.verifierApprovalState === 'pending') {
       return {
         entries: [
@@ -1851,6 +2375,10 @@ export class DemoHostResponder {
   }
 
   private sessionSnapshot(rawSessionId: string): JsonObj {
+    if (this.isMac) {
+      const showcase = this.subagentShowcaseSnapshot(rawSessionId);
+      if (showcase !== null) return showcase;
+    }
     const now = this.baseNow;
     const isHero = this.isMac && rawSessionId === DEMO_HERO_SESSION_RAW_ID;
     const isDoneSwarm = this.isMac && rawSessionId === DEMO_SWARM_DONE_SESSION_RAW_ID;
@@ -2159,6 +2687,627 @@ export class DemoHostResponder {
     return { moved: true };
   }
 
+  private joinEntries(head: JsonObj[], middle: JsonObj[], tail?: JsonObj[]): JsonObj[] {
+    const out: JsonObj[] = [];
+    for (let i = 0; i < head.length; i++) out.push(head[i]);
+    for (let i = 0; i < middle.length; i++) out.push(middle[i]);
+    if (tail !== undefined) {
+      for (let i = 0; i < tail.length; i++) out.push(tail[i]);
+    }
+    return out;
+  }
+
+  private demoTools(prefix: string, count: number, startMs: number): JsonObj[] {
+    const out: JsonObj[] = [];
+    for (let i = 0; i < count; i++) {
+      out.push({
+        id: `${prefix}-t-${i + 1}`,
+        kind: 'tool',
+        at: startMs + i * 2500,
+        title: i % 2 === 0 ? 'Read' : 'Grep',
+        toolKind: i % 2 === 0 ? 'read' : 'search',
+        status: 'completed',
+        rawInput: JSON.stringify({ file_path: `src/pages/search-${i + 1}.ts` }),
+      });
+    }
+    return out;
+  }
+
+  private subagentShowcaseSnapshot(rawSessionId: string): JsonObj | null {
+    const now = this.baseNow;
+    const opts = this.agentsOptions();
+    const claudeCfg = opts[0]['config'];
+    const codexCfg = opts[2]['config'];
+    const geminiCfg = opts[3]['config'];
+    const opencodeCfg = opts[4]['config'];
+
+    if (rawSessionId === DEMO_SUBAGENT_PARENT_RAW_ID) {
+      return {
+        seq: 18,
+        older: 0,
+        session: {
+          id: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Build search page',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          model: 'claude-opus-5-6',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          branch: 'feat/search',
+          status: 'running',
+          turnStartedAt: now - 134000,
+          createdAt: now - 900000,
+          updatedAt: now - 5000,
+          config: claudeCfg,
+          usage: { used: 36000, size: 200000 },
+          background: [
+            { id: 'bg-dev', command: 'pnpm dev', title: 'pnpm dev', status: 'running', startedAt: now - 720000 },
+            { id: 'bg-lint', command: 'pnpm lint --fix src', title: 'pnpm lint --fix src', status: 'completed', summary: '(exit code 0)', startedAt: now - 240000, endedAt: now - 237000 },
+            { id: 'bg-fetch', command: 'git fetch origin main', title: 'git fetch origin main', status: 'completed', summary: '(exit code 0)', startedAt: now - 310000, endedAt: now - 309000 },
+          ],
+        },
+        entries: [
+          {
+            id: 'sp-u1',
+            kind: 'user',
+            at: now - 160000,
+            content: [{ type: 'text', text: 'Build a search page that filters items by title and tags. Inspect the existing code before editing.' }],
+          },
+          {
+            id: 'sp-a1',
+            kind: 'agent',
+            at: now - 140000,
+            markdown: 'These tasks are independent, so I split them across sub-agents while I scaffold the search bar.',
+          },
+          { id: 'sp-sa-1', kind: 'subagent', at: now - 135000, sessionId: 'sub-plan-search', title: 'Plan search page' },
+          { id: 'sp-sa-2', kind: 'subagent', at: now - 110000, sessionId: 'sub-review-utils', title: 'Review helper utilities' },
+          { id: 'sp-sa-3', kind: 'subagent', at: now - 90000, sessionId: 'sub-check-readme', title: 'Check README examples' },
+          { id: 'sp-sa-4', kind: 'subagent', at: now - 300000, sessionId: 'sub-compare-api', title: 'Compare legacy endpoints' },
+          { id: 'sp-sa-5', kind: 'subagent', at: now - 360000, sessionId: 'sub-check-dates', title: 'List date formatting sites' },
+          { id: 'sp-sa-6', kind: 'subagent', at: now - 420000, sessionId: 'sub-audit-layout', title: 'Check export formatting' },
+          { id: 'sp-sa-7', kind: 'subagent', at: now - 5000, sessionId: 'sub-just-started', title: 'Sketch empty states' },
+          { id: 'sp-sa-8', kind: 'subagent', at: now - 42000, sessionId: 'sub-no-model', title: 'Scan icon assets' },
+          { id: 'sp-sa-9', kind: 'subagent', at: now - 480000, sessionId: 'sub-pi-check', title: 'Verify keyboard shortcuts' },
+          { id: 'sp-sa-10', kind: 'subagent', at: now - 310000, sessionId: 'sub-agent-empty', title: 'Compare two empty states', startedSession: true },
+        ],
+      };
+    }
+
+    if (rawSessionId === DEMO_SUBAGENT_GATEWAY_RAW_ID) {
+      return {
+        seq: 6,
+        older: 0,
+        session: {
+          id: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+          title: 'Compare gateway routes',
+          agentId: 'opencode',
+          agentName: 'OpenCode',
+          model: 'opencode/deepseek-v4.1-flash',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          branch: 'feat/gateway-eval',
+          status: 'running',
+          turnStartedAt: now - 74000,
+          createdAt: now - 780000,
+          updatedAt: now - 8000,
+          config: opencodeCfg,
+          provider: { providerId: 'prov-magpie', model: 'opencode/deepseek-v4.1-flash' },
+        },
+        entries: [
+          { id: 'gw-u1', kind: 'user', at: now - 80000, content: [{ type: 'text', text: 'Compare DeepSeek V4.1 Flash through both Magpie upstreams.' }] },
+          { id: 'gw-sa-1', kind: 'subagent', at: now - 70000, sessionId: 'sub-gw-opencode', title: 'Benchmark opencode route' },
+          { id: 'gw-sa-2', kind: 'subagent', at: now - 55000, sessionId: 'sub-gw-workbuddy', title: 'Benchmark workbuddy route' },
+        ],
+      };
+    }
+
+    if (rawSessionId === DEMO_SUBAGENT_MANY_RAW_ID) {
+      return {
+        seq: 4,
+        older: 0,
+        session: {
+          id: DEMO_SUBAGENT_MANY_RAW_ID,
+          title: 'Audit 40 modules',
+          agentId: 'claude-code~work',
+          agentName: 'Claude Code (Work)',
+          model: 'claude-sonnet-5-6',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          branch: 'chore/module-audit',
+          status: 'running',
+          turnStartedAt: now - 190000,
+          createdAt: now - 1200000,
+          updatedAt: now - 9000,
+          config: claudeCfg,
+        },
+        entries: [
+          { id: 'many-u1', kind: 'user', at: now - 200000, content: [{ type: 'text', text: 'Audit all 40 feature modules for missing exports.' }] },
+        ],
+      };
+    }
+
+    if (rawSessionId === 'sub-plan-search') {
+      const entries: JsonObj[] = this.joinEntries(
+        [
+          { id: 'ps-u1', kind: 'user', at: now - 135000, content: [{ type: 'text', text: 'Inspect src/pages and src/api and write a read-only implementation plan for the search page.' }] },
+          { id: 'ps-a1', kind: 'agent', at: now - 125000, markdown: 'I will check the directory layout and existing list hooks first, then write a step-by-step plan.' },
+        ],
+        this.demoTools('ps', 14, now - 120000),
+        [
+          { id: 'ps-a2', kind: 'agent', at: now - 20000, markdown: 'The list page already exposes `useItems`, so search can filter directly in memory without adding a new endpoint. Checking test coverage for empty states next.' },
+        ],
+      );
+      return {
+        seq: 20,
+        older: 0,
+        session: {
+          id: 'sub-plan-search',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Plan search page',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 130000,
+          createdAt: now - 135000,
+          updatedAt: now - 3000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'general-purpose', canCancel: true, model: 'claude-opus-5-6', effort: 'xhigh' },
+          usage: {
+            used: 29500,
+            size: 1000000,
+            tokens: { input: 29500, output: 1204, cacheRead: 27800, cacheWrite: 1700 },
+            cache: { lastRequestAt: now - 48000, ttl: 300000 },
+          },
+          speed: {
+            last: { tokens: 1204, ms: 15400, approx: false, firstTokenMs: 380 },
+            recent: [
+              { rate: 48, approx: false }, { rate: 62, approx: false }, { rate: 41, approx: false },
+              { rate: 69, approx: false }, { rate: 54, approx: false }, { rate: 76, approx: false },
+              { rate: 44, approx: false }, { rate: 71, approx: false }, { rate: 58, approx: false },
+              { rate: 84, approx: false }, { rate: 67, approx: false }, { rate: 78, approx: false },
+            ],
+            turn: { tokens: 2420, ms: 32100, requests: 4, approx: 0 },
+            session: { tokens: 3820, ms: 51200, requests: 14, approx: 0 },
+          },
+        },
+        entries,
+      };
+    }
+
+    if (rawSessionId === 'sub-nested-tokens') {
+      return {
+        seq: 8,
+        older: 0,
+        session: {
+          id: 'sub-nested-tokens',
+          origin: 'subagent',
+          parentId: 'sub-plan-search',
+          title: 'Inspect token helpers',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 42000,
+          createdAt: now - 45000,
+          updatedAt: now - 4000,
+          subagent: { parentSessionId: 'sub-plan-search', description: 'Explore', canCancel: true, model: 'claude-haiku-5-5', effort: 'low' },
+          usage: { used: 8400, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'nt-u1', kind: 'user', at: now - 45000, content: [{ type: 'text', text: 'Check how search tokens normalize diacritics.' }] }],
+          this.demoTools('nt', 4, now - 40000),
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-check-readme') {
+      const pending = this.readmeApprovalState === 'pending';
+      const approved = this.readmeApprovalState === 'approved';
+      const entries: JsonObj[] = this.joinEntries(
+        [{ id: 'cr-u1', kind: 'user', at: now - 90000, content: [{ type: 'text', text: 'Verify all code snippets in README still build cleanly.' }] }],
+        this.demoTools('cr', 6, now - 86000),
+      );
+      if (pending) {
+        entries.push({
+          id: 'req-perm-readme',
+          kind: 'tool',
+          at: now - 81000,
+          title: 'Bash',
+          toolKind: 'execute',
+          status: 'pending',
+          rawInput: JSON.stringify({ command: 'pnpm build' }),
+          permission: {
+            requestId: 'perm-readme-build',
+            risk: 'low',
+            options: [
+              { optionId: 'allow_once', id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'reject_once', id: 'reject_once', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+        });
+      }
+      return {
+        seq: 12,
+        older: 0,
+        session: {
+          id: 'sub-check-readme',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Check README examples',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: pending ? 'awaiting_permission' : (approved ? 'running' : 'ready'),
+          turnStartedAt: pending || approved ? now - 81000 : undefined,
+          createdAt: now - 90000,
+          updatedAt: now - 6000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'doc-writer', canCancel: true, model: 'claude-haiku-5-5', effort: 'medium' },
+          usage: { used: 18200, size: 200000 },
+        },
+        entries,
+      };
+    }
+
+    if (rawSessionId === 'sub-review-utils') {
+      return {
+        seq: 14,
+        older: 0,
+        session: {
+          id: 'sub-review-utils',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Review helper utilities',
+          agentId: 'claude-code~work',
+          agentName: 'Claude Code (Work)',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 108000,
+          createdAt: now - 110000,
+          updatedAt: now - 4000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'code-reviewer', canCancel: true, model: 'claude-sonnet-5-6', effort: 'low' },
+          usage: { used: 247000, size: 272000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'ru-u1', kind: 'user', at: now - 110000, content: [{ type: 'text', text: 'Review query-matching helper utilities for edge cases.' }] }],
+          this.demoTools('ru', 9, now - 105000),
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-just-started') {
+      return {
+        seq: 2,
+        older: 0,
+        session: {
+          id: 'sub-just-started',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Sketch empty states',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 4000,
+          createdAt: now - 5000,
+          updatedAt: now - 2000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'Explore', canCancel: true, model: 'claude-opus-5-6', effort: 'xhigh' },
+        },
+        entries: [
+          { id: 'js-u1', kind: 'user', at: now - 5000, content: [{ type: 'text', text: 'Draft two empty-state layouts for zero search matches.' }] },
+        ],
+      };
+    }
+
+    if (rawSessionId === 'sub-no-model') {
+      return {
+        seq: 7,
+        older: 0,
+        session: {
+          id: 'sub-no-model',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Scan icon assets',
+          agentId: 'opencode',
+          agentName: 'OpenCode',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 40000,
+          createdAt: now - 42000,
+          updatedAt: now - 7000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'Explore', canCancel: true },
+          usage: { used: 12100, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'nm-u1', kind: 'user', at: now - 42000, content: [{ type: 'text', text: 'Find which search icons already exist in the icon registry.' }] }],
+          this.demoTools('nm', 4, now - 38000),
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-compare-api') {
+      return {
+        seq: 16,
+        older: 0,
+        session: {
+          id: 'sub-compare-api',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Compare legacy endpoints',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'ready',
+          createdAt: now - 300000,
+          updatedAt: now - 252000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'Explore', canCancel: false, model: 'claude-haiku-5-5' },
+          usage: { used: 24600, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'ca-u1', kind: 'user', at: now - 300000, content: [{ type: 'text', text: 'Check whether the existing list API already returns tag fields.' }] }],
+          this.demoTools('ca', 11, now - 296000),
+          [
+            { id: 'ca-a1', kind: 'agent', at: now - 253000, markdown: 'The existing list endpoint already returns `tags`, so search needs no new API route. Dates are returned in local time without an offset.' },
+            { id: 'ca-te1', kind: 'turn_end', at: now - 252000, stopReason: 'end_turn', durationMs: 48000 },
+          ],
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-check-dates') {
+      return {
+        seq: 11,
+        older: 0,
+        session: {
+          id: 'sub-check-dates',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'List date formatting sites',
+          agentId: 'claude-code~work',
+          agentName: 'Claude Code (Work)',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'failed',
+          createdAt: now - 360000,
+          updatedAt: now - 296000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'code-reviewer', canCancel: false, model: 'claude-sonnet-5-6', effort: 'low' },
+          usage: { used: 19400, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'cd-u1', kind: 'user', at: now - 360000, content: [{ type: 'text', text: 'Find all local date formatters that assume UTC.' }] }],
+          this.demoTools('cd', 7, now - 355000),
+          [
+            { id: 'cd-a1', kind: 'agent', at: now - 297000, markdown: 'Search check hit a syntax error in `date-range.ts` before finishing the scan.' },
+            { id: 'cd-te1', kind: 'turn_end', at: now - 296000, stopReason: 'failed', durationMs: 64000 },
+          ],
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-audit-layout') {
+      return {
+        seq: 9,
+        older: 0,
+        session: {
+          id: 'sub-audit-layout',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Check export formatting',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'ready',
+          createdAt: now - 420000,
+          updatedAt: now - 290000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'Explore', canCancel: false, model: 'claude-sonnet-5-6', effort: 'high' },
+          usage: { used: 15800, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'al-u1', kind: 'user', at: now - 420000, content: [{ type: 'text', text: 'Check CSV quoting rules across export helpers.' }] }],
+          this.demoTools('al', 5, now - 412000),
+          [
+            { id: 'al-te1', kind: 'turn_end', at: now - 290000, stopReason: 'cancelled', durationMs: 130000 },
+          ],
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-pi-check') {
+      return {
+        seq: 6,
+        older: 0,
+        session: {
+          id: 'sub-pi-check',
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Verify keyboard shortcuts',
+          agentId: 'claude-code',
+          agentName: 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'ready',
+          createdAt: now - 480000,
+          updatedAt: now - 448000,
+          subagent: { parentSessionId: DEMO_SUBAGENT_PARENT_RAW_ID, description: 'Explore', canCancel: false, model: 'claude-haiku-5-5 (medium)' },
+          usage: { used: 9200, size: 200000 },
+        },
+        entries: this.joinEntries(
+          [{ id: 'pi-u1', kind: 'user', at: now - 480000, content: [{ type: 'text', text: 'Check Cmd+K and Escape bindings in the search overlay.' }] }],
+          this.demoTools('pi', 3, now - 476000),
+          [
+            { id: 'pi-a1', kind: 'agent', at: now - 449000, markdown: 'Verified Cmd+K focuses the input and Escape dismisses the search panel cleanly.' },
+            { id: 'pi-te1', kind: 'turn_end', at: now - 448000, stopReason: 'end_turn', durationMs: 32000 },
+          ],
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-user-csv') {
+      return {
+        seq: 5,
+        older: 0,
+        session: {
+          id: 'sub-user-csv',
+          origin: 'user',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Add CSV export',
+          agentId: 'codex',
+          agentName: 'Codex',
+          model: 'gpt-5.5',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 185000,
+          createdAt: now - 240000,
+          updatedAt: now - 10000,
+          config: codexCfg,
+        },
+        entries: [
+          { id: 'uc-u1', kind: 'user', at: now - 240000, content: [{ type: 'text', text: 'Add a CSV export button beside the search filters.' }] },
+          { id: 'uc-sa-1', kind: 'subagent', at: now - 55000, sessionId: 'sub-csv-worker', title: 'Parse column headers' },
+        ],
+      };
+    }
+
+    if (rawSessionId === 'sub-csv-worker') {
+      return {
+        seq: 4,
+        older: 0,
+        session: {
+          id: 'sub-csv-worker',
+          origin: 'subagent',
+          parentId: 'sub-user-csv',
+          title: 'Parse column headers',
+          agentId: 'codex',
+          agentName: 'Codex',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - 52000,
+          createdAt: now - 55000,
+          updatedAt: now - 8000,
+          subagent: { parentSessionId: 'sub-user-csv', description: 'Explore', canCancel: true, model: 'gpt-5.5', effort: 'high' },
+        },
+        entries: this.joinEntries(
+          [{ id: 'cw-u1', kind: 'user', at: now - 55000, content: [{ type: 'text', text: 'List the fields exported by the existing JSON serializer.' }] }],
+          this.demoTools('cw', 3, now - 50000),
+        ),
+      };
+    }
+
+    if (rawSessionId === 'sub-agent-empty') {
+      return {
+        seq: 6,
+        older: 0,
+        session: {
+          id: 'sub-agent-empty',
+          origin: 'user',
+          parentId: DEMO_SUBAGENT_PARENT_RAW_ID,
+          title: 'Compare two empty states',
+          agentId: 'gemini',
+          agentName: 'Gemini CLI',
+          model: 'gemini-3-pro',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'ready',
+          createdAt: now - 310000,
+          updatedAt: now - 238000,
+          config: geminiCfg,
+        },
+        entries: [
+          { id: 'ae-u1', kind: 'user', at: now - 310000, from: { sessionId: DEMO_SUBAGENT_PARENT_RAW_ID }, content: [{ type: 'text', text: 'Compare keeping the search box visible vs showing recent items on zero matches.' }] },
+          { id: 'ae-a1', kind: 'agent', at: now - 239000, markdown: 'Keep the search input anchored on empty results and show the three most recently viewed items underneath.' },
+          { id: 'ae-te1', kind: 'turn_end', at: now - 238000, stopReason: 'end_turn', durationMs: 72000 },
+        ],
+      };
+    }
+
+    if (rawSessionId === 'sub-gw-opencode' || rawSessionId === 'sub-gw-workbuddy') {
+      const isOpencode = rawSessionId === 'sub-gw-opencode';
+      return {
+        seq: 7,
+        older: 0,
+        session: {
+          id: rawSessionId,
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+          title: isOpencode ? 'Benchmark opencode route' : 'Benchmark workbuddy route',
+          agentId: 'opencode',
+          agentName: 'OpenCode',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: 'running',
+          turnStartedAt: now - (isOpencode ? 64000 : 49000),
+          createdAt: now - (isOpencode ? 70000 : 55000),
+          updatedAt: now - 4000,
+          subagent: {
+            parentSessionId: DEMO_SUBAGENT_GATEWAY_RAW_ID,
+            description: 'Explore',
+            canCancel: true,
+            model: isOpencode ? 'opencode/deepseek-v4.1-flash' : 'workbuddy/deepseek-v4.1-flash',
+          },
+          usage: { used: isOpencode ? 14200 : 11800, size: 128000 },
+        },
+        entries: this.joinEntries(
+          [{ id: `${rawSessionId}-u1`, kind: 'user', at: now - 70000, content: [{ type: 'text', text: 'Measure streaming latency and JSON tool calling on this upstream.' }] }],
+          this.demoTools(rawSessionId, isOpencode ? 6 : 5, now - 62000),
+        ),
+      };
+    }
+
+    if (rawSessionId.startsWith('sub-mod-')) {
+      const idx = Number(rawSessionId.slice('sub-mod-'.length)) || 1;
+      const running = idx <= 4;
+      const isSecond = idx % 2 === 0;
+      const modelId = idx % 3 === 0 ? 'claude-haiku-5-5' : (idx % 3 === 1 ? 'claude-opus-5-6' : 'claude-sonnet-5-6');
+      const effort = idx % 4 === 0 ? undefined : (idx % 3 === 1 ? 'xhigh' : 'low');
+      const entries: JsonObj[] = this.joinEntries(
+        [{ id: `${rawSessionId}-u1`, kind: 'user', at: now - (600000 - idx * 8000), content: [{ type: 'text', text: `Audit module ${idx} exports.` }] }],
+        this.demoTools(rawSessionId, 2 + (idx % 7), now - (590000 - idx * 8000)),
+      );
+      if (!running) {
+        entries.push({ id: `${rawSessionId}-te1`, kind: 'turn_end', at: now - (400000 - idx * 6000), stopReason: 'end_turn', durationMs: 24000 + idx * 1000 });
+      }
+      return {
+        seq: 6,
+        older: 0,
+        session: {
+          id: rawSessionId,
+          origin: 'subagent',
+          parentId: DEMO_SUBAGENT_MANY_RAW_ID,
+          title: `Audit module ${rawSessionId.slice('sub-mod-'.length)}`,
+          agentId: isSecond ? 'claude-code~work' : 'claude-code',
+          agentName: isSecond ? 'Claude Code (Work)' : 'Claude Code',
+          projectPath: DEMO_PROJECT_HARMONY,
+          projectName: 'yuyu-harmonyos',
+          status: running ? 'running' : 'ready',
+          turnStartedAt: running ? now - (20000 + idx * 7000) : undefined,
+          createdAt: now - (600000 - idx * 8000),
+          updatedAt: running ? now - 3000 : now - (400000 - idx * 6000),
+          subagent: {
+            parentSessionId: DEMO_SUBAGENT_MANY_RAW_ID,
+            description: 'Explore',
+            canCancel: running,
+            model: modelId,
+            effort,
+          },
+          usage: { used: 8000 + idx * 400, size: 200000 },
+        },
+        entries,
+      };
+    }
+
+    return null;
+  }
+
   private answerDecision(params: JsonObj): JsonObj {
     const kind = String(params['kind'] ?? 'pick');
     const optionId = typeof params['optionId'] === 'string' ? (params['optionId'] as string) : undefined;
@@ -2176,7 +3325,7 @@ export class DemoHostResponder {
     return { answeredAt: now, undoUntil: now + 30000 };
   }
 
-  private botsList(): JsonObj {
+  private buildInitialBots(): JsonObj {
     const now = this.baseNow;
     if (this.isMac) {
       return {
@@ -2298,8 +3447,24 @@ export class DemoHostResponder {
     };
   }
 
+  private newBotChat(botId: string): JsonObj {
+    const bots = this.botsState['bots'] as JsonObj[];
+    const bot = bots.find((row: JsonObj): boolean => row['id'] === botId);
+    if (!bot) return {};
+    const chats = bot['chats'] as JsonObj[];
+    // As on the computer, the session starts with the first message. Reuse an empty chat.
+    const empty = chats.find((chat: JsonObj): boolean =>
+      chat['kind'] === 'user' && !chat['archived'] && !chat['sessionId']);
+    if (empty) return { chatId: empty['id'], bot };
+    const now = Date.now();
+    const chatId = 'demo-chat-' + botId + '-' + chats.length;
+    chats.push({ id: chatId, kind: 'user', sessionId: null, title: '', archived: false, createdAt: now, updatedAt: now });
+    bot['updatedAt'] = now;
+    return { chatId, bot };
+  }
+
   private botById(botId: string): JsonObj {
-    const list = this.botsList()['bots'] as JsonObj[];
+    const list = this.botsState['bots'] as JsonObj[];
     for (let i = 0; i < list.length; i++) {
       if (String(list[i]['id']) === botId) return { bot: list[i] };
     }
@@ -2743,6 +3908,14 @@ export class DemoHostResponder {
         isLocal: true, key: { set: false, last4: null }, endpoints: { chat: 'http://127.0.0.1:11434/v1' },
         models: [model('qwen3-coder:32b', 'Qwen3 Coder 32B', 128000, 0, 0)],
       },
+      {
+        id: 'prov-magpie', name: 'Magpie', icon: 'custom', kind: 'custom',
+        key: key('5A9C'), endpoints: { chat: 'https://gateway.magpie.test/v1' }, balance: balance(61.0, 240000),
+        models: [
+          model('opencode/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 128000, 0.2, 0.8),
+          model('workbuddy/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 128000, 0.2, 0.8),
+        ],
+      },
     ];
   }
 
@@ -2801,6 +3974,7 @@ export class DemoHostResponder {
       },
       opencode: {
         bindings: [
+          { providerId: 'prov-magpie', mainModel: 'opencode/deepseek-v4.1-flash' },
           { providerId: 'prov-openrouter', mainModel: 'deepseek/deepseek-r2' },
           { providerId: 'prov-ollama', mainModel: 'qwen3-coder:32b' },
         ],
@@ -2823,7 +3997,6 @@ export class DemoHostResponder {
     const now = this.baseNow;
     return {
       enabled: true,
-      activeLeasesCount: 1,
       servers: [
         {
           id: 'ssh-prod-sg',
@@ -2833,12 +4006,11 @@ export class DemoHostResponder {
           username: 'deploy',
           tier: 'production',
           credentialId: 'cred-ed25519',
-          group: 'Production',
-          tags: ['relay', 'ap-southeast'],
+          groups: ['Production'],
+          signIn: 'credential',
+          source: 'manual',
           note: 'Primary Singapore relay edge node',
           hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:k8vQ2xM9pR4tW7nL1cB6yH3jD5fS8gA0eZ', verifiedAt: now - 864000000 },
-          lastVerifiedAt: now - 1800000,
-          createdAt: now - 2592000000,
           updatedAt: now - 1800000,
         },
         {
@@ -2849,12 +4021,11 @@ export class DemoHostResponder {
           username: 'builder',
           tier: 'standard',
           credentialId: 'cred-ed25519',
-          group: 'Staging',
-          tags: ['ci', 'arm64'],
+          groups: ['Staging'],
+          signIn: 'credential',
+          source: 'manual',
           note: 'HarmonyOS & Android build runner',
           hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:mN4pL9rK2wQ7xV3bC6zF1hJ8tY5dG0sA2e', verifiedAt: now - 432000000 },
-          lastVerifiedAt: now - 3600000,
-          createdAt: now - 1728000000,
           updatedAt: now - 3600000,
         },
         {
@@ -2865,10 +4036,10 @@ export class DemoHostResponder {
           username: 'mlops',
           tier: 'standard',
           credentialId: 'cred-1p',
-          group: 'Lab',
-          tags: ['cuda', 'local'],
+          groups: ['Lab'],
+          signIn: 'credential',
+          source: 'manual',
           note: 'Local inference & benchmark server',
-          createdAt: now - 864000000,
           updatedAt: now - 86400000,
         },
       ],
@@ -2876,6 +4047,7 @@ export class DemoHostResponder {
         { id: 'cred-ed25519', label: 'Yuyu Infra Ed25519', authType: 'key', hasSecret: true, createdAt: now - 2592000000, updatedAt: now - 2592000000 },
         { id: 'cred-1p', label: '1Password SSH Agent', authType: 'agent', agentProvider: '1password', hasSecret: true, createdAt: now - 864000000, updatedAt: now - 864000000 },
       ],
+      plainTextSecrets: false,
     };
   }
 
@@ -3373,6 +4545,582 @@ export class DemoHostResponder {
       { id: 'mem-2', scope: 'project', title: 'HdsTabs Single-Applied Bottom Inset (#121)', description: 'Pass 4 vp barBottomMargin on gesture phones to prevent double-inset floating', body: 'Pass 4 vp barBottomMargin on gesture phones to prevent double-inset floating.', createdAt: this.baseNow - 3600000, updatedAt: this.baseNow - 3600000 },
       { id: 'mem-3', scope: 'global', title: 'Conventional Commits in English', description: 'Keep commit messages and code comments in English', body: 'Keep commit messages and code comments in English.', createdAt: this.baseNow - 172800000, updatedAt: this.baseNow - 172800000 },
       { id: 'mem-4', scope: 'bot', title: 'Daily Release Checklist', description: 'Summarize CI status before escalating failures', body: 'Always summarize failing CI jobs before escalating.', createdAt: this.baseNow - 7200000, updatedAt: this.baseNow - 7200000 },
+    ];
+  }
+}
+
+// Neutral, personal-data-free fixture for verifying three-place pinning across online, legacy, and offline computers.
+export const PIN_DEMO_MAC_ID: string = 'pin-mac';
+export const PIN_DEMO_WORKSTATION_ID: string = 'pin-workstation';
+export const PIN_DEMO_BUILD_ID: string = 'pin-build';
+export const PIN_DEMO_RELEASE_SESSION_ID: string = `${PIN_DEMO_MAC_ID}/sess-release-notes`;
+export const PIN_DEMO_LEGACY_SESSION_ID: string = `${PIN_DEMO_WORKSTATION_ID}/sess-tls-renew`;
+
+export function createGlobalPinDemoHosts(): DemoPairedHostSeed[] {
+  return [
+    {
+      id: PIN_DEMO_MAC_ID,
+      hostKey: 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',
+      name: 'Mac Studio',
+      platform: 'darwin',
+      version: '0.2.0',
+      route: 'direct',
+      addresses: [{ host: '192.168.1.50', port: 9876 }],
+      relay: { id: 'pin-mac-relay', urls: ['https://relay.example.test'] },
+    },
+    {
+      id: PIN_DEMO_WORKSTATION_ID,
+      hostKey: 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',
+      name: 'Workstation',
+      platform: 'linux',
+      version: '0.1.24',
+      route: 'relay',
+      addresses: [{ host: '10.10.0.12', port: 9876 }],
+      relay: { id: 'pin-ws-relay', urls: ['https://relay.example.test'] },
+    },
+    {
+      id: PIN_DEMO_BUILD_ID,
+      hostKey: 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE',
+      name: 'Build-01',
+      platform: 'linux',
+      version: '0.2.0',
+      route: 'relay',
+      addresses: [{ host: '10.10.0.21', port: 9876 }],
+      relay: { id: 'pin-build-relay', urls: ['https://relay.example.test'] },
+    },
+  ];
+}
+
+export class GlobalPinDemoResponder {
+  private readonly hostId: string;
+  private readonly isMac: boolean;
+  private readonly supportsSidebarPins: boolean;
+  private readonly baseNow: number;
+  private projects: JsonObj[];
+  private noProject: JsonObj;
+  private sessions: JsonObj[];
+  private tasks: JsonObj[];
+  private bots: JsonObj[];
+  private botPins: Record<string, JsonObj>;
+
+  constructor(hostId: string) {
+    this.hostId = hostId;
+    this.isMac = hostId === PIN_DEMO_MAC_ID;
+    this.supportsSidebarPins = this.isMac;
+    this.baseNow = Date.now();
+    this.projects = this.seedProjects();
+    this.noProject = this.isMac
+      ? { count: 1, sidebarPins: true }
+      : { count: 0 };
+    this.sessions = this.seedSessions();
+    this.tasks = this.seedTasks();
+    this.bots = this.seedBots();
+    this.botPins = this.isMac
+      ? {
+        'bot-release': { pinnedAt: this.baseNow - 300000, pinScope: 'sidebar' },
+        'bot-digest': { pinnedAt: this.baseNow - 240000 },
+      }
+      : {};
+  }
+
+  handle(rawJson: string): string | null {
+    const env = parseEnvelope(rawJson);
+    if (env === null) return null;
+    const result = this.dispatch(env.method, env.params);
+    return okResponse(env.id, result);
+  }
+
+  private dispatch(method: string, params: JsonObj): unknown {
+    switch (method) {
+      case 'host.info':
+        return {
+          name: this.isMac ? 'Mac Studio' : 'Workstation',
+          system: this.isMac ? 'macOS 15.4' : 'Ubuntu 24.04 LTS',
+          platform: this.isMac ? 'darwin' : 'linux',
+          arch: 'arm64',
+          version: this.supportsSidebarPins ? '0.2.0' : '0.1.24',
+          kind: this.isMac ? 'desktop' : 'daemon',
+          deviceId: this.hostId,
+        };
+      case 'agents.list':
+        return [
+          { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, cliInstalled: true, forkSession: true },
+          { id: 'codex', name: 'Codex', state: 'ready', registered: true, cliInstalled: true },
+          { id: 'gemini', name: 'Gemini CLI', state: 'ready', registered: true, cliInstalled: true },
+        ];
+      case 'projects.list':
+        return this.projects;
+      case 'projects.noProject':
+        return this.noProject;
+      case 'projects.pin':
+        return this.handleProjectPin(params);
+      case 'sessions.list':
+        return this.sessions.filter((s: JsonObj): boolean => s['archivedAt'] === undefined);
+      case 'sessions.archived':
+        return this.sessions.filter((s: JsonObj): boolean => s['archivedAt'] !== undefined);
+      case 'sessions.subagents':
+        return [];
+      case 'sessions.requests':
+        return [];
+      case 'sessions.pin':
+        return this.handleSessionPin(params);
+      case 'sessions.archive':
+        return this.handleSessionArchive(params, true);
+      case 'sessions.unarchive':
+        return this.handleSessionArchive(params, false);
+      case 'sessions.open':
+      case 'sessions.snapshot':
+        return this.sessionSnapshot(String(params['sessionId'] ?? 'sess-release-notes'));
+      case 'tasks.list':
+        return this.tasks.filter((t: JsonObj): boolean => t['archivedAt'] === undefined);
+      case 'tasks.update':
+        return this.handleTaskUpdate(params);
+      case 'bots.list':
+        return { bots: this.bots };
+      case 'bots.groups':
+        return { pins: this.botPins };
+      case 'bots.pin':
+        return this.handleBotPin(params);
+      case 'bots.channelsList':
+        return { channels: [] };
+      case 'bots.listTargets':
+        return { targets: [] };
+      case 'artifacts.list':
+        return [];
+      case 'routines.list':
+        return { problem: null, routines: [] };
+      case 'workflows.list':
+        return [];
+      case 'workflows.suggestions':
+        return [];
+      case 'sessions.send':
+      case 'sessions.read':
+      case 'sessions.config':
+        return { ok: true };
+      default:
+        return {};
+    }
+  }
+
+  private handleProjectPin(params: JsonObj): JsonObj {
+    const path = typeof params['path'] === 'string' ? params['path'] as string : null;
+    const pinned = params['pinned'] === true;
+    const scope = typeof params['scope'] === 'string' ? params['scope'] as string : undefined;
+    const now = Date.now();
+    if (path === null) {
+      if (pinned) {
+        this.noProject['pinnedAt'] = now;
+        if (scope === 'sidebar') this.noProject['pinScope'] = 'sidebar';
+        else delete this.noProject['pinScope'];
+      } else {
+        delete this.noProject['pinnedAt'];
+        delete this.noProject['pinScope'];
+      }
+      return { ok: true };
+    }
+    for (let i = 0; i < this.projects.length; i++) {
+      if (this.projects[i]['path'] === path) {
+        if (pinned) {
+          this.projects[i]['pinnedAt'] = now;
+          if (scope === 'sidebar') this.projects[i]['pinScope'] = 'sidebar';
+          else delete this.projects[i]['pinScope'];
+        } else {
+          delete this.projects[i]['pinnedAt'];
+          delete this.projects[i]['pinScope'];
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  private handleSessionPin(params: JsonObj): JsonObj {
+    const sessionId = String(params['sessionId'] ?? '');
+    const pinned = params['pinned'] === true;
+    const scope = typeof params['scope'] === 'string' ? params['scope'] as string : undefined;
+    const now = Date.now();
+    for (let i = 0; i < this.sessions.length; i++) {
+      if (this.sessions[i]['id'] === sessionId) {
+        if (pinned) {
+          this.sessions[i]['pinnedAt'] = now;
+          if (scope === 'project' || scope === 'global' || scope === 'sidebar') {
+            this.sessions[i]['pinScope'] = scope;
+          } else {
+            delete this.sessions[i]['pinScope'];
+          }
+        } else {
+          delete this.sessions[i]['pinnedAt'];
+          delete this.sessions[i]['pinScope'];
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  private handleSessionArchive(params: JsonObj, archive: boolean): JsonObj {
+    const sessionId = String(params['sessionId'] ?? '');
+    for (let i = 0; i < this.sessions.length; i++) {
+      if (this.sessions[i]['id'] === sessionId) {
+        if (archive) {
+          this.sessions[i]['archivedAt'] = Date.now();
+          delete this.sessions[i]['pinnedAt'];
+          delete this.sessions[i]['pinScope'];
+        } else {
+          delete this.sessions[i]['archivedAt'];
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  private handleTaskUpdate(params: JsonObj): JsonObj {
+    const taskId = String(params['taskId'] ?? '');
+    for (let i = 0; i < this.tasks.length; i++) {
+      if (this.tasks[i]['id'] === taskId) {
+        if (params['archived'] === true) {
+          this.tasks[i]['archivedAt'] = Date.now();
+          delete this.tasks[i]['pinnedAt'];
+          delete this.tasks[i]['pinScope'];
+        } else if (params['archived'] === false) {
+          delete this.tasks[i]['archivedAt'];
+        }
+        if (params['pinned'] === true) {
+          this.tasks[i]['pinnedAt'] = Date.now();
+          const scope = typeof params['pinScope'] === 'string' ? params['pinScope'] as string : undefined;
+          if (scope === 'project' || scope === 'global' || scope === 'sidebar') {
+            this.tasks[i]['pinScope'] = scope;
+          } else {
+            delete this.tasks[i]['pinScope'];
+          }
+        } else if (params['pinned'] === false) {
+          delete this.tasks[i]['pinnedAt'];
+          delete this.tasks[i]['pinScope'];
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  private handleBotPin(params: JsonObj): JsonObj {
+    const botId = String(params['botId'] ?? '');
+    const pinned = params['pinned'] === true;
+    const scope = typeof params['scope'] === 'string' ? params['scope'] as string : undefined;
+    if (!pinned) {
+      delete this.botPins[botId];
+    } else if (scope === 'sidebar') {
+      this.botPins[botId] = { pinnedAt: Date.now(), pinScope: 'sidebar' };
+    } else {
+      this.botPins[botId] = { pinnedAt: Date.now() };
+    }
+    return { pins: this.botPins };
+  }
+
+  private sessionSnapshot(sessionId: string): JsonObj {
+    const found = this.sessions.find((s: JsonObj): boolean => s['id'] === sessionId) ?? this.sessions[0];
+    const now = this.baseNow;
+    return {
+      seq: 2,
+      older: 0,
+      session: {
+        id: String(found?.['id'] ?? sessionId),
+        title: String(found?.['title'] ?? 'Write v2.3 release notes'),
+        agentId: String(found?.['agentId'] ?? 'claude-code'),
+        agentName: 'Claude Code',
+        model: 'claude-opus-4-6',
+        projectPath: String(found?.['projectPath'] ?? '/srv/demo/landing-page'),
+        projectName: 'landing-page',
+        branch: typeof found?.['branch'] === 'string' ? found['branch'] : 'release/v2.3',
+        status: 'idle',
+        createdAt: now - 3600000,
+        updatedAt: now - 120000,
+      },
+      entries: [
+        {
+          id: 'e-u1',
+          kind: 'user',
+          at: now - 480000,
+          content: [{ type: 'text', text: 'Summarize the highlights of v2.3 for the release notes.' }],
+        },
+        {
+          id: 'e-a1',
+          kind: 'agent',
+          at: now - 420000,
+          durationMs: 3200,
+          markdown: 'Here are the three highlights ready for the top of the changelog:\n\n- Pricing page updated to three tiers\n- Search API latency reduced by 4x\n- Fixed occasional stall when uploading large files',
+        },
+      ],
+    };
+  }
+
+  private seedProjects(): JsonObj[] {
+    const now = this.baseNow;
+    if (this.isMac) {
+      return [
+        {
+          name: 'api-server',
+          path: '/srv/demo/api-server',
+          folders: ['/srv/demo/api-server'],
+          isRepository: true,
+          lastOpenedAt: now - 120000,
+          pinnedAt: now - 280000,
+          pinScope: 'sidebar',
+          order: 0,
+          icon: { kind: 'icon', value: 'server', color: 'blue' },
+        },
+        {
+          name: 'design-notes',
+          path: '/srv/demo/design-notes',
+          folders: ['/srv/demo/design-notes'],
+          isRepository: false,
+          lastOpenedAt: now - 540000,
+          pinnedAt: now - 200000,
+          order: 1,
+          icon: { kind: 'icon', value: 'layers', color: 'purple' },
+        },
+        {
+          name: 'landing-page',
+          path: '/srv/demo/landing-page',
+          folders: ['/srv/demo/landing-page'],
+          isRepository: true,
+          lastOpenedAt: now - 180000,
+          order: 2,
+          icon: { kind: 'icon', value: 'globe', color: 'orange' },
+        },
+      ];
+    }
+    return [
+      {
+        name: 'infra',
+        path: '/srv/demo/infra',
+        folders: ['/srv/demo/infra'],
+        isRepository: true,
+        lastOpenedAt: now - 600000,
+        pinnedAt: now - 160000,
+        order: 0,
+        icon: { kind: 'icon', value: 'cloud', color: 'green' },
+      },
+      {
+        name: 'web-docs',
+        path: '/srv/demo/web-docs',
+        folders: ['/srv/demo/web-docs'],
+        isRepository: true,
+        lastOpenedAt: now - 2400000,
+        order: 1,
+        icon: { kind: 'icon', value: 'terminal', color: 'slate' },
+      },
+    ];
+  }
+
+  private seedSessions(): JsonObj[] {
+    const now = this.baseNow;
+    if (this.isMac) {
+      return [
+        {
+          id: 'sess-release-notes',
+          title: 'Write v2.3 release notes',
+          agentId: 'claude-code',
+          model: 'claude-opus-4-6',
+          projectPath: '/srv/demo/landing-page',
+          branch: 'release/v2.3',
+          status: 'ready',
+          attention: 'unread',
+          pinnedAt: now - 240000,
+          pinScope: 'sidebar',
+          createdAt: now - 3600000,
+          updatedAt: now - 120000,
+        },
+        {
+          id: 'sess-search-api',
+          title: 'Speed up search endpoint',
+          agentId: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: '/srv/demo/api-server',
+          branch: 'perf/search-index',
+          status: 'ready',
+          attention: 'none',
+          pinnedAt: now - 220000,
+          pinScope: 'project',
+          createdAt: now - 86400000,
+          updatedAt: now - 1800000,
+        },
+        {
+          id: 'sess-api-timeout',
+          title: 'Trace upstream timeout spikes',
+          agentId: 'codex',
+          model: 'gpt-5.3-codex',
+          projectPath: '/srv/demo/api-server',
+          branch: 'fix/upstream-timeout',
+          status: 'running',
+          turnStartedAt: now - 45000,
+          createdAt: now - 5400000,
+          updatedAt: now - 45000,
+        },
+        {
+          id: 'sess-pricing-tiers',
+          title: 'Update pricing to three tiers',
+          agentId: 'codex',
+          model: 'gpt-5.3-codex',
+          projectPath: '/srv/demo/landing-page',
+          branch: 'feat/pricing-v3',
+          status: 'ready',
+          pinnedAt: now - 180000,
+          pinScope: 'project',
+          createdAt: now - 10800000,
+          updatedAt: now - 7200000,
+        },
+        {
+          id: 'sess-passkey-login',
+          title: 'Add passkey sign-in flow',
+          agentId: 'gemini',
+          model: 'gemini-3-pro',
+          projectPath: '/srv/demo/landing-page',
+          branch: 'feat/passkey',
+          status: 'running',
+          turnStartedAt: now - 90000,
+          createdAt: now - 14400000,
+          updatedAt: now - 90000,
+        },
+        {
+          id: 'sess-weekly-todo',
+          title: 'Organize weekly checklist',
+          agentId: 'claude-code',
+          scratch: true,
+          projectPath: '',
+          status: 'ready',
+          createdAt: now - 10800000,
+          updatedAt: now - 10800000,
+        },
+      ];
+    }
+    return [
+      {
+        id: 'sess-tls-renew',
+        title: 'Automate TLS certificate renewal',
+        agentId: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/srv/demo/infra',
+        branch: 'ops/acme-auto',
+        status: 'ready',
+        pinnedAt: now - 150000,
+        createdAt: now - 18000000,
+        updatedAt: now - 14400000,
+      },
+      {
+        id: 'sess-docs-nav',
+        title: 'Simplify sidebar navigation guide',
+        agentId: 'codex',
+        model: 'gpt-5.3-codex',
+        projectPath: '/srv/demo/web-docs',
+        branch: 'docs/sidebar',
+        status: 'ready',
+        createdAt: now - 25200000,
+        updatedAt: now - 3600000,
+      },
+    ];
+  }
+
+  private seedTasks(): JsonObj[] {
+    if (!this.isMac) return [];
+    const now = this.baseNow;
+    return [
+      {
+        id: 'task-db-driver',
+        title: 'Upgrade database driver',
+        workflowId: 'wf-driver-upgrade',
+        workflowName: 'Driver Upgrade',
+        projectPath: '/srv/demo/api-server',
+        status: 'running',
+        running: true,
+        needsYou: false,
+        error: false,
+        unread: false,
+        pinnedAt: now - 190000,
+        pinScope: 'sidebar',
+        steps: [
+          { id: 'st-1', name: 'Audit', state: 'done', rounds: 1 },
+          { id: 'st-2', name: 'Migrate', state: 'running', rounds: 1 },
+          { id: 'st-3', name: 'Verify', state: 'waiting', rounds: 0 },
+        ],
+        createdAt: now - 7200000,
+        updatedAt: now - 7200000,
+      },
+    ];
+  }
+
+  private seedBots(): JsonObj[] {
+    const now = this.baseNow;
+    if (this.isMac) {
+      return [
+        {
+          id: 'bot-release',
+          name: 'Release Bot',
+          handle: 'release-bot',
+          description: 'Prepares changelogs and validates release builds',
+          avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+          agentId: 'claude-code',
+          status: 'working',
+          paused: false,
+          activeCount: 1,
+          needsYouCount: 0,
+          todayCount: 4,
+          unread: true,
+          createdAt: now - 864000000,
+          updatedAt: now - 180000,
+          lastActivityAt: now - 180000,
+        },
+        {
+          id: 'bot-digest',
+          name: 'Weekly Digest',
+          handle: 'weekly-digest',
+          description: 'Drafts weekly engineering summaries',
+          avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+          agentId: 'gemini',
+          status: 'idle',
+          paused: false,
+          activeCount: 0,
+          needsYouCount: 0,
+          todayCount: 2,
+          unread: true,
+          createdAt: now - 604800000,
+          updatedAt: now - 900000,
+          lastActivityAt: now - 900000,
+        },
+        {
+          id: 'bot-audit',
+          name: 'Nightly Audit',
+          handle: 'nightly-audit',
+          description: 'Checks CI and dependency drift every night',
+          avatar: { kind: 'preset', preset: 'rabbit', palette: 'sage' },
+          agentId: 'codex',
+          status: 'idle',
+          paused: false,
+          activeCount: 0,
+          needsYouCount: 0,
+          todayCount: 3,
+          unread: false,
+          createdAt: now - 432000000,
+          updatedAt: now - 3600000,
+          lastActivityAt: now - 3600000,
+        },
+      ];
+    }
+    return [
+      {
+        id: 'bot-ci',
+        name: 'CI Watcher',
+        handle: 'ci-watcher',
+        description: 'Monitors build queues and flaky tests',
+        avatar: { kind: 'preset', preset: 'bear', palette: 'amber' },
+        agentId: 'codex',
+        status: 'idle',
+        paused: false,
+        activeCount: 0,
+        needsYouCount: 0,
+        todayCount: 1,
+        unread: false,
+        createdAt: now - 518400000,
+        updatedAt: now - 5400000,
+        lastActivityAt: now - 5400000,
+      },
     ];
   }
 }

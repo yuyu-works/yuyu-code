@@ -47,7 +47,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SetButton } from '@renderer/features/settings/controls'
 import {
@@ -559,9 +559,7 @@ export function FleetUpdateCard() {
                             {t('common:actions.cancel')}
                           </SetButton>
                         )}
-                        {node.phase === 'checking' && (
-                          <TurnDots phase="working" className="size-3" />
-                        )}
+                        {node.phase === 'checking' && <WaitDots className="size-3" />}
                         {node.phase === 'waiting_idle' && (
                           <>
                             <SetButton
@@ -595,7 +593,7 @@ export function FleetUpdateCard() {
                               {t('fleet.reconnect')}
                             </SetButton>
                           ) : (
-                            <TurnDots phase="working" className="size-3" />
+                            <WaitDots className="size-3" />
                           ))}
                         {node.phase === 'awaiting_confirmation' &&
                           (canAnswerUpdateConfirmation(node.confirmation, fleet.selfDeviceId) ? (
@@ -798,7 +796,7 @@ export function FleetUpdateCard() {
                     )}
                     {item.phase === 'installing' && (
                       <>
-                        <TurnDots phase="working" className="size-3" />
+                        <WaitDots className="size-3" />
                         <SetButton
                           variant="ghost"
                           size="sm"
@@ -1070,9 +1068,7 @@ export function FleetTaskDialog({
               disabled={busy && pendingAction !== 'confirm:cancel'}
               onClick={() => void handleSkip()}
             >
-              {pendingAction === 'confirm:cancel' && (
-                <TurnDots phase="working" className="size-3" />
-              )}
+              {pendingAction === 'confirm:cancel' && <WaitDots className="size-3 text-current" />}
               {t('fleet.skipHost')}
             </Button>
           )}
@@ -1084,21 +1080,19 @@ export function FleetTaskDialog({
               disabled={busy}
               onClick={() => void handleConfirm('now')}
             >
-              {pendingAction === 'confirm:now' && <TurnDots phase="working" className="size-3" />}
+              {pendingAction === 'confirm:now' && <WaitDots className="size-3 text-current" />}
               {hasBackground ? t('fleet.stopAndRestart') : t('fleet.restartNow')}
             </Button>
           )}
           {offersWhenIdle && (
             <AlertDialogAction disabled={busy} onClick={() => void handleConfirm('whenIdle')}>
-              {pendingAction === 'confirm:whenIdle' && (
-                <TurnDots phase="working" className="size-3" />
-              )}
+              {pendingAction === 'confirm:whenIdle' && <WaitDots className="size-3 text-current" />}
               {t('fleet.restartWhenIdle')}
             </AlertDialogAction>
           )}
           {offersNow && !offersWhenIdle && (
             <AlertDialogAction disabled={busy} onClick={() => void handleConfirm('now')}>
-              {pendingAction === 'confirm:now' && <TurnDots phase="working" className="size-3" />}
+              {pendingAction === 'confirm:now' && <WaitDots className="size-3 text-current" />}
               {hasUnsaved
                 ? t('fleet.restartWithoutSaving')
                 : hasBackground

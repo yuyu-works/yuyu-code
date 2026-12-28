@@ -5,6 +5,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import {
   computeStepDurationMs,
+  effectiveSessionPinScope,
   latestStepNeed,
   latestStepRound,
   rawSessionIdOf,
@@ -44,6 +45,8 @@ import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
 import { AgentBubble } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
+import { archiveSessionWithPinUndo } from './PinPlaceSheet';
+import { SubagentCountBadge } from './SubagentRows';
 import { SwarmSidebarMemberRows } from './SwarmMarks';
 import { TaskMark } from './TaskRing';
 import { TurnDots } from './TurnDots';
@@ -143,10 +146,12 @@ export function homeNodeKey(node: HomeNode, view?: TaskViewSummary): string {
   if (node.kind === 'task' && node.task !== undefined) {
     const t = node.task;
     const viewSig = view !== undefined ? `${view.rounds.length}:${view.needs.length}:${view.workflow !== undefined ? 1 : 0}` : '';
-    return `${node.id}|${t.updatedAt}|${t.status}|${t.unread ? 1 : 0}|${t.pinnedAt ?? 0}|${stepStatesKey(t.steps)}|${viewSig}|${childParts.join(',')}`;
+    return `${node.id}|${t.updatedAt}|${t.status}|${t.unread ? 1 : 0}|${t.pinnedAt ?? 0}|${t.pinScope ?? ''}|${stepStatesKey(t.steps)}|${viewSig}|${childParts.join(',')}`;
   }
   const s = node.session;
-  return `${node.id}|${s?.updatedAt ?? 0}|${s?.phase ?? ''}|${s?.unread ? 1 : 0}|${s?.pinnedAt ?? 0}|${s?.lastTurnReason ?? ''}|${node.subagents.length}|${childParts.join(',')}`;
+  const subSig = node.subagents.map((sa: SessionSummary): string =>
+    `${sa.id}:${sa.status ?? ''}:${sa.phase}:${sa.pendingRequestCount}`).join(',');
+  return `${node.id}|${s?.updatedAt ?? 0}|${s?.phase ?? ''}|${s?.unread ? 1 : 0}|${s?.pinnedAt ?? 0}|${s?.pinScope ?? ''}|${s?.lastTurnReason ?? ''}|${s?.stillRunningSubagents ?? 0}|${subSig}|${childParts.join(',')}`;
 }
 
 /** How long ago a computer went out of reach, while it is. */
@@ -161,7 +166,7 @@ export function homeWorkflowLine(
   nowMs: number,
   language: AppLanguage,
 ): WorkflowLine | undefined {
-  const when = (at: number): string => relativeTimeText(at, language, nowMs);
+  const when = (at: number): string => relativeTimeText(store.onPhoneClock(node.hostId, at), language, nowMs);
   const task = node.task;
   if (task !== undefined) {
     // One that no conversation started shows what it changed once it is done.
@@ -278,7 +283,7 @@ export struct HomeTreeChildRow {
 
   private stateColor(state: ChildRenderState): string {
     if (state.kind === 'asks') return this.palette.att;
-    if (state.kind === 'needs_you') return this.palette.warning;
+    if (state.kind === 'needs_you') return this.palette.att;
     if (state.kind === 'done') return this.palette.success;
     if (state.kind === 'failed') return this.palette.dangerStrong;
     return this.palette.ink3;
@@ -416,7 +421,15 @@ export struct HomeTreeChildRow {
               .flexShrink(0);
           }
 
-          if (this.runningSubagentCount() > 0) {
+          if (this.child.sessionId !== undefined && this.child.sessionId.length > 0) {
+            SubagentCountBadge({
+              store: this.store,
+              sessionId: this.child.sessionId,
+              palette: this.palette,
+              strings: this.strings,
+              compact: true,
+            });
+          } else if (this.runningSubagentCount() > 0) {
             Row({ space: 3 }) {
               YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
               Text(`${this.runningSubagentCount()}`)
@@ -462,7 +475,7 @@ export struct HomeTreeChildRow {
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'running') {
         if (resolveChildState(this.child, this.node, this.taskView(), this.strings).since !== undefined) {
           Text(formatElapsedUnits(
-            Math.max(0, (this.nowMs - (resolveChildState(this.child, this.node, this.taskView(), this.strings).since ?? this.nowMs)) / 1000),
+            Math.max(0, (this.nowMs - this.store.onPhoneClock(this.node.hostId, resolveChildState(this.child, this.node, this.taskView(), this.strings).since ?? this.nowMs)) / 1000),
             this.strings.localeCode
           ))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -496,7 +509,7 @@ export struct HomeTreeChildRow {
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'needs_you') {
         Text(resolveChildState(this.child, this.node, this.taskView(), this.strings).needLabel ?? this.strings.taskNeedsYou)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.warning)
+          .fontColor(this.palette.att)
           .maxLines(1);
       } else {
         YuyuIcon({ icon: 'timer', iconSize: 13, tint: this.palette.faint });
@@ -580,13 +593,13 @@ export struct HomeTaskNodeCard {
   private trailingTime(): string {
     const task = this.task();
     if (task.status !== 'running') {
-      return formatClockTime(task.updatedAt, this.strings);
+      return formatClockTime(this.store.onPhoneClock(this.node.hostId, task.updatedAt), this.strings);
     }
     if (!this.isHostConnected()) return '';
     if (this.node.group === 'needs_you') {
-      return formatShortRelative(task.updatedAt, this.nowMs, this.strings);
+      return formatShortRelative(this.store.onPhoneClock(this.node.hostId, task.updatedAt), this.nowMs, this.strings);
     }
-    const seconds = Math.max(0, Math.floor((this.nowMs - task.createdAt) / 1000));
+    const seconds = Math.max(0, Math.floor((this.nowMs - this.store.onPhoneClock(this.node.hostId, task.createdAt)) / 1000));
     return seconds < 60
       ? fmt(this.strings.ovSecondsShort, seconds)
       : fmt(this.strings.homeMinutes, Math.floor(seconds / 60));
@@ -679,7 +692,7 @@ export struct HomeTaskNodeCard {
               bubbleColor: this.palette.subtle,
               okColor: this.palette.ok,
               foxColor: this.palette.fox,
-              amberColor: this.palette.attDot,
+              waitsColor: this.palette.attDot,
               dangerColor: this.palette.dangerStrong,
               trackColor: this.palette.ringTrack,
               offColor: this.palette.ringTrack,
@@ -709,7 +722,7 @@ export struct HomeTaskNodeCard {
                 .wordBreak(WordBreak.BREAK_ALL)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              if (this.task().pinnedAt !== undefined) {
+              if (effectiveSessionPinScope(this.task().pinnedAt, this.task().pinScope) === 'project') {
                 YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
               }
               if (this.task().unread) {
@@ -914,6 +927,10 @@ export struct HomeSessionNodeCard {
                 bubbleColor: this.palette.subtle,
                 ink: this.palette.ink,
                 bubbleSize: PARENT_BUBBLE_SIZE,
+                accountColor: (this.node.needsYou && !this.isOpen()) || this.node.running
+                  ? ''
+                  : this.store.agentDotColor(this.session().hostId, this.session().agentId),
+                dotRingColor: this.palette.app,
               });
             }
             if (this.node.needsYou && !this.isOpen()) {
@@ -924,7 +941,7 @@ export struct HomeSessionNodeCard {
                 .backgroundColor(this.palette.attDot)
                 .border({ width: 2, color: this.palette.app })
                 .offset({ x: 2, y: 2 });
-            } else if (this.session().phase === 'running' || (this.store.subSessionStats(this.session().id)?.running ?? 0) > 0) {
+            } else if (this.node.running) {
               Row() {
                 TurnDots({
                   phase: 'chase',
@@ -953,31 +970,25 @@ export struct HomeSessionNodeCard {
                 .wordBreak(WordBreak.BREAK_ALL)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              if (this.activeSubagentCount() > 0) {
-                Row({ space: 3 }) {
-                  YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
-                  Text(`${this.activeSubagentCount()}`)
-                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink2);
-                }
-                .padding({ left: 5, right: 6, top: 2, bottom: 2 })
-                .borderRadius(999)
-                .backgroundColor(this.palette.subtle);
-              }
+              SubagentCountBadge({
+                store: this.store,
+                sessionId: this.session().id,
+                palette: this.palette,
+                strings: this.strings,
+              });
               if (this.session().worktree !== undefined) {
-                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.control });
+                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.faint });
               }
               if (this.store.isSessionMuted(this.session().id)) {
                 YuyuIcon({ icon: 'bell-off', iconSize: 12.5, tint: this.palette.faint });
               }
-              if (this.session().pinned === true) {
+              if (effectiveSessionPinScope(this.session().pinnedAt, this.session().pinScope) === 'project') {
                 YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
               }
               if (this.session().unread) {
                 Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.control);
               }
-              Text(formatClockTime(this.session().updatedAt, this.strings))
+              Text(formatClockTime(this.store.onPhoneClock(this.node.hostId, this.session().updatedAt), this.strings))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);
@@ -1160,7 +1171,7 @@ export struct HomeSessionNodeCard {
               nowMs: this.nowMs,
               onSelectSession: this.onSelectSession,
             });
-          }, (child: HomeChild) => `${child.id}:${child.session?.phase ?? ''}:${child.session?.updatedAt ?? 0}:${child.placeLast ? 1 : 0}`);
+          }, (child: HomeChild) => `${child.id}:${child.session?.phase ?? ''}:${child.session?.updatedAt ?? 0}:${child.sessionId !== undefined ? this.store.runningSubagentCount(child.sessionId) : 0}:${this.store.showFinishedSubagents ? 1 : 0}:${child.placeLast ? 1 : 0}`);
         }
         .width('100%')
         .padding({ bottom: 6 });
@@ -1171,11 +1182,6 @@ export struct HomeSessionNodeCard {
 }
 
 // MARK: - Shared Session Actions, Rename Modal & Archive-with-Children Sheet (1:1 with iOS HomeMenu.swift)
-
-interface ArchiveOnlyWireParams {
-  sessionId: string;
-  subSessions: boolean;
-}
 
 /** Copies a session's CLI resume command to the system clipboard and shows a subtle toast. */
 export function copyResumeCommandToClipboard(
@@ -1264,18 +1270,7 @@ export function userSubSessionsOf(store: AppStore, parentFullId: string): Sessio
 
 /** Archives only this session while leaving sub-sessions in the list (`sessions.archive` with `subSessions: false`). */
 export async function archiveSessionOnly(store: AppStore, fullSessionId: string): Promise<boolean> {
-  const slash = fullSessionId.indexOf('/');
-  if (slash <= 0) return store.archiveSession(fullSessionId);
-  const hostId = fullSessionId.slice(0, slash);
-  const rawId = fullSessionId.slice(slash + 1);
-  if (!store.isHostConnected(hostId)) return false;
-  const params: ArchiveOnlyWireParams = { sessionId: rawId, subSessions: false };
-  try {
-    await store.requestHost(hostId, 'sessions.archive', params);
-    return true;
-  } catch {
-    return store.archiveSession(fullSessionId);
-  }
+  return store.archiveSession(fullSessionId, false);
 }
 
 export interface ArchiveChildrenAsk {
@@ -1292,6 +1287,7 @@ export struct RenameSessionModal {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  canSubmit?: () => boolean;
   onDismiss: () => void = () => {};
 
   @State private titleDraft: string = '';
@@ -1303,6 +1299,10 @@ export struct RenameSessionModal {
 
   private async submit(): Promise<void> {
     if (this.saving) return;
+    if (this.canSubmit && !this.canSubmit()) {
+      this.onDismiss();
+      return;
+    }
     this.saving = true;
     const trimmed = this.titleDraft.trim();
     try {
@@ -1401,6 +1401,8 @@ export struct ArchiveWithChildrenSheet {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
+  canSubmit?: () => boolean;
+  onArchive?: (includeChildren: boolean) => Promise<void>;
   onDismiss: () => void = () => {};
 
   @State private workByRawId: Record<string, RunningWork> = {};
@@ -1412,6 +1414,19 @@ export struct ArchiveWithChildrenSheet {
 
   private lang(): AppLanguage {
     return this.strings.language;
+  }
+
+  private async archive(includeChildren: boolean): Promise<void> {
+    if (this.canSubmit && (this.busy || !this.canSubmit())) return;
+    if (this.onArchive && this.busy) return;
+    this.busy = true;
+    try {
+      if (this.onArchive) await this.onArchive(includeChildren);
+      else await archiveSessionWithPinUndo(this.store, this.ask.summary.id, this.lang(), includeChildren);
+    } finally {
+      this.busy = false;
+      this.onDismiss();
+    }
   }
 
   private async loadRunningWork(): Promise<void> {
@@ -1440,7 +1455,7 @@ export struct ArchiveWithChildrenSheet {
     if (Date.now() - kid.updatedAt < 60000) {
       return hs.idleSimple;
     }
-    return hs.idleFinishedAgo.replace('{ago}', formatShortRelative(kid.updatedAt, Date.now(), this.strings));
+    return hs.idleFinishedAgo.replace('{ago}', formatShortRelative(this.store.onPhoneClock(kid.hostId, kid.updatedAt), Date.now(), this.strings));
   }
 
   private kidHasCommand(kid: SessionSummary): boolean {
@@ -1571,13 +1586,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void archiveSessionOnly(this.store, this.ask.summary.id).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(false); });
 
           Button(homeNewSessionStrings(this.lang()).stopAndArchiveAll, { type: ButtonType.Normal })
             .width('100%')
@@ -1588,13 +1597,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.dangerStrong)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void this.store.archiveSession(this.ask.summary.id).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(true); });
 
           Button(projectStrings(this.lang()).cancel, { type: ButtonType.Normal })
             .width('100%')

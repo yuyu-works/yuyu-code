@@ -441,9 +441,10 @@ button.avs-bar__switch:hover,
 .avs-btn.avs-ver:is(:hover, [aria-pressed='true']) {
   color: var(--text-primary);
 }
+/* color-role: warns that the version shown is an earlier one */
 .avs-btn.avs-ver[data-tone='earlier'] {
-  background: color-mix(in srgb, var(--attention) 10%, transparent);
-  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: color-mix(in srgb, var(--warning) 80%, var(--text-primary));
 }
 .avs-btn.avs-ver[data-save] {
   gap: 4px;
@@ -574,6 +575,7 @@ button.avs-bar__switch:hover,
 .avs[data-full] .avs-seg__n {
   right: 6px;
 }
+/* color-role: replies to read, which hold no agent up */
 .avs-seg__n[data-waiting] {
   background: var(--control-on);
   color: var(--on-fill);

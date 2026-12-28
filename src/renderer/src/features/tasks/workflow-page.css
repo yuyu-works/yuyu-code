@@ -222,7 +222,7 @@
   color: var(--thread-muted);
 }
 .k-wfs[data-look='wait'] > .k-wfs__end {
-  color: var(--warning);
+  color: var(--attention);
 }
 .k-wfs[data-look='stuck'] > .k-wfs__end {
   color: var(--danger);

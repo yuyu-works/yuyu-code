@@ -3,8 +3,9 @@
 //   live `TurnDots` working indicator, Liquid Glass `Direct message · @member` banner (`Request model switch`),
 //   lightweight composer with fixed model chip, and read-only `Removed` footer for killed members.
 
-import { parseMarkdown } from '@yuyu/kit';
-import type { MarkdownBlock } from '@yuyu/kit';
+import { LengthMetrics } from '@kit.ArkUI';
+import { modelNameOnly, parseMarkdown } from '@yuyu/kit';
+import type { MarkdownBlock, RanModel } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
   buildSwarmDirectMessageParams,
@@ -17,6 +18,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { ModelNameLine } from '../components/ComposerParts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
@@ -57,6 +59,13 @@ export struct SwarmMemberDMPage {
 
   private copy(): WorkbenchSwarmCopy {
     return workbenchSwarmCopy(this.language);
+  }
+
+  /** The member's model as the coordinator's menus name it. */
+  private memberModel(): RanModel {
+    const id = this.member.model ?? '';
+    return id.length > 0 ? this.store.ranModelOf(this.coordinatorFullSessionId, id)
+      : { words: modelNameOnly('default'), effort: '' };
   }
 
   private roleLabel(): string {
@@ -188,9 +197,20 @@ export struct SwarmMemberDMPage {
             }
           }.alignItems(VerticalAlign.Center);
 
-          Text(`${this.roleLabel()} · ${this.member.model ?? 'default'} · ${this.workspaceLabel()}`)
-            .fontSize(11.5).fontColor(this.palette.ink3)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(4) } }) {
+            Text(`${this.roleLabel()} ·`)
+              .fontSize(11.5).fontColor(this.palette.ink3).maxLines(1).flexShrink(0);
+            ModelNameLine({
+              words: this.memberModel().words,
+              note: this.memberModel().effort,
+              textSize: 11.5,
+              nameColor: this.palette.ink2,
+              originColor: this.palette.ink3,
+            }).flexShrink(1);
+            Text(`· ${this.workspaceLabel()}`)
+              .fontSize(11.5).fontColor(this.palette.ink3).maxLines(1).flexShrink(0);
+          }
+          .width('auto');
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
@@ -216,9 +236,9 @@ export struct SwarmMemberDMPage {
           if (this.briefPost() !== null || (this.member.summary ?? '').length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.control });
+                YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.iconInk });
                 Text(this.copy().swarmDmBriefHeader)
-                  .fontSize(12).fontWeight(600).fontColor(this.palette.control);
+                  .fontSize(12).fontWeight(600).fontColor(this.palette.ink2);
                 if (this.briefPost() !== null) {
                   Text(`#${this.briefPost()!.seq}`)
                     .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
@@ -247,7 +267,7 @@ export struct SwarmMemberDMPage {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
                 Text(`#${post.seq}`)
-                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.control);
+                  .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink3);
                 Text(`@${post.agent}`)
                   .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontWeight(600).fontColor(this.palette.ink);
                 if (post.kind === 'done') {
@@ -395,8 +415,14 @@ export struct SwarmMemberDMPage {
 
           Row({ space: 8 }) {
             if ((this.member.model ?? '').length > 0) {
-              Text(this.member.model!)
-                .fontSize(11).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2)
+              ModelNameLine({
+                words: this.memberModel().words,
+                note: this.memberModel().effort,
+                textSize: 11,
+                nameColor: this.palette.ink2,
+                originColor: this.palette.ink3,
+              })
+                .constraintSize({ maxWidth: '60%' })
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                 .borderRadius(999).backgroundColor(this.palette.subtle);
             }

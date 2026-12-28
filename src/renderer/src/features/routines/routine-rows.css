@@ -244,8 +244,8 @@
   white-space: nowrap;
 }
 .k-rl__chip[data-tone='run'] {
-  color: var(--shell-accent);
-  background: color-mix(in srgb, var(--shell-accent) 9%, transparent);
+  color: var(--attention);
+  background: color-mix(in srgb, var(--thread-fox) 9%, transparent);
 }
 .k-rl__chip[data-tone='ask'] {
   color: var(--attention);

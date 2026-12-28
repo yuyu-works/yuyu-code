@@ -16,6 +16,7 @@ import type {
   BotView,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import {
@@ -31,7 +32,7 @@ import { BotTaskDetailSheet } from '../components/BotTasksView';
 import { BotDetailEmptyStage } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
-import { botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
+import { botWorkMetaText, botWorkStatusBadge } from '../yuyu/YuyuBotStatus';
 import { BackArrow } from '../components/BackStep';
 
 type RecordSourceFilter = 'all' | 'you' | 'channel' | 'webhook' | 'routine' | 'handoff';
@@ -155,14 +156,18 @@ export struct BotWorkRecordPage {
         .width('100%');
 
         Row({ space: 6 }) {
-          Text(`${req.projectName} · ${req.targetHostName} · ${relativeTimeText(requestEndTs(req), this.lang())}`)
+          Text(botWorkMetaText([req.projectName, req.targetHostName, relativeTimeText(requestEndTs(req), this.lang())]))
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
           if (this.earlierFor(req).length > 0) {
-            Text(botV2Strings(this.lang()).retriesCount.replace('{n}', String(this.earlierFor(req).length)))
+            Text(formatBotCount(
+              this.earlierFor(req).length,
+              botV2Strings(this.lang()).retryCount,
+              botV2Strings(this.lang()).retriesCount,
+            ))
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
           }
@@ -234,7 +239,7 @@ export struct BotWorkRecordPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
             if (this.liveBot() !== undefined) {
-              Text(this.liveBot()!.name)
+              Text(this.liveBot()?.name ?? '')
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
             }

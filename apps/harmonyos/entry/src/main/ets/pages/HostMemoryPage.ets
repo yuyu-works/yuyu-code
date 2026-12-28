@@ -48,6 +48,7 @@ import type {
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import type { HostWireEvent } from '../state/LiveSessions';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -70,6 +71,8 @@ import {
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import { TurnDots } from '../components/TurnDots';
 import { MemoryEntryPage } from './MemoryEntryPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -266,7 +269,7 @@ export struct HostMemoryPage {
       await this.loadScopeEntries(false);
     } catch (err) {
       if (seq !== this.overviewSeq || this.checking() !== '') return;
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
+      this.errorText = friendlyErrorWords(err, this.strings.language, hostAdminStrings(this.strings.language).hostOfflineNotice);
     } finally {
       if (seq === this.overviewSeq) this.loading = false;
     }
@@ -335,7 +338,7 @@ export struct HostMemoryPage {
       }
     } catch (err) {
       if (gen !== this.entriesLoadGen) return;
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
+      this.errorText = friendlyErrorWords(err, this.strings.language, hostAdminStrings(this.strings.language).hostOfflineNotice);
     } finally {
       if (gen === this.entriesLoadGen) {
         this.loadingEntries = false;
@@ -405,6 +408,12 @@ export struct HostMemoryPage {
       await this.reloadAll(false);
       if (visit !== this.visit || id !== this.hostId || this.checking() !== '') return;
       if (!this.overviewReady || this.enabledValue(bot) !== next) throw new Error(yuyuUiCopy(this.strings.language).saveFailed);
+    } catch (error) {
+      if (visit !== this.visit || id !== this.hostId || this.checking() !== '') return;
+      if (bot && error instanceof Error) throw error;
+      throw new Error(formatAppActionFailure(
+        next ? 'host_memory_enable' : 'host_memory_disable', error as BotActionError, this.strings.language,
+      ));
     } finally {
       this.writingMemory = false;
     }
@@ -940,10 +949,10 @@ export struct HostMemoryPage {
                           .replace('{n}', String(countMemoryLayerOverrides(this.providersConfig()))))
                           .fontSize(scaledFont(11, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.ink2)
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.controlTint);
+                          .backgroundColor(this.palette.subtle);
                       }
                     }
                     .alignItems(VerticalAlign.Center);

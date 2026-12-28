@@ -4,6 +4,7 @@
 // invokes agents.install, and supports Re-detect via agents.detectedPrograms.
 
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { LiveAgentStatus } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -41,7 +42,7 @@ export struct AgentGuide {
       await this.store.installHostAgent(this.hostId, agent.id);
       this.onChanged();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.installingId = '';
     }
@@ -55,7 +56,7 @@ export struct AgentGuide {
       await this.store.redetectHostAgents(this.hostId);
       this.onChanged();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.redetecting = false;
     }
@@ -65,12 +66,12 @@ export struct AgentGuide {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'sparkles', iconSize: 18, tint: this.palette.control });
+          YuyuIcon({ icon: 'sparkles', iconSize: 18, tint: this.palette.ink2 });
         }
         .width(36)
         .height(36)
         .borderRadius(10)
-        .backgroundColor(this.palette.controlTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(workflowCopy(this.lang).agentGuideTitle)

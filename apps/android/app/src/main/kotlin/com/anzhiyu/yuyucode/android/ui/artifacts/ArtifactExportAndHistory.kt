@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.sanitizeExportFileName as sanitizeCommonExportFileName
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.printArtifactPdf
@@ -42,6 +45,7 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
     ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT)
     ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.CSV, ArtifactExportFormat.PDF)
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
+    ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> emptyList()
 }
 
 /** Forwarding came with the personal agent: a computer without it keeps the viewer it had. */
@@ -72,6 +76,7 @@ internal fun forwardFormatsForKind(
         listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.PDF, ArtifactExportFormat.CSV)
     }
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
+    ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> emptyList()
 }
 
 internal fun exportActionLabel(format: ArtifactExportFormat): String = when (format) {
@@ -84,17 +89,8 @@ internal fun exportActionLabel(format: ArtifactExportFormat): String = when (for
 }
 
 /** Builds a filesystem-safe export filename from an artifact title and target extension. */
-internal fun sanitizeExportFileName(title: String, extension: String): String {
-    val cleanExt = extension.trim().trimStart('.').ifEmpty { "bin" }
-    val stem = title
-        .trim()
-        .replace(Regex("""[/\\:*?"<>|\u0000-\u001F]"""), "-")
-        .replace(Regex("""\s+"""), " ")
-        .trim('.', ' ', '-')
-        .take(80)
-        .ifEmpty { "artifact" }
-    return if (stem.endsWith(".$cleanExt", ignoreCase = true)) stem else "$stem.$cleanExt"
-}
+internal fun sanitizeExportFileName(title: String, extension: String): String =
+    sanitizeCommonExportFileName(rawName = title, extension = extension, defaultStem = "artifact")
 
 /**
  * Tracks when artifacts were last opened on this device so "Recently opened" sort matches iOS.
@@ -163,6 +159,7 @@ internal fun resolveArtifactExportRoute(
     ArtifactExportFormat.PDF -> when (kind) {
         ArtifactKind.WEB, ArtifactKind.CANVAS -> ArtifactExportRoute.LOCAL_WEBVIEW_PDF
         ArtifactKind.DOCUMENT, ArtifactKind.SLIDES, ArtifactKind.SHEET -> ArtifactExportRoute.HOST_TYPED_PRINT_PDF
+        ArtifactKind.DIAGRAM, ArtifactKind.UNKNOWN -> null
     }
     ArtifactExportFormat.WORD,
     ArtifactExportFormat.MARKDOWN,
@@ -177,11 +174,11 @@ internal fun resolveArtifactExportRoute(
 internal fun resolveArtifactKindFromContent(
     content: ArtifactContent,
     fallback: ArtifactKind,
-): ArtifactKind = when (content.type?.name) {
-    ArtifactTypeName.DOCUMENT.rawValue -> ArtifactKind.DOCUMENT
-    ArtifactTypeName.SLIDES.rawValue -> ArtifactKind.SLIDES
-    ArtifactTypeName.SHEET.rawValue -> ArtifactKind.SHEET
-    else -> when {
+): ArtifactKind {
+    if (content.isUnknown) return ArtifactKind.UNKNOWN
+    val typed = content.type?.let { ArtifactTypeName.fromRaw(it.name) }
+    if (typed != null) return typed.kind
+    return when {
         content.isCanvasDocument -> ArtifactKind.CANVAS
         fallback == ArtifactKind.CANVAS -> ArtifactKind.CANVAS
         else -> ArtifactKind.WEB
@@ -211,6 +208,7 @@ internal suspend fun executeArtifactExport(
     version: Int,
     kind: ArtifactKind,
     format: ArtifactExportFormat,
+    hostId: String = "",
     entryPath: String = ArtifactPaths.ENTRY,
     runtimeScript: String = "",
     fileCache: CoalescingArtifactFileCache? = null,
@@ -232,6 +230,8 @@ internal suspend fun executeArtifactExport(
                     val printDocument = buildLocalPdfPrintDocument(
                         content = content,
                         title = title,
+                        hostId = hostId,
+                        artifactId = artifactId,
                         entryPath = entryPath,
                         runtimeScript = runtimeScript,
                         fileCache = cache,
@@ -346,6 +346,7 @@ internal suspend fun exportAndShareArtifact(
 
         override suspend fun printTypedPdf(artifactId: String, version: Int): ByteArray =
             withContext(Dispatchers.IO) {
+                require(effectiveHostId.isNullOrBlank()) { YuyuStrings.t("Export failed") }
                 host.client.printArtifactPdf(artifactId, version)
             }
 
@@ -383,6 +384,7 @@ internal suspend fun exportAndShareArtifact(
         version = version,
         kind = kind,
         format = format,
+        hostId = effectiveHostId ?: host.id,
         entryPath = entryPath,
         runtimeScript = resolvedRuntimeScript,
         fileCache = fileCache,
@@ -402,8 +404,13 @@ internal suspend fun shareArtifactFileBytes(
     mimeType: String,
 ) {
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.serverCacheDir, "exports").apply { mkdirs() }
-        File(dir, fileName).apply { writeBytes(bytes) }
+        writeExportFileSafely(
+            dir = File(context.serverCacheDir, "exports"),
+            rawName = fileName,
+            extension = fileName.substringAfterLast('.', "").ifBlank { "bin" },
+            defaultStem = "artifact",
+            bytes = bytes,
+        )
     }
     val uri = FileProvider.getUriForFile(
         context,
@@ -427,7 +434,7 @@ internal suspend fun shareArtifactFileBytes(
 /** Strips common Markdown markers so copied or shared summaries read as clean plain text. */
 internal fun stripMarkdownToPlainText(markdown: String): String {
     if (markdown.isBlank()) return ""
-    var out = markdown.replace("\r\n", "\n")
+    var out = markdown.visibleReplyMarkdown().replace("\r\n", "\n")
     // Fenced code blocks: keep inner content, drop fence markers.
     out = out.replace(Regex("(?m)^```[^\\n]*\\n?"), "")
     // Images ![alt](url) -> alt, links [label](url) -> label.
@@ -473,6 +480,7 @@ internal suspend fun exportArtifactToFile(
         ?: throw IllegalArgumentException(YuyuStrings.t("Export failed"))
     val (fileName, bytes) = when (route) {
         ArtifactExportRoute.HOST_TYPED_PRINT_PDF -> {
+            require(effectiveHostId.isNullOrBlank()) { YuyuStrings.t("Export failed") }
             val pdf = withContext(Dispatchers.IO) { host.client.printArtifactPdf(artifactId, version) }
             sanitizeExportFileName(title, format.extension) to pdf
         }
@@ -509,12 +517,20 @@ internal suspend fun exportArtifactToFile(
                     includeNullHostId = effectiveIncludeNullHost,
                 )
             }
+            require(resolveArtifactKindFromContent(content, kind) in setOf(ArtifactKind.WEB, ArtifactKind.CANVAS)) {
+                YuyuStrings.t("Export failed")
+            }
             sanitizeExportFileName(title.ifBlank { content.title }, "html") to content.html.toByteArray(Charsets.UTF_8)
         }
     }
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.serverCacheDir, "exports").apply { mkdirs() }
-        File(dir, fileName).apply { writeBytes(bytes) }
+        writeExportFileSafely(
+            dir = File(context.serverCacheDir, "exports"),
+            rawName = fileName,
+            extension = fileName.substringAfterLast('.', "").ifBlank { "bin" },
+            defaultStem = "artifact",
+            bytes = bytes,
+        )
     }
     val mime = if (route == ArtifactExportRoute.LOCAL_WEBVIEW_PDF) "text/html" else format.mimeType
     outFile to mime

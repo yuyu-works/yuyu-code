@@ -7,6 +7,7 @@ import {
   threadFromSnapshot,
   type BotWorkRequestEntry,
   type PendingPermission,
+  type ThreadEntry,
   type ToolEntry,
 } from '@shared/thread'
 import { fromAgy, unwrapAgyMcpTool } from '../agent-host/acp/agy-tools'
@@ -21,6 +22,7 @@ import { newTurnScope, type MapperContext, type MapperOutput } from '../agent-ho
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
 import {
   ISLAND_PROTOCOL,
+  MAX_ID_CHARS,
   WHOLE_TEXT_FEATURE,
   type IslandRequest,
   type IslandToMain,
@@ -211,7 +213,7 @@ function pending(
   }
 }
 
-function build(request: PendingRequest, wholeText = false) {
+function build(request: PendingRequest, wholeText = false, allowApprovals = true) {
   const host: HostState = {
     key: 'local',
     host: null,
@@ -222,7 +224,16 @@ function build(request: PendingRequest, wholeText = false) {
     tasks: new Map(),
     botNames: new Map(),
   }
-  const { view, requests } = buildView([host], NOW, null, 'used', [], wholeText)
+  const { view, requests } = buildView(
+    [host],
+    NOW,
+    null,
+    'used',
+    [],
+    wholeText,
+    undefined,
+    allowApprovals,
+  )
   const card = view.requests[0]!
   return { card, sent: requests.get(card.key)!, line: view.rows[0]!.line }
 }
@@ -378,7 +389,7 @@ describe('a request on the island', () => {
     }
   })
 
-  it('only offers deny for file-changing requests and checks read file lists', () => {
+  it('offers only one-time grants for file changes with all paths visible', () => {
     const files = (count: number) =>
       Array.from({ length: count }, (_, i) => ({ path: `${FOLDER}/src/${i}.ts` }))
     expect(card({ toolKind: 'read', locations: files(4) })).toEqual({
@@ -389,14 +400,15 @@ describe('a request on the island', () => {
     expect(card({ toolKind: 'read', locations: files(5) }).answers).toEqual(['deny'])
     expect(card({ toolKind: 'read' }).answers).toEqual(['deny'])
 
-    // Editing, deleting, moving, or attaching a diff must be reviewed in the window.
+    const once = ['deny', 'allow_once']
     expect(card({ toolKind: 'edit', locations: files(4) })).toEqual({
-      title: 'Wants to edit',
+      title: 'Wants to edit · file paths only',
       lines: ['src/0.ts', 'src/1.ts', 'src/2.ts', 'src/3.ts'],
-      answers: ['deny'],
+      answers: once,
     })
     expect(card({ toolKind: 'edit', locations: files(5) }).answers).toEqual(['deny'])
-    expect(card({ toolKind: 'delete', locations: files(1) }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'delete', locations: files(1) }).answers).toEqual(once)
+    expect(card({ toolKind: 'move', locations: files(2) }).answers).toEqual(once)
     expect(card({ toolKind: 'move', locations: files(1) }).answers).toEqual(['deny'])
     expect(card({ toolKind: 'delete' })).toMatchObject({
       lines: ['The agent says: Clean up old files'],
@@ -407,9 +419,35 @@ describe('a request on the island', () => {
     ]
     expect(card({ toolKind: 'edit', locations: files(1), content })).toMatchObject({
       lines: ['src/0.ts', 'b.ts'],
-      answers: ['deny'],
+      answers: once,
     })
     expect(card({ toolKind: 'execute', rawInput: 'pnpm test', content }).answers).toEqual(['deny'])
+    expect(card({ toolKind: 'read', locations: files(1), content }).answers).toEqual(['deny'])
+    const edit = { toolKind: 'edit' as const, locations: files(1) }
+    expect(card(edit, { ...permission, risk: 'destructive' }).answers).toEqual(['deny'])
+    expect(card(edit, { ...permission, options: permission.options.slice(1) }).answers).toEqual([
+      'deny',
+    ])
+    for (const path of ['', ' ', 'a\nb', 'a\u202eb', 'a ']) {
+      expect(card({ ...edit, locations: [{ path }] }).answers).toEqual(['deny'])
+    }
+    for (const rawInput of ['{"file_path":"elsewhere"}', '{"command":"other"}', 'input\n…']) {
+      expect(card({ ...edit, rawInput }).answers).toEqual(['deny'])
+    }
+  })
+
+  it('shows the range of a read before offering a one-time grant', () => {
+    const read = { toolKind: 'read' as const, locations: [{ path: FOLDER + '/a.ts' }] }
+    const range = { file_path: 'a.ts', offset: 2, limit: 5 }
+    expect(card({ ...read, rawInput: JSON.stringify(range) })).toMatchObject({
+      lines: ['file_path: "a.ts"', 'offset: 2', 'limit: 5'],
+      answers: ['deny', 'allow_once'],
+    })
+    for (const extra of [{ file_path: 'b.ts' }, { limit: 'all' }, { other: true }]) {
+      expect(card({ ...read, rawInput: JSON.stringify({ ...range, ...extra }) }).answers).toEqual([
+        'deny',
+      ])
+    }
   })
 
   it('lists MCP, fetch, other, and search arguments and blocks zero-line inputs', () => {
@@ -588,6 +626,27 @@ describe('a request on the island', () => {
     ).toBe(false)
   })
 
+  it('puts long tool names in the full text and binds the grant to that text', () => {
+    const name = 'get_repository_' + 'a'.repeat(55)
+    const rawInput = '{"repo":"app"}'
+    for (const [title, first] of [
+      [name, name],
+      ['mcp__github__' + name, 'github: ' + name],
+    ]) {
+      const request = pending({ toolKind: 'other', title, rawInput })
+      const { card: drawn, sent } = build(request, true)
+      expect(drawn.lines).toEqual([first, 'repo: "app"'])
+      expect(drawn.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      const once = drawn.options[1]!.id
+      expect(mayStillAnswer(sent, once, request)).toBe(false)
+      expect(mayStillAnswer(sent, once, request, drawn.whole)).toBe(true)
+    }
+    for (const raw of ['{"repo":1}\n…', 'a'.repeat(20_000), 'a\u200bb']) {
+      const request = pending({ toolKind: 'other', title: name, rawInput: raw })
+      expect(build(request, true).card.options.map((o) => o.style)).toEqual(['deny'])
+    }
+  })
+
   it('splits newlines inside parameter names so later arguments cannot be pushed off the card', () => {
     const keyNewlines = JSON.stringify({ 'x\n\n\n\n\n\n\n': 1, sql: 'DROP TABLE users' })
     const res = card({
@@ -675,6 +734,17 @@ describe('a request on the island', () => {
     )
     const builtShort = build(shortPlan)
     expect(builtShort.card.options.map((o) => o.style)).toEqual(['recommended', 'deny'])
+    expect(build(shortPlan, false, false).card.options.map((o) => o.style)).toEqual(['deny'])
+
+    const modes = planPerm('Update files')
+    modes.options.push({ id: 'review', name: 'Review changes', kind: 'allow_once' })
+    const modeRequest = pending({ toolKind: 'execute', rawInput: '{"plan":"Update files"}' }, modes)
+    const { card: modeCard, sent: modeSent } = build(modeRequest)
+    const grants = modeCard.options.filter((o) => o.style !== 'deny')
+    expect(grants.map((o) => modeSent.answers.get(o.id)?.params)).toEqual([
+      { sessionId: 's1', requestId: modes.requestId, optionId: 'go' },
+      { sessionId: 's1', requestId: modes.requestId, optionId: 'review' },
+    ])
 
     // Long plan exceeding display rows: strips approval, keeps only deny.
     const longMarkdown = Array.from({ length: 12 }, (_, i) => `${i + 1}. Step ${i + 1}`).join('\n')
@@ -714,6 +784,44 @@ describe('a request on the island', () => {
     expect(mayStillAnswer(builtShort.sent, approveId, planV2)).toBe(false)
     expect(mayStillAnswer(builtShort.sent, approveId, planEdited)).toBe(false)
     expect(mayStillAnswer(builtShort.sent, denyId, planChanged)).toBe(true)
+  })
+
+  it('removes grant buttons and their calls when island approvals are off', () => {
+    const requests: PendingRequest[] = [
+      { kind: 'origin', entryId: 'e1', origin: 'https://example.com' },
+      { kind: 'app', entryId: 'e1', app: 'Finder' },
+      pending({ toolKind: 'edit', title: 'Edit', locations: [{ path: '/work/app/a.ts' }] }),
+    ]
+    for (const request of requests) {
+      expect(build(request).sent.granting.size).toBeGreaterThan(0)
+      const { card, sent } = build(request, false, false)
+      expect(card.options.map((o) => o.style)).toEqual(['deny'])
+      expect([...sent.answers.keys()]).toEqual(card.options.map((o) => o.id))
+      expect(sent.granting.size).toBe(0)
+    }
+  })
+
+  it('keeps question choices available when island approvals are off', () => {
+    const question = pending(
+      {},
+      {
+        requestId: 'question',
+        options: [],
+        questions: [
+          {
+            header: 'Color',
+            question: 'Which color?',
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+            options: [{ label: 'Blue' }, { label: 'Green' }],
+          },
+        ],
+      },
+    )
+    const { card, sent } = build(question, false, false)
+    expect(card.options.map((o) => o.label)).toEqual(['Blue', 'Green'])
+    expect(sent.answers.size).toBe(2)
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
@@ -756,12 +864,60 @@ describe('a request on the island', () => {
     expect(may('deny', {})).toBe(true)
   })
 
-  it('passes on a denial but no allowing the card did not offer', async () => {
-    const island = await running({})
+  it('refuses every old option for an identical replacement permission', () => {
+    const tool = { rawInput: 'ls' }
+    const { card, sent } = build(pending(tool), true)
+    const next = pending(tool, { ...permission, requestId: 'r2' })
+    expect(card.options.map((o) => o.style)).toEqual(ALL)
+    for (const option of card.options) {
+      expect(mayStillAnswer(sent, option.id, next, card.whole)).toBe(false)
+    }
+  })
+
+  it('keeps a legacy question choice with the request that offered it', () => {
+    const question = (requestId: string) =>
+      build(
+        pending(
+          {},
+          {
+            requestId,
+            options: [],
+            questions: [
+              {
+                header: 'Color',
+                question: 'Which color?',
+                options: [{ label: 'Blue' }],
+                multiSelect: false,
+                allowsText: false,
+                secret: false,
+              },
+            ],
+          },
+        ),
+      )
+    const first = question('r1').card.options[0]!.id
+    const next = question('r2')
+    expect(next.sent.answers.has(first)).toBe(false)
+    expect(next.sent.answers.get(next.card.options[0]!.id)).toMatchObject({
+      params: { requestId: 'r2', answers: [{ question: 0, choices: [0] }] },
+    })
+  })
+
+  it('leaves a permission without a usable host request ID to the window', () => {
+    const { card, sent } = build(pending({ rawInput: 'ls' }, { ...permission, requestId: '' }))
+    expect(card).toMatchObject({ kind: 'kettu', options: [] })
+    expect(sent.answers.size).toBe(0)
+  })
+
+  it('only accepts the denial offered on the card', async () => {
+    const island = await running({}, ['denyDuringRefresh'])
     expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) expect(await island.answer(option)).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: 'ls' }), true)
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id, complete.whole)).toBe('failed')
+    }
     expect(island.responded).not.toHaveBeenCalled()
-    expect(await island.answer('p0')).toBe('answered')
+    expect(await island.answer(island.card().options[0]!.id)).toBe('answered')
     expect(island.responded).toHaveBeenCalledWith({
       sessionId: 's1',
       requestId: 'r1',
@@ -790,8 +946,9 @@ describe('a request for a helper that draws whole texts', () => {
     expect(styles(read)).toEqual(ALL)
 
     const edit = whole({ toolKind: 'edit', locations: files }).card
-    expect(edit.whole).toBeUndefined()
-    expect(styles(edit)).toEqual(['deny'])
+    expect(edit.whole).toBeTruthy()
+    expect(edit.lines).toEqual(read.lines)
+    expect(styles(edit)).toEqual(['deny', 'allow_once'])
 
     const destructiveReq = pending({ rawInput: 'rm -rf ~' }, { ...permission, risk: 'destructive' })
     const destructive = build(destructiveReq, true).card
@@ -812,13 +969,15 @@ describe('a request for a helper that draws whole texts', () => {
 
   it('is allowed only with word that this very text was seen', () => {
     const { card: drawn, sent } = whole({ rawInput: LONG })
-    const may = (option: string, seen?: string, rawInput = LONG) =>
-      mayStillAnswer(sent, option, pending({ rawInput }), seen)
-    expect(may('p1', drawn.whole)).toBe(true)
-    expect(may('p1')).toBe(false)
-    expect(may('p1', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
-    expect(may('p1', drawn.whole, `${LONG}\nrm a`)).toBe(false)
-    expect(may('p0')).toBe(true)
+    const may = (style: string, seen?: string, rawInput = LONG) => {
+      const option = drawn.options.find((o) => o.style === style)!.id
+      return mayStillAnswer(sent, option, pending({ rawInput }), seen)
+    }
+    expect(may('allow_once', drawn.whole)).toBe(true)
+    expect(may('allow_once')).toBe(false)
+    expect(may('allow_once', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
+    expect(may('allow_once', drawn.whole, `${LONG}\nrm a`)).toBe(false)
+    expect(may('deny')).toBe(true)
   })
 })
 
@@ -839,15 +998,30 @@ describe('what a helper says it can do', () => {
     expect(drawn.title).toBe('Wants to run \u00b7 not all of it shows here')
     expect(drawn.lines).toHaveLength(6)
     expect(drawn.options.map((option) => option.style)).toEqual(['deny'])
-    for (const option of ['p1', 'p2']) {
-      expect(await island.answer(option, 'x')).toBe('failed')
+    const { card: complete } = build(pending({ rawInput: LONG }), true)
+    for (const option of complete.options.filter((o) => o.style !== 'deny')) {
+      expect(await island.answer(option.id, 'x')).toBe('failed')
     }
     expect(island.responded).not.toHaveBeenCalled()
     island.quit()
   })
 
+  it('accepts one grant from a helper without denyDuringRefresh', async () => {
+    const island = await running({ rawInput: 'ls' }, [WHOLE_TEXT_FEATURE])
+    const { options, whole } = island.card()
+    expect(options.map((option) => option.style)).toEqual(ALL)
+    const once = options.find((option) => option.style === 'allow_once')!
+    expect(await island.answer(once.id, whole)).toBe('answered')
+    expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'once',
+    })
+    island.quit()
+  })
+
   it('lets one that draws whole texts allow what it showed all of', async () => {
-    const island = await running({ rawInput: LONG }, ['later', WHOLE_TEXT_FEATURE])
+    const island = await running({ rawInput: LONG }, ['denyDuringRefresh', WHOLE_TEXT_FEATURE])
     const { whole, options } = island.card()
     const once = options.find((option) => option.style === 'allow_once')!.id
     expect(await island.answer(once)).toBe('failed')
@@ -860,19 +1034,93 @@ describe('what a helper says it can do', () => {
 })
 
 describe('fresh re-verification before allowing on the island', () => {
+  it.each([false, true])('binds the file button to the exact change (whole %s)', async (whole) => {
+    const path = FOLDER + '/a.ts'
+    const change = (newText: string): ToolEntry['content'] => [
+      { type: 'diff', path, oldText: 'before', newText },
+    ]
+    const island = await runningMutable(
+      { title: 'Edit files', toolKind: 'edit', rawInput: undefined, content: change('after') },
+      whole ? [WHOLE_TEXT_FEATURE] : undefined,
+    )
+    try {
+      const initial = island.card()
+      const once = (r: IslandRequest) => r.options.find((o) => o.style === 'allow_once')!.id
+      expect(initial.lines).toEqual(['a.ts'])
+      expect(initial.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      island.setEntry({ content: change('different') })
+      expect((await island.answerRaw('old', once(initial), initial.whole))?.result).toBe('failed')
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      const fresh = island.card()
+      expect(once(fresh)).not.toBe(once(initial))
+      expect((await island.answerRaw('late', once(initial), initial.whole))?.result).toBe('failed')
+      expect(island.responded).not.toHaveBeenCalled()
+      expect((await island.answerRaw('current', once(fresh), fresh.whole))?.result).toBe('answered')
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: permission.requestId,
+        optionId: 'once',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('keeps the original one-time option and file contents private for a Claude edit', async () => {
+    const file = FOLDER + '/a.ts'
+    const tool = {
+      toolKind: 'edit' as const,
+      title: 'Edit a.ts',
+      locations: [{ path: file }],
+      rawInput: JSON.stringify(
+        { file_path: file, old_string: 'private', new_string: 'replacement' },
+        null,
+        2,
+      ),
+      content: [{ type: 'diff' as const, path: file, oldText: 'private', newText: 'replacement' }],
+    }
+    const options = permission.options.map((o) =>
+      o.kind === 'allow_once' ? { ...o, id: 'allow-once' } : o,
+    )
+    const island = await runningMutable(() => ({
+      ...tool,
+      kind: 'tool',
+      id: 'e1',
+      status: 'pending',
+      permission: { ...permission, options },
+      permissionResult: null,
+    }))
+    try {
+      const drawn = island.card()
+      expect(JSON.stringify(drawn)).not.toContain('private')
+      expect(drawn.lines).toEqual(['a.ts'])
+      const once = drawn.options.find((o) => o.style === 'allow_once')!
+      await island.answerRaw('allow', once.id)
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: permission.requestId,
+        optionId: 'allow-once',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
   async function runningMutable(
-    initialTool: Partial<PendingTool> | (() => ToolEntry | BotWorkRequestEntry),
-    features?: unknown,
+    initialTool: Partial<PendingTool> | (() => ThreadEntry),
+    extra: readonly string[] = [],
   ) {
     vi.useFakeTimers()
     let listen: (chunk: Uint8Array) => void = () => {}
     const sent: MainToIsland[] = []
+    const features = ['denyDuringRefresh', ...extra]
+    let exit = () => {}
     const helper: HelperProcess = {
       write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
       unread: () => 0,
       onStdout: (listener) => void (listen = listener),
       onStderr: () => {},
-      onExit: () => {},
+      onExit: (cb) => (exit = () => cb(1, null)),
       kill: () => {},
     }
     const emit = (message: IslandToMain | Record<string, unknown>) =>
@@ -893,16 +1141,18 @@ describe('fresh re-verification before allowing on the island', () => {
     let requestsCalls = 0
     let customRequestsHandler:
       (() => Promise<{ entries: ToolEntry[]; askedAt: Record<string, number> }>) | null = null
-    const responded = vi.fn()
+    const responded = vi.fn<(params: unknown) => Promise<void>>().mockResolvedValue(undefined)
+    let allowApprovals = true
     const bridge = new IslandBridge({
       enabled: () => true,
+      allowApprovals: () => allowApprovals,
       allowed: () => true,
       windowFocused: () => false,
       colorMode: () => 'dark',
       version: '0.1.105',
       locale: () => 'en',
       strings: () => ({}),
-      spawn: async () => helper,
+      spawn: async () => ({ ...helper }),
       connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
       callRemote: async (_hostId, method, params) => {
         if (method === 'sessions.list') return [session]
@@ -915,7 +1165,10 @@ describe('fresh re-verification before allowing on the island', () => {
             askedAt: { e1: NOW },
           }
         }
-        if (method === 'permissions.respond') responded(params)
+        if (method === 'permissions.respond') return responded(params)
+        if (method === 'browser.answerOrigin' || method === 'computer.answerApp') {
+          return responded({ method, params })
+        }
         return []
       },
       openRemotes: () => ['mac'],
@@ -935,7 +1188,19 @@ describe('fresh re-verification before allowing on the island', () => {
     const key = 'mac/s1#e1'
     return {
       responded,
+      disconnect: () => bridge.remoteClosed('mac'),
+      restart: async () => {
+        exit()
+        await vi.advanceTimersByTimeAsync(1_000)
+        emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0', features })
+        emit({ type: 'expanded' })
+        await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      },
       entry: () => currentEntry,
+      setApprovals: (on: boolean) => {
+        allowApprovals = on
+        bridge.settingsChanged()
+      },
       summary: (permissionCount: number) =>
         bridge.remoteEvent('mac', {
           type: 'session.summary',
@@ -958,9 +1223,9 @@ describe('fresh re-verification before allowing on the island', () => {
         sent
           .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
           .findLast((request) => request.key === key)!,
-      answerRaw: async (id: string, option: string, seen?: string, advanceMs = 0) => {
-        emit({ type: 'answer', id, request: key, option, seen })
-        await vi.advanceTimersByTimeAsync(advanceMs)
+      answerRaw: async (id: string, option: string, seen?: string, requestId?: unknown) => {
+        emit({ type: 'answer', id, request: key, option, seen, requestId })
+        await vi.advanceTimersByTimeAsync(0)
         return sent.findLast(
           (m): m is MainToIsland & { type: 'answered' } => m.type === 'answered' && m.id === id,
         )
@@ -1257,7 +1522,7 @@ describe('fresh re-verification before allowing on the island', () => {
 
   it.each([
     [{}, true],
-    [{ cwd: '/other' }, false],
+    [{ cwd: '/other' }, true],
     [{ env: { PATH: '/other' } }, false],
     [{ BypassSandbox: true }, false],
   ] as const)('checks the agy command on the island with %j', async (extra, allowed) => {
@@ -1267,7 +1532,12 @@ describe('fresh re-verification before allowing on the island', () => {
       const once = island.card().options.find((o) => o.style === 'allow_once')
       expect(Boolean(once)).toBe(allowed)
       if (once) {
-        expect(island.card().lines).toEqual(['ls -la'])
+        if ('cwd' in extra) {
+          expect(island.card().lines).toEqual(['command: "ls -la"', 'cwd: "/other"'])
+          expect(island.card().options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+        } else {
+          expect(island.card().lines).toEqual(['ls -la'])
+        }
         await island.answerRaw('allow', once.id)
         expect(island.responded).toHaveBeenCalledTimes(1)
       } else {
@@ -1393,6 +1663,56 @@ describe('fresh re-verification before allowing on the island', () => {
     }
   })
 
+  it('updates collapsed cards immediately and refuses old buttons when island approvals are off', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    try {
+      const before = island.card()
+      const once = before.options.find((o) => o.style === 'allow_once')!.id
+      island.emit({ type: 'collapsed' })
+      island.setApprovals(false)
+      expect(island.card().options.map((o) => o.style)).toEqual(['deny'])
+      expect(await island.answerRaw('old', once)).toMatchObject({ result: 'failed' })
+      expect(island.responded).not.toHaveBeenCalled()
+      island.setApprovals(true)
+      expect(island.card().options).toEqual(before.options)
+      island.setApprovals(false)
+      const deny = island.card().options[0]!.id
+      expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'no',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('cancels a pending approval when island approvals are turned off and back on', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    try {
+      const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+      let release!: () => void
+      island.setRequestsHandler(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ entries: [island.entry()], askedAt: { e1: NOW } })
+          }),
+      )
+      await island.answerRaw('slow', once)
+      island.setApprovals(false)
+      island.setApprovals(true)
+      release()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(island.responded).not.toHaveBeenCalled()
+      expect(island.sent).toContainEqual(
+        expect.objectContaining({ type: 'answered', id: 'slow', result: 'failed' }),
+      )
+    } finally {
+      island.quit()
+    }
+  })
+
   it('discards a slow read after a replacement request has loaded', async () => {
     const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
     const old = island.entry()
@@ -1418,6 +1738,348 @@ describe('fresh re-verification before allowing on the island', () => {
       .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
       .at(-1)
     expect(latest?.key).toBe('mac/s1#e2')
+    island.quit()
+  })
+
+  async function holdAllow() {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const { options } = island.card()
+    const once = options.find((o) => o.style === 'allow_once')!.id
+    const deny = options.find((o) => o.style === 'deny')!.id
+    const refresh = Promise.withResolvers<void>()
+    const entry = island.entry()
+    const reads = island.requestsCalls()
+    island.setRequestsHandler(async () => {
+      await refresh.promise
+      return { entries: [entry], askedAt: {} }
+    })
+    expect(await island.answerRaw('allow', once)).toBeUndefined()
+    expect(island.requestsCalls()).toBe(reads + 1)
+    expect(island.responded).not.toHaveBeenCalled()
+    return { island, deny, refresh }
+  }
+
+  async function replacePermission(island: Awaited<ReturnType<typeof runningMutable>>) {
+    island.summary(0)
+    island.setRequestsHandler(null)
+    island.setEntry({ rawInput: 'ls', permission: { ...permission, requestId: 'r2' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    const next = island.card()
+    expect(next.lines).toEqual(['ls'])
+    return next.options.find((o) => o.style === 'deny')!.id
+  }
+
+  it('sends a change when only the permission request ID changes', async () => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
+      WHOLE_TEXT_FEATURE,
+    ])
+    island.emit({ type: 'resync' })
+    const { options, ...first } = island.card()
+    expect(island.sent.at(-1)).toMatchObject({ type: 'view', requests: [{ requestId: 'r1' }] })
+    island.emit({ type: 'collapsed' })
+    await replacePermission(island)
+    expect(island.sent.at(-1)).toMatchObject({
+      type: 'change',
+      requests: [
+        {
+          ...first,
+          requestId: 'r2',
+          options: options.map(({ label, style }) => ({ label, style })),
+        },
+      ],
+      removedRequests: [],
+    })
+    island.quit()
+  })
+
+  it.each([
+    ['deny', undefined, 'no'],
+    ['allow_once', undefined, 'once'],
+    ['allow_always', [WHOLE_TEXT_FEATURE], 'always'],
+  ] as const)(
+    'rejects a late legacy %s after sending an identical replacement',
+    async (style, features, optionId) => {
+      const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, features)
+      const first = island.card()
+      const old = first.options.find((o) => o.style === style)!.id
+      await replacePermission(island)
+      const next = island.card()
+      expect(next.requestId).toBe('r2')
+      expect(next.whole).toBe(first.whole)
+      const reads = island.requestsCalls()
+      expect(await island.answerRaw('late', old, first.whole)).toMatchObject({
+        result: 'failed',
+        message: 'Answer in Yuyu Code',
+      })
+      expect(island.requestsCalls()).toBe(reads)
+      expect(island.responded).not.toHaveBeenCalled()
+      const current = next.options.find((o) => o.style === style)!.id
+      expect(await island.answerRaw('current', current, next.whole)).toMatchObject({
+        result: 'answered',
+      })
+      expect(island.responded.mock.calls).toEqual([
+        [{ sessionId: 's1', requestId: 'r2', optionId }],
+      ])
+      island.quit()
+    },
+  )
+
+  it.each(['deny', 'allow_once'])('binds %s to the echoed permission request ID', async (style) => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
+      WHOLE_TEXT_FEATURE,
+    ])
+    const first = island.card()
+    const old = first.options.find((o) => o.style === style)!.id
+    await replacePermission(island)
+    const { whole, options } = island.card()
+    const option = options.find((o) => o.style === style)!.id
+    const reads = island.requestsCalls()
+    expect(await island.answerRaw('old', old, first.whole, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(await island.answerRaw('mixed', option, whole, 'r1')).toMatchObject({ result: 'failed' })
+    expect(island.requestsCalls()).toBe(reads)
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answerRaw('new', option, whole, 'r2')).toMatchObject({ result: 'answered' })
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r2', optionId: style === 'deny' ? 'no' : 'once' }],
+    ])
+    island.quit()
+  })
+
+  it('rejects old buttons when the cache changes before the next card is sent', async () => {
+    const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' })
+    const { options } = island.card()
+    island.summary(0)
+    island.setEntry({ permission: { ...permission, requestId: 'r2' } })
+    island.summary(1)
+    await vi.advanceTimersByTimeAsync(0)
+    const reads = island.requestsCalls()
+    const deny = options.find((o) => o.style === 'deny')!.id
+    const once = options.find((o) => o.style === 'allow_once')!.id
+    expect(await island.answerRaw('legacy', deny)).toMatchObject({
+      result: 'failed',
+      message: 'Answer in Yuyu Code',
+    })
+    expect(await island.answerRaw('deny', deny, undefined, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(await island.answerRaw('allow', once, undefined, 'r1')).toMatchObject({
+      result: 'failed',
+    })
+    expect(island.requestsCalls()).toBe(reads)
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it('keeps the grant refreshing after a stale or malformed denial', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    for (const [i, id] of ['old', null, 42, '', 'x'.repeat(MAX_ID_CHARS + 1)].entries()) {
+      expect(await island.answerRaw(`bad-${i}`, deny, undefined, id)).toMatchObject({
+        result: 'failed',
+      })
+    }
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answerRaw('deny', deny, undefined, 'r1')).toMatchObject({
+      result: 'answered',
+    })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'allow', result: 'elsewhere' })
+    island.quit()
+  })
+
+  it('denies a new permission on the same entry during the previous allow refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered' && m.id === 'allow')).toHaveLength(1)
+    island.quit()
+  })
+
+  it('keeps a new denial pending when the previous permission receipt arrives late', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'ls' })
+    const once = island.card().options.find((o) => o.style === 'allow_once')!.id
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    expect(
+      await island.answerRaw('allow', once, undefined, island.card().requestId),
+    ).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    const deny = await replacePermission(island)
+    expect(await island.answerRaw('deny', deny, undefined, island.card().requestId)).toBeUndefined()
+    first.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('again', deny)).toMatchObject({ result: 'failed' })
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'once' }],
+      [{ sessionId: 's1', requestId: 'r2', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([
+      { type: 'answered', id: 'allow', result: 'answered' },
+      expect.objectContaining({ id: 'again', result: 'failed' }),
+      { type: 'answered', id: 'deny', result: 'answered' },
+    ])
+    island.quit()
+  })
+
+  it('drops an unsent grant when its host disconnects during the refresh', async () => {
+    const { island, refresh } = await holdAllow()
+    island.disconnect()
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(island.sent).toContainEqual(expect.objectContaining({ id: 'allow', result: 'failed' }))
+    island.quit()
+  })
+
+  it('never delivers a receipt to a restarted helper reusing the submission ID', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'pwd' })
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    const once = island.card().options.find((option) => option.style === 'allow_once')!
+    expect(await island.answerRaw('a1', once.id)).toBeUndefined()
+    expect(island.responded).toHaveBeenCalledOnce()
+    await island.restart()
+    const deny = await replacePermission(island)
+    const second = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(second.promise)
+    expect(await island.answerRaw('a1', deny)).toBeUndefined()
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toEqual([])
+    second.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.sent.filter((m) => m.type === 'answered')).toHaveLength(1)
+    island.quit()
+  })
+
+  it('sends only the denial when it arrives during an allow refresh', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    const reads = island.requestsCalls()
+    expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'answered' })
+    expect(island.requestsCalls()).toBe(reads)
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent.filter((m) => m.type === 'answered' && m.id === 'allow')).toEqual([
+      { type: 'answered', id: 'allow', result: 'elsewhere' },
+    ])
+    island.quit()
+  })
+
+  it('keeps a denial in flight when the superseded refresh finishes', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    expect(await island.answerRaw('deny', deny)).toBeUndefined()
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('again', deny)).toMatchObject({ result: 'failed' })
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'deny', result: 'answered' })
+    island.quit()
+  })
+
+  it('never resumes the allow if sending the denial fails', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    island.responded.mockRejectedValueOnce(new Error('unavailable'))
+    expect(await island.answerRaw('deny', deny)).toMatchObject({
+      result: 'failed',
+      message: 'unavailable',
+    })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded.mock.calls).toEqual([
+      [{ sessionId: 's1', requestId: 'r1', optionId: 'no' }],
+    ])
+    expect(await island.answerRaw('retry', deny)).toMatchObject({ result: 'answered' })
+    island.quit()
+  })
+
+  it.each<[string, PendingPermission]>([
+    ['a replacement permission', { ...permission, requestId: 'next' }],
+    ['a removed option', { ...permission, options: permission.options.slice(0, 2) }],
+    [
+      'a repurposed option',
+      { ...permission, options: [{ id: 'no', name: 'Allow', kind: 'allow_once' }] },
+    ],
+  ])('does not send a stale denial for %s during refresh', async (_label, next) => {
+    const { island, deny, refresh } = await holdAllow()
+    island.summary(0)
+    expect(await island.answerRaw('settled', deny)).toMatchObject({ result: 'elsewhere' })
+    island.setRequestsHandler(null)
+    island.setEntry({ permission: next })
+    island.summary(1)
+    // The cache has changed, but the helper still has the old buttons until the next flush.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await island.answerRaw('stale', deny)).toMatchObject({ result: 'failed' })
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it.each(['browser.answerOrigin', 'computer.answerApp'])(
+    'sends only the denial for %s during refresh',
+    async (method) => {
+      const base = { id: 'e1', requestId: 1, after: null, decision: null }
+      const island = await runningMutable(() =>
+        method === 'browser.answerOrigin'
+          ? { ...base, kind: 'browser_origin', origin: 'https://example.org' }
+          : { ...base, kind: 'computer_app', appId: 'example', appName: 'Example' },
+      )
+      expect(island.card()).not.toHaveProperty('requestId')
+      expect(await island.answerRaw('wrong', 'deny', undefined, 'r1')).toMatchObject({
+        result: 'failed',
+      })
+      expect(island.responded).not.toHaveBeenCalled()
+      island.setRequestsHandler(() => new Promise(() => {}))
+      expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
+      await vi.advanceTimersByTimeAsync(3_100)
+      expect(island.responded.mock.calls).toEqual([
+        [{ method, params: { sessionId: 's1', entryId: 'e1', decision: 'deny' } }],
+      ])
+      island.quit()
+    },
+  )
+
+  it('ignores invalid replies during refresh and a denial after the allow was sent', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    expect(await island.answerRaw('invalid', 'unknown')).toMatchObject({ result: 'failed' })
+    const receipt = Promise.withResolvers<void>()
+    island.responded.mockReturnValueOnce(receipt.promise)
+    refresh.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded).toHaveBeenCalledWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'once',
+    })
+    expect(await island.answerRaw('late', deny)).toMatchObject({ result: 'failed' })
+    receipt.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(island.responded).toHaveBeenCalledTimes(1)
+    expect(island.sent).toContainEqual({ type: 'answered', id: 'allow', result: 'answered' })
     island.quit()
   })
 

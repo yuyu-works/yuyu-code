@@ -220,8 +220,8 @@
   width: calc(24px * var(--ui-scale));
   height: calc(24px * var(--ui-scale));
   border-radius: var(--radius);
-  background: var(--control-on-tint);
-  color: var(--control-on);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
 }
 :is(.kettu-settings, .kettu-sd) .k-ws-members-toggle .ui-buttonc__label {
   display: inline-flex;

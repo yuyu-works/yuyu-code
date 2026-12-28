@@ -47,6 +47,7 @@ internal data class StepRow(
     val endedAt: Double?,
     val output: StepOutput?,
     val tap: StepTap?,
+    val hostId: String? = null,
 ) {
     /** Who does it, and which time this is when it was sent back. */
     val under: String get() = listOfNotNull(who, if (round > 1) YuyuStrings.tf("Round %lld", round) else null).joinToString(" · ")
@@ -79,7 +80,9 @@ internal fun TaskSummary.stepRows(view: TaskView?, state: HostUiState, away: Boo
         val person = made?.by == StepBy.YOU
         val agent = if (person) null else view?.agentOf(step) ?: step.agentId
         val document = last?.document
+        val hostId = last?.hostId ?: step.hostId ?: step.roundSessions?.lastOrNull()?.hostId
         StepRow(
+            hostId = hostId,
             id = step.id, number = index + 1, name = step.shownName(view), look = look, person = person, agentId = agent,
             who = when {
                 person -> YuyuStrings.t("Yours (workflow)")
@@ -89,7 +92,7 @@ internal fun TaskSummary.stepRows(view: TaskView?, state: HostUiState, away: Boo
             },
             round = step.rounds,
             line = if (look == StepLook.NOW && last?.state == RoundState.PICKING) YuyuStrings.t("Picking who's next")
-            else step.line(look, view, step.sessionId?.let(state::session)),
+            else step.line(look, view, step.sessionId?.takeIf { hostId.isNullOrBlank() || hostId == state.id }?.let(state::session)),
             startedAt = step.startedAt, endedAt = step.endedAt,
             output = when {
                 document != null -> StepOutput.Document(last.id, document.title)
@@ -138,6 +141,7 @@ private fun StuckReason.words(): String = YuyuStrings.t(
         StuckReason.SESSION_GONE -> "The step's session is gone"
         StuckReason.START_FAILED -> "Could not start the step"
         StuckReason.MERGE_FAILED -> "Could not merge step branches"
+        StuckReason.PATHS_OUTSIDE -> "The step changed files outside its allowed paths."
         StuckReason.UNKNOWN -> "This step is stuck"
     },
 )

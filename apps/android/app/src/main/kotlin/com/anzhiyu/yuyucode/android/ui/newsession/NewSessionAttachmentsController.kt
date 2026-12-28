@@ -15,7 +15,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SharedFile
-import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.app.OpenShareCopies
+import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.share.read
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
 import com.anzhiyu.yuyucode.android.ui.composer.EMBED_TEXT_MAX_BYTES
@@ -66,6 +67,7 @@ internal data class NewSessionAttachmentsState(
 
 /** Storage boundary for reading, keeping, thumbnailing, and discarding New Session attachments. */
 internal interface NewSessionAttachmentStorage {
+    val sharedCopies: OpenShareCopies? get() = null
     fun readShared(file: SharedFile): Pair<ByteArray, String>
     fun discardShared(file: SharedFile)
     fun saveTemp(bytes: ByteArray, mimeType: String, name: String): NewSessionPendingAttachment.LocalFile
@@ -80,9 +82,12 @@ internal class AndroidNewSessionAttachmentStorage(
     private val root: File,
 ) : NewSessionAttachmentStorage {
 
+    private val app get() = (appContext.applicationContext as YuyuApplication).appModel
+    override val sharedCopies get() = app.openShareCopies
+
     override fun readShared(file: SharedFile): Pair<ByteArray, String> = file.read(appContext)
 
-    override fun discardShared(file: SharedFile) = file.discard(appContext)
+    override fun discardShared(file: SharedFile) = app.discardUnusedShareCopies(listOf(file))
 
     override fun saveTemp(
         bytes: ByteArray,
@@ -140,6 +145,7 @@ internal class NewSessionAttachmentsController(
     private val _state = MutableStateFlow(NewSessionAttachmentsState(items = initial))
     val state: StateFlow<NewSessionAttachmentsState> = _state.asStateFlow()
 
+    var pendingImport: OpenShareCopies.Page? = null
     private val importedSharedPaths = LinkedHashSet<String>()
     private val completedUploadsLock = Any()
     private val completedUploads = LinkedHashMap<String, Attachment>()
@@ -159,7 +165,6 @@ internal class NewSessionAttachmentsController(
     fun importSharedFiles(files: List<SharedFile>) {
         if (files.isEmpty()) return
         val fresh = files.filter { importedSharedPaths.add(it.path) }
-        if (fresh.isEmpty()) return
 
         val cur = _state.value
         val plan = planAttachmentBatch(
@@ -168,6 +173,10 @@ internal class NewSessionAttachmentsController(
             uploadingCount = cur.processing,
             maxCount = maxCount,
         )
+        // Register the job before releasing the navigation owner, even if the job must queue.
+        val reader = storage.sharedCopies?.Page()?.also { it.hold(plan.accepted) }
+        pendingImport?.release()
+        pendingImport = null
         val dropped = fresh.drop(plan.accepted.size)
         if (dropped.isNotEmpty()) {
             scope.launch(ioDispatcher) {
@@ -188,44 +197,46 @@ internal class NewSessionAttachmentsController(
                 errors = (it.errors + initialErrors).distinct(),
             )
         }
+        var remaining = plan.accepted.size
+        val copied = mutableListOf<SharedFile>()
         scope.launch {
-            var remaining = plan.accepted.size
             val batchErrors = mutableListOf<String>()
-            try {
-                for (file in plan.accepted) {
-                    val result = runCatching {
-                        withContext(ioDispatcher) {
-                            val (bytes, mimeType) = storage.readShared(file)
-                            val saved = storage.saveTemp(bytes = bytes, mimeType = mimeType, name = file.name)
-                            val thumb = storage.createThumbnail(bytes, mimeType)
-                            storage.discardShared(file)
-                            buildPendingAttachment(
-                                name = file.name,
-                                mimeType = mimeType,
-                                size = bytes.size,
-                                thumb = thumb,
-                                source = saved,
-                            )
-                        }
+            for (file in plan.accepted) {
+                val result = runCatching {
+                    withContext(ioDispatcher) {
+                        val (bytes, mimeType) = storage.readShared(file)
+                        val saved = storage.saveTemp(bytes = bytes, mimeType = mimeType, name = file.name)
+                        val thumb = storage.createThumbnail(bytes, mimeType)
+                        buildPendingAttachment(
+                            name = file.name,
+                            mimeType = mimeType,
+                            size = bytes.size,
+                            thumb = thumb,
+                            source = saved,
+                        )
                     }
-                    result.onSuccess { staged ->
-                        _state.update { it.copy(items = it.items + staged) }
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        batchErrors += err.message?.takeIf { it.isNotBlank() }
-                            ?: YuyuStrings.tf("Cannot read %@.", file.name)
-                    }
-                    remaining -= 1
-                    _state.update { it.copy(processing = (it.processing - 1).coerceAtLeast(0)) }
                 }
-            } finally {
-                if (remaining > 0) {
-                    _state.update { it.copy(processing = (it.processing - remaining).coerceAtLeast(0)) }
+                result.onSuccess { staged ->
+                    copied += file
+                    _state.update { it.copy(items = it.items + staged) }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    batchErrors += err.message?.takeIf { it.isNotBlank() }
+                        ?: YuyuStrings.tf("Cannot read %@.", file.name)
                 }
+                remaining -= 1
+                _state.update { it.copy(processing = (it.processing - 1).coerceAtLeast(0)) }
             }
             if (batchErrors.isNotEmpty()) {
                 _state.update { it.copy(errors = (it.errors + batchErrors).distinct()) }
             }
+        }.invokeOnCompletion {
+            // A cancelled job may never enter its body. Release only after the last read stops.
+            reader?.release()
+            if (remaining > 0) {
+                _state.update { it.copy(processing = (it.processing - remaining).coerceAtLeast(0)) }
+            }
+            copied.forEach(storage::discardShared)
         }
     }
 

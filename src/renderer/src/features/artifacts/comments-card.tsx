@@ -56,7 +56,7 @@ export function StateTag({ state }: { state: ThreadState }) {
       : state.kind === 'waiting'
         ? 'neutral'
         : state.kind === 'changing' || state.kind === 'needsReply'
-          ? 'warning'
+          ? 'attention'
           : state.kind === 'changed'
             ? 'info'
             : state.kind === 'gone'

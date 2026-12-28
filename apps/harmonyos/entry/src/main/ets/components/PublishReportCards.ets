@@ -326,6 +326,7 @@ export struct PublishCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State visibilityChoice: MarketPublishVisibility = 'public';
   @State releaseNotes: string = '';
   @State handleInput: string = '';
@@ -343,6 +344,12 @@ export struct PublishCard {
     notes?: string,
     handle?: string,
   ) => Promise<void> = async () => {};
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private pubFieldId(name: string): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:pub-${name}` : '';
+  }
 
   aboutToAppear(): void {
     this.visibilityChoice = this.entry.visibility;
@@ -589,11 +596,24 @@ export struct PublishCard {
                   .fontSize(scaledFont(14, this.textSizeIndex))
                   .fontColor(this.palette.ink3);
                 TextInput({ text: this.handleInput, placeholder: 'handle' })
+                  .id(this.pubFieldId('handle'))
                   .placeholderColor(this.palette.faint)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
+                  .onFocus((): void => {
+                    const id = this.pubFieldId('handle');
+                    if (id.length > 0) this.onFieldFocus(id);
+                  })
+                  .onBlur((): void => {
+                    const id = this.pubFieldId('handle');
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
+                  .onDisAppear((): void => {
+                    const id = this.pubFieldId('handle');
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
                   .onChange((val: string): void => {
                     this.handleInput = val;
                     this.errorText = '';
@@ -622,12 +642,25 @@ export struct PublishCard {
                 text: this.releaseNotes,
                 placeholder: requestStrings(this.lang).releaseNotesPlaceholder,
               })
+                .id(this.pubFieldId('notes'))
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(this.palette.ink)
                 .placeholderColor(this.palette.faint)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
                 .constraintSize({ minHeight: 54, maxHeight: 120 })
+                .onFocus((): void => {
+                  const id = this.pubFieldId('notes');
+                  if (id.length > 0) this.onFieldFocus(id);
+                })
+                .onBlur((): void => {
+                  const id = this.pubFieldId('notes');
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
+                .onDisAppear((): void => {
+                  const id = this.pubFieldId('notes');
+                  if (id.length > 0) this.onFieldBlur(id);
+                })
                 .onChange((val: string): void => { this.releaseNotes = val; });
             }
             .width('100%')

@@ -18,6 +18,7 @@ import type {
 } from '@yuyu/kit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseMarketWireEvent } from '../state/McpProtocol';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
@@ -530,7 +531,7 @@ export struct McpAddSheet {
       if (gen !== this.previewGen) return;
       this.previewRows = [];
       this.customNames = [];
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       if (gen === this.previewGen) this.previewing = false;
     }
@@ -561,7 +562,7 @@ export struct McpAddSheet {
       this.onAdded();
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.submitting = false;
     }
@@ -765,7 +766,7 @@ export struct McpKeysSheet {
       this.onSaved();
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.saving = false;
     }
@@ -789,7 +790,7 @@ export struct McpKeysSheet {
       this.fields = next;
       this.onSaved();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.saving = false;
     }
@@ -1028,7 +1029,7 @@ export struct McpConnectSheet {
         this.onConnected();
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.loading = false;
     }
@@ -1090,7 +1091,7 @@ export struct McpConnectSheet {
         .padding({ top: 12, bottom: 12 });
       } else if (this.loading) {
         Row({ space: 10 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2);
@@ -1171,7 +1172,7 @@ export struct McpConnectSheet {
           .width('100%');
 
         Row({ space: 8 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           Text(this.ms().waitingForSignIn)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink3);

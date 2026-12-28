@@ -87,6 +87,33 @@ test('a tap on a team opens it on its server', async () => {
   assert.deepEqual(pages.did, ['open the team official books', 'dismiss', `open the team shanque ${payments}`, 'dismiss']);
 });
 
+test('the team picker keeps its page when a cached company team becomes restricted', async () => {
+  const { pages, useOfficial } = await twoTeams();
+  useOfficial('');
+  let restricted = false;
+  pages.parts.instanceStore.canSelectInstance = id => id !== SHANQUE.id || !restricted;
+  pages.store.showToast = message => pages.did.push(message);
+  const page = openSheet(pages, { onPickTeam: () => pages.did.push('clear') });
+  const stale = taps(page).find(row => row.label.includes('支付组'));
+  assert.ok(stale);
+  restricted = true;
+  stale.press();
+  assert.deepEqual(pages.did, ['这台设备由公司管理，只能用公司的服务器。']);
+  hasNot(textOn(page), '支付组', '山雀内网');
+  has(textOn(page), '读书会');
+});
+
+test('the team picker keeps the sheet and its underlying page if the switch itself fails', async () => {
+  const { pages, useOfficial } = await twoTeams();
+  useOfficial('');
+  pages.parts.openTeam = () => 'managed_locked';
+  pages.load('components/ComputerPicker.ets');
+  pages.store.showToast = message => pages.did.push(message);
+  const page = openSheet(pages, { onPickTeam: () => pages.did.push('clear') });
+  tap(page, '支付组');
+  assert.deepEqual(pages.did, ['这台设备由公司管理，只能用公司的服务器。']);
+});
+
 test('a team on a server whose certificate changed leads to checking that', async () => {
   const { pages } = await twoTeams();
   pages.instance = { ...pages.company, certAlert: { recordId: 'shanque' } };
@@ -274,5 +301,19 @@ test('the server removal dialog explains the scope and recovery in both language
     press(page, remove);
     dialog.secondaryButton.action();
     assert.deepEqual(removed, [SHANQUE.id]);
+  }
+});
+
+test('the picker cannot open a team after the account or lock changes during the server check', async () => {
+  for (const change of [
+    parts => { parts.accountSession.sessionGeneration++; },
+    parts => { parts.securityLock.lockCount++; },
+  ]) {
+    const { pages } = await twoTeams();
+    const sheet = openSheet(pages, { onPickTeam: () => assert.fail('cleared the current page') });
+    const row = taps(sheet).find(row => row.label.includes('读书会'));
+    pages.parts.instanceStore.canSelectInstance = () => { change(pages.parts); return true; };
+    row.press();
+    assert.deepEqual(pages.did, []);
   }
 });

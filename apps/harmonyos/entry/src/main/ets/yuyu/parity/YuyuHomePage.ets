@@ -284,6 +284,7 @@ export struct YuyuHomePage {
       waiting: line.waiting, unread: line.fresh, away: homeAway(block.host),
     };
     this.decorate(block, data, line, key, children);
+    if (line.ownerPending) data.detail = [w.ownerPending, data.detail].filter(part => !!part).join(' · ');
     if (block.kind === 'pinned') {
       const host = this.input.hosts.length > 1 ? block.host.name : '';
       const place = [line.pinnedProjectName || w.noProject, host];
@@ -658,8 +659,8 @@ export struct YuyuHomePage {
 
   private swipeTint(action: HomeAction, background: boolean): string {
     if (action === 'delete') return background ? this.palette.dangerTint : this.palette.danger;
-    if (action === 'archive' || action === 'archiveAll') return background ? this.palette.violetTint : this.palette.violet;
-    if (action === 'pin' || action === 'unpin') return background ? this.palette.warningTint : this.palette.warning;
+    if (action === 'archive' || action === 'archiveAll') return background ? this.palette.infoTint : this.palette.info;
+    if (action === 'pin' || action === 'unpin') return background ? this.palette.infoTint : this.palette.info;
     return background ? this.palette.controlTint : this.palette.control;
   }
 
@@ -923,7 +924,7 @@ export struct YuyuHomePage {
             this.onScrollOffset(position);
           });
       }.padding({ top: this.topInset }).width('100%').height('100%').backgroundColor(this.rowBackground());
-      PopMenu({ anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
+      PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, entries: (): PopEntry[] => this.commands, palette: this.palette,
         isDark: this.isDark, textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu,
         reduceMotion: this.reduced(), open: this.menuOpen, onClose: (): void => { this.menuOpen = false; } });
     }.id('home-stage').width('100%').height('100%').onSizeChange((): void => { this.menuOpen = false; })

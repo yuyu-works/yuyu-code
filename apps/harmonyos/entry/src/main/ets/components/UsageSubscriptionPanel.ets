@@ -117,7 +117,7 @@ export struct UsageSubscriptionPanel {
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink);
       if (subscriptionDays(this.pendingDay, this.now) < 0) {
         Text(this.t('This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'))
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.att);
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.warning);
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(this.t('Save', '保存')).fontSize(scaledFont(14, this.textSizeIndex))
@@ -162,8 +162,8 @@ export struct UsageSubscriptionPanel {
     Column({ space: 10 }) {
       if (subscriptionRisk(this.card, this.now) !== 'other') {
         Text(subscriptionBadge(this.card, this.now, this.language)).fontWeight(FontWeight.Medium)
-          .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.att)
-          .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.attTint)
+          .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.warning)
+          .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.warningTint)
           .fontSize(scaledFont(14, this.textSizeIndex)).padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(8);
         Text(this.loginNote && subscriptionRisk(this.card, this.now) === 'login' ?
           this.loginNote : subscriptionNote(this.card, this.now, this.language))

@@ -119,7 +119,7 @@ test('camera and menu share one pending save and allow retry after cancellation'
   const { page, calls } = viewer({ destinations: [], capture: async () => { count++; return png; } });
   const buttons = controls(page);
   buttons.find(item => item.label === 'camera').press();
-  buttons.find(item => item.label === '截屏').press();
+  page.moreMenuItems().find(item => item.label === '截屏').action();
   assert.equal(count, 1, 'duplicate screenshot request');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(([key]) => key === 'dialog').length, 1);
@@ -129,9 +129,9 @@ test('camera and menu share one pending save and allow retry after cancellation'
 
 test('recording needs live video and exposes stop and elapsed time in both layouts', () => {
   const { page } = viewer();
-  assert.ok(!page.moreMenu().some(item => item.value === '录屏'));
+  assert.ok(!page.moreMenuItems().some(item => item.label === '录屏'));
   page.liveVideo = true;
-  assert.ok(page.moreMenu().some(item => item.value === '录屏'));
+  assert.ok(page.moreMenuItems().some(item => item.label === '录屏'));
   page.recording = true;
   page.elapsed = 65;
   for (const embedded of [true, false]) {
@@ -269,9 +269,22 @@ test('disconnect explains which devices stay connected, keep running or shut dow
   const { page } = viewer();
   const disconnect = (kind, bootedByHost) => {
     Object.assign(page.device, { kind, bootedByHost, problems: [] });
-    return page.moreMenu().find(item => item.value.startsWith('断开连接')).value;
+    return page.moreMenuItems().find(item => item.key === 'disconnect').label;
   };
   assert.match(disconnect('physical', false), /保持连接/);
   assert.match(disconnect('emulator', false), /保持开启/);
   assert.match(disconnect('simulator', true), /同时关闭/);
+});
+
+test('the device menu cannot disconnect a device on another server', async () => {
+  const { page } = viewer();
+  const sent = [];
+  page.openedScope = page.store.hostViewScope = 'original server';
+  page.store.deviceClose = async () => sent.push('close');
+  const disconnect = page.moreMenuItems().find(item => item.key === 'disconnect');
+  page.store.hostViewScope = 'another server';
+  disconnect.action();
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.equal(page.moreMenuItems().length, 0);
 });

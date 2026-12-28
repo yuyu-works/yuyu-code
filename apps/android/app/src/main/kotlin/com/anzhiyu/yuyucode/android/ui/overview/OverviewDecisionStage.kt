@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
@@ -321,12 +322,17 @@ internal fun OverviewDecisionStage(
     }
 
     val langVersion = LocalLanguageVersion.current
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, langVersion) {
+    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, requestSnapshot, langVersion) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
-                val route = item.entry.needItem.openRoute(allHostStates)
+                val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
+                val taskView = taskKind?.let { requestSnapshot.taskViewFor(item.host.id, it.task.id) }
+                val route = item.entry.needItem.openRoute(allHostStates, taskView)
                 val label = when (item.entry.needItem.kind) {
-                    is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
+                    is NeedItem.Kind.Task -> {
+                        val isQuestionReply = route is AppRoute.Session
+                        if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                    }
                     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
                     else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
                         YuyuStrings.t("Open Bot")
@@ -1231,9 +1237,10 @@ private fun BlockingStageBody(
                 resolvePermissionRisk(req.permission, req.tool.toolKind)
             }
             val presentation = remember(req) { buildPermissionRequestPresentation(req) }
-            val lastAgentText = entry.sessionId?.let { sid ->
+            val lastReply = entry.sessionId?.let { sid ->
                 item.host.cachedLastAgentMessage(sid) ?: requestSnapshot.lastAgentTextFor(item.host.id, sid)
             }
+            val lastAgentText = remember(lastReply) { lastReply?.visibleReplyMarkdown() }
 
             if (risk == PermissionRisk.DESTRUCTIVE) {
                 Column(
@@ -1423,17 +1430,95 @@ private fun BlockingStageBody(
                     val kind = needItem.kind
                     val view = requestSnapshot.taskViewFor(item.host.id, kind.task.id)
                     val need = needItem.taskNeed(view)
+
+                    fun checkCurrentNeed() {
+                        val host = item.host
+                        val current = app.requests.state.value.taskViewFor(host.id, kind.task.id)
+                        check(
+                            app.state.value.hosts.any { it === host } && host.isOnline &&
+                                host.state.value.tasks.any { it == kind.task } &&
+                                needItem.taskNeed(current) == need,
+                        ) { YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.") }
+                    }
+                    val askingQuestion = (need as? TaskNeed.Asking)?.question?.takeIf { it.isNotBlank() }
+                        ?: if (need == null) kind.task.askingQuestionStep?.question?.takeIf { it.isNotBlank() } else null
+                    val askingStepName = when {
+                        need is TaskNeed.Asking -> {
+                            val localeKey = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+                            view?.workflow?.stepName(need.stepId, localeKey)
+                                ?: kind.task.steps.firstOrNull { it.id == need.stepId }?.name
+                                ?: need.stepId
+                        }
+                        askingQuestion != null -> kind.task.askingQuestionStep?.name.orEmpty()
+                        else -> ""
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
-                            style = YuyuType.body,
-                            color = colors.ink2,
-                        )
-                        when (need) {
-                            is TaskNeed.Review -> {
-                                AnswerRow {
+                        if (askingQuestion != null) {
+                            Text(
+                                text = if (askingStepName.isNotBlank()) {
+                                    YuyuStrings.tf("Waiting for you · %@ (step)", askingStepName)
+                                } else {
+                                    YuyuStrings.t("Waiting for you (step)")
+                                },
+                                style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                color = colors.ink,
+                            )
+                            YuyuMarkdown(
+                                markdown = askingQuestion,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            YuyuButton(
+                                text = YuyuStrings.t("Open session to reply"),
+                                icon = YuyuIcon.Chat,
+                                style = YuyuButtonStyle.Primary,
+                                maxLines = Int.MAX_VALUE,
+                                onClick = onOpenSource,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            Text(
+                                text = view?.text?.takeIf { it.isNotBlank() } ?: kind.task.title,
+                                style = YuyuType.body,
+                                color = colors.ink2,
+                            )
+                            when (need) {
+                                is TaskNeed.Review -> {
+                                    AnswerRow {
+                                        YuyuButton(
+                                            text = YuyuStrings.t("Approve"),
+                                            style = YuyuButtonStyle.Primary,
+                                            enabled = connected && !busy,
+                                            onClick = {
+                                                onBusyChange(true)
+                                                onError(null)
+                                                scope.launch {
+                                                    item.host.answers.verifiedGivenHere(entry.id, allows = true) {
+                                                        runCatching {
+                                                            checkCurrentNeed()
+                                                            item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        }
+                                                    }?.onSuccess {
+                                                        item.host.scheduleRefresh()
+                                                        onResolved(YuyuStrings.t("Approved"), false, null)
+                                                    }?.onFailure {
+                                                        onError(it.message)
+                                                    }
+                                                    onBusyChange(false)
+                                                }
+                                            },
+                                            modifier = Modifier.mainAnswer().weight(1f),
+                                        )
+                                        YuyuButton(
+                                            text = YuyuStrings.t("Open task"),
+                                            style = YuyuButtonStyle.Subtle,
+                                            onClick = onOpenSource,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                is TaskNeed.Stuck -> {
                                     YuyuButton(
-                                        text = YuyuStrings.t("Approve"),
+                                        text = YuyuStrings.t("Retry step"),
                                         style = YuyuButtonStyle.Primary,
                                         enabled = connected && !busy,
                                         onClick = {
@@ -1442,60 +1527,30 @@ private fun BlockingStageBody(
                                             scope.launch {
                                                 item.host.answers.verifiedGivenHere(entry.id, allows = true) {
                                                     runCatching {
-                                                        item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
+                                                        checkCurrentNeed()
+                                                        item.host.client.retryStep(kind.task.id, need.stepId, note = null)
                                                     }
                                                 }?.onSuccess {
                                                     item.host.scheduleRefresh()
-                                                    onResolved(YuyuStrings.t("Approved"), false, null)
+                                                    onResolved(YuyuStrings.t("Retry step"), false, null)
                                                 }?.onFailure {
                                                     onError(it.message)
                                                 }
                                                 onBusyChange(false)
                                             }
                                         },
-                                        modifier = Modifier.mainAnswer().weight(1f),
-                                    )
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Open task"),
-                                        style = YuyuButtonStyle.Subtle,
-                                        onClick = onOpenSource,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                            }
-                            is TaskNeed.Stuck -> {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Retry step"),
-                                    style = YuyuButtonStyle.Primary,
-                                    enabled = connected && !busy,
-                                    onClick = {
-                                        onBusyChange(true)
-                                        onError(null)
-                                        scope.launch {
-                                            item.host.answers.givenHere(entry.id) {
-                                                runCatching {
-                                                    item.host.client.retryStep(kind.task.id, need.stepId, note = null)
-                                                }
-                                            }.onSuccess {
-                                                item.host.scheduleRefresh()
-                                                onResolved(YuyuStrings.t("Retry step"), false, null)
-                                            }.onFailure {
-                                                onError(it.message)
-                                            }
-                                            onBusyChange(false)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            else -> {
-                                YuyuButton(
-                                    text = YuyuStrings.t("Open task"),
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Primary,
-                                    onClick = onOpenSource,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                else -> {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Open task"),
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Primary,
+                                        onClick = onOpenSource,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }

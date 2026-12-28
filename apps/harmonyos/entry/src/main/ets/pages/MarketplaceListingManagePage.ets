@@ -107,7 +107,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.success;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.danger;
-    if (st === 'in_review') return this.palette.att;
+    if (st === 'in_review') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -115,7 +115,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.successTint;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.dangerTint;
-    if (st === 'in_review') return this.palette.attTint;
+    if (st === 'in_review') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -333,7 +333,7 @@ export struct MarketplaceListingManagePage {
 
       if (this.filesLoading) {
         Row() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)

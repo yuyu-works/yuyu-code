@@ -4,8 +4,8 @@ import type { ThemePalette } from '../theme/Palette';
 export function signalColor(signal: HostSignal, palette: ThemePalette): string {
   switch (signal) {
     case 'connected': return palette.online;
-    case 'connecting': return palette.control;
-    case 'reconnecting': return palette.attDot;
+    case 'connecting': return palette.ink3;
+    case 'reconnecting': return palette.limitWarn;
     case 'unreachable': return palette.limitBad;
     default: return palette.faint;
   }

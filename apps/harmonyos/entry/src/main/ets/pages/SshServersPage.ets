@@ -26,6 +26,7 @@ import {
   activeSshVaultServers,
   canTrustSshProbes,
   visibleInlineText,
+  sshPortFrom,
   sshServerEndpoint,
   trustableSshHostKeyEntries,
 } from '@yuyu/kit';
@@ -33,6 +34,8 @@ import type { AppStore } from '../state/AppStore';
 import { showAppAlert } from '../state/AppAlert';
 import { credentialSaveCheck, serverSaveCheck, sshSaveProblem } from '../state/SshVaultEdits';
 import type { SshSaveCheck, SshSaveProblem } from '../state/SshVaultEdits';
+import { securityLock } from '../state/SecurityLockStore';
+import { friendlyServiceErrorWords } from '../state/ErrorWords';
 import {
   deleteSshCredential,
   deleteSshServers,
@@ -42,6 +45,7 @@ import {
   listSshLeases,
   probeSshServers,
   querySshAudit,
+  revokeAllSshLeases,
   revokeSshLease,
   setSshVaultEnabled,
   SshVaultRpcCaller,
@@ -83,7 +87,10 @@ import { Scrim } from '../components/Scrim';
 type SshTierFilter = 'all' | 'standard' | 'production';
 const SSH_TIER_FILTERS: SshTierFilter[] = ['all', 'standard', 'production'];
 const SSH_AUTH_TYPES: SshAuthType[] = ['key', 'password', 'agent'];
-const SSH_AUDIT_FILTERS: string[] = ['all', 'exec', 'read_file', 'access_granted', 'host_key_mismatch', 'lease_revoked'];
+type SshAuditFilter =
+  'all' | 'exec' | 'read_file' | 'grant' | 'revoke' | 'list_ports' | 'port_forward' | 'blocked';
+const SSH_AUDIT_FILTERS: SshAuditFilter[] =
+  ['all', 'exec', 'read_file', 'grant', 'revoke', 'list_ports', 'port_forward', 'blocked'];
 
 @Component
 export struct SshServersPage {
@@ -122,13 +129,15 @@ export struct SshServersPage {
   // Server editor state
   @State editingServerId: string = '';
   @State srvAlias: string = '';
+  @State srvName: string = '';
+  @State srvGroup: string = '';
+  @State srvNote: string = '';
   @State srvHost: string = '';
   @State srvPort: string = '22';
   @State srvUsername: string = 'root';
   @State srvTier: SshServerTier = 'standard';
   @State srvCredentialId: string = '';
-  @State srvGroup: string = '';
-  @State srvNote: string = '';
+  @State srvBySshConfig: boolean = false;
   @State savingServer: boolean = false;
   @State deleteServerConfirmOpen: boolean = false;
 
@@ -152,10 +161,11 @@ export struct SshServersPage {
   @State deletingCred: boolean = false;
 
   // Audit log state
+  private auditSeq: number = 0;
   @State auditLoading: boolean = false;
   @State auditRecords: SshAuditRecord[] = [];
   @State auditSearch: string = '';
-  @State auditActionFilter: string = 'all';
+  @State auditActionFilter: SshAuditFilter = 'all';
 
   aboutToAppear(): void {
     this.alive = true;
@@ -202,6 +212,12 @@ export struct SshServersPage {
     this.deletingCred = false;
     this.trustingKeys = false;
     this.probing = false;
+    this.verifySheetOpen = false;
+    this.probeResults = [];
+    this.confirmedMismatchIds = [];
+    this.auditSeq++;
+    this.auditLoading = false;
+    this.auditRecords = [];
     this.importer.disconnect();
   }
 
@@ -213,8 +229,8 @@ export struct SshServersPage {
     this.viewMode = 'main';
     this.credSheetOpen = false;
     this.deleteServerConfirmOpen = false;
-    this.verifySheetOpen = false;
-    this.probeResults = [];
+    this.auditSearch = '';
+    this.auditActionFilter = 'all';
     this.leases = [];
     this.forwards = [];
     this.loadFailure = null;
@@ -229,6 +245,7 @@ export struct SshServersPage {
     if (online && !this.wasOnline) {
       this.wasOnline = true;
       void this.reloadAll();
+      if (this.viewMode === 'audit') void this.loadAudit();
     } else if (!online && this.wasOnline) {
       this.disconnect();
     }
@@ -263,6 +280,10 @@ export struct SshServersPage {
     return undefined;
   }
 
+  private editingCredential(): SshCredentialMeta | undefined {
+    return this.vault?.credentials.find((c: SshCredentialMeta): boolean => c.id === this.editingCredId);
+  }
+
   private serverHasLease(serverId: string): boolean {
     for (let i = 0; i < this.leases.length; i++) {
       if (this.leases[i].serverIds.includes(serverId)) return true;
@@ -272,6 +293,50 @@ export struct SshServersPage {
 
   private serverHasMismatch(serverId: string): boolean {
     return this.vault !== null && this.vault.mismatchServerIds.includes(serverId);
+  }
+
+  private serverName(serverId: string, fallback: string): string {
+    const server = this.vault?.servers.find((row: SshVaultServer): boolean => row.id === serverId);
+    if (server !== undefined) return visibleInlineText(server.name?.trim() || server.alias);
+    return visibleInlineText(fallback);
+  }
+
+  private authLabel(type: SshAuthType | 'key_file'): string {
+    const strings = providersThemesStrings(this.lang);
+    switch (type) {
+      case 'password': return strings.sshCredPassword;
+      case 'key_file': return strings.sshCredKeyFile;
+      case 'agent': return strings.sshCredAgent;
+      case 'key': return strings.sshCredKey;
+      default: return sshEditOnComputer(this.lang);
+    }
+  }
+
+  private agentLabel(provider: SshAgentProvider): string {
+    if (provider === 'bitwarden') return 'Bitwarden';
+    if (provider === '1password') return '1Password';
+    const strings = providersThemesStrings(this.lang);
+    return provider === 'custom' ? strings.sshAgentCustom : strings.sshAgentSystem;
+  }
+
+  private credentialLine(c: SshCredentialMeta): string {
+    const label = this.authLabel(c.authType);
+    return c.agentProvider === undefined ? label : `${label} · ${this.agentLabel(c.agentProvider)}`;
+  }
+
+  private auditLabel(action: string): string {
+    const strings = providersThemesStrings(this.lang);
+    switch (action) {
+      case 'all': return strings.sshAuditFilterAll;
+      case 'grant': return strings.sshAuditGrant;
+      case 'revoke': return strings.sshAuditRevoke;
+      case 'read_file': return strings.sshAuditReadFile;
+      case 'exec': return strings.sshAuditExec;
+      case 'list_ports': return strings.sshAuditListPorts;
+      case 'port_forward': return strings.sshAuditPortForward;
+      case 'blocked': return strings.sshAuditBlocked;
+      default: return action;
+    }
   }
 
   private applyVault(snapshot: SshVaultFullSnapshot): void {
@@ -291,7 +356,7 @@ export struct SshServersPage {
       this.applyVault(snapshot);
       return true;
     } catch (err) {
-      if (connection === this.connectionSeq) this.store.showToast((err as Error).message, '', undefined, 'alert');
+      if (connection === this.connectionSeq) this.failed(err as Error);
       return false;
     }
   }
@@ -406,13 +471,15 @@ export struct SshServersPage {
     this.resetEditor();
     this.editingServerId = '';
     this.srvAlias = '';
+    this.srvName = '';
+    this.srvGroup = '';
+    this.srvNote = '';
     this.srvHost = '';
     this.srvPort = '22';
     this.srvUsername = 'root';
     this.srvTier = 'standard';
     this.srvCredentialId = '';
-    this.srvGroup = '';
-    this.srvNote = '';
+    this.srvBySshConfig = false;
     this.viewMode = 'server';
   }
 
@@ -420,6 +487,7 @@ export struct SshServersPage {
     this.resetEditor();
     this.editingServerId = s.id;
     this.srvAlias = s.alias;
+    this.srvName = s.name ?? '';
     this.srvHost = s.host;
     this.srvPort = `${s.port}`;
     this.srvUsername = s.username;
@@ -427,31 +495,46 @@ export struct SshServersPage {
     this.srvCredentialId = s.credentialId ?? '';
     this.srvGroup = s.groups[0] ?? '';
     this.srvNote = s.note ?? '';
+    this.srvBySshConfig = s.signsInBySshConfig === true;
     this.viewMode = 'server';
   }
 
   private async saveServer(): Promise<void> {
     if (!this.canSave() || !this.vault || this.viewMode !== 'server' || !this.srvHost.trim()) return;
-    const parsedPort = Number(this.srvPort.trim());
-    const port = Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
-      ? Math.round(parsedPort)
-      : 22;
-    const server = this.editingServer();
-    const groups = server?.groups.slice(1) ?? [];
+    const port = sshPortFrom(this.srvPort);
+    if (port === undefined) {
+      this.store.showToast(providersThemesStrings(this.lang).sshPortInvalid, '', undefined, 'alert');
+      return;
+    }
+    const current = this.editingServer();
+    if (this.editingServerId && (!current || current.deletedAt !== undefined)) return;
+    if (this.srvBySshConfig && !current?.fromSshConfig) return;
+    const groups = current?.groups.slice(1) ?? [];
     if (this.srvGroup.trim()) groups.unshift(this.srvGroup.trim());
     const input: SshServerUpsertInput = {
       id: this.editingServerId || undefined,
-      alias: this.srvAlias.trim() || this.srvHost.trim(),
-      host: this.srvHost.trim(),
-      port,
-      username: this.srvUsername.trim(),
+      alias: current?.alias ?? (this.srvAlias.trim() || undefined),
+      name: this.srvName.trim(),
+      host: current?.fromSshConfig ? current.host : this.srvHost.trim(),
+      port: current?.fromSshConfig ? current.port : port,
+      username: current?.fromSshConfig ? current.username : this.srvUsername.trim(),
       tier: this.srvTier,
-      // Omitting the field keeps the previously saved credential on the computer.
-      credentialId: this.srvCredentialId || (server?.credentialId ? '' : undefined),
+      credentialId: this.srvBySshConfig ? undefined : this.srvCredentialId || undefined,
+      signsInBySshConfig: this.srvBySshConfig,
       groups,
-      note: this.srvNote.trim() || undefined,
+      note: this.srvNote.trim(),
     };
-    await this.saveEntry(serverSaveCheck(input, this.vault), () => upsertSshServer(this.rpc(), input));
+    const check = serverSaveCheck(input, this.vault);
+    if (!input.id && !input.alias) {
+      // The computer generates an alias for a new address. A lost reply must not create it twice.
+      const known = new Set(this.vault.servers.map((row: SshVaultServer): string => row.id));
+      check.matches = (snapshot: SshVaultFullSnapshot): string[] => snapshot.servers.filter(
+        (row: SshVaultServer): boolean => !row.deletedAt && !known.has(row.id) &&
+          row.host === input.host && row.port === input.port && row.username === input.username &&
+          (row.name ?? '') === input.name,
+      ).map((row: SshVaultServer): string => row.id);
+    }
+    await this.saveEntry(check, () => upsertSshServer(this.rpc(), input));
   }
 
   private async confirmDeleteServer(): Promise<void> {
@@ -466,7 +549,7 @@ export struct SshServersPage {
   }
 
   private async probeIds(ids: string[]): Promise<void> {
-    if (this.probing || ids.length === 0) return;
+    if (this.probing || this.trustingKeys || !this.isOnline() || ids.length === 0) return;
     const connection = this.connectionSeq;
     this.probing = true;
     this.confirmedMismatchIds = [];
@@ -474,9 +557,14 @@ export struct SshServersPage {
       const probes = await probeSshServers(this.rpc(), ids);
       if (connection !== this.connectionSeq) return;
       this.probeResults = probes;
-      this.verifySheetOpen = true;
+      if (this.probeResults.length > 0) {
+        this.verifySheetOpen = true;
+      } else {
+        this.store.showToast(providersThemesStrings(this.lang).sshCheckEmpty, '', undefined, 'alert');
+      }
+      void this.reloadAll();
     } catch (err) {
-      if (connection === this.connectionSeq) this.store.showToast((err as Error).message, '', undefined, 'alert');
+      if (connection === this.connectionSeq) this.failed(err as Error);
     } finally {
       if (connection === this.connectionSeq) this.probing = false;
     }
@@ -489,7 +577,7 @@ export struct SshServersPage {
   }
 
   private async commitTrustKeys(): Promise<void> {
-    if (this.trustingKeys) return;
+    if (this.trustingKeys || this.probing || !this.isOnline()) return;
     const entries: SshTrustHostKeyEntry[] = trustableSshHostKeyEntries(
       this.probeResults,
       this.confirmedMismatchIds,
@@ -534,12 +622,13 @@ export struct SshServersPage {
       id: this.editingCredId || undefined,
       label: this.credLabel.trim(),
       authType: this.credAuthType,
-      secret: this.credSecret || undefined,
-      passphrase: this.credPassphrase || undefined,
+      secret: this.credAuthType === 'agent' ? undefined : this.credSecret || undefined,
+      passphrase: this.credAuthType === 'key' && this.credSecret.trim() ? this.credPassphrase || undefined : undefined,
       agentProvider: this.credAuthType === 'agent' ? this.credAgentProvider : undefined,
-      customAgentSocket: this.editingAgent?.agentProvider === this.credAgentProvider
+      customAgentSocket: this.credAuthType === 'agent' && this.editingAgent?.agentProvider === this.credAgentProvider
         ? this.editingAgent?.customAgentSocket : undefined,
-      agentPublicKey: this.editingAgent?.agentPublicKey,
+      agentPublicKey: this.credAuthType === 'agent' && this.editingAgent?.agentProvider === this.credAgentProvider
+        ? this.editingAgent?.agentPublicKey : undefined,
     };
     await this.saveEntry(credentialSaveCheck(input, this.vault), () => upsertSshCredential(this.rpc(), input));
   }
@@ -556,12 +645,30 @@ export struct SshServersPage {
     };
   }
 
-  private async revokeAllLeases(): Promise<void> {
-    const all = this.leases.slice();
-    for (let i = 0; i < all.length; i++) {
-      await revokeSshLease(this.rpc(), all[i].id).catch((): void => {});
+  private failed(err: Error): void {
+    this.store.showToast(friendlyServiceErrorWords(err, this.lang, 'ssh'), '', undefined, 'alert');
+  }
+
+  private async refreshAfterChange(request: Promise<void>): Promise<void> {
+    const connection = this.connectionSeq;
+    try {
+      await request;
+    } catch (err) {
+      if (connection === this.connectionSeq) this.failed(err as Error);
     }
-    await this.reloadAll();
+    if (connection === this.connectionSeq) await this.reloadAll();
+  }
+
+  private async revokeAllLeases(): Promise<void> {
+    if (this.isOnline()) await this.refreshAfterChange(revokeAllSshLeases(this.rpc()));
+  }
+
+  private async revokeLease(id: string): Promise<void> {
+    if (this.isOnline()) await this.refreshAfterChange(revokeSshLease(this.rpc(), id));
+  }
+
+  private async stopForward(id: string): Promise<void> {
+    if (this.isOnline()) await this.refreshAfterChange(stopSshForward(this.rpc(), id));
   }
 
   private askRemoveCredential(item: SshCredentialMeta): void {
@@ -598,28 +705,36 @@ export struct SshServersPage {
 
   private async loadAudit(): Promise<void> {
     if (!this.isOnline()) return;
+    const seq = ++this.auditSeq;
     this.auditLoading = true;
     try {
-      this.auditRecords = await querySshAudit(this.rpc(), {
-        search: this.auditSearch.trim().length > 0 ? this.auditSearch.trim() : undefined,
-        action: this.auditActionFilter !== 'all' ? this.auditActionFilter : undefined,
+      const records = await querySshAudit(this.rpc(), {
+        query: this.auditSearch,
+        action: this.auditActionFilter === 'all' ? undefined : this.auditActionFilter,
         limit: 100,
       });
+      if (seq === this.auditSeq) this.auditRecords = records;
     } catch (err) {
-      this.store.showToast((err as Error).message, '', undefined, 'alert');
+      if (seq === this.auditSeq) this.failed(err as Error);
     } finally {
-      this.auditLoading = false;
+      if (seq === this.auditSeq) this.auditLoading = false;
     }
   }
 
   private async exportAudit(): Promise<void> {
+    if (!this.isOnline() || securityLock.isLocked || !this.store.inForeground) return;
+    const locks = securityLock.lockCount;
+    const connection = this.connectionSeq;
     try {
       const jsonl = await exportSshAuditJsonl(this.rpc());
+      if (connection !== this.connectionSeq || securityLock.isLocked || locks !== securityLock.lockCount ||
+        !this.store.inForeground || !this.isOnline() || this.viewMode !== 'audit') return;
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, jsonl);
       await pasteboard.getSystemPasteboard().setData(data);
+      if (connection !== this.connectionSeq) return;
       this.store.showToast(providersThemesStrings(this.lang).sshAuditExported, '', undefined, 'copy');
     } catch (err) {
-      this.store.showToast((err as Error).message, '', undefined, 'alert');
+      if (connection === this.connectionSeq) this.failed(err as Error);
     }
   }
 
@@ -642,6 +757,7 @@ export struct SshServersPage {
 
   private probeStatusBadge(status: SshProbeStatus): string {
     if (status === 'matched') return providersThemesStrings(this.lang).sshVerifiedBadge;
+    if (status === 'auth_failed') return providersThemesStrings(this.lang).sshCheckSignInFailed;
     if (status === 'mismatch') return providersThemesStrings(this.lang).sshMismatchBadge;
     if (status === 'unverified') return providersThemesStrings(this.lang).sshUnverifiedBadge;
     if (status === 'git_only') return sshProbeGitOnlyBadgeText(this.lang);
@@ -651,7 +767,7 @@ export struct SshServersPage {
 
   private probeStatusColor(status: SshProbeStatus): string {
     if (status === 'matched') return this.palette.success;
-    if (status === 'mismatch' || status === 'unreachable' || status === 'error') {
+    if (status === 'auth_failed' || status === 'mismatch' || status === 'unreachable' || status === 'error') {
       return this.palette.danger;
     }
     if (status === 'git_only') return this.palette.info;
@@ -660,7 +776,7 @@ export struct SshServersPage {
 
   private probeStatusTint(status: SshProbeStatus): string {
     if (status === 'matched') return this.palette.successTint;
-    if (status === 'mismatch' || status === 'unreachable' || status === 'error') {
+    if (status === 'auth_failed' || status === 'mismatch' || status === 'unreachable' || status === 'error') {
       return this.palette.dangerTint;
     }
     if (status === 'git_only') return this.palette.infoTint;
@@ -681,7 +797,7 @@ export struct SshServersPage {
           ForEach(this.probeResults, (pr: SshProbeResult) => {
             Column({ space: 8 }) {
               Row({ space: 8 }) {
-                Text(pr.alias)
+                Text(this.serverName(pr.serverId, pr.alias))
                   .fontSize(scaledFont(15, this.textScaleIndex))
                   .fontWeight(600)
                   .fontColor(this.palette.ink)
@@ -717,7 +833,7 @@ export struct SshServersPage {
                     iconSize: 15,
                     tint: this.palette.info,
                   })
-                  Text(pr.error !== undefined ? pr.error : sshProbeGitOnlyDetailText(this.lang))
+                  Text(pr.error !== undefined ? friendlyServiceErrorWords(pr.error, this.lang, 'ssh') : sshProbeGitOnlyDetailText(this.lang))
                     .fontSize(scaledFont(12.5, this.textScaleIndex))
                     .fontColor(this.palette.ink2)
                     .layoutWeight(1)
@@ -791,12 +907,12 @@ export struct SshServersPage {
               }
 
               if (pr.status === 'unreachable' || pr.status === 'error') {
-                Text(pr.error !== undefined ? pr.error : sshProbeFailedDetailText(this.lang))
+                Text(pr.error !== undefined ? friendlyServiceErrorWords(pr.error, this.lang, 'ssh') : sshProbeFailedDetailText(this.lang))
                   .fontSize(scaledFont(12.5, this.textScaleIndex))
                   .fontColor(this.palette.danger)
                   .width('100%')
               } else if (pr.status !== 'git_only' && pr.error !== undefined) {
-                Text(pr.error)
+                Text(friendlyServiceErrorWords(pr.error, this.lang, 'ssh'))
                   .fontSize(scaledFont(12.5, this.textScaleIndex))
                   .fontColor(this.palette.danger)
                   .width('100%')
@@ -810,7 +926,9 @@ export struct SshServersPage {
         }
         .width('100%')
       }
-      .constraintSize({ maxHeight: 320 })
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.TopStart)
 
       Row({ space: 10 }) {
         Button(providersThemesStrings(this.lang).close)
@@ -841,6 +959,7 @@ export struct SshServersPage {
       .width('100%')
     }
     .width('100%')
+    .height('100%')
     .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
     .backgroundColor(this.palette.card)
   }
@@ -863,6 +982,23 @@ export struct SshServersPage {
         }
       }.width('100%')
     }
+  }
+
+  @Builder
+  private PassphraseField() {
+    TextInput({
+      text: this.credPassphrase,
+      placeholder: providersThemesStrings(this.lang).sshCredPassphrasePlaceholder,
+    })
+      .type(InputType.Password)
+      .height(40)
+      .fontSize(scaledFont(14, this.textScaleIndex))
+      .fontColor(this.palette.ink)
+      .placeholderColor(this.palette.faint)
+      .backgroundColor(this.palette.subtle)
+      .borderRadius(10)
+      .enabled(!this.savingCred)
+      .onChange((v: string) => { if (!this.savingCred) this.credPassphrase = v; })
   }
 
   @Builder
@@ -889,16 +1025,13 @@ export struct SshServersPage {
         .enabled(!this.savingCred)
         .onChange((v: string) => { if (!this.savingCred) this.credLabel = v; })
 
-      Row({ space: 8 }) {
+      Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(SSH_AUTH_TYPES, (t: SshAuthType) => {
-          Button(t === 'key'
-            ? providersThemesStrings(this.lang).sshCredKey
-            : t === 'password'
-              ? providersThemesStrings(this.lang).sshCredPassword
-              : providersThemesStrings(this.lang).sshCredAgent)
-            .layoutWeight(1)
+          Button(this.authLabel(t))
             .height(34)
+            .padding({ left: 12, right: 12 })
             .borderRadius(10)
+            .margin({ right: 8, bottom: 6 })
             .fontSize(scaledFont(13, this.textScaleIndex))
             .fontColor(this.credAuthType === t ? '#FFFFFF' : this.palette.ink)
             .backgroundColor(this.credAuthType === t ? this.palette.control : this.palette.subtle)
@@ -909,14 +1042,14 @@ export struct SshServersPage {
                 this.credAuthType = t;
               }
             })
-        }, (t: SshAuthType) => t)
+        }, (t: SshAuthType) => `${t}:${this.lang}`)
       }
       .width('100%')
 
       if (this.credAuthType === 'agent') {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.agentProviders(), (p: SshAgentProvider) => {
-            Button(p)
+            Button(this.agentLabel(p))
               .height(32)
               .padding({ left: 12, right: 12 })
               .borderRadius(999)
@@ -925,7 +1058,7 @@ export struct SshServersPage {
               .fontColor(this.credAgentProvider === p ? '#FFFFFF' : this.palette.ink)
               .backgroundColor(this.credAgentProvider === p ? this.palette.control : this.palette.subtle)
               .onClick(() => { if (!this.savingCred) this.credAgentProvider = p; })
-          }, (p: SshAgentProvider) => p)
+          }, (p: SshAgentProvider) => `${p}:${this.lang}`)
         }
         .width('100%')
       } else {
@@ -942,25 +1075,19 @@ export struct SshServersPage {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.savingCred)
-            .onChange((v: string) => { if (!this.savingCred) this.credSecret = v; })
+            .onChange((v: string) => {
+              if (this.savingCred) return;
+              this.credSecret = v;
+              if (!v.trim()) this.credPassphrase = '';
+            })
 
-          TextInput({
-            text: this.credPassphrase,
-            placeholder: providersThemesStrings(this.lang).sshCredPassphrasePlaceholder,
-          })
-            .type(InputType.Password)
-            .height(40)
-            .fontSize(scaledFont(14, this.textScaleIndex))
-            .fontColor(this.palette.ink)
-            .placeholderColor(this.palette.faint)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(10)
-            .enabled(!this.savingCred)
-            .onChange((v: string) => { if (!this.savingCred) this.credPassphrase = v; })
+          if (this.credSecret.trim().length > 0) {
+            this.PassphraseField()
+          }
         } else {
           TextInput({
             text: this.credSecret,
-            placeholder: providersThemesStrings(this.lang).sshCredSecretPlaceholder,
+            placeholder: providersThemesStrings(this.lang).sshCredPasswordPlaceholder,
           })
             .type(InputType.Password)
             .height(42)
@@ -973,7 +1100,7 @@ export struct SshServersPage {
             .onChange((v: string) => { if (!this.savingCred) this.credSecret = v; })
         }
 
-        if (this.editingCredId.length > 0) {
+        if (this.editingCredential()?.authType === this.credAuthType) {
           Text(providersThemesStrings(this.lang).sshCredRotateHint)
             .fontSize(scaledFont(12, this.textScaleIndex))
             .fontColor(this.palette.ink3)
@@ -1082,7 +1209,7 @@ export struct SshServersPage {
             if (this.vault === null) {
               if (this.loadFailure === null) {
                 Row({ space: 10 }) {
-                  TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+                  TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
                   Text(providersThemesStrings(this.lang).loading)
                     .fontSize(scaledFont(14, this.textScaleIndex))
                     .fontColor(this.palette.ink2)
@@ -1239,10 +1366,10 @@ export struct SshServersPage {
                           Text(providersThemesStrings(this.lang).sshLeasedBadge)
                             .fontSize(scaledFont(11, this.textScaleIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg)
+                            .backgroundColor(this.palette.successTint)
                         }
                       }
 
@@ -1276,7 +1403,7 @@ export struct SshServersPage {
                   .width('100%')
                   .padding({ left: 16, right: 14, top: 13, bottom: 13 })
                   .onClick(() => this.openServerDetail(srv))
-                }, (srv: SshVaultServer) => `${srv.id}:${srv.updatedAt}:${srv.name ?? srv.alias}:${sshServerEndpoint(srv)}`)
+                }, (srv: SshVaultServer) => `${srv.id}:${srv.updatedAt}:${this.serverHasMismatch(srv.id)}:${srv.name ?? srv.alias}:${sshServerEndpoint(srv)}`)
               }
               .width('100%')
               .borderRadius(16)
@@ -1335,7 +1462,7 @@ export struct SshServersPage {
                       .height(30)
                       .padding({ left: 12, right: 12 })
                       .onClick(() => {
-                        void revokeSshLease(this.rpc(), l.id).then(() => this.reloadAll());
+                        void this.revokeLease(l.id);
                       })
                   }
                   .width('100%')
@@ -1386,7 +1513,7 @@ export struct SshServersPage {
                       .height(30)
                       .padding({ left: 12, right: 12 })
                       .onClick(() => {
-                        void stopSshForward(this.rpc(), f.id).then(() => this.reloadAll());
+                        void this.stopForward(f.id);
                       })
                   }
                   .width('100%')
@@ -1457,11 +1584,11 @@ export struct SshServersPage {
     Scroll() {
       Column({ space: 14 }) {
         Column({ space: 10 }) {
-          Text(providersThemesStrings(this.lang).sshAliasLabel)
+          Text(providersThemesStrings(this.lang).sshNameLabel)
             .fontSize(scaledFont(12, this.textScaleIndex))
             .fontColor(this.palette.ink3)
             .width('100%')
-          TextInput({ text: this.srvAlias, placeholder: 'prod-api-1' })
+          TextInput({ text: this.srvName, placeholder: this.srvAlias || this.srvHost })
             .placeholderColor(this.palette.faint)
             .height(40)
             .fontSize(scaledFont(14, this.textScaleIndex))
@@ -1469,7 +1596,7 @@ export struct SshServersPage {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.savingServer)
-            .onChange((v: string) => { if (!this.savingServer) this.srvAlias = v; })
+            .onChange((v: string) => { if (!this.savingServer) this.srvName = v; })
 
           Row({ space: 8 }) {
             Column({ space: 4 }) {
@@ -1484,8 +1611,8 @@ export struct SshServersPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(!this.savingServer)
-                .onChange((v: string) => { if (!this.savingServer) this.srvHost = v; })
+                .enabled(!this.savingServer && this.editingServer()?.fromSshConfig !== true)
+                .onChange((v: string) => { if (!this.savingServer && this.editingServer()?.fromSshConfig !== true) this.srvHost = v; })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(3)
@@ -1503,8 +1630,8 @@ export struct SshServersPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(!this.savingServer)
-                .onChange((v: string) => { if (!this.savingServer) this.srvPort = v; })
+                .enabled(!this.savingServer && this.editingServer()?.fromSshConfig !== true)
+                .onChange((v: string) => { if (!this.savingServer && this.editingServer()?.fromSshConfig !== true) this.srvPort = v; })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
@@ -1523,8 +1650,8 @@ export struct SshServersPage {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .enabled(!this.savingServer)
-            .onChange((v: string) => { if (!this.savingServer) this.srvUsername = v; })
+            .enabled(!this.savingServer && this.editingServer()?.fromSshConfig !== true)
+            .onChange((v: string) => { if (!this.savingServer && this.editingServer()?.fromSshConfig !== true) this.srvUsername = v; })
 
           TextInput({ text: this.srvGroup, placeholder: providersThemesStrings(this.lang).sshGroupLabel })
             .placeholderColor(this.palette.faint)
@@ -1568,15 +1695,35 @@ export struct SshServersPage {
             .fontColor(this.palette.ink3)
             .width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.editingServer()?.fromSshConfig === true) {
+              Button(providersThemesStrings(this.lang).sshConfigSignIn)
+                .height(32)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(999)
+                .margin({ right: 8, bottom: 6 })
+                .fontSize(scaledFont(12.5, this.textScaleIndex))
+                .fontColor(this.srvBySshConfig ? '#FFFFFF' : this.palette.ink)
+                .backgroundColor(this.srvBySshConfig ? this.palette.control : this.palette.subtle)
+                .onClick(() => {
+                  if (this.savingServer) return;
+                  this.srvCredentialId = '';
+                  this.srvBySshConfig = true;
+                })
+            }
+
             Button(providersThemesStrings(this.lang).sshNoCredential)
               .height(32)
               .padding({ left: 12, right: 12 })
               .borderRadius(999)
               .margin({ right: 8, bottom: 6 })
               .fontSize(scaledFont(12.5, this.textScaleIndex))
-              .fontColor(this.srvCredentialId.length === 0 ? '#FFFFFF' : this.palette.ink)
-              .backgroundColor(this.srvCredentialId.length === 0 ? this.palette.control : this.palette.subtle)
-              .onClick(() => { if (!this.savingServer) this.srvCredentialId = ''; })
+              .fontColor(this.srvCredentialId.length === 0 && !this.srvBySshConfig ? '#FFFFFF' : this.palette.ink)
+              .backgroundColor(this.srvCredentialId.length === 0 && !this.srvBySshConfig ? this.palette.control : this.palette.subtle)
+              .onClick(() => {
+                if (this.savingServer) return;
+                this.srvCredentialId = '';
+                this.srvBySshConfig = false;
+              })
 
             ForEach(this.activeCredentials(), (c: SshCredentialMeta) => {
               Button(c.label)
@@ -1587,8 +1734,12 @@ export struct SshServersPage {
                 .fontSize(scaledFont(12.5, this.textScaleIndex))
                 .fontColor(this.srvCredentialId === c.id ? '#FFFFFF' : this.palette.ink)
                 .backgroundColor(this.srvCredentialId === c.id ? this.palette.control : this.palette.subtle)
-                .onClick(() => { if (!this.savingServer) this.srvCredentialId = c.id; })
-            }, (c: SshCredentialMeta) => `${c.id}:${c.label}`)
+                .onClick(() => {
+                  if (this.savingServer) return;
+                  this.srvCredentialId = c.id;
+                  this.srvBySshConfig = false;
+                })
+            }, (c: SshCredentialMeta) => `${c.id}:${c.updatedAt}:${c.label}`)
           }
           .width('100%')
 
@@ -1717,7 +1868,7 @@ export struct SshServersPage {
                   .fontSize(scaledFont(15, this.textScaleIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink)
-                Text(`${c.authType}${c.agentProvider !== undefined ? ` · ${c.agentProvider}` : ''}`)
+                Text(this.credentialLine(c))
                   .fontSize(scaledFont(12.5, this.textScaleIndex))
                   .fontColor(this.palette.ink3)
               }
@@ -1756,34 +1907,37 @@ export struct SshServersPage {
   private AuditBody() {
     Column({ space: 10 }) {
       // Search + action filters
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 })
-        TextInput({
-          text: this.auditSearch,
-          placeholder: providersThemesStrings(this.lang).sshAuditSearchPlaceholder,
-        })
-          .layoutWeight(1)
-          .backgroundColor(Color.Transparent)
-          .fontSize(scaledFont(14, this.textScaleIndex))
-          .fontColor(this.palette.ink)
-          .placeholderColor(this.palette.faint)
-          .padding(0)
-          .onChange((v: string) => { this.auditSearch = v; })
-          .onSubmit(() => { void this.loadAudit(); })
+      Column() {
+        Row({ space: 8 }) {
+          YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 })
+          TextInput({
+            text: this.auditSearch,
+            placeholder: providersThemesStrings(this.lang).sshAuditSearchPlaceholder,
+          })
+            .layoutWeight(1)
+            .backgroundColor(Color.Transparent)
+            .fontSize(scaledFont(14, this.textScaleIndex))
+            .fontColor(this.palette.ink)
+            .placeholderColor(this.palette.faint)
+            .padding(0)
+            .onChange((v: string) => { this.auditSearch = v; })
+            .onSubmit(() => { void this.loadAudit(); })
+        }
+        .width('100%')
+        .height(40)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(12)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line })
       }
       .width('100%')
-      .height(40)
-      .padding({ left: 12, right: 12 })
-      .borderRadius(12)
-      .backgroundColor(this.palette.card)
-      .border({ width: 0.5, color: this.palette.line })
-      .margin({ left: 16, right: 16 })
+      .padding({ left: 16, right: 16 })
 
       Scroll() {
         Row({ space: 6 }) {
           ForEach(SSH_AUDIT_FILTERS,
-            (act: string) => {
-              Button(act === 'all' ? providersThemesStrings(this.lang).sshAuditFilterAll : act)
+            (act: SshAuditFilter) => {
+              Button(this.auditLabel(act))
                 .height(30)
                 .padding({ left: 12, right: 12 })
                 .fontSize(scaledFont(12, this.textScaleIndex))
@@ -1795,7 +1949,7 @@ export struct SshServersPage {
                   this.auditActionFilter = act;
                   void this.loadAudit();
                 })
-            }, (act: string) => act)
+            }, (act: SshAuditFilter) => `${act}:${this.lang}`)
         }
         .padding({ left: 16, right: 16 })
       }
@@ -1807,7 +1961,7 @@ export struct SshServersPage {
         Column({ space: 8 }) {
           if (this.auditLoading) {
             Row({ space: 10 }) {
-              TurnDots({ phase: 'fetch', color: this.palette.fox, dotGridSize: 14 })
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 14 })
               Text(providersThemesStrings(this.lang).loading)
                 .fontSize(scaledFont(14, this.textScaleIndex))
                 .fontColor(this.palette.ink2)
@@ -1826,17 +1980,21 @@ export struct SshServersPage {
             ForEach(this.auditRecords, (rec: SshAuditRecord) => {
               Column({ space: 4 }) {
                 Row() {
-                  Text(rec.action)
+                  Text(this.auditLabel(rec.action))
                     .fontSize(scaledFont(12, this.textScaleIndex))
                     .fontWeight(600)
-                    .fontColor(rec.action === 'host_key_mismatch' ? this.palette.danger : this.palette.control)
-                  if (rec.serverAlias !== undefined) {
-                    Text(` · ${rec.serverAlias}`)
+                    .fontColor(rec.action === 'blocked' || rec.ok === false ? this.palette.danger : this.palette.ink2)
+                  if (rec.servers.length > 0) {
+                    Text(` · ${visibleInlineText(rec.servers.join(', '))}`)
                       .fontSize(scaledFont(13, this.textScaleIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.ink)
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  } else {
+                    Blank()
                   }
-                  Blank()
                   Text(this.formatTimestamp(rec.timestamp))
                     .fontSize(scaledFont(11, this.textScaleIndex))
                     .fontColor(this.palette.ink3)
@@ -1844,7 +2002,7 @@ export struct SshServersPage {
                 .width('100%')
 
                 if (rec.command !== undefined && rec.command.length > 0) {
-                  Text(rec.command)
+                  Text(visibleInlineText(rec.command))
                     .fontSize(scaledFont(12, this.textScaleIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink)
@@ -1853,13 +2011,13 @@ export struct SshServersPage {
                     .borderRadius(6)
                     .backgroundColor(this.palette.subtle)
                 } else if (rec.path !== undefined && rec.path.length > 0) {
-                  Text(rec.path)
+                  Text(visibleInlineText(rec.path))
                     .fontSize(scaledFont(12, this.textScaleIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontColor(this.palette.ink2)
                     .width('100%')
-                } else if (rec.detail !== undefined && rec.detail.length > 0) {
-                  Text(rec.detail)
+                } else if (rec.summary.length > 0) {
+                  Text(visibleInlineText(rec.summary))
                     .fontSize(scaledFont(12.5, this.textScaleIndex))
                     .fontColor(this.palette.ink2)
                     .width('100%')
@@ -1927,7 +2085,7 @@ export struct SshServersPage {
           if (this.viewMode === 'main' && this.isOnline()) {
             Button({ type: ButtonType.Circle }) {
               if (this.loading) {
-                TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+                TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
               }
@@ -2017,7 +2175,7 @@ export struct SshServersPage {
         Scrim({ tint: this.palette.scrim, onBack: () => { this.deleteServerConfirmOpen = false; } });
 
         Column({ space: 14 }) {
-          Text(providersThemesStrings(this.lang).sshDeleteServerConfirm.replace('{name}', this.srvAlias || this.srvHost))
+          Text(providersThemesStrings(this.lang).sshDeleteServerConfirm.replace('{name}', visibleInlineText(this.srvName || this.srvAlias || this.srvHost)))
             .fontSize(scaledFont(15.5, this.textScaleIndex))
             .fontWeight(600)
             .fontColor(this.palette.ink)

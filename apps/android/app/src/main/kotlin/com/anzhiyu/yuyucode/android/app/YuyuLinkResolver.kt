@@ -81,8 +81,6 @@ internal sealed class YuyuLinkResolution {
         val noticeKey: String? = null,
         val noticeArg: String? = null,
     ) : YuyuLinkResolution()
-
-    data class OAuth(val rawUri: String) : YuyuLinkResolution()
 }
 
 /** How long a link waits for a computer to start to connect, as when the app has only just come back. */
@@ -156,7 +154,6 @@ internal suspend fun resolveYuyuLink(
         ?: return YuyuLinkResolution.Notice("Unsupported Kettu link.")
 
     return when (parsed) {
-        YuyuLink.OAuthCallback -> YuyuLinkResolution.OAuth(rawUri)
         is YuyuLink.Invalid -> invalidNotice(parsed.reason)
         is YuyuLink.Artifact -> resolveArtifactLink(
             link = parsed,

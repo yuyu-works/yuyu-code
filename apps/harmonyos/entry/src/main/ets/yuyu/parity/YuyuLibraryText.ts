@@ -5,6 +5,7 @@ export interface LibraryWords {
   newTask: string;
   finished: string;
   noArtifacts: string;
+  kinds: Record<string, string>;
   ask: string;
   noTasks: string;
   start: string;
@@ -35,6 +36,7 @@ export interface LibraryWords {
 const ZH: LibraryWords = {
   title: '资料库', tasks: '工作流需求', newTask: '新建需求', finished: '已结束',
   addBody: '智能体在电脑上做的产物、工作流需求和市场都会显示在这里。',
+  kinds: { document: '文档', slides: '幻灯片', sheet: '表格', page: '页面', canvas: '画布' },
   noArtifacts: '智能体为你做的网页、文档和幻灯片。', ask: '让智能体做一个',
   noTasks: '按步骤完成的工作，从方案到拉取请求。', start: '开始一个',
   startBody: '用工作流新建一个会话，它的步骤会显示在这里。', offline: '有电脑恢复在线后显示。',
@@ -52,6 +54,7 @@ const ZH: LibraryWords = {
 const EN: LibraryWords = {
   title: 'Library', tasks: 'Workflow tasks', newTask: 'New task', finished: 'Finished',
   addBody: 'What your agents make on it, its workflow tasks and its Marketplace show here.',
+  kinds: { document: 'Document', slides: 'Slides', sheet: 'Sheet', page: 'Page', canvas: 'Canvas' },
   noArtifacts: 'Pages, documents and slides your agents make for you.', ask: 'Ask for one',
   noTasks: 'Work carried through steps, from a plan to a pull request.', start: 'Start one',
   startBody: 'Start a session with a workflow and its steps show here.', offline: 'Shown once a computer is back online.',

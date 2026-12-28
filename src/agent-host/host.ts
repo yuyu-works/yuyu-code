@@ -347,6 +347,7 @@ import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
 import { MarketCommunityService } from './marketplace/community'
 import { MarketIcons } from './marketplace/icons'
 import { MarketConnectionsService } from './marketplace/connections'
+import { SignInInputError } from './marketplace/sign-in-error'
 import { createPublicFetch } from './marketplace/mcp-fetch'
 import { NamedCounts } from './marketplace/named-counts'
 import { logText } from './localized-error'
@@ -2532,9 +2533,19 @@ export class AgentHost {
       servers: () => this.settings.marketplace.mcp,
       headers: (server) => {
         const env = this.env.agentEnv()
-        const headers = serverHeaders(server, this.marketKeys, { env, platform })
+        const headers = serverHeaders(
+          server,
+          this.marketKeys,
+          { env, platform },
+          (field, source) => {
+            throw new SignInInputError(
+              source === 'plugin' ? 'hostError.mcpLoginPlugin' : 'hostError.mcpLoginRequired',
+              { server: server.name, field },
+            )
+          },
+        )
         if (typeof headers !== 'string') return headers
-        throw new Error(this.hasHeldKeys(server.id) ? t('hostError.mcpLoginHeld') : headers)
+        throw new SignInInputError('hostError.mcpLoginHeld')
       },
       keep: (serverId, state) => this.keepSignIn(serverId, state),
       changed: (serverId, connection, loginId, error) =>
@@ -3145,7 +3156,7 @@ export class AgentHost {
       replyCards: () =>
         MARKETPLACE_CARDS
           ? this.replyCards.told(this.settings.replyCards)
-          : { mode: 'off', offers: [] },
+          : { mode: this.settings.replyCards ?? 'auto', offers: [] },
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -4588,6 +4599,7 @@ export class AgentHost {
         this.hub.interactivePorts().some((port) => this.hub.deviceOf(port)?.id === deviceId),
       botWorkHasFullAccess: (botId, sessionId, requestId) =>
         this.bots?.workHasFullAccess(botId, null, sessionId, requestId) ?? false,
+      reviewBotRole: (id, origin) => this.bots.roleTurns.begin(id, origin),
       botWorkReceived: (sessionId, bot, received) =>
         this.bots?.noteWorkReceived(sessionId, bot, received) ?? Promise.resolve(),
       applyBotTargetGrant: (params) => this.bots.applyTargetAccessGrant(params),
@@ -4912,7 +4924,11 @@ export class AgentHost {
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
-      file: this.damaged.openList('routines', routinesFile),
+      file: this.damaged.openList('routines', (dir, log, damaged) =>
+        routinesFile(dir, log, damaged, (_file, contents) =>
+          this.bots.roleTurns.saveRoutines(contents),
+        ),
+      ),
       threads: this.threads,
       sessions: {
         ...routineSessions(this.sessions, () => this.env.ready()),
@@ -6019,6 +6035,7 @@ export class AgentHost {
     const { options, moves, last } = pre
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
+    await host.bots.roleTurns.recoverSettings()
     await startup.measure('damaged', () => host.damaged.load())
     const projectsReady = host.projects.load()
     const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
@@ -6895,6 +6912,9 @@ export class AgentHost {
     // Revoke access before any unrelated asynchronous settings work.
     if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
       this.computer?.settingsChanged()
+    }
+    if ((previous.replyCards ?? 'auto') !== (next.replyCards ?? 'auto')) {
+      this.sessions.replyCardsChanged()
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
@@ -13418,6 +13438,10 @@ export class AgentHost {
       'bots.spaceAdd': ({ botId, name, bytes }) =>
         this.bots.addToSpace(botId, name, new Uint8Array(bytes)),
       'bots.memoryProposals': ({ botId }) => this.bots.listMemoryProposals(botId),
+      'bots.answerRoleProposal': ({ botId, proposalId, accept }, { portId }) => {
+        if (this.hub.windowOf(portId) === null) throw new HostError('forbidden', t('roleReview'))
+        return this.bots.answerRoleProposal(botId, proposalId, accept)
+      },
       'bots.answerMemoryProposal': ({ botId, sessionId, entryId, decision, digest }, { device }) =>
         this.bots.answerMemoryProposal(
           botId,

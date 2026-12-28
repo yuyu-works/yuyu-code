@@ -95,7 +95,7 @@ internal fun listingRedesignPill(listing: MineListing): Pair<String, String> {
         return YuyuStrings.t("Changes requested") to "warn"
     }
     if (review.any { it.status == VersionStatus.HELD }) {
-        return YuyuStrings.t("In review") to "info"
+        return YuyuStrings.t("In review") to "muted"
     }
     if (!listing.current.isNullOrBlank() || listing.versions.any { it.status == VersionStatus.LIVE }) {
         return YuyuStrings.t("Live") to "ok"
@@ -107,9 +107,9 @@ internal fun listingRedesignPill(listing: MineListing): Pair<String, String> {
 /** Preserved status badge helper for unit tests and compatibility. */
 internal fun listingStatusBadge(listing: MineListing): Pair<String, String> = when {
     listing.takenDown != null -> YuyuStrings.t("Taken down") to "danger"
-    listing.versions.any { it.status == VersionStatus.REFUSED } -> YuyuStrings.t("Not approved") to "danger"
+    listing.versions.any { it.status == VersionStatus.REFUSED } -> YuyuStrings.t("Not approved") to "warn"
     listing.versions.any { it.status == VersionStatus.HELD } && listing.current == null ->
-        YuyuStrings.t("In review") to "warn"
+        YuyuStrings.t("In review") to "muted"
     listing.visibility == ListingVisibility.ONLY_ME -> YuyuStrings.t("Only me") to "muted"
     listing.current != null -> YuyuStrings.t("Published") to "ok"
     else -> YuyuStrings.t("Draft") to "muted"

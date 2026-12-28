@@ -308,7 +308,7 @@ struct AppLockedView: View {
             .resizable()
             .frame(width: 88, height: 88)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.3), radius: 15, y: 14)
+            .shadow(color: Color(red: 20 / 255, green: 30 / 255, blue: 60 / 255).opacity(0.3), radius: 15, y: 14)
             .accessibilityHidden(true)
           Text("Kettu is locked")
             .font(.system(size: 22, weight: .semibold))

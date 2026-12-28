@@ -53,6 +53,7 @@ import {
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { interruptedRoutineId } from '@shared/bot-work-source'
+import { RoleProposalCard } from './bot-role-proposal'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_TODAY_INITIAL_LIMIT,
@@ -764,6 +765,15 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   {roleLine && <div className="kbp-id__role">{roleLine}</div>}
                 </div>
               </ProfilePart>
+
+              {bot.roleProposal && (
+                <RoleProposalCard
+                  key={bot.roleProposal.id}
+                  bot={bot}
+                  proposal={bot.roleProposal}
+                  local={!offlineHost && home === null}
+                />
+              )}
 
               <div ref={segRef} className="kbp-seg">
                 <SegmentedControl
@@ -3211,7 +3221,7 @@ function WorkflowDetail({
   const from = chat ? chatName(chat, t) : (fromRequest?.title ?? t('chats.main'))
 
   const state = running ? (
-    <Badge variant={task.needsYou ? 'warning' : 'info'}>
+    <Badge variant="attention">
       {current
         ? t('workflow.step', { at: task.at, total: task.steps.length, name: current.name })
         : t('tasks.groups.queued')}

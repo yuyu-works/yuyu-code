@@ -148,7 +148,7 @@ function InstallDialog({
                       <b className="k-row-title">
                         {routeName(t, r)}
                         {index === 0 && r.available && (
-                          <Pill tone="success">{t('harnesses.install.recommended')}</Pill>
+                          <Pill tone="primary">{t('harnesses.install.recommended')}</Pill>
                         )}
                       </b>
                       {!r.available && !r.firstStart ? (

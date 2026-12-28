@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
+import com.anzhiyu.yuyucode.android.ui.home.EnsureExpandedTaskSessionsLoaded
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
@@ -60,6 +61,14 @@ internal fun CardHomeSession(
             node, row.title, subtitle, row.agent, row.waiting, row.running > 0, row.fresh,
             onOpen = onOpen, onLongClick = onLongClick,
             onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
+            onStep = { child, sessionId ->
+                val hostId = child.hostId?.takeIf { it.isNotBlank() } ?: node.host.id
+                if (hostId == node.host.id || state.app.hostById(hostId) != null) {
+                    state.actions.navigate(AppRoute.Session(SessionRef(hostId, sessionId)))
+                } else {
+                    state.actions.navigate(row.route)
+                }
+            },
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },
             batch = row.batch.isNotEmpty(), nowMs = state.nowMs,
         )
@@ -84,6 +93,7 @@ internal fun CardSessionTree(
     batch: Boolean = false,
     nowMs: Long = System.currentTimeMillis(),
     channelIcon: String? = null,
+    onStep: (HomeChild, String) -> Unit = { _, id -> onSession(id) },
 ) {
     val session = node.session
     val snapshot = session?.let { SwarmUiCoordinator.cachedSnapshot(node.host.id, it.id) }
@@ -124,6 +134,7 @@ internal fun CardSessionTree(
     var expanded by rememberSaveable(node.stableListKey) { mutableStateOf(false) }
     val unfolds = tagTitle != null || (!batch && steps.isNotEmpty() && !unseen && run?.status == TaskStatus.RUNNING)
     val open = expanded && unfolds
+    EnsureExpandedTaskSessionsLoaded(node, expanded = open, online = node.host.isOnline)
     val hasAgents = !batch && agents.isNotEmpty()
     HomeSessionCard(
         title = title, subtitle = subtitle, agentId = agent, modifier = modifier,
@@ -153,16 +164,21 @@ internal fun CardSessionTree(
                 val sid = item.sessionId
                 val summary = item.session
                 val status = when {
-                    item.waits || step?.state == StepState.NEEDS_YOU -> StepState.NEEDS_YOU
+                    item.waits || (item.isLatestRound && step?.state == StepState.NEEDS_YOU) -> StepState.NEEDS_YOU
                     item.running -> StepState.RUNNING
+                    item.failed -> StepState.ERROR
+                    !item.isLatestRound -> null
                     else -> step?.state
                 }
+                val round = item.roundNumber ?: step?.rounds?.takeIf { it > 1 }
                 ChildLine(
                     title = child(item), level = item.level, last = last,
-                    onClick = sid?.takeIf { it.isNotBlank() }?.let { { onSession(it) } },
-                    detail = if (step != null && step.rounds > 1) YuyuStrings.tf("Round %lld", step.rounds)
+                    onClick = sid?.takeIf { it.isNotBlank() }?.let { id ->
+                        { if (step == null) onSession(id) else onStep(item, id) }
+                    },
+                    detail = if (round != null) YuyuStrings.tf("Round %lld", round)
                         else summary?.currentWorkText(),
-                    status = status, unread = item.isUnread,
+                    status = status, unread = item.showsUnreadDot,
                     time = summary?.updatedAt?.let { formatCardTime(it, nowMs) },
                 ) {
                     val mark = item.agentId
@@ -176,18 +192,17 @@ internal fun CardSessionTree(
                 }
             }
             val children = if (steps.isEmpty()) node.children else buildList {
-                // The existing tree contains only started steps. Fill in human and upcoming steps in workflow order.
-                val started = node.children.filter { it.step != null }.associateBy { it.step?.id }
-                val nested = mutableMapOf<String?, MutableList<HomeChild>>()
+                // Keep each round and its children together when filling in upcoming steps.
+                val started = mutableMapOf<String?, MutableList<HomeChild>>()
                 var after: String? = null
                 for (child in node.children) {
                     if (child.step != null) after = child.step.id
-                    else nested.getOrPut(after) { mutableListOf() }.add(child)
+                    started.getOrPut(after) { mutableListOf() }.add(child)
                 }
-                addAll(nested[null].orEmpty())
+                addAll(started[null].orEmpty())
                 for (step in steps) {
-                    add(started[step.id] ?: HomeChild(step = step))
-                    addAll(nested[step.id].orEmpty())
+                    val rounds = started[step.id]
+                    if (rounds == null) add(HomeChild(step = step, hostId = step.hostId)) else addAll(rounds)
                 }
             }
             children.forEachIndexed { index, item ->

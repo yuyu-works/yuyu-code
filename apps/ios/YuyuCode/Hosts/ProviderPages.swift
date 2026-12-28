@@ -65,7 +65,7 @@ struct ProvidersSection: View {
     return SetRow(
       Text(verbatim: provider.name), note: line(provider, shown: shown),
       lead: .view(ProviderInitial(name: provider.name)),
-      noteTone: expired ? Palette.att : nil
+      noteTone: expired ? Palette.warning : nil
     ) {
       HStack(spacing: 4) {
         if pending?.hasPrefix(provider.id + ":") == true { ProgressView().controlSize(.small) }

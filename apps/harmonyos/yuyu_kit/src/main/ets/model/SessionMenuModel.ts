@@ -189,6 +189,12 @@ export function sessionNeedsAnswer(summary: SessionSummary): boolean {
   return summary.attention === 'permission' || summary.pendingRequestCount > 0 || summary.phase === 'needs_you';
 }
 
+/** A Bot job can be archived once its turn and outstanding requests have ended. */
+export function isActiveBotWork(summary: SessionSummary): boolean {
+  return summary.origin === 'bot_work' && (summary.phase === 'running' || summary.phase === 'background' ||
+    isSessionRunning(summary) || sessionNeedsAnswer(summary));
+}
+
 /** Direct unarchived sub-agents of `sessionId`, oldest first. Mirrors `HostModel.subagents(of:)`. */
 export function directSubagentsOf(sessions: ReadonlyArray<SessionSummary>, sessionId: string): SessionSummary[] {
   const rawParent = rawSessionIdOf(sessionId);

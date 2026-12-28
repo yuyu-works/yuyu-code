@@ -13,6 +13,7 @@ import type {
   McpToolDiff,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -74,7 +75,7 @@ export struct McpToolReviewSheet {
       this.diffs = list;
       this.selectedNames = preselectSafeChangedTools(list, tagsMap);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.loading = false;
     }
@@ -118,7 +119,7 @@ export struct McpToolReviewSheet {
       this.onAccepted(chosen);
       this.onClose();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.submitting = false;
     }
@@ -232,12 +233,12 @@ export struct McpToolReviewSheet {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.isDeleteTag(tag)
                   ? this.palette.danger
-                  : (this.isReadOnlyTag(tag) ? this.palette.ink2 : this.palette.att))
+                  : (this.isReadOnlyTag(tag) ? this.palette.ink2 : this.palette.warning))
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(6)
                 .backgroundColor(this.isDeleteTag(tag)
                   ? this.palette.dangerTint
-                  : (this.isReadOnlyTag(tag) ? this.palette.subtle : this.palette.attTint))
+                  : (this.isReadOnlyTag(tag) ? this.palette.subtle : this.palette.warningTint))
                 .margin({ right: 5, bottom: 4 });
             }, (tag: string, idx: number): string => `${diff.name}-tag-${tag}-${idx}`);
           }

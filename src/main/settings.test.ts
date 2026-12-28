@@ -6916,6 +6916,22 @@ describe('agents.antigravity.autoCompactThreshold setting', () => {
   })
 })
 
+describe('notifications.islandAllow setting', () => {
+  it('defaults on for existing installs and remembers an explicit opt-out', async () => {
+    await save({ version: 1, notifications: { island: true, islandStyle: 'pill' } })
+    const store = await SettingsStore.load(dir)
+    expect(store.get().notifications.islandAllow).toBe(true)
+    expect(() => validateSettingsPatch({ notifications: { islandAllow: 'false' } })).toThrow()
+    store.update({ notifications: { islandAllow: false } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().notifications).toMatchObject({
+      island: true,
+      islandStyle: 'pill',
+      islandAllow: false,
+    })
+  })
+})
+
 describe('notifications.islandStyle setting', () => {
   it('defaults to auto, validates auto/notch/pill, and persists across reloads', async () => {
     const store = await SettingsStore.load(dir)

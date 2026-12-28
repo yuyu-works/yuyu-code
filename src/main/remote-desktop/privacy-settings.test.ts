@@ -66,7 +66,7 @@ it.each(['darwin', 'win32', 'linux'] as const)('gates the privacy switch on %s',
   gate.on = false
   expect(visible()).toBe(false)
   gate.on = true
-  expect(visible()).toBe(platform !== 'linux')
+  expect(visible()).toBe(platform === 'darwin')
   expect(entry).toMatchObject({ kind: 'switch', access: 'ask', plugins: 'closed' })
 })
 
@@ -74,9 +74,13 @@ vi.mock('./privacy-picture-system', () => ({
   localPictures: () => ({ locale: 'en', hint: 'preview', current: async () => null }),
 }))
 
-it.each([true, false])(
-  'only offers privacy over the control lane when enabled (%s)',
-  async (enabled) => {
+it.each([
+  { platform: 'darwin', enabled: true, offered: true },
+  { platform: 'darwin', enabled: false, offered: false },
+  { platform: 'win32', enabled: true, offered: false },
+] as const)(
+  'only offers privacy over the control lane when enabled ($enabled) on $platform',
+  async ({ platform, enabled, offered }) => {
     gate.on = enabled
     const state = {
       version: '1',
@@ -120,7 +124,7 @@ it.each([true, false])(
     const lockScreen = vi.fn(async () => true)
     const service = new RemoteDesktopHostService({
       supported: true,
-      platform: 'darwin',
+      platform,
       program: '/fake',
       bridge,
       lockScreen,
@@ -128,7 +132,7 @@ it.each([true, false])(
         ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
         enabled: true,
         privacyScreen: true,
-        autoLockOnDisconnect: false,
+        autoLockOnDisconnect: platform === 'win32',
       }),
     })
     const decoder = new RemoteDesktopControlDecoder()
@@ -166,10 +170,10 @@ it.each([true, false])(
       })
       const ready = expect.objectContaining({
         type: 'session.ready',
-        capabilities: enabled ? ['privacy.screen'] : [],
+        capabilities: offered ? ['privacy.screen'] : [],
       })
       const on = { type: 'privacy.changed', state: 'on', removable: true }
-      expect(messages).toEqual(enabled ? [ready, on, ready, on] : [ready, ready])
+      expect(messages).toEqual(offered ? [ready, on, ready, on] : [ready, ready])
       expect(viewerCapabilities(state.capabilities)).toEqual([])
       expect(
         viewerCapabilities(state.capabilities, { close: () => {}, write: async () => {} }),
@@ -178,7 +182,7 @@ it.each([true, false])(
         type: 'lane.data',
         data: encodeRemoteDesktopControlMessage({ type: 'session.setPrivacy', on: false }),
       })
-      if (enabled) {
+      if (offered) {
         await vi.waitFor(() => expect(messages.at(-1)).toEqual({ ...on, state: 'off' }))
         expect(set.mock.calls.map(([r]) => r.on)).toEqual([true, false])
         await service.demoteActiveControllerToReadOnly()
@@ -190,6 +194,19 @@ it.each([true, false])(
         expect(set).toHaveBeenCalledTimes(2)
       } else expect(set).not.toHaveBeenCalled()
       expect(lockScreen).not.toHaveBeenCalled()
+      if (platform === 'win32') {
+        receive({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage({ type: 'session.setPrivacy', on: true }),
+        })
+        const local = { kind: 'local', deviceId: 'local', deviceName: 'PC', via: 'local' } as const
+        const info = await service.handleRequest(local, 'remoteDesktop.privacyInfo', {})
+        expect(info).toEqual({ supported: false, thumbnail: null })
+        expect(messages).toEqual([ready, ready])
+        await service.disconnectAll('host_disconnected')
+        expect(set).not.toHaveBeenCalled()
+        expect(lockScreen).toHaveBeenCalledTimes(1)
+      }
     } finally {
       await service.dispose()
     }

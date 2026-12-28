@@ -88,6 +88,32 @@ class PickedEffortOptionsTest {
     }
 
     @Test
+    fun `new session shows the levels its prepared session reported on the provider's model`() {
+        val opus = SessionProviderView("relay", "claude-opus-5-6", ProviderProtocol.ANTHROPIC)
+        val relay = HostModelProvider(
+            id = "relay",
+            name = "Relay",
+            models = listOf(ProviderModel(id = opus.model), ProviderModel(id = "house")),
+        )
+        fun levels(provider: SessionProviderView, on: SessionProviderView?) = resolveNewSessionOptions(
+            prepared = on?.let { prepared(config("low", "low", "xhigh")).copy(provider = it) },
+            preparedForKey = "k",
+            expectedKey = "k",
+            agentId = "claude-code",
+            agentOptions = listOf(AgentOptions(agentId = "claude-code", config = config("high", "low", "high"))),
+            picks = emptyMap(),
+            provider = provider,
+            providers = listOf(relay),
+        ).effort().choices?.map { it.value }
+
+        val house = opus.copy(model = "house")
+        assertEquals(listOf("low", "xhigh"), levels(house, on = house))
+        // Until it has answered for the model, the name tells.
+        assertEquals(listOf("low", "medium", "high", "xhigh", "max"), levels(opus, on = null))
+        assertEquals(listOf("low", "medium", "high", "xhigh", "max"), levels(opus, on = house))
+    }
+
+    @Test
     fun `an open session on a provider shows the levels it reported`() {
         val state = SessionUiState(
             ref = SessionRef("h1", "s1"),

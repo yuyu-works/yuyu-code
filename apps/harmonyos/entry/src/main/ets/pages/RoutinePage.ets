@@ -4,6 +4,8 @@
 
 import { showAppAlert } from '../state/AppAlert';
 import {
+  IOS_PARITY_UI,
+  RoutinePromptEdit,
   isRoutineRunActive,
   routineRowStatus,
   scheduleProblem,
@@ -17,6 +19,7 @@ import type {
   RoutineUpdatePatch,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import {
   buildRoutineRunsParams,
@@ -45,6 +48,8 @@ import {
   routineRunStatusLabel,
   routineSkippedRunSummary,
 } from '../theme/RoutineStrings';
+import { YuyuRoutineRequests } from '../yuyu/parity/YuyuRoutineRequests';
+import type { RoutineQuestionDrafts } from '../yuyu/parity/YuyuRoutineRequests';
 import { routinePausedRunText, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { agentMarkMedia } from '../components/AgentMark';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -76,7 +81,7 @@ export struct RoutineRunBanner {
 
   build() {
     Row({ space: 10 }) {
-      YuyuIcon({ icon: 'routines', iconSize: 16, tint: this.palette.fox });
+      YuyuIcon({ icon: 'routines', iconSize: 16, tint: this.palette.ink2 });
       Column({ space: 1 }) {
         Text(this.routineName.length > 0 ? this.routineName : this.routineRef.routineId)
           .fontSize(13.5)
@@ -128,6 +133,7 @@ export struct RoutinePage {
   @ObjectLink @Watch('routineListChanged') store: AppStore;
   @Prop hostId: string = '';
   @Prop routineId: string = '';
+  @Prop pageVisible: boolean = true;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -135,6 +141,9 @@ export struct RoutinePage {
   @Prop isDark: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
+  onRunSession?: (hostId: string, fullId: string) => void;
+  questionDrafts?: RoutineQuestionDrafts;
   onDuplicate: (routine: Routine) => void = () => {};
 
   @State editingPrompt: string = '';
@@ -163,6 +172,7 @@ export struct RoutinePage {
   private unsubEvents: HostEventUnsubscribe | null = null;
   /** A run changed while the runs were being read, so the answer may be from before it. */
   private runsChanged: boolean = false;
+  private renameBase: string = '';
 
   aboutToAppear(): void {
     this.syncPrompt();
@@ -237,7 +247,7 @@ export struct RoutinePage {
       this.syncPrompt();
       await this.loadRuns(true);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.refreshing = false;
     }
@@ -268,7 +278,7 @@ export struct RoutinePage {
           }
         }
       } catch (e) {
-        this.errorText = (e as Error).message;
+        this.errorText = friendlyErrorWords(e, this.lang);
       } finally {
         this.loadingRuns = false;
       }
@@ -292,7 +302,7 @@ export struct RoutinePage {
       }
       this.olderCursor = more.length === 0 ? undefined : page.older;
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.loadingEarlierRuns = false;
     }
@@ -426,12 +436,15 @@ export struct RoutinePage {
   }
 
   private async patchRoutine(patch: RoutineUpdatePatch): Promise<void> {
-    if (!this.hostOnline()) return;
+    if (!this.hostOnline()) {
+      this.errorText = routineCopy(this.lang).offlineNote;
+      return;
+    }
     this.errorText = '';
     try {
       await this.store.updateRoutine(this.hostId, this.routineId, patch);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     }
   }
 
@@ -489,15 +502,21 @@ export struct RoutinePage {
   private async submitRename(): Promise<void> {
     const rt = this.routine();
     const trimmed = this.renameInput.trim();
+    const baseTrimmed = this.renameBase.trim();
     this.renaming = false;
-    if (rt === undefined || trimmed.length === 0 || trimmed === rt.name) return;
+    if (rt === undefined || trimmed.length === 0 || trimmed === baseTrimmed || trimmed === rt.name) return;
     await this.patchRoutine({ name: trimmed });
   }
 
   private handleScheduleEdit(next: RoutineSchedule): void {
-    this.draftSchedule = next;
     const rt = this.routine();
-    if (rt === undefined || !this.hostOnline()) return;
+    if (rt === undefined) return;
+    if (!this.hostOnline()) {
+      this.draftSchedule = rt.trigger.schedule;
+      this.errorText = routineCopy(this.lang).offlineNote;
+      return;
+    }
+    this.draftSchedule = next;
     if (scheduleProblem(next, Date.now()) !== undefined) return;
     if (JSON.stringify(next) === JSON.stringify(rt.trigger.schedule)) return;
     void this.patchRoutine({ schedule: next });
@@ -508,16 +527,28 @@ export struct RoutinePage {
     this.runningNow = true;
     this.errorText = '';
     try {
-      const run = await this.store.runRoutineNow(this.hostId, this.routineId);
+      const host = this.hostId;
+      const routine = this.routineId;
+      const open = this.onRunSession;
+      const locks = IOS_PARITY_UI ? securityLock.lockCount : 0;
+      const pairing = IOS_PARITY_UI ? this.store.hostPairingKey(host) : '';
+      const connection = IOS_PARITY_UI ? this.store.hostConnectionGeneration(host) : 0;
+      const run = await this.store.runRoutineNow(host, routine);
       if (run !== undefined) {
         this.runs = [run].concat(this.runs.filter((r: RoutineRun): boolean => r.id !== run.id));
         if (run.sessionId !== undefined && run.sessionId.length > 0) {
-          const fullId = run.sessionId.includes('/') ? run.sessionId : `${this.hostId}/${run.sessionId}`;
-          this.onOpenSession(fullId);
+          const fullId = run.sessionId.includes('/') ? run.sessionId : `${host}/${run.sessionId}`;
+          if (!IOS_PARITY_UI) {
+            this.onOpenSession(fullId);
+          } else if (this.pageVisible && host === this.hostId && routine === this.routineId && this.hostOnline() &&
+            locks === securityLock.lockCount && pairing === this.store.hostPairingKey(host) &&
+            connection === this.store.hostConnectionGeneration(host)) {
+            open?.(host, fullId);
+          }
         }
       }
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.runningNow = false;
     }
@@ -531,7 +562,7 @@ export struct RoutinePage {
       await this.store.cancelRoutineRun(this.hostId, runId);
       await this.loadRuns(true);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.cancellingRunId = '';
     }
@@ -545,7 +576,7 @@ export struct RoutinePage {
       this.confirmDelete = false;
       this.onBack();
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
       this.deleting = false;
     }
   }
@@ -728,7 +759,9 @@ export struct RoutinePage {
       if (this.routine() !== undefined && this.hostOnline()) {
         MenuItem({ content: routineCopy(this.lang).renameEllipsis })
           .onClick((): void => {
-            this.renameInput = this.routine()?.name ?? '';
+            const currentName = this.routine()?.name ?? '';
+            this.renameInput = currentName;
+            this.renameBase = currentName;
             this.renaming = true;
           });
       }
@@ -890,6 +923,17 @@ export struct RoutinePage {
           .backgroundColor(this.palette.card)
           .border({ width: 0.75, color: this.palette.lineSubtle });
 
+          if (IOS_PARITY_UI && this.pageVisible && !this.store.requestSheetOpen &&
+            $$.rt.activeRun?.status === 'waiting' && $$.rt.activeRun.sessionId) {
+            YuyuRoutineRequests({
+              store: this.store, hostId: this.hostId, routineId: this.routineId, palette: this.palette,
+              routeDrafts: this.questionDrafts,
+              lang: this.lang, isDark: this.isDark, onOpenSession: this.onOpenSession,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          }
+
+          // Prompt section (auto-saves on blur, no bottom bar or explicit Save button)
           // Auto-save on blur. Keep recovery actions beside an unsaved prompt.
           Column({ space: 6 }) {
             Text(routineCopy(this.lang).sectionPrompt)
@@ -959,7 +1003,7 @@ export struct RoutinePage {
               .padding({ left: 4 });
 
             Row({ space: 10 }) {
-              YuyuIcon({ icon: 'calendar', iconSize: 16, tint: this.palette.control });
+              YuyuIcon({ icon: 'calendar', iconSize: 16, tint: this.palette.iconInk });
               Text(formatRoutineSchedule($$.rt.trigger.schedule, this.lang))
                 .fontSize(14.5)
                 .fontWeight(FontWeight.Medium)
@@ -1347,8 +1391,8 @@ export struct RoutinePage {
           .height(38)
           .layoutWeight(1)
           .borderRadius(10)
-          .backgroundColor(this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
-          .enabled(this.renameInput.trim().length > 0)
+          .backgroundColor(this.hostOnline() && this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
+          .enabled(this.hostOnline() && this.renameInput.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });
         }
         .width('100%');

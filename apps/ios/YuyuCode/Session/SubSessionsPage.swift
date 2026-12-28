@@ -60,10 +60,10 @@ struct SubSessionsList: View {
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
   @Environment(\.drawerPulledUp) private var pulledUp
-  @State private var details = SubSessionDetails()
   @State private var asks = PendingAsks()
 
   private var host: HostModel { session.host }
+  private var details: SubSessionDetails { host.subSessionDetails }
   private var ref: SessionRef { SessionRef(hostId: host.id, sessionId: session.id) }
 
   var body: some View {
@@ -89,7 +89,9 @@ struct SubSessionsList: View {
           SectionTitle(text: Text("Needs you"), count: waiting.count) { EmptyView() }.padding(.top, -10)
           VStack(spacing: 0) {
             ForEach(Array(waiting.enumerated()), id: \.element.id) { index, summary in
-              SubSessionNeed(host: host, summary: summary, kind: kind(summary), asks: asks) {
+              SubSessionNeed(
+                host: host, summary: summary, detail: details[summary.id], kind: kind(summary), asks: asks
+              ) {
                 details.answered(summary.id)
               }
               .overlay(alignment: .top) {
@@ -101,6 +103,8 @@ struct SubSessionsList: View {
           .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
           .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
           .padding(.horizontal, 8)
+          .holdsAnswers(
+            ofCards: waiting.map { "\(host.id)/\($0.id)\t\(asks.ask(host, $0.id)?.id ?? "")" }, asks: asks)
         }
         group(Text("Running"), running, first: waiting.isEmpty)
         group(Text("Done"), done, first: waiting.isEmpty && running.isEmpty)
@@ -124,7 +128,7 @@ struct SubSessionsList: View {
     return line.isEmpty ? nil : line
   }
 
-  private func kind(_ summary: SessionSummary) -> Text? {
+  private func kind(_ summary: SessionSummary) -> [String] {
     host.subSessionKind(summary, detail: details[summary.id], parentEntries: session.thread?.entries)
   }
 
@@ -147,15 +151,6 @@ struct SubSessionsList: View {
 extension SessionSummary {
   /// Its turn runs, or it is starting.
   fileprivate var runs: Bool { status.isRunning || status == .starting }
-
-  /// A sub-agent's icon, or the agent's mark.
-  @ViewBuilder fileprivate var subMark: some View {
-    if origin == .subagent {
-      Image(icon: .subagent).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
-    } else {
-      mark
-    }
-  }
 }
 
 /// A sub-session that waits, as on Home's Needs you card: its head, then what it asks with the
@@ -163,12 +158,14 @@ extension SessionSummary {
 private struct SubSessionNeed: View {
   let host: HostModel
   let summary: SessionSummary
-  let kind: Text?
+  let detail: SubSessionDetail?
+  let kind: [String]
   let asks: PendingAsks
   let answered: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.putAway) private var putAway
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var ask: OpenRequest? { asks.ask(host, summary.id) }
 
@@ -197,25 +194,30 @@ private struct SubSessionNeed: View {
     }
   }
 
+  private var facts: SubagentFacts { SubagentFacts(host: host, summary: summary, detail: detail) }
+
   private var head: some View {
     HStack(alignment: .top, spacing: 12) {
-      Bubble { summary.subMark }
-        .overlay(alignment: .topTrailing) { AskDot().offset(x: 3, y: -3) }
+      Bubble { SubagentMark(host: host, agentId: summary.agentId, size: 17) }
         .padding(.top, 2)
       VStack(alignment: .leading, spacing: 2) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(verbatim: summary.shownTitle).font(Typography.rowTitle).foregroundStyle(Palette.ink).lineLimit(1)
-          Spacer(minLength: 0)
-          TimelineView(.periodic(from: .now, by: 30)) { context in
-            Text(verbatim: RelativeTime.short(asks.askedAt(host, summary.id) ?? summary.updatedAt, now: context.date))
+        // The time goes under the title at the largest text sizes, where a line has no room for both.
+        let layout =
+          typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+          : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
+          SubagentTitle(summary.shownTitle).font(Typography.rowTitle).foregroundStyle(Palette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          SubagentClock(facts: facts) { now in
+            Text(verbatim: facts.took(at: now))
               .font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
           }
           .fixedSize()
         }
         .padding(.vertical, 1.5)
-        if let kind {
-          kind.font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1).padding(.vertical, 1.2)
-        }
+        SubagentLine(model: detail?.model, effort: detail?.effort, facts: kind)
+          .font(Typography.facts).padding(.vertical, 1.2)
       }
     }
     .padding(.leading, 12)
@@ -233,40 +235,45 @@ private struct SubSessionNeed: View {
   }
 }
 
-/// A sub-session that runs or ended: its mark, with the typing badge while it runs; its title with
-/// the plan's step and how long it has run, or how it ended and how long it took; who started it
-/// or what kind of sub-agent it is; and the first two lines of its result once it is done.
+/// A sub-session that runs or ended: its agent's mark; its title with the plan's step, how it is
+/// doing and how long it has run or took; its model and effort, then its tools and what kind of
+/// sub-agent it is or who started it; and the first two lines of its result once it is done.
 struct SubSessionRow: View {
   let host: HostModel
   let summary: SessionSummary
   let detail: SubSessionDetail?
-  let kind: Text?
+  let kind: [String]
   /// The first two lines of its result once it is done.
   var result = true
 
+  private var facts: SubagentFacts { SubagentFacts(host: host, summary: summary, detail: detail) }
+
   var body: some View {
-    TimelineView(.periodic(from: .now, by: summary.runs ? 1 : 60)) { context in
+    let state = facts.state
+    SubagentClock(facts: facts) { now in
       Row(
-        title: Text(verbatim: summary.shownTitle), note: kind, time: time(at: context.date), plan: plan,
-        timeMark: ended
+        title: Text(verbatim: summary.shownTitle), time: Text(verbatim: facts.took(at: now)), plan: plan,
+        timeMark: state == .stopped
+          ? nil : AnyView(SubagentStateMark(state: state, live: host.state.isConnected, size: 13))
       ) {
-        Bubble { summary.subMark }
-          .overlay(alignment: .bottomTrailing) {
-            if summary.runs { TypingBadge(live: host.state.isConnected).offset(x: 7, y: 4) }
-          }
+        Bubble { SubagentMark(host: host, agentId: summary.agentId, size: 17) }
           .accessibilityElement(children: .ignore)
-          .accessibilityLabel(summary.runs ? Text("Running") : Text(verbatim: host.agentName(summary.agentId)))
+          .accessibilityLabel(Text(verbatim: "\(host.agentName(summary.agentId)), \(state.word)"))
       } trail: {
         EmptyView()
       } extra: {
-        if result, !summary.runs, let result = detail?.result {
-          Text(Self.plain(result))
+        VStack(alignment: .leading, spacing: 3) {
+          SubagentLine(model: detail?.model, effort: detail?.effort, note: state.note, facts: kind)
             .font(Typography.facts)
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-            .padding(.top, 1)
+          if result, !summary.runs, let result = detail?.result {
+            Text(Self.plain(result))
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+          }
         }
+        .padding(.top, 1)
       }
     }
     .opacity(host.isOffline ? 0.45 : 1)
@@ -277,23 +284,6 @@ struct SubSessionRow: View {
     guard summary.runs, let plan = detail?.plan, !plan.items.isEmpty else { return nil }
     return PlanStep(
       done: plan.items.count { $0.status == .completed }, total: plan.items.count, number: plan.stepNumber)
-  }
-
-  /// How long its turn has run while it runs, else how long it took.
-  private func time(at now: Date) -> Text {
-    if summary.runs {
-      let start = host.clock.local(detail?.turnStartedAt ?? summary.turnStartedAt ?? summary.createdAt) / 1000
-      return Text(verbatim: Elapsed.text(now.timeIntervalSince1970 - start))
-    }
-    return Text(verbatim: Elapsed.text((summary.updatedAt - summary.createdAt) / 1000))
-  }
-
-  /// A check once it is done, a cross once it failed.
-  private var ended: AnyView? {
-    if summary.runs { return nil }
-    return summary.endedInError
-      ? AnyView(Image(icon: .close).foregroundStyle(Palette.dangerStrong))
-      : AnyView(Image(icon: .check).foregroundStyle(Palette.ok))
   }
 
   /// The reply's inline Markdown on one run of lines.
@@ -307,22 +297,21 @@ struct SubSessionRow: View {
 }
 
 extension HostModel {
-  /// Who started a sub-session and how, "Started by Claude Code · Read-only" or "Started by you";
-  /// for a sub-agent its kind and its tool calls, "Sub-agent · Explore · 14 tools". `parentEntries`
-  /// is the parent's thread as far as it is here, whose Started cards name what its agent started.
+  /// What a sub-session's line says after its model: a sub-agent's tool calls and its kind, "14 tools",
+  /// "Explore"; else who started it and the mode it runs in, "Started by Claude Code", "Read-only".
+  /// `parentEntries` is the parent's thread as far as it is here, whose Started cards name what its
+  /// agent started.
   func subSessionKind(
     _ summary: SessionSummary, detail: SubSessionDetail?, parentEntries: [ThreadEntry]?, mode: Bool = true
-  ) -> Text? {
+  ) -> [String] {
     if summary.origin == .subagent {
-      var parts = [String(localized: "Sub-agent")]
-      if let kind = summary.description, kind != summary.title { parts.append(kind) }
-      if let tools = detail?.tools { parts.append(Inflected.text("^[\(tools) tool](inflect: true)")) }
-      return Text(verbatim: parts.joined(separator: " · "))
+      let kind = summary.description.flatMap { $0 == summary.title ? nil : $0 }
+      return [SubagentFacts(host: self, summary: summary, detail: detail).tools, kind].compactMap(\.self)
     }
     let starter: String?
     switch detail?.opener {
     case .session(let id): starter = id
-    case .user: return Text("Started by you")
+    case .user: return [String(localized: "Started by you")]
     case nil:
       let startedThere = parentEntries?.contains { entry in
         if case .subagent(let started) = entry {
@@ -333,8 +322,8 @@ extension HostModel {
       }
       starter = startedThere == true ? summary.parentId : nil
     }
-    guard let starter, let agentId = self.summary(starter)?.agentId else { return nil }
+    guard let starter, let agentId = self.summary(starter)?.agentId else { return [] }
     let by = String(localized: "Started by \(agentName(agentId))")
-    return Text(verbatim: [by, mode ? detail?.mode : nil].compactMap(\.self).joined(separator: " · "))
+    return [by, mode ? detail?.mode : nil].compactMap(\.self)
   }
 }

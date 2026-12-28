@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.kit.model.SshAccessEntry
 import com.anzhiyu.yuyucode.kit.model.SshAccessLevel
 import com.anzhiyu.yuyucode.kit.model.SshAccessOutcome
@@ -872,7 +873,7 @@ internal fun SshExecDockBody(
     var canaryMenuOpen by remember(entry.id) { mutableStateOf(false) }
 
     val primaryLabel = when {
-        canCanary && canary -> YuyuStrings.tf("Run canary on %@", canaryAlias)
+        canCanary && canary -> YuyuStrings.tf("Run canary on %@", visibleRequestText(canaryAlias))
         entry.targets.size > 1 -> YuyuStrings.tf("Run on all %lld servers", entry.targets.size)
         else -> YuyuStrings.t("Run SSH command action")
     }
@@ -919,7 +920,13 @@ internal fun SshExecDockBody(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = canary,
+                                enabled = enabled,
+                                onCheckedChange = { canary = it },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -933,6 +940,7 @@ internal fun SshExecDockBody(
                             checked = canary,
                             onCheckedChange = { canary = it },
                             enabled = enabled,
+                            decorative = true,
                         )
                     }
                     if (canary) {

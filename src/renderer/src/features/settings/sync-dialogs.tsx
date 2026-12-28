@@ -360,7 +360,7 @@ function SyncKeyDialogBody({
       </SettingsDialogHeader>
       <SettingsDialogBody>
         {vaultHasKey && (
-          <div className="k-inset k-inset--callout k-inset--info">
+          <div className="k-inset k-inset--callout">
             <Icon icon={Alert02Icon} size={15} />
             <span>{own('sync.vaultHasKey')}</span>
           </div>

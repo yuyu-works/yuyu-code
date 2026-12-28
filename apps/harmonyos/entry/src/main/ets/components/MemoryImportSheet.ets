@@ -18,6 +18,7 @@ import type {
   MemoryOverview,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -150,7 +151,7 @@ export struct MemoryImportSheet {
       this.selectedSourceIds = ids;
       this.selectedGlobalKeys = globals;
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.language).hostOfflineNotice;
+      this.errorText = friendlyErrorWords(err, this.language, hostAdminStrings(this.language).hostOfflineNotice);
     } finally {
       this.scanning = false;
     }
@@ -304,10 +305,10 @@ export struct MemoryImportSheet {
                         .fontColor(this.palette.ink);
                       Text(`${src.entries.length}`)
                         .fontSize(scaledFont(11.5, this.textSizeIndex))
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                         .borderRadius(8)
-                        .backgroundColor(this.palette.controlTint);
+                        .backgroundColor(this.palette.subtle);
                     }
                     Text(src.projectName || src.project)
                       .fontSize(scaledFont(11.5, this.textSizeIndex))

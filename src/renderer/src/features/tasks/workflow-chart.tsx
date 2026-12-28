@@ -204,13 +204,13 @@ export const WorkflowChart = memo(function WorkflowChart({
                   : { points: edge.points, dot: null }
                 const dashed = edge.back || edge.to === 'end:dropped'
                 return (
-                  <g key={edge.id} className={edge.back ? 'text-warning' : 'text-(--thread-faint)'}>
+                  <g key={edge.id} className="text-(--thread-faint)">
                     <path
                       d={pathOf(points, 8)}
                       fill="none"
                       stroke="currentColor"
                       strokeWidth={1.35}
-                      strokeOpacity={edge.back ? 0.72 : 0.65}
+                      strokeOpacity={0.65}
                       strokeDasharray={dashed ? '4 3.5' : undefined}
                     />
                     {!edge.join && (
@@ -219,7 +219,7 @@ export const WorkflowChart = memo(function WorkflowChart({
                         fill="none"
                         stroke="currentColor"
                         strokeWidth={1.35}
-                        strokeOpacity={edge.back ? 0.85 : 0.8}
+                        strokeOpacity={0.8}
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
@@ -238,9 +238,8 @@ export const WorkflowChart = memo(function WorkflowChart({
                 <span
                   key={`lbl:${edge.id}`}
                   className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 bg-(--bg-code-block)',
+                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 bg-(--bg-code-block) text-(--thread-muted)',
                     CHART_LABEL_CLASS,
-                    edge.back ? 'text-warning' : 'text-(--thread-muted)',
                   )}
                   style={{ left: lx, top: ly }}
                 >
@@ -307,19 +306,6 @@ export const WorkflowChart = memo(function WorkflowChart({
     </div>
   )
 })
-
-function modeBadgeTone(mode: StepMode): string {
-  switch (mode) {
-    case 'input':
-      return 'bg-warning-tint text-warning'
-    case 'collab':
-      return 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-    case 'review':
-      return 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-    default:
-      return 'bg-subtle text-tertiary'
-  }
-}
 
 /** Concise secondary line under a step's name: remote host, independent review, or tools. */
 function stepLine(
@@ -400,12 +386,7 @@ function StepTile({
             </span>
           )}
         </span>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium',
-            modeBadgeTone(mode),
-          )}
-        >
+        <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none font-medium text-secondary">
           {t(`newSession.workflow.mode.${mode}`)}
         </span>
       </HoverCardTrigger>
@@ -461,12 +442,7 @@ export function StepTip({
           <span className="text-ui font-medium text-primary">
             {stepNum} {name}
           </span>
-          <span
-            className={cn(
-              'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-              modeBadgeTone(mode),
-            )}
-          >
+          <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
             {t(`newSession.workflow.mode.${mode}`)}
           </span>
         </div>
@@ -507,14 +483,8 @@ function WhoMark({
   return (
     <span
       className={cn(
-        'grid size-6 shrink-0 place-items-center rounded-[7px]',
-        mode === 'input'
-          ? 'bg-warning-tint text-warning'
-          : mode === 'collab'
-            ? 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-            : mode === 'review'
-              ? 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-              : 'bg-(--thread-chip)',
+        'grid size-6 shrink-0 place-items-center rounded-[7px] bg-(--thread-chip)',
+        mode !== 'auto' && 'text-secondary',
       )}
     >
       {mode === 'input' ? (

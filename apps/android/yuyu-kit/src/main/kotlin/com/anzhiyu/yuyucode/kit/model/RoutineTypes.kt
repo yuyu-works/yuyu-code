@@ -39,17 +39,19 @@ import kotlin.math.min
 /** Routine 运行计划，按本地时区计算（时间戳单位：毫秒）。 */
 @Serializable(with = ScheduleSerializer::class)
 sealed class Schedule {
+    open val timeZone: String? get() = null
+
     /** 指定单次运行的本地日期时间，格式 `"YYYY-MM-DDTHH:mm"`。 */
-    data class Once(val at: String) : Schedule()
+    data class Once(val at: String, override val timeZone: String? = null) : Schedule()
 
     /** 从起始瞬间起每隔固定分钟数执行。 */
     data class Every(val minutes: Int, val from: Double) : Schedule()
 
     /** 按周几执行：`days` 中 0 表示周日，`time` 格式 `"HH:mm"`。 */
-    data class Weekly(val days: List<Int>, val time: String) : Schedule()
+    data class Weekly(val days: List<Int>, val time: String, override val timeZone: String? = null) : Schedule()
 
     /** 标准五段式 Cron 表达式（支持 `@daily`/`@hourly` 等宏）。 */
-    data class CronExpr(val expression: String) : Schedule()
+    data class CronExpr(val expression: String, override val timeZone: String? = null) : Schedule()
 
     /** 当前版本未知的未来计划类型。 */
     data class Unknown(val kind: String) : Schedule()
@@ -62,10 +64,15 @@ sealed class Schedule {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): List<ScheduledRun> {
         if (count <= 0 || !after.isFinite() || until <= after) return emptyList()
+        val effectiveZone = if (timeZone != null) {
+            parseIanaZoneOrNull(timeZone) ?: return emptyList()
+        } else {
+            zoneId
+        }
         return when (this) {
             is Once -> {
                 val time = onceCivil(at) ?: return emptyList()
-                val run = resolve(zoneId, time)
+                val run = resolve(effectiveZone, time)
                 if (run.at > after && run.at <= until) listOf(run) else emptyList()
             }
             is Every -> {
@@ -86,15 +93,15 @@ sealed class Schedule {
                 val clock = clockCivil(time) ?: return emptyList()
                 if (days.isEmpty()) return emptyList()
                 val wanted = days.toSet()
-                val startDay = localDay(zoneId, after)
-                val endDay = localDay(zoneId, min(until, after + HORIZON_MS))
+                val startDay = localDay(effectiveZone, after)
+                val endDay = localDay(effectiveZone, min(until, after + HORIZON_MS))
                 val runs = ArrayList<ScheduledRun>(count)
                 var day = startDay
                 while (day <= endDay && runs.size < count) {
                     val curDay = day
                     day++
                     if (weekdayOfDay(curDay) !in wanted) continue
-                    val run = resolve(zoneId, CivilTime(civilOfDay(curDay), clock.first, clock.second))
+                    val run = resolve(effectiveZone, CivilTime(civilOfDay(curDay), clock.first, clock.second))
                     if (run.at <= after || run.at > until) continue
                     runs.add(run)
                 }
@@ -102,9 +109,9 @@ sealed class Schedule {
             }
             is CronExpr -> {
                 val cron = runCatching { Cron.parse(expression) }.getOrNull() ?: return emptyList()
-                val startDay = localDay(zoneId, after)
-                val endDay = localDay(zoneId, min(until, after + HORIZON_MS))
-                val afterWall = wall(zoneId, after)
+                val startDay = localDay(effectiveZone, after)
+                val endDay = localDay(effectiveZone, min(until, after + HORIZON_MS))
+                val afterWall = wall(effectiveZone, after)
                 val runs = ArrayList<ScheduledRun>(count)
                 for (day in startDay..endDay) {
                     val date = civilOfDay(day)
@@ -113,7 +120,7 @@ sealed class Schedule {
                         for (minute in cron.minutes) {
                             val t = CivilTime(date, hour, minute)
                             if (utcMillis(t) < afterWall - 3.0 * 3_600_000.0) continue
-                            val run = resolve(zoneId, t)
+                            val run = resolve(effectiveZone, t)
                             if (run.at <= after) continue
                             if (run.at > until) return runs
                             runs.add(run)
@@ -132,94 +139,102 @@ sealed class Schedule {
         nextRuns(after = after, count = 3, zoneId = zoneId)
 
     /** 校验计划是否合法；合法返回 null，不合法返回具体字段与原因。 */
-    fun problem(now: Double, zoneId: ZoneId = ZoneId.systemDefault()): ScheduleProblem? = when (this) {
-        is Once -> {
-            val time = onceCivil(at)
-            if (time == null) {
-                val badTime = at.length > 11 && onceCivil(at.take(11) + "00:00") != null
-                if (badTime) {
-                    ScheduleProblem(
-                        ScheduleProblem.Reason.Format(
-                            code = ScheduleProblem.FormatCode.USE_HH_MM,
-                            detail = "use HH:mm",
-                        ),
-                        ScheduleField.TIME,
-                    )
+    fun problem(now: Double, zoneId: ZoneId = ZoneId.systemDefault()): ScheduleProblem? {
+        val effectiveZone = if (timeZone != null) {
+            parseIanaZoneOrNull(timeZone)
+                ?: return ScheduleProblem(ScheduleProblem.Reason.Format("valid IANA time zone"), ScheduleField.TIME)
+        } else {
+            zoneId
+        }
+        return when (this) {
+            is Once -> {
+                val time = onceCivil(at)
+                if (time == null) {
+                    val badTime = at.length > 11 && onceCivil(at.take(11) + "00:00") != null
+                    if (badTime) {
+                        ScheduleProblem(
+                            ScheduleProblem.Reason.Format(
+                                code = ScheduleProblem.FormatCode.USE_HH_MM,
+                                detail = "use HH:mm",
+                            ),
+                            ScheduleField.TIME,
+                        )
+                    } else {
+                        ScheduleProblem(
+                            ScheduleProblem.Reason.Format(
+                                code = ScheduleProblem.FormatCode.CHOOSE_DATE,
+                                detail = "choose a date",
+                            ),
+                            ScheduleField.DATE,
+                        )
+                    }
+                } else if (resolve(effectiveZone, time).at > now) {
+                    null
                 } else {
-                    ScheduleProblem(
-                        ScheduleProblem.Reason.Format(
-                            code = ScheduleProblem.FormatCode.CHOOSE_DATE,
-                            detail = "choose a date",
-                        ),
-                        ScheduleField.DATE,
-                    )
+                    val today = civilOfDay(localDay(effectiveZone, now))
+                    ScheduleProblem(ScheduleProblem.Reason.Past, if (today == time.civil) ScheduleField.TIME else ScheduleField.DATE)
                 }
-            } else if (resolve(zoneId, time).at > now) {
-                null
-            } else {
-                val today = civilOfDay(localDay(zoneId, now))
-                ScheduleProblem(ScheduleProblem.Reason.Past, if (today == time.civil) ScheduleField.TIME else ScheduleField.DATE)
             }
-        }
-        is Every -> when {
-            minutes !in EVERY_RANGE -> ScheduleProblem(
-                ScheduleProblem.Reason.Range("$minutes", EVERY_RANGE.first, EVERY_RANGE.last),
-                ScheduleField.EVERY,
-            )
-            !from.isFinite() || from < 0.0 -> ScheduleProblem(
+            is Every -> when {
+                minutes !in EVERY_RANGE -> ScheduleProblem(
+                    ScheduleProblem.Reason.Range("$minutes", EVERY_RANGE.first, EVERY_RANGE.last),
+                    ScheduleField.EVERY,
+                )
+                !from.isFinite() || from < 0.0 -> ScheduleProblem(
+                    ScheduleProblem.Reason.Format(
+                        code = ScheduleProblem.FormatCode.START_TIME,
+                        detail = "a start time",
+                    ),
+                    ScheduleField.EVERY,
+                )
+                nextRuns(after = now, until = now + HORIZON_MS, zoneId = effectiveZone).isEmpty() ->
+                    ScheduleProblem(ScheduleProblem.Reason.Never, ScheduleField.EVERY)
+                else -> null
+            }
+            is Weekly -> when {
+                days.isEmpty() -> ScheduleProblem(ScheduleProblem.Reason.Empty, ScheduleField.DAYS)
+                days.toSet().size != days.size -> ScheduleProblem(
+                    ScheduleProblem.Reason.Format(
+                        code = ScheduleProblem.FormatCode.EACH_DAY_ONCE,
+                        detail = "each day once",
+                    ),
+                    ScheduleField.DAYS,
+                )
+                days.any { it !in 0..6 } -> {
+                    val bad = days.first { it !in 0..6 }
+                    ScheduleProblem(ScheduleProblem.Reason.Range("$bad", 0, 6), ScheduleField.DAYS)
+                }
+                clockCivil(time) == null -> ScheduleProblem(
+                    ScheduleProblem.Reason.Format(
+                        code = ScheduleProblem.FormatCode.USE_HH_MM,
+                        detail = "use HH:mm",
+                    ),
+                    ScheduleField.TIME,
+                )
+                else -> null
+            }
+            is CronExpr -> {
+                val cron = try {
+                    Cron.parse(expression)
+                } catch (e: ScheduleProblem) {
+                    return e
+                }
+                val runs = nextRuns(after = now, count = 200, until = now + HORIZON_MS, zoneId = effectiveZone)
+                if (runs.isEmpty()) {
+                    ScheduleProblem(ScheduleProblem.Reason.Never, ScheduleField.EXPRESSION)
+                } else {
+                    val tooClose = (1 until runs.size).any { runs[it].at - runs[it - 1].at < MIN_GAP_MS }
+                    if (tooClose) ScheduleProblem(ScheduleProblem.Reason.Frequent, cron.frequentField) else null
+                }
+            }
+            is Unknown -> ScheduleProblem(
                 ScheduleProblem.Reason.Format(
-                    code = ScheduleProblem.FormatCode.START_TIME,
-                    detail = "a start time",
+                    code = ScheduleProblem.FormatCode.UNKNOWN_SCHEDULE_KIND,
+                    detail = "an unknown kind of schedule",
                 ),
-                ScheduleField.EVERY,
+                ScheduleField.EXPRESSION,
             )
-            nextRuns(after = now, until = now + HORIZON_MS, zoneId = zoneId).isEmpty() ->
-                ScheduleProblem(ScheduleProblem.Reason.Never, ScheduleField.EVERY)
-            else -> null
         }
-        is Weekly -> when {
-            days.isEmpty() -> ScheduleProblem(ScheduleProblem.Reason.Empty, ScheduleField.DAYS)
-            days.toSet().size != days.size -> ScheduleProblem(
-                ScheduleProblem.Reason.Format(
-                    code = ScheduleProblem.FormatCode.EACH_DAY_ONCE,
-                    detail = "each day once",
-                ),
-                ScheduleField.DAYS,
-            )
-            days.any { it !in 0..6 } -> {
-                val bad = days.first { it !in 0..6 }
-                ScheduleProblem(ScheduleProblem.Reason.Range("$bad", 0, 6), ScheduleField.DAYS)
-            }
-            clockCivil(time) == null -> ScheduleProblem(
-                ScheduleProblem.Reason.Format(
-                    code = ScheduleProblem.FormatCode.USE_HH_MM,
-                    detail = "use HH:mm",
-                ),
-                ScheduleField.TIME,
-            )
-            else -> null
-        }
-        is CronExpr -> {
-            val cron = try {
-                Cron.parse(expression)
-            } catch (e: ScheduleProblem) {
-                return e
-            }
-            val runs = nextRuns(after = now, count = 200, until = now + HORIZON_MS, zoneId = zoneId)
-            if (runs.isEmpty()) {
-                ScheduleProblem(ScheduleProblem.Reason.Never, ScheduleField.EXPRESSION)
-            } else {
-                val tooClose = (1 until runs.size).any { runs[it].at - runs[it - 1].at < MIN_GAP_MS }
-                if (tooClose) ScheduleProblem(ScheduleProblem.Reason.Frequent, cron.frequentField) else null
-            }
-        }
-        is Unknown -> ScheduleProblem(
-            ScheduleProblem.Reason.Format(
-                code = ScheduleProblem.FormatCode.UNKNOWN_SCHEDULE_KIND,
-                detail = "an unknown kind of schedule",
-            ),
-            ScheduleField.EXPRESSION,
-        )
     }
 
     /** 生成人类可读的计划描述文案（支持简体中文与英文）。 */
@@ -278,7 +293,11 @@ private object ScheduleSerializer : KSerializer<Schedule> {
     override fun serialize(encoder: Encoder, value: Schedule) {
         val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Schedule 仅支持 JSON")
         val obj = when (value) {
-            is Schedule.Once -> buildJsonObject { put("kind", "once"); put("at", value.at) }
+            is Schedule.Once -> buildJsonObject {
+                put("kind", "once")
+                put("at", value.at)
+                value.timeZone?.let { put("timeZone", it) }
+            }
             is Schedule.Every -> buildJsonObject {
                 put("kind", "every"); put("minutes", value.minutes); put("from", value.from)
             }
@@ -286,8 +305,13 @@ private object ScheduleSerializer : KSerializer<Schedule> {
                 put("kind", "weekly")
                 put("days", JsonArray(value.days.map { JsonPrimitive(it) }))
                 put("time", value.time)
+                value.timeZone?.let { put("timeZone", it) }
             }
-            is Schedule.CronExpr -> buildJsonObject { put("kind", "cron"); put("expression", value.expression) }
+            is Schedule.CronExpr -> buildJsonObject {
+                put("kind", "cron")
+                put("expression", value.expression)
+                value.timeZone?.let { put("timeZone", it) }
+            }
             is Schedule.Unknown -> buildJsonObject { put("kind", value.kind) }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -297,8 +321,12 @@ private object ScheduleSerializer : KSerializer<Schedule> {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Schedule 仅支持 JSON")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject
             ?: throw SerializationException("Schedule 必须是 JSON 对象")
+        val tz = obj.str("timeZone")
         return when (val kind = obj.str("kind") ?: "") {
-            "once" -> Schedule.Once(obj.str("at") ?: throw SerializationException("once 缺少 at"))
+            "once" -> Schedule.Once(
+                at = obj.str("at") ?: throw SerializationException("once 缺少 at"),
+                timeZone = tz,
+            )
             "every" -> Schedule.Every(
                 minutes = obj.int("minutes") ?: throw SerializationException("every 缺少 minutes"),
                 from = obj.double("from") ?: throw SerializationException("every 缺少 from"),
@@ -306,9 +334,16 @@ private object ScheduleSerializer : KSerializer<Schedule> {
             "weekly" -> {
                 val days = (obj["days"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content?.toIntOrNull() }
                     ?: throw SerializationException("weekly 缺少 days")
-                Schedule.Weekly(days = days, time = obj.str("time") ?: throw SerializationException("weekly 缺少 time"))
+                Schedule.Weekly(
+                    days = days,
+                    time = obj.str("time") ?: throw SerializationException("weekly 缺少 time"),
+                    timeZone = tz,
+                )
             }
-            "cron" -> Schedule.CronExpr(obj.str("expression") ?: throw SerializationException("cron 缺少 expression"))
+            "cron" -> Schedule.CronExpr(
+                expression = obj.str("expression") ?: throw SerializationException("cron 缺少 expression"),
+                timeZone = tz,
+            )
             else -> Schedule.Unknown(kind)
         }
     }
@@ -1045,6 +1080,41 @@ data class RoutineList(
         val reason: String,
         val backup: String? = null,
     )
+}
+
+enum class ScheduleZoneSource {
+    SCHEDULE,
+    HOST,
+    PHONE_FALLBACK,
+}
+
+data class ResolvedScheduleZone(
+    val zoneId: ZoneId,
+    val source: ScheduleZoneSource,
+)
+
+fun parseIanaZoneOrNull(raw: String?): ZoneId? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching { ZoneId.of(trimmed) }.getOrNull()
+}
+
+/**
+ * Resolves the IANA time zone used to preview, validate expiry, and evaluate DST for a routine
+ * schedule: explicit `schedule.timeZone` wins, then the computer's `routines.list` `timeZone`,
+ * falling back to [phoneZone] only when older hosts omit it.
+ */
+fun resolveScheduleEvaluationZone(
+    scheduleTimeZone: String? = null,
+    hostTimeZone: String? = null,
+    phoneZone: ZoneId = ZoneId.systemDefault(),
+): ResolvedScheduleZone {
+    parseIanaZoneOrNull(scheduleTimeZone)?.let {
+        return ResolvedScheduleZone(it, ScheduleZoneSource.SCHEDULE)
+    }
+    parseIanaZoneOrNull(hostTimeZone)?.let {
+        return ResolvedScheduleZone(it, ScheduleZoneSource.HOST)
+    }
+    return ResolvedScheduleZone(phoneZone, ScheduleZoneSource.PHONE_FALLBACK)
 }
 
 @Serializable

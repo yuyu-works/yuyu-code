@@ -22,6 +22,7 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -91,7 +92,7 @@ export struct WorkflowDetailPage {
         this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
       }
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
     } finally {
       this.loadingFile = false;
     }
@@ -144,8 +145,9 @@ export struct WorkflowDetailPage {
     if (pick === undefined) return workflowCopy(this.lang).taskStepsAuto;
     const agName = this.store.agentDisplayName(this.hostId, pick.agentId);
     const parts: string[] = [agName];
-    const modelLabel = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
-    if (modelLabel !== null) parts.push(modelLabel);
+    if (pick.model !== null && pick.model.length > 0) {
+      parts.push(this.store.modelLineFor(this.hostId, pick.agentId, pick.model));
+    }
     const effortLabel = this.store.formatEffortChoiceLabel(this.hostId, pick.agentId, pick.model, pick.effort);
     if (effortLabel !== null) parts.push(effortLabel);
     return parts.join(' · ');
@@ -163,7 +165,7 @@ export struct WorkflowDetailPage {
       }
       this.showFileModal = false;
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.approving = false;
     }
@@ -204,7 +206,7 @@ export struct WorkflowDetailPage {
         this.store.showToast(ms.installedUpToDateToast, '', undefined, 'check');
       }
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
       this.store.showToast(ms.installedUpdateCheckFailedToast, '', undefined, 'alert');
     } finally {
       this.refreshingSource = false;
@@ -234,7 +236,7 @@ export struct WorkflowDetailPage {
       this.confirmRemove = false;
       this.onBack();
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = friendlyErrorWords(err, this.lang);
       this.removing = false;
     }
   }
@@ -296,7 +298,7 @@ export struct WorkflowDetailPage {
         if (this.entry() === undefined) {
           Column({ space: 12 }) {
             if (this.hostOnline() && this.loadingFile) {
-              TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: 20 });
+              TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               Text(this.hostOnline() ? this.errorText : workflowCopy(this.lang).offline)
                 .fontSize(14)
@@ -399,7 +401,7 @@ export struct WorkflowDetailPage {
         this.wfFile = { entry: updatedEntry, text: this.wfFile.text, approved: this.wfFile.approved };
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.togglingEnabled = false;
     }
@@ -436,10 +438,10 @@ export struct WorkflowDetailPage {
             Text(workflowApprovalLabel(e.approval, this.lang))
               .fontSize(11.5)
               .fontWeight(600)
-              .fontColor(workflowAwaitsApproval(e) ? this.palette.warning : this.palette.ok)
+              .fontColor(workflowAwaitsApproval(e) ? this.palette.att : this.palette.ok)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(8)
-              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.warningTint : this.palette.successTint);
+              .backgroundColor(workflowAwaitsApproval(e) ? this.palette.attTint : this.palette.successTint);
           }
           .alignItems(VerticalAlign.Center);
 
@@ -517,13 +519,13 @@ export struct WorkflowDetailPage {
         if (workflowAwaitsApproval(e)) {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
-              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.warning });
+              YuyuIcon({ icon: 'alert-circle', iconSize: 16, tint: this.palette.att });
               Text(e.approval === 'changed'
                 ? workflowCopy(this.lang).approvalChangedBannerTitle
                 : workflowCopy(this.lang).approvalNewBannerTitle)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor(this.palette.warning)
+                .fontColor(this.palette.att)
                 .layoutWeight(1);
             }
             .width('100%')
@@ -568,8 +570,8 @@ export struct WorkflowDetailPage {
           .width('100%')
           .padding(14)
           .borderRadius(14)
-          .backgroundColor(this.palette.warningTint)
-          .border({ width: 0.75, color: this.palette.warning })
+          .backgroundColor(this.palette.attTint)
+          .border({ width: 0.75, color: this.palette.attRing })
           .alignItems(HorizontalAlign.Start);
         } else if (this.wfFile?.text !== undefined) {
           Row({ space: 10 }) {

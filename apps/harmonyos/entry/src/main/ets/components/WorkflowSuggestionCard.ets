@@ -1,3 +1,4 @@
+import { evaluateAnswerOutcome } from '../state/RequestAnswerFeedback';
 // An agent's suggestion of a workflow in its conversation, or one it wrote to keep: what it plans,
 // who does each step, what its tools still need and the answers, with the rest behind the button
 // at its corner. Once answered it is one line.
@@ -108,7 +109,11 @@ export struct WorkflowSuggestionCard {
     if (!this.answers()) return;
     await this.pendingActions.run(
       `wf:${reply}`,
-      (): Promise<void> => this.store.answerWorkflowSuggestion(this.sessionId, this.card.id, reply),
+      async (): Promise<void> => {
+        const outcome = await this.store.answerWorkflowSuggestion(this.sessionId, this.card.id, reply);
+        const decision = evaluateAnswerOutcome(outcome, this.lang);
+        if (!decision.leaveRequest) throw new Error(decision.message);
+      },
       {
         groupKey: 'workflow',
         onError: (err: Error, timedOut: boolean): void => {
@@ -298,7 +303,7 @@ export struct WorkflowSuggestionCard {
               .layoutWeight(1);
             if (this.readingFile) {
               TurnDots({
-                phase: 'chase', color: this.palette.fox, dotGridSize: 14, reduceMotion: this.store.reduceMotion,
+                phase: 'chase', color: this.palette.ink3, dotGridSize: 14, reduceMotion: this.store.reduceMotion,
               });
             } else if (this.file.length === 0) {
               YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });

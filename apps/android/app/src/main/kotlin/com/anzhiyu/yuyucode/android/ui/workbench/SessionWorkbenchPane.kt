@@ -189,7 +189,7 @@ fun SessionWorkbenchPane(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (action.loading) {
-                                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                                 } else {
                                     YuyuIconView(
                                         icon = action.icon,

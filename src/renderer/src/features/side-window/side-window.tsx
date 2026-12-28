@@ -472,7 +472,7 @@ function SideList({
 
 function SideMark({ side }: { side: SessionSummary }): ReactNode {
   if (side.status === 'running') {
-    return <TurnDots phase="working" className="size-3.5 text-(--control-on)" />
+    return <TurnDots phase="working" className="size-3.5" />
   }
   return <MenuGlyph icon={BubbleChatQuestionIcon} />
 }

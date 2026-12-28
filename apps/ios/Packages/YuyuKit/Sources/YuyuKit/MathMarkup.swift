@@ -133,7 +133,9 @@ public enum MathMarkup {
               listMarker: bracketOpen.listMarker
             )
           } else {
-            for k in index...matched.endIndex { out.append(lines[k]) }
+            for k in index...matched.endIndex {
+              out.append(escapeEmptyBracketLine(lines[k], isStart: k == index, isEnd: k == matched.endIndex))
+            }
           }
           index = matched.endIndex + 1
           blankBefore = false
@@ -181,9 +183,86 @@ public enum MathMarkup {
     return line[closeRange.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty
   }
 
+  /// Returns whether `markdown` ends inside an unclosed fenced code block (handling quote and
+  /// list-prefixed fences so completed `$$...$$` / `\[...\]` blocks are not mistaken for open fences).
+  public static func hasOpenCodeFence(_ markdown: String) -> Bool {
+    guard markdown.contains("```") || markdown.contains("~~~") else { return false }
+    let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+    var fence: FenceMarker?
+    var inList = false
+    var blankBefore = true
+    for rawLine in lines {
+      let line = String(rawLine)
+      if let open = fence {
+        if closesFence(line, opening: open) {
+          fence = nil
+        }
+        continue
+      }
+      let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
+      if !blank {
+        if isListItem(line) {
+          inList = true
+        } else if indentWidth(line) == 0 && blankBefore {
+          inList = false
+        }
+      }
+      if let open = openingFence(line, allowListPrefix: true, inList: inList) {
+        fence = open
+        blankBefore = false
+        continue
+      }
+      blankBefore = blank
+    }
+    return fence != nil
+  }
+
+  /// Preserves single line breaks in prose (appending CommonMark two-space hard breaks) while
+  /// leaving fenced code blocks—including quote- and list-prefixed math fences—untouched.
+  public static func keepingLineBreaks(_ markdown: String) -> String {
+    let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+    var fence: FenceMarker?
+    var inList = false
+    var blankBefore = true
+    var kept: [String] = []
+    kept.reserveCapacity(lines.count)
+    for (index, rawLine) in lines.enumerated() {
+      let line = String(rawLine)
+      if let open = fence {
+        kept.append(line)
+        if closesFence(line, opening: open) {
+          fence = nil
+        }
+        continue
+      }
+      let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
+      if !blank {
+        if isListItem(line) {
+          inList = true
+        } else if indentWidth(line) == 0 && blankBefore {
+          inList = false
+        }
+      }
+      if let open = openingFence(line, allowListPrefix: true, inList: inList) {
+        fence = open
+        kept.append(line)
+        blankBefore = false
+        continue
+      }
+      blankBefore = blank
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      let next = index + 1 < lines.count ? lines[index + 1].trimmingCharacters(in: .whitespaces) : ""
+      let breaks = !trimmed.isEmpty && !next.isEmpty && !line.hasSuffix("  ") && !line.hasSuffix("\\")
+      kept.append(breaks ? line + "  " : line)
+    }
+    return kept.joined(separator: "\n")
+  }
+
   // MARK: - 围栏与块级前缀辅助
 
-  private struct FenceMarker {
+  struct FenceMarker {
     let marker: Character
     let count: Int
   }
@@ -206,7 +285,7 @@ public enum MathMarkup {
     let endIndex: Int
   }
 
-  private static func indentWidth(_ line: String) -> Int {
+  static func indentWidth(_ line: String) -> Int {
     var width = 0
     for ch in line {
       if ch == " " {
@@ -275,14 +354,26 @@ public enum MathMarkup {
     return String(line[i...])
   }
 
-  /// 识别 CommonMark 围栏代码块开标签（支持引用前缀与最多 3 空格缩进）。
-  private static func openingFence(_ line: String) -> FenceMarker? {
-    let (quoteEnd, quoteDepth) = parseQuotePrefix(line)
-    if quoteDepth == 0 && indentWidth(line) >= 4 { return nil }
-    guard quoteEnd < line.endIndex else { return nil }
-    let marker = line[quoteEnd]
+  /// 识别 CommonMark 围栏代码块开标签（支持引用前缀、可选列表前缀与最多 3 空格缩进）。
+  static func openingFence(
+    _ line: String, allowListPrefix: Bool = false, inList: Bool = false
+  ) -> FenceMarker? {
+    let start: String.Index
+    if allowListPrefix {
+      let prefix = parseLeadingPrefix(line)
+      if prefix.quoteDepth == 0 && prefix.listMarker.isEmpty && !inList && indentWidth(line) >= 4 {
+        return nil
+      }
+      start = prefix.contentStart
+    } else {
+      let (quoteEnd, quoteDepth) = parseQuotePrefix(line)
+      if quoteDepth == 0 && indentWidth(line) >= 4 { return nil }
+      start = quoteEnd
+    }
+    guard start < line.endIndex else { return nil }
+    let marker = line[start]
     guard marker == "`" || marker == "~" else { return nil }
-    var i = quoteEnd
+    var i = start
     var count = 0
     while i < line.endIndex && line[i] == marker {
       count += 1
@@ -294,7 +385,7 @@ public enum MathMarkup {
   }
 
   /// 判断行是否为匹配的围栏代码块闭合行。
-  private static func closesFence(_ line: String, opening: FenceMarker) -> Bool {
+  static func closesFence(_ line: String, opening: FenceMarker) -> Bool {
     let (quoteEnd, _) = parseQuotePrefix(line)
     guard quoteEnd < line.endIndex, line[quoteEnd] == opening.marker else { return false }
     var i = quoteEnd
@@ -342,7 +433,7 @@ public enum MathMarkup {
     return nil
   }
 
-  private static func isListItem(_ line: String) -> Bool {
+  static func isListItem(_ line: String) -> Bool {
     let (quoteEnd, _) = parseQuotePrefix(line)
     guard quoteEnd < line.endIndex else { return false }
     if parseListMarkerEnd(line, from: quoteEnd) != nil { return true }
@@ -498,6 +589,21 @@ public enum MathMarkup {
     return nil
   }
 
+  /// Escapes `\[` and `\]` on raw empty bracket-block lines so CommonMark keeps the literal backslashes.
+  private static func escapeEmptyBracketLine(_ line: String, isStart: Bool, isEnd: Bool) -> String {
+    var out = line
+    if isStart {
+      let prefix = parseLeadingPrefix(out)
+      if out[prefix.contentStart...].hasPrefix("\\[") {
+        out.insert("\\", at: prefix.contentStart)
+      }
+    }
+    if isEnd, let closeRange = findUnescapedBracketClose(in: out) {
+      out.insert("\\", at: closeRange.lowerBound)
+    }
+    return out
+  }
+
   /// 将块级公式输出为 ```` ```math ```` 围栏块，并保留原有引用前缀与列表缩进。
   private static func appendMathFence(
     to out: inout [String],
@@ -575,9 +681,16 @@ public enum MathMarkup {
               let trimmed = raw.trimmingCharacters(in: .whitespaces)
               if !trimmed.isEmpty {
                 out.append(wrapInlineMath(trimmed))
-                i = closeIndex + 2
-                continue
+              } else {
+                // Keep empty `\( \)` / `\[ \]` verbatim by escaping the backslashes for CommonMark.
+                out.append("\\\\")
+                out.append(next)
+                out.append(raw)
+                out.append("\\\\")
+                out.append(closer)
               }
+              i = closeIndex + 2
+              continue
             } else {
               if isParen {
                 failedParenReach = max(failedParenReach, result.stopIndex)
@@ -586,8 +699,10 @@ public enum MathMarkup {
               }
             }
           }
-          out.append(ch)
-          i += 1
+          // Unclosed `\(` or `\[` stays verbatim instead of CommonMark stripping the backslash.
+          out.append("\\\\")
+          out.append(next)
+          i += 2
           continue
         }
         if next == "\\" || next == "$" {

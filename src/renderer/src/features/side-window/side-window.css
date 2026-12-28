@@ -12,7 +12,6 @@
   --bg-app: var(--bg-raised);
   --background: var(--bg-raised);
   --thread-column: 100%;
-  --thread-fox: var(--control-on);
 
   position: absolute;
   display: flex;
@@ -226,7 +225,7 @@ button.ks-side__name:is(:hover, [aria-expanded='true']),
 .ks-side__cost > svg {
   flex: none;
   margin-top: 2px;
-  color: var(--attention);
+  color: var(--warning);
 }
 .ks-side__cannot {
   gap: 5px;

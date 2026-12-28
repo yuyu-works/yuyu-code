@@ -115,7 +115,7 @@ struct RelaySettingsPage: View {
         let used = isUsed(entry.kind, origin: entry.ownConfig?.url)
         return Row(
           id: entry.slot, name: name(entry), icon: icon(entry.kind), note: note(entry, status),
-          end: end(entry, used: used), tone: used ? .blue : entry.state == .failed ? .bad : nil, on: entry.enabled)
+          end: end(entry, used: used), tone: used ? .ok : entry.state == .failed ? .bad : nil, on: entry.enabled)
       }
     }
     var rows: [Row] = []
@@ -128,7 +128,7 @@ struct RelaySettingsPage: View {
           note: status.relay == .signedOut
             ? String(localized: "\(host.displayName) is signed out of Kettu") : fastest(connected(status)),
           end: used ? Text("In use") : failed ? Text("Can’t reach") : Text("Standing by"),
-          tone: used ? .blue : failed ? .bad : nil))
+          tone: used ? .ok : failed ? .bad : nil))
     }
     if settings.remote.isOwnRelayEnabled, let own = status.ownRelay {
       let used = isUsed(.own, origin: own.url)
@@ -139,7 +139,7 @@ struct RelaySettingsPage: View {
           id: own.url, name: own.name.flatMap { $0.isEmpty ? nil : $0 } ?? OwnRelay.name(own.url), icon: .server,
           note: ownNote(rtt: own.rtt, key: own.keyEnd),
           end: used ? Text("In use") : failed ? Text("Can’t reach") : Text("Standing by"),
-          tone: used ? .blue : failed ? .bad : nil))
+          tone: used ? .ok : failed ? .bad : nil))
     }
     return rows
   }
@@ -167,7 +167,9 @@ struct RelaySettingsPage: View {
     switch entry.lockedReason {
     case .localMode: return String(localized: "Cloud services are off on \(host.displayName)")
     case .signedOut: return String(localized: "\(host.displayName) is signed out of Kettu")
-    case .proRequired: return String(localized: "Needs Kettu Pro")
+    case .proRequired:
+      let plan = YuyuBrand.shownName + " Pro"
+      return String(localized: "Needs \(plan)")
     case nil: break
     }
     if entry.state == .failed {

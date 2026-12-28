@@ -153,6 +153,7 @@
       "active": "Kettu couldn’t close it. The picture appears by itself when it ends."
     },
     "closed": {
+      "user_disconnected": "You disconnected the remote desktop.",
       "host_disconnected": "The remote desktop session was disconnected from the host computer.",
       "kicked_by_owner": "Disconnected by the computer owner.",
       "plugin_stopped": "The Remote Desktop helper stopped on the host computer.",

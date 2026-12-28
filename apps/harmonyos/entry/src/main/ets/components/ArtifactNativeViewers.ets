@@ -1,6 +1,8 @@
 // Dedicated native ArkUI viewers for Document, Slides (8 layouts + pager + thumbnails + presenter notes),
 // and Canvas (multi-sheet switcher + dot grid + pan/pinch camera + CanvasNotes overlay + Focus mode).
 
+import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { util } from '@kit.ArkTS';
 import {
@@ -55,7 +57,19 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
+import { WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ArtifactContent, ArtifactFile } from '../state/LiveSessions';
+import {
+  fitSlideSize,
+  SLIDE_TYPOGRAPHY,
+  slideElementTextFontPx,
+  slideFontVpStr,
+  slideLineHeightVpStr,
+  slideTableFontPx,
+  slideVp,
+} from '../state/SlideViewerLayout';
+import type { SlideFittedSize } from '../state/SlideViewerLayout';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
@@ -148,7 +162,7 @@ export struct ArtifactDocumentViewer {
         this.onSourceOffline();
         return;
       }
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.loading = false;
     }
@@ -253,6 +267,8 @@ export struct ArtifactSlidesViewer {
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop initialPlace: string = '';
+  @StorageProp(WINDOW_WIDTH_KEY) private windowWidth: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) private windowHeight: number = 844;
   @State private loading: boolean = true;
   @State private errorText: string = '';
   @State private deck: SlidesDeck | null = null;
@@ -260,21 +276,49 @@ export struct ArtifactSlidesViewer {
   @State private showNotes: boolean = false;
   @State private imageUrls: Record<string, string> = {};
   @State private imageRev: number = 0;
+  @State private stageWidth: number = 0;
+  @State private stageHeight: number = 0;
   private swiperController: SwiperController = new SwiperController();
   private thumbScroller: Scroller = new Scroller();
   private appliedInitialPlace: string = '';
   onSourceOffline?: () => void;
 
   aboutToAppear(): void {
+    void this.applySlidesOrientation(true);
     void this.loadDeck();
+  }
+
+  aboutToDisappear(): void {
+    void this.applySlidesOrientation(false);
   }
 
   onVersionChanged(): void {
     void this.loadDeck();
   }
 
+  private async applySlidesOrientation(allowLandscape: boolean): Promise<void> {
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      if (ctx === undefined) return;
+      const win = await window.getLastWindow(ctx);
+      await win.setPreferredOrientation(
+        allowLandscape ? window.Orientation.AUTO_ROTATION_RESTRICTED : window.Orientation.UNSPECIFIED,
+      );
+    } catch {
+      // Ignore orientation failures on devices that lock window orientation.
+    }
+  }
+
+  private slideHeadingText(slide: SlideItem): string {
+    return slide.heading ?? slide.title ?? '';
+  }
+
   private copy() {
     return artifactCopy(this.language);
+  }
+
+  private isLandscape(): boolean {
+    return this.windowWidth > this.windowHeight;
   }
 
   private async loadDeck(): Promise<void> {
@@ -315,7 +359,7 @@ export struct ArtifactSlidesViewer {
         this.onSourceOffline();
         return;
       }
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.loading = false;
     }
@@ -369,92 +413,104 @@ export struct ArtifactSlidesViewer {
     return 720;
   }
 
-  private pctX(px: number): string {
-    return `${(px / this.slideBaseWidth()) * 100}%`;
+  private mainFitted(): SlideFittedSize {
+    const landscape = this.isLandscape();
+    const padX = landscape ? 12 : 14;
+    const padY = landscape ? 6 : 10;
+    const rawW = this.stageWidth > 0 ? this.stageWidth : this.windowWidth;
+    const rawH = this.stageHeight > 0
+      ? this.stageHeight
+      : Math.max(160, this.windowHeight - (landscape ? 110 : 250));
+    return fitSlideSize(
+      Math.max(0, rawW - padX * 2),
+      Math.max(0, rawH - padY * 2),
+      this.slideBaseWidth(),
+      this.slideBaseHeight(),
+    );
   }
 
-  private pctY(px: number): string {
-    return `${(px / this.slideBaseHeight()) * 100}%`;
+  private thumbFitted(): SlideFittedSize {
+    const thumbW = this.isLandscape() ? 72 : 92;
+    return fitSlideSize(thumbW, thumbW, this.slideBaseWidth(), this.slideBaseHeight());
   }
 
-  @Builder
-  private SlideElementView(el: SlideElement, elIndex: number, pal: SlidePalette, compact: boolean) {
-    if (el.type === 'text') {
-      Text(el.text ?? '')
-        .fontSize(compact ? 5.5 : (el.role === 'title' ? 18 : 13))
-        .fontWeight(el.role === 'title' || el.bold === true ? FontWeight.Bold : FontWeight.Normal)
-        .fontStyle(el.italic === true ? FontStyle.Italic : FontStyle.Normal)
-        .fontColor(el.color ?? pal.text)
-        .textAlign(el.align === 'center' ? TextAlign.Center : (el.align === 'right' ? TextAlign.End : TextAlign.Start))
-        .maxLines(compact ? 3 : 20)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width(this.pctX(el.w))
-        .height(this.pctY(el.h))
-        .position({ x: this.pctX(el.x), y: this.pctY(el.y) });
-    } else if (el.type === 'image') {
-      if (this.resolveSlideImage(el.image).length > 0) {
-        Image(this.resolveSlideImage(el.image))
-          .objectFit(ImageFit.Contain)
-          .borderRadius(compact ? 2 : 4)
-          .width(this.pctX(el.w))
-          .height(this.pctY(el.h))
-          .position({ x: this.pctX(el.x), y: this.pctY(el.y) });
-      } else {
-        Column() {
-          YuyuIcon({ icon: 'artifacts', iconSize: compact ? 8 : 18, tint: pal.muted });
-        }
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor(pal.surface)
-        .borderRadius(compact ? 2 : 4)
-        .width(this.pctX(el.w))
-        .height(this.pctY(el.h))
-        .position({ x: this.pctX(el.x), y: this.pctY(el.y) });
-      }
-    } else if (el.type === 'shape') {
-      Stack({ alignContent: Alignment.Center }) {
-        if (el.text !== undefined && el.text.length > 0) {
-          Text(el.text)
-            .fontSize(compact ? 5 : 11.5)
-            .fontColor(el.color ?? pal.text)
-            .textAlign(TextAlign.Center)
-            .maxLines(compact ? 2 : 6)
-            .padding(compact ? 1 : 4);
-        }
-      }
-      .backgroundColor(el.fill ?? pal.surface)
-      .border({ width: el.line !== undefined ? 1 : 0, color: el.line ?? Color.Transparent })
-      .borderRadius(el.shape === 'ellipse' ? 999 : (compact ? 2 : 6))
-      .width(this.pctX(el.w))
-      .height(this.pctY(el.h))
-      .position({ x: this.pctX(el.x), y: this.pctY(el.y) });
-    } else if (el.type === 'table') {
-      Column({ space: 0 }) {
-        ForEach((el.rows ?? []).slice(0, compact ? 4 : 9), (r: string[], ri: number) => {
-          Row() {
-            ForEach(r, (cell: string, ci: number) => {
-              Text(cell)
-                .fontSize(compact ? 4 : (ri === 0 ? 9.5 : 9))
-                .fontWeight(ri === 0 ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(pal.text)
-                .layoutWeight(1)
-                .padding(compact ? 1 : 3)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }, (_c: string, ci: number): string => `el-${elIndex}-c-${ri}-${ci}`);
-          }
-          .width('100%')
-          .backgroundColor(ri === 0 ? pal.surface : Color.Transparent)
-          .border({ width: { bottom: 0.5 }, color: pal.line });
-        }, (_r: string[], ri: number): string => `el-${elIndex}-r-${ri}`);
-      }
-      .clip(true)
-      .border({ width: 0.5, color: pal.line })
-      .borderRadius(compact ? 2 : 4)
-      .width(this.pctX(el.w))
-      .height(this.pctY(el.h))
-      .position({ x: this.pctX(el.x), y: this.pctY(el.y) });
-    }
+  private elementFontPx(el: SlideElement): number {
+    return slideElementTextFontPx(el.size);
+  }
+
+  private elementTableFontPx(el: SlideElement): number {
+    return slideTableFontPx(el.size, (el.rows ?? []).length, true);
+  }
+
+  private layoutTableFontPx(slide: SlideItem): number {
+    return slideTableFontPx(undefined, slide.rows.length, false);
+  }
+
+  private elementDisplayText(el: SlideElement): string {
+    const raw = el.text ?? '';
+    if (el.bullets !== true) return raw;
+    return raw
+      .split('\n')
+      .map((line: string): string => (line.trim().length > 0 ? `• ${line}` : line))
+      .join('\n');
+  }
+
+  private elementTextAlign(
+    align: 'left' | 'center' | 'right' | undefined,
+    fallback: TextAlign = TextAlign.Start,
+  ): TextAlign {
+    if (align === 'center') return TextAlign.Center;
+    if (align === 'right') return TextAlign.End;
+    if (align === 'left') return TextAlign.Start;
+    return fallback;
+  }
+
+  private elementHorizAlign(
+    align: 'left' | 'center' | 'right' | undefined,
+    fallback: HorizontalAlign = HorizontalAlign.Start,
+  ): HorizontalAlign {
+    if (align === 'center') return HorizontalAlign.Center;
+    if (align === 'right') return HorizontalAlign.End;
+    if (align === 'left') return HorizontalAlign.Start;
+    return fallback;
+  }
+
+  private elementFlexAlign(
+    valign: 'top' | 'middle' | 'bottom' | undefined,
+    fallback: FlexAlign = FlexAlign.Start,
+  ): FlexAlign {
+    if (valign === 'middle') return FlexAlign.Center;
+    if (valign === 'bottom') return FlexAlign.End;
+    if (valign === 'top') return FlexAlign.Start;
+    return fallback;
+  }
+
+  private shapeBorderRadius(shape: string | undefined, scale: number): number {
+    if (shape === 'ellipse') return 9999;
+    if (shape === 'rect') return 0;
+    return slideVp(12, scale);
+  }
+
+  private tableCellPadding(fontPx: number, scale: number): Padding {
+    const padV = slideVp(fontPx * 0.35, scale);
+    const padH = slideVp(fontPx * 0.6, scale);
+    return { top: padV, bottom: padV, left: padH, right: padH };
+  }
+
+  private shapeTextPadding(el: SlideElement, scale: number): Padding {
+    const fontPx = this.elementFontPx(el);
+    const padV = slideVp(fontPx * 0.2, scale);
+    const padH = slideVp(fontPx * 0.4, scale);
+    return { top: padV, bottom: padV, left: padH, right: padH };
+  }
+
+  private slideCardPadding(scale: number): Padding {
+    return {
+      top: slideVp(SLIDE_TYPOGRAPHY.SLIDE_PAD_TOP_PX, scale),
+      bottom: slideVp(SLIDE_TYPOGRAPHY.SLIDE_PAD_BOTTOM_PX, scale),
+      left: slideVp(SLIDE_TYPOGRAPHY.SLIDE_PAD_HORIZONTAL_PX, scale),
+      right: slideVp(SLIDE_TYPOGRAPHY.SLIDE_PAD_HORIZONTAL_PX, scale),
+    };
   }
 
   private slidePal(): SlidePalette {
@@ -466,23 +522,148 @@ export struct ArtifactSlidesViewer {
   }
 
   @Builder
-  private SlideCard(slide: SlideItem, pal: SlidePalette, compact: boolean) {
+  private SlideElementView(el: SlideElement, elIndex: number, pal: SlidePalette, scale: number) {
+    if (el.type === 'text') {
+      Column() {
+        Text(this.elementDisplayText(el))
+          .fontSize(slideFontVpStr(this.elementFontPx(el), scale))
+          .lineHeight(slideLineHeightVpStr(this.elementFontPx(el), scale, SLIDE_TYPOGRAPHY.ELEMENT_TEXT_LINE_HEIGHT))
+          .minFontScale(1)
+          .maxFontScale(1)
+          .fontWeight(el.role === 'title' || el.bold === true ? FontWeight.Bold : FontWeight.Normal)
+          .fontStyle(el.italic === true ? FontStyle.Italic : FontStyle.Normal)
+          .fontColor(el.color ?? pal.text)
+          .textAlign(this.elementTextAlign(el.align, TextAlign.Start))
+          .width('100%');
+      }
+      .justifyContent(this.elementFlexAlign(el.valign, FlexAlign.Start))
+      .alignItems(this.elementHorizAlign(el.align, HorizontalAlign.Start))
+      .width(slideVp(el.w, scale))
+      .height(slideVp(el.h, scale))
+      .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+    } else if (el.type === 'image') {
+      if (this.resolveSlideImage(el.image).length > 0) {
+        Image(this.resolveSlideImage(el.image))
+          .objectFit(ImageFit.Contain)
+          .borderRadius(slideVp(6, scale))
+          .width(slideVp(el.w, scale))
+          .height(slideVp(el.h, scale))
+          .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+      } else {
+        Column() {
+          YuyuIcon({ icon: 'artifacts', iconSize: Math.max(4, slideVp(32, scale)), tint: pal.muted });
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(pal.surface)
+        .borderRadius(slideVp(6, scale))
+        .width(slideVp(el.w, scale))
+        .height(slideVp(el.h, scale))
+        .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+      }
+    } else if (el.type === 'shape') {
+      if (el.shape === 'line') {
+        Column() {
+          Row()
+            .width('100%')
+            .height(Math.max(0.5, slideVp(2, scale)))
+            .backgroundColor(el.line ?? el.fill ?? pal.line);
+        }
+        .justifyContent(FlexAlign.Center)
+        .width(slideVp(el.w, scale))
+        .height(Math.max(1, slideVp(el.h, scale)))
+        .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+      } else {
+        Column() {
+          if (el.text !== undefined && el.text.length > 0) {
+            Text(el.text)
+              .fontSize(slideFontVpStr(this.elementFontPx(el), scale))
+              .lineHeight(slideLineHeightVpStr(this.elementFontPx(el), scale, SLIDE_TYPOGRAPHY.ELEMENT_TEXT_LINE_HEIGHT))
+              .minFontScale(1)
+              .maxFontScale(1)
+              .fontWeight(el.bold === true ? FontWeight.Bold : FontWeight.Normal)
+              .fontStyle(el.italic === true ? FontStyle.Italic : FontStyle.Normal)
+              .fontColor(el.color ?? pal.text)
+              .textAlign(this.elementTextAlign(el.align, TextAlign.Center))
+              .padding(this.shapeTextPadding(el, scale))
+              .width('100%');
+          }
+        }
+        .justifyContent(this.elementFlexAlign(el.valign, FlexAlign.Center))
+        .alignItems(this.elementHorizAlign(el.align, HorizontalAlign.Center))
+        .backgroundColor(el.fill ?? pal.surface)
+        .border({ width: el.line !== undefined ? Math.max(0.5, slideVp(2, scale)) : 0, color: el.line ?? Color.Transparent })
+        .borderRadius(this.shapeBorderRadius(el.shape, scale))
+        .width(slideVp(el.w, scale))
+        .height(slideVp(el.h, scale))
+        .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+      }
+    } else if (el.type === 'table') {
+      Column({ space: 0 }) {
+        ForEach(el.rows ?? [], (r: string[], ri: number) => {
+          Row() {
+            ForEach(r, (cell: string, ci: number) => {
+              Text(cell)
+                .fontSize(slideFontVpStr(this.elementTableFontPx(el), scale))
+                .lineHeight(slideLineHeightVpStr(this.elementTableFontPx(el), scale, SLIDE_TYPOGRAPHY.TABLE_LINE_HEIGHT))
+                .minFontScale(1)
+                .maxFontScale(1)
+                .fontWeight(ri === 0 ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(pal.text)
+                .layoutWeight(1)
+                .padding(this.tableCellPadding(this.elementTableFontPx(el), scale));
+            }, (_c: string, ci: number): string => `el-${elIndex}-c-${ri}-${ci}`);
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+          .backgroundColor(ri === 0 ? pal.surface : Color.Transparent)
+          .border({ width: { bottom: Math.max(0.5, slideVp(1, scale)) }, color: pal.line });
+        }, (_r: string[], ri: number): string => `el-${elIndex}-r-${ri}`);
+      }
+      .clip(true)
+      .border({ width: Math.max(0.5, slideVp(1, scale)), color: pal.line })
+      .borderRadius(slideVp(6, scale))
+      .width(slideVp(el.w, scale))
+      .height(slideVp(el.h, scale))
+      .position({ x: slideVp(el.x, scale), y: slideVp(el.y, scale) });
+    }
+  }
+
+  @Builder
+  private SlideCard(slide: SlideItem, pal: SlidePalette, fitted: SlideFittedSize, isThumb: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
       if (slide.layout !== 'blank') {
-        Column({ space: compact ? 3 : 10 }) {
+        Column({ space: 0 }) {
           if (slide.layout === 'title' || slide.layout === 'section') {
-            Column({ space: compact ? 4 : 12 }) {
-              Row().width(compact ? 18 : 42).height(compact ? 2 : 4).borderRadius(2).backgroundColor(pal.accent);
+            Column({ space: slideVp(SLIDE_TYPOGRAPHY.COVER_GAP_PX, fitted.scale) }) {
+              Row()
+                .width(slideVp(SLIDE_TYPOGRAPHY.ACCENT_WIDTH_PX, fitted.scale))
+                .height(Math.max(1, slideVp(SLIDE_TYPOGRAPHY.ACCENT_HEIGHT_PX, fitted.scale)))
+                .borderRadius(slideVp(4, fitted.scale))
+                .backgroundColor(pal.accent);
               Text(slide.title ?? slide.heading ?? '')
-                .fontSize(compact ? 8 : (slide.layout === 'title' ? 24 : 20))
+                .fontSize(slideFontVpStr(
+                  slide.layout === 'title' ? SLIDE_TYPOGRAPHY.LAYOUT_COVER_TITLE_PX : SLIDE_TYPOGRAPHY.LAYOUT_SECTION_TITLE_PX,
+                  fitted.scale,
+                ))
+                .lineHeight(slideLineHeightVpStr(
+                  slide.layout === 'title' ? SLIDE_TYPOGRAPHY.LAYOUT_COVER_TITLE_PX : SLIDE_TYPOGRAPHY.LAYOUT_SECTION_TITLE_PX,
+                  fitted.scale,
+                  SLIDE_TYPOGRAPHY.DISPLAY_LINE_HEIGHT,
+                ))
+                .minFontScale(1)
+                .maxFontScale(1)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(pal.text)
-                .maxLines(compact ? 2 : 4);
+                .width('100%');
               if (slide.subtitle !== undefined && slide.subtitle.length > 0) {
                 Text(slide.subtitle)
-                  .fontSize(compact ? 6 : 13.5)
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUBTITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUBTITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
                   .fontColor(pal.muted)
-                  .maxLines(compact ? 2 : 4);
+                  .width('100%');
               }
             }
             .alignItems(HorizontalAlign.Start)
@@ -490,133 +671,298 @@ export struct ArtifactSlidesViewer {
             .layoutWeight(1)
             .width('100%');
           } else if (slide.layout === 'quote') {
-            Column({ space: compact ? 3 : 10 }) {
+            Column({ space: slideVp(SLIDE_TYPOGRAPHY.QUOTE_GAP_PX, fitted.scale) }) {
               Text(`“${slide.quote ?? ''}”`)
-                .fontSize(compact ? 7 : 18)
+                .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_QUOTE_PX, fitted.scale))
+                .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_QUOTE_PX, fitted.scale, SLIDE_TYPOGRAPHY.QUOTE_LINE_HEIGHT))
+                .minFontScale(1)
+                .maxFontScale(1)
                 .fontStyle(FontStyle.Italic)
                 .fontColor(pal.text)
                 .textAlign(TextAlign.Center)
-                .maxLines(compact ? 3 : 6);
+                .width('100%');
               if (slide.attribution !== undefined && slide.attribution.length > 0) {
                 Text(`— ${slide.attribution}`)
-                  .fontSize(compact ? 5.5 : 12)
-                  .fontColor(pal.muted);
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_ATTRIBUTION_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_ATTRIBUTION_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontColor(pal.muted)
+                  .textAlign(TextAlign.Center)
+                  .width('100%');
               }
             }
+            .padding({
+              left: slideVp(SLIDE_TYPOGRAPHY.QUOTE_MARGIN_X_PX, fitted.scale),
+              right: slideVp(SLIDE_TYPOGRAPHY.QUOTE_MARGIN_X_PX, fitted.scale),
+            })
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
             .layoutWeight(1)
             .width('100%');
           } else if (slide.layout === 'stats') {
-            Column({ space: compact ? 4 : 14 }) {
-              if (slide.heading !== undefined) {
-                Text(slide.heading).fontSize(compact ? 7 : 17).fontWeight(FontWeight.Bold).fontColor(pal.text).width('100%');
+            Column({ space: 0 }) {
+              if (this.slideHeadingText(slide).length > 0) {
+                Text(this.slideHeadingText(slide))
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.TITLE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pal.text)
+                  .width('100%')
+                  .margin({ bottom: slideVp(SLIDE_TYPOGRAPHY.TITLE_MARGIN_BOTTOM_PX, fitted.scale) });
               }
-              Row({ space: compact ? 4 : 12 }) {
+              Row({ space: slideVp(SLIDE_TYPOGRAPHY.BODY_GAP_PX, fitted.scale) }) {
                 ForEach(slide.stats, (st: SlideStatItem, idx: number) => {
-                  Column({ space: compact ? 1 : 4 }) {
-                    Text(st.value).fontSize(compact ? 9 : 26).fontWeight(FontWeight.Bold).fontColor(pal.accent);
+                  Column({ space: slideVp(SLIDE_TYPOGRAPHY.STAT_GAP_PX, fitted.scale) }) {
+                    Text(st.value)
+                      .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_STAT_VALUE_PX, fitted.scale))
+                      .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_STAT_VALUE_PX, fitted.scale, SLIDE_TYPOGRAPHY.STAT_VALUE_LINE_HEIGHT))
+                      .minFontScale(1)
+                      .maxFontScale(1)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(pal.accent)
+                      .textAlign(TextAlign.Center);
                     if (st.label !== undefined) {
-                      Text(st.label).fontSize(compact ? 5 : 11.5).fontColor(pal.muted).textAlign(TextAlign.Center);
+                      Text(st.label)
+                        .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_STAT_LABEL_PX, fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_STAT_LABEL_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontColor(pal.muted)
+                        .textAlign(TextAlign.Center);
                     }
                   }.layoutWeight(1).alignItems(HorizontalAlign.Center);
                 }, (_st: SlideStatItem, idx: number): string => `st-${idx}`);
               }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Center);
             }.layoutWeight(1).width('100%');
           } else if (slide.layout === 'two-column') {
-            Column({ space: compact ? 3 : 10 }) {
-              if (slide.heading !== undefined) {
-                Text(slide.heading).fontSize(compact ? 7 : 17).fontWeight(FontWeight.Bold).fontColor(pal.text).width('100%');
+            Column({ space: 0 }) {
+              if (this.slideHeadingText(slide).length > 0) {
+                Text(this.slideHeadingText(slide))
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.TITLE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pal.text)
+                  .width('100%')
+                  .margin({ bottom: slideVp(SLIDE_TYPOGRAPHY.TITLE_MARGIN_BOTTOM_PX, fitted.scale) });
               }
-              Row({ space: compact ? 6 : 14 }) {
+              Row({ space: slideVp(SLIDE_TYPOGRAPHY.BODY_GAP_PX, fitted.scale) }) {
                 ForEach(slide.columns.slice(0, 2), (col: SlideColumnItem, ci: number) => {
-                  Column({ space: compact ? 2 : 5 }) {
+                  Column({ space: slideVp(SLIDE_TYPOGRAPHY.COLUMN_GAP_PX, fitted.scale) }) {
                     if (col.heading !== undefined) {
-                      Text(col.heading).fontSize(compact ? 6 : 13.5).fontWeight(600).fontColor(pal.text);
+                      Text(col.heading)
+                        .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_COLUMN_HEADING_PX, fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_COLUMN_HEADING_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(pal.text)
+                        .width('100%');
                     }
                     if (col.text !== undefined) {
-                      Text(col.text).fontSize(compact ? 5.5 : 12).fontColor(pal.muted).maxLines(compact ? 3 : 8);
+                      Text(col.text)
+                        .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_COLUMN_TEXT_PX, fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_COLUMN_TEXT_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontColor(pal.muted)
+                        .width('100%');
                     }
-                    ForEach(col.bullets.slice(0, compact ? 3 : 8), (b: SlideBulletItem, bi: number) => {
-                      Text(`• ${b.text}`).fontSize(compact ? 5 : 11.5).fontColor(pal.text).maxLines(compact ? 1 : 3);
+                    ForEach(col.bullets, (b: SlideBulletItem, bi: number) => {
+                      Column({ space: slideVp(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX * 0.3, fitted.scale) }) {
+                        Row({ space: slideVp(12, fitted.scale) }) {
+                          Text('•')
+                            .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale))
+                            .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                            .minFontScale(1)
+                            .maxFontScale(1)
+                            .fontColor(pal.accent);
+                          Text(b.text)
+                            .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale))
+                            .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                            .minFontScale(1)
+                            .maxFontScale(1)
+                            .fontColor(pal.text)
+                            .layoutWeight(1);
+                        }.width('100%').alignItems(VerticalAlign.Top);
+                        ForEach(b.subBullets, (sb: string, sbi: number) => {
+                          Row({ space: slideVp(10, fitted.scale) }) {
+                            Text('◦')
+                              .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale))
+                              .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                              .minFontScale(1)
+                              .maxFontScale(1)
+                              .fontColor(pal.accent);
+                            Text(sb)
+                              .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale))
+                              .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                              .minFontScale(1)
+                              .maxFontScale(1)
+                              .fontColor(pal.muted)
+                              .layoutWeight(1);
+                          }.width('100%').alignItems(VerticalAlign.Top).padding({ left: slideVp(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX * 1.1, fitted.scale) });
+                        }, (_sb: string, sbi: number): string => `csb-${ci}-${bi}-${sbi}`);
+                      }.width('100%');
                     }, (_b: SlideBulletItem, bi: number): string => `cb-${ci}-${bi}`);
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start);
                 }, (_c: SlideColumnItem, ci: number): string => `col-${ci}`);
               }.width('100%').layoutWeight(1).alignItems(VerticalAlign.Top);
             }.layoutWeight(1).width('100%');
           } else if (slide.layout === 'table') {
-            Column({ space: compact ? 3 : 8 }) {
-              if (slide.heading !== undefined) {
-                Text(slide.heading).fontSize(compact ? 7 : 17).fontWeight(FontWeight.Bold).fontColor(pal.text).width('100%');
+            Column({ space: 0 }) {
+              if (this.slideHeadingText(slide).length > 0) {
+                Text(this.slideHeadingText(slide))
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.TITLE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pal.text)
+                  .width('100%')
+                  .margin({ bottom: slideVp(SLIDE_TYPOGRAPHY.TITLE_MARGIN_BOTTOM_PX, fitted.scale) });
               }
               Column({ space: 0 }) {
                 if (slide.headers.length > 0) {
                   Row() {
                     ForEach(slide.headers, (h: string, hi: number) => {
-                      Text(h).fontSize(compact ? 5 : 11).fontWeight(600).fontColor(pal.text)
-                        .layoutWeight(1).padding(compact ? 2 : 5).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                      Text(h)
+                        .fontSize(slideFontVpStr(this.layoutTableFontPx(slide), fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(this.layoutTableFontPx(slide), fitted.scale, SLIDE_TYPOGRAPHY.TABLE_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(pal.text)
+                        .layoutWeight(1)
+                        .padding(this.tableCellPadding(this.layoutTableFontPx(slide), fitted.scale));
                     }, (_h: string, hi: number): string => `th-${hi}`);
-                  }.width('100%').backgroundColor(pal.surface).border({ width: { bottom: 0.6 }, color: pal.line });
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
+                  .backgroundColor(pal.surface)
+                  .border({ width: { bottom: Math.max(0.5, slideVp(1.5, fitted.scale)) }, color: pal.line });
                 }
-                ForEach(slide.rows.slice(0, compact ? 4 : 10), (r: string[], ri: number) => {
+                ForEach(slide.rows, (r: string[], ri: number) => {
                   Row() {
                     ForEach(r, (cell: string, ci: number) => {
-                      Text(cell).fontSize(compact ? 4.5 : 10.5).fontColor(pal.text)
-                        .layoutWeight(1).padding(compact ? 2 : 5).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                      Text(cell)
+                        .fontSize(slideFontVpStr(this.layoutTableFontPx(slide), fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(this.layoutTableFontPx(slide), fitted.scale, SLIDE_TYPOGRAPHY.TABLE_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontColor(pal.text)
+                        .layoutWeight(1)
+                        .padding(this.tableCellPadding(this.layoutTableFontPx(slide), fitted.scale));
                     }, (_c: string, ci: number): string => `td-${ri}-${ci}`);
-                  }.width('100%').border({ width: { bottom: 0.5 }, color: pal.line });
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
+                  .border({ width: { bottom: Math.max(0.5, slideVp(1, fitted.scale)) }, color: pal.line });
                 }, (_r: string[], ri: number): string => `tr-${ri}`);
-              }.width('100%').border({ width: 0.6, color: pal.line }).borderRadius(4);
+              }
+              .width('100%')
+              .border({ width: Math.max(0.5, slideVp(1, fitted.scale)), color: pal.line })
+              .borderRadius(slideVp(6, fitted.scale));
             }.layoutWeight(1).width('100%');
           } else if (slide.layout === 'image') {
-            Column({ space: compact ? 3 : 8 }) {
-              if (slide.heading !== undefined) {
-                Text(slide.heading).fontSize(compact ? 7 : 17).fontWeight(FontWeight.Bold).fontColor(pal.text).width('100%');
+            Column({ space: slideVp(SLIDE_TYPOGRAPHY.FIGURE_GAP_PX, fitted.scale) }) {
+              if (this.slideHeadingText(slide).length > 0) {
+                Text(this.slideHeadingText(slide))
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.TITLE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pal.text)
+                  .width('100%');
               }
               if (this.resolveSlideImage(slide.image).length > 0) {
                 Image(this.resolveSlideImage(slide.image))
                   .width('100%')
                   .layoutWeight(1)
                   .objectFit(ImageFit.Contain)
-                  .borderRadius(compact ? 3 : 6);
+                  .borderRadius(slideVp(8, fitted.scale));
               } else {
-                Column() {
-                  YuyuIcon({ icon: 'artifacts', iconSize: compact ? 14 : 28, tint: pal.muted });
+                Column({ space: slideVp(8, fitted.scale) }) {
+                  YuyuIcon({ icon: 'artifacts', iconSize: Math.max(6, slideVp(44, fitted.scale)), tint: pal.muted });
                   Text(slide.alt ?? slide.image ?? yuyuUiCopy(this.language).imageFallback)
-                    .fontSize(compact ? 5 : 12)
+                    .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_CAPTION_PX, fitted.scale))
+                    .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_CAPTION_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                    .minFontScale(1)
+                    .maxFontScale(1)
                     .fontColor(pal.muted)
-                    .margin({ top: 4 })
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).backgroundColor(pal.surface).borderRadius(6);
+                    .textAlign(TextAlign.Center);
+                }
+                .width('100%')
+                .layoutWeight(1)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+                .backgroundColor(pal.surface)
+                .borderRadius(slideVp(8, fitted.scale));
               }
-              if (slide.caption !== undefined && !compact) {
-                Text(slide.caption).fontSize(11).fontColor(pal.muted).width('100%').textAlign(TextAlign.Center);
+              if (slide.caption !== undefined && slide.caption.length > 0) {
+                Text(slide.caption)
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_CAPTION_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_CAPTION_PX, fitted.scale, SLIDE_TYPOGRAPHY.BASE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontColor(pal.muted)
+                  .width('100%')
+                  .textAlign(TextAlign.Center);
               }
             }.layoutWeight(1).width('100%');
           } else {
             // Default: bullets layout
-            Column({ space: compact ? 3 : 10 }) {
+            Column({ space: 0 }) {
               if (slide.heading !== undefined || slide.title !== undefined) {
                 Text(slide.heading ?? slide.title ?? '')
-                  .fontSize(compact ? 7 : 18).fontWeight(FontWeight.Bold).fontColor(pal.text).width('100%')
-                  .maxLines(compact ? 1 : 2);
+                  .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale))
+                  .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_TITLE_PX, fitted.scale, SLIDE_TYPOGRAPHY.TITLE_LINE_HEIGHT))
+                  .minFontScale(1)
+                  .maxFontScale(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pal.text)
+                  .width('100%')
+                  .margin({ bottom: slideVp(SLIDE_TYPOGRAPHY.TITLE_MARGIN_BOTTOM_PX, fitted.scale) });
               }
-              Column({ space: compact ? 2 : 6 }) {
-                ForEach(slide.bullets.slice(0, compact ? 4 : 10), (b: SlideBulletItem, bi: number) => {
-                  Column({ space: 2 }) {
-                    Row({ space: compact ? 3 : 6 }) {
-                      Text('•').fontSize(compact ? 6 : 13).fontColor(pal.accent);
-                      Text(b.text).fontSize(compact ? 5.5 : 13).fontColor(pal.text).layoutWeight(1).maxLines(compact ? 1 : 3);
+              Column({ space: slideVp(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX * 0.45, fitted.scale) }) {
+                ForEach(slide.bullets, (b: SlideBulletItem, bi: number) => {
+                  Column({ space: slideVp(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX * 0.3, fitted.scale) }) {
+                    Row({ space: slideVp(14, fitted.scale) }) {
+                      Text('•')
+                        .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontColor(pal.accent);
+                      Text(b.text)
+                        .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale))
+                        .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                        .minFontScale(1)
+                        .maxFontScale(1)
+                        .fontColor(pal.text)
+                        .layoutWeight(1);
                     }.width('100%').alignItems(VerticalAlign.Top);
-                    if (!compact) {
-                      ForEach(b.subBullets, (sb: string, sbi: number) => {
-                        Row({ space: 6 }) {
-                          Text('◦').fontSize(11.5).fontColor(pal.accent);
-                          Text(sb).fontSize(11.5).fontColor(pal.muted).layoutWeight(1);
-                        }.width('100%').padding({ left: 16 });
-                      }, (_sb: string, sbi: number): string => `sb-${bi}-${sbi}`);
-                    }
+                    ForEach(b.subBullets, (sb: string, sbi: number) => {
+                      Row({ space: slideVp(12, fitted.scale) }) {
+                        Text('◦')
+                          .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale))
+                          .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                          .minFontScale(1)
+                          .maxFontScale(1)
+                          .fontColor(pal.accent);
+                        Text(sb)
+                          .fontSize(slideFontVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale))
+                          .lineHeight(slideLineHeightVpStr(SLIDE_TYPOGRAPHY.LAYOUT_SUB_BULLET_PX, fitted.scale, SLIDE_TYPOGRAPHY.BULLET_LINE_HEIGHT))
+                          .minFontScale(1)
+                          .maxFontScale(1)
+                          .fontColor(pal.muted)
+                          .layoutWeight(1);
+                      }.width('100%').alignItems(VerticalAlign.Top).padding({ left: slideVp(SLIDE_TYPOGRAPHY.LAYOUT_BULLET_PX * 1.1, fitted.scale) });
+                    }, (_sb: string, sbi: number): string => `sb-${bi}-${sbi}`);
                   }.width('100%');
                 }, (_b: SlideBulletItem, bi: number): string => `b-${bi}`);
               }.width('100%').layoutWeight(1).alignItems(HorizontalAlign.Start);
@@ -625,22 +971,22 @@ export struct ArtifactSlidesViewer {
         }
         .width('100%')
         .height('100%')
-        .padding(compact ? 6 : 20);
+        .padding(this.slideCardPadding(fitted.scale));
       }
 
       if (slide.elements !== undefined && slide.elements.length > 0) {
         ForEach(slide.elements, (el: SlideElement, ei: number) => {
-          this.SlideElementView(el, ei, pal, compact);
+          this.SlideElementView(el, ei, pal, fitted.scale);
         }, (_el: SlideElement, ei: number): string => `se-${ei}`);
       }
     }
-    .width('100%')
-    .aspectRatio(this.deck?.aspect === '4:3' ? 4 / 3 : 16 / 9)
+    .width(fitted.width)
+    .height(fitted.height)
     .backgroundColor(pal.bg)
-    .borderRadius(compact ? 6 : 10)
+    .borderRadius(isThumb ? 5 : 8)
     .clip(true)
     .border({ width: 0.6, color: pal.line })
-    .shadow(compact ? { radius: 0, color: '#00000000' } : { radius: 12, color: '#1F000000', offsetX: 0, offsetY: 4 });
+    .shadow(isThumb ? { radius: 0, color: '#00000000' } : { radius: 12, color: '#1F000000', offsetX: 0, offsetY: 4 });
   }
 
   build() {
@@ -653,23 +999,37 @@ export struct ArtifactSlidesViewer {
           .fontSize(14).fontColor(this.palette.ink3);
       }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.palette.desk);
     } else {
-      Column({ space: 12 }) {
-        Swiper(this.swiperController) {
-          ForEach(this.deck.slides, (slide: SlideItem, idx: number) => {
-            Column() {
-              this.SlideCard(slide, this.slidePal(), false);
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 14, bottom: 6 })
-            .justifyContent(FlexAlign.Center);
-          }, (_s: SlideItem, idx: number): string => `slide-${idx}`);
+      Column({ space: this.isLandscape() ? 6 : 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Swiper(this.swiperController) {
+            ForEach(this.deck.slides, (slide: SlideItem, idx: number) => {
+              Column() {
+                this.SlideCard(slide, this.slidePal(), this.mainFitted(), false);
+              }
+              .width('100%')
+              .height('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center);
+            }, (_s: SlideItem, idx: number): string => `slide-${idx}`);
+          }
+          .index(this.currentIndex)
+          .indicator(false)
+          .loop(false)
+          .width('100%')
+          .height('100%')
+          .onChange((idx: number): void => { this.currentIndex = idx; });
         }
-        .index(this.currentIndex)
-        .indicator(false)
-        .loop(false)
         .layoutWeight(1)
         .width('100%')
-        .onChange((idx: number): void => { this.currentIndex = idx; });
+        .onAreaChange((_oldArea: Area, newArea: Area): void => {
+          const w = Number(newArea.width);
+          const h = Number(newArea.height);
+          if (Number.isFinite(w) && Number.isFinite(h) &&
+            (Math.abs(w - this.stageWidth) > 0.5 || Math.abs(h - this.stageHeight) > 0.5)) {
+            this.stageWidth = w;
+            this.stageHeight = h;
+          }
+        });
 
         // Slide counter + Presenter notes toggle
         Row({ space: 10 }) {
@@ -677,7 +1037,9 @@ export struct ArtifactSlidesViewer {
             .fontSize(12.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink2);
           if ((this.currentSlide()?.notes ?? '').length > 0) {
             Button(this.copy().presenterNotes)
-              .height(28).fontSize(12).fontColor(this.showNotes ? this.palette.onFill : this.palette.control)
+              .height(this.isLandscape() ? 24 : 28)
+              .fontSize(12)
+              .fontColor(this.showNotes ? this.palette.onFill : this.palette.control)
               .backgroundColor(this.showNotes ? this.palette.control : this.palette.controlTint)
               .borderRadius(10)
               .onClick((): void => { this.showNotes = !this.showNotes; });
@@ -689,7 +1051,7 @@ export struct ArtifactSlidesViewer {
             Text(this.currentSlide()?.notes ?? '')
               .fontSize(13.5).fontColor(this.palette.ink2).width('100%').padding(12);
           }
-          .constraintSize({ maxHeight: 110 })
+          .constraintSize({ maxHeight: this.isLandscape() ? 72 : 110 })
           .width('100%')
           .margin({ left: 14, right: 14 })
           .backgroundColor(this.palette.card)
@@ -703,11 +1065,10 @@ export struct ArtifactSlidesViewer {
             ForEach(this.deck.slides, (slide: SlideItem, idx: number) => {
               Stack({ alignContent: Alignment.BottomStart }) {
                 Column() {
-                  this.SlideCard(slide, this.slidePal(), true);
+                  this.SlideCard(slide, this.slidePal(), this.thumbFitted(), true);
                 }
-                .width(92)
                 .border({ width: idx === this.currentIndex ? 2 : 0.5, color: idx === this.currentIndex ? this.palette.ink : this.palette.line })
-                .borderRadius(7);
+                .borderRadius(6);
                 Text(`${idx + 1}`)
                   .fontSize(10).fontWeight(600).fontColor('#FFFFFF')
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -719,7 +1080,7 @@ export struct ArtifactSlidesViewer {
               });
             }, (_s: SlideItem, idx: number): string => `thumb-${idx}`);
           }
-          .padding({ left: 14, right: 14, bottom: 16 });
+          .padding({ left: 14, right: 14, bottom: this.isLandscape() ? 8 : 16 });
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
@@ -1604,7 +1965,7 @@ export struct ArtifactSheetViewer {
         this.onSourceOffline();
         return;
       }
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       this.loading = false;
     }

@@ -870,6 +870,6 @@ function ResultPill({ request }: { request: BotRequest }) {
       if (isBotRequestWaitingLimit(request)) {
         return <Badge variant="warning">{t('tasks.waitingLimit')}</Badge>
       }
-      return <Badge variant="info">{t('record.working')}</Badge>
+      return <Badge variant="attention">{t('record.working')}</Badge>
   }
 }

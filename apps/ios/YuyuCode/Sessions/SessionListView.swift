@@ -89,7 +89,7 @@ struct SessionListView: View {
     }
     .plainList()
     .contentMargins(.bottom, 24, for: .scrollContent)
-    .navigationTitle(title)
+    .yuyuNavigationTitle(Text(verbatim: title))
     .navigationBarTitleDisplayMode(.inline)
   }
 

@@ -1,9 +1,11 @@
 // Visual decision cards & fullscreen comparison modal (`request_decision` / `decisions.answer` / `decisions.undo`),
 // ported 1:1 from Kettu for iOS DecisionCards.swift & mobile-full-hifi g5-requests.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import {
   AnswerNotShown,
+  AnswerPause,
   decisionArtifactPreview,
   decisionCanUndo,
   decisionHasVisualPreviews,
@@ -35,7 +37,9 @@ import type { ThemePalette } from '../theme/Palette';
 import { requestStrings } from '../theme/RequestStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
 import { YuyuIcon } from './YuyuIcon';
 import {
   RequestAgentHeading,
@@ -255,7 +259,8 @@ export struct DecisionDoneLine {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
-  @State private nowMs: number = Date.now();
+  /** Now by the clock of the computer, which set the end of Undo. */
+  @State private nowMs: number = 0;
   @State private pendingTick: number = 0;
   private undoTimer: number = -1;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
@@ -287,10 +292,10 @@ export struct DecisionDoneLine {
   private syncTimer(): void {
     clearInterval(this.undoTimer);
     this.undoTimer = -1;
-    this.nowMs = Date.now();
+    this.nowMs = this.store.hostClockNow(this.hostId);
     if (decisionCanUndo(this.entry, this.nowMs)) {
       this.undoTimer = setInterval((): void => {
-        this.nowMs = Date.now();
+        this.nowMs = this.store.hostClockNow(this.hostId);
         if (!decisionCanUndo(this.entry, this.nowMs)) {
           clearInterval(this.undoTimer);
           this.undoTimer = -1;
@@ -699,6 +704,7 @@ export struct DecisionThreadCard {
         if (this.answersInDock) {
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.store.onPhoneClock(this.hostId, 0),
             closes: true,
             palette: this.palette,
             lang: this.lang,
@@ -908,19 +914,21 @@ export struct DecisionDock {
         }
       });
 
-      // Secondary row: Compare (if visual), None of these, Ask for another version
-      Row({ space: 6 }) {
+      // Scale the two starting widths with the labels. Keep the 1:1.1 split on each line that fits.
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(6) } }) {
         if (decisionHasVisualPreviews(this.entry)) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 4 }) {
               YuyuIcon({ icon: 'fit', iconSize: 13, tint: this.palette.control });
               Text(requestStrings(this.lang).decisionCompare)
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .textAlign(TextAlign.Center).flexShrink(1)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.control);
             }
           }
-          .height(36)
+          .constraintSize({ minHeight: 36 })
           .padding({ left: 10, right: 10 })
           .borderRadius(11)
           .backgroundColor(this.palette.controlTint)
@@ -941,12 +949,13 @@ export struct DecisionDock {
             }
             Text(requestStrings(this.lang).decisionNoneOfThese)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .textAlign(TextAlign.Center).flexShrink(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
           }
         }
-          .layoutWeight(1)
-          .height(36)
+          .width(scaledFont(80, this.textSizeIndex) + 'fp').flexGrow(1)
+          .constraintSize({ minHeight: 36 })
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)
@@ -967,12 +976,13 @@ export struct DecisionDock {
             }
             Text(requestStrings(this.lang).decisionAskAnother)
               .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .textAlign(TextAlign.Center).flexShrink(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
           }
         }
-          .layoutWeight(1.1)
-          .height(36)
+          .width(scaledFont(88, this.textSizeIndex) + 'fp').flexGrow(1.1)
+          .constraintSize({ minHeight: 36 })
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
           .borderRadius(11)
@@ -1024,8 +1034,15 @@ export struct DecisionCompareSheet {
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State private answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
 
   aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
+    this.pause.show({ key: `${this.fullSessionId}\n${this.entry.id}`, answers: [] });
     this.mode = this.entry.compare;
     const list = this.ordered();
     const initial = this.initialOptionId.length > 0
@@ -1042,6 +1059,7 @@ export struct DecisionCompareSheet {
   }
 
   aboutToDisappear(): void {
+    this.pause.dispose();
     this.pendingActions.dispose();
   }
 
@@ -1055,6 +1073,10 @@ export struct DecisionCompareSheet {
     const _t = this.pendingTick;
     void _t;
     return this.pendingActions.isShowingSpinner(`compare:${kind}`);
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
   }
 
   private ordered(): DecisionOption[] {
@@ -1096,7 +1118,7 @@ export struct DecisionCompareSheet {
   }
 
   private async pickSelected(kind: DecisionAnswerKind): Promise<void> {
-    if (!this.online) return;
+    if (this.isBusy() || this.answersWait || !this.online) return;
     this.errorText = '';
     await this.pendingActions.run(
       `compare:${kind}`,
@@ -1548,7 +1570,7 @@ export struct DecisionCompareSheet {
           .height(44)
           .backgroundColor(this.palette.primaryBg)
           .borderRadius(13)
-          .enabled(this.online && !this.isBusy())
+          .enabled(this.online && !this.isBusy() && !this.answersWait)
           .onClick((): void => { void this.pickSelected('pick'); });
 
           Row({ space: 8 }) {
@@ -1571,7 +1593,7 @@ export struct DecisionCompareSheet {
               .height(36)
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
-              .enabled(this.online && !this.isBusy())
+              .enabled(this.online && !this.isBusy() && !this.answersWait)
               .onClick((): void => { void this.pickSelected('none'); });
 
             Button({ type: ButtonType.Normal }) {
@@ -1593,12 +1615,13 @@ export struct DecisionCompareSheet {
               .height(36)
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
-              .enabled(this.online && !this.isBusy())
+              .enabled(this.online && !this.isBusy() && !this.answersWait)
               .onClick((): void => { void this.pickSelected('revise'); });
           }
           .width('100%');
         }
         .width('100%')
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
         .padding({ left: 16, right: 16, top: 10, bottom: 16 + this.bottomInset })
         .backgroundColor(this.palette.card)
         .border({ width: { top: 0.5 }, color: this.palette.line });

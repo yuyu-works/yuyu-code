@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.dustAnchor
 import com.anzhiyu.yuyucode.android.ui.home.SessionAgentBubble
@@ -919,6 +920,7 @@ private fun ArchivedSessionRowItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .swipeRevealSemantics()
                         .combinedClickable(
                             onClick = {
                                 if (isRevealed || openedSwipeKey != null) {
@@ -966,7 +968,7 @@ private fun ArchivedSessionRowItem(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = highlightQuery(summary.displayTitle, searchWords, colors.attTint, colors.ink),
+                            text = highlightQuery(summary.displayTitle, searchWords, colors.searchMark, colors.ink),
                             style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                             color = colors.ink,
                             maxLines = 1,
@@ -990,7 +992,7 @@ private fun ArchivedSessionRowItem(
                                 )
                             }
                             Text(
-                                text = highlightQuery(projectLabel, searchWords, colors.attTint, colors.ink3),
+                                text = highlightQuery(projectLabel, searchWords, colors.searchMark, colors.ink3),
                                 style = YuyuType.facts,
                                 color = colors.ink3,
                                 maxLines = 1,

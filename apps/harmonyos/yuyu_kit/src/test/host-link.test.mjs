@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
-  Vt100Emulator,
+  TerminalOutput, Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -2360,6 +2360,7 @@ for (const resume of [true, false]) {
     for (const request of received) {
       await f.rounds[1].send({ type: 'response', id: request.id, result: { projectPath: request.params.projectPath } });
     }
+    await until(() => f.store.gitPanelWatches.size === 1);
     f.rounds[1].drop();
     assert.deepEqual((await f.delivered(2)).map(r => r.method), ['git.status']);
   });
@@ -2928,6 +2929,31 @@ test('resume rechecks unread calls, leaves read calls alone and preserves valid 
   assert.equal(await unread, 'offline');
 });
 
+test('an unread verified Bot response rechecks its recipient through the first frame on resume', async t => {
+  const { link, rounds } = await fixture(t, n => n > 1 ? { resumed: { request: 0 } } : {});
+  const client = new HostSessions('mac', 'Mac', (...args) => link.send(...args), () => {});
+  t.after(() => client.close());
+  link.callbacks.onReceive = raw => client.receive(JSON.parse(raw));
+  let first = true;
+  const writes = [];
+  client.writeGuard = () => () => first;
+  const check = (resuming, writing) => {
+    if (writing) writes.push(resuming);
+    return resuming === !first;
+  };
+  const answer = client.call(client.wire.respond('review', 'p', 'once'), undefined,
+    check, 'resumeBotAnswer', undefined, 'permissions.respond');
+  await until(() => rounds[0].requests.length === 1);
+  first = false;
+  rounds[0].drop();
+  await until(() => rounds[1]?.requests.length === 1);
+  const request = rounds[1].requests[0];
+  assert.equal(request.params.sessionId, 'review');
+  await rounds[1].send({ type: 'response', id: request.id, result: null });
+  await answer;
+  assert.deepEqual(writes, [false, true]);
+});
+
 const usageChanges = [
   ['usage.clearRecord', null],
   ['usage.reimport', { agentId: 'codex' }],
@@ -3405,7 +3431,7 @@ test('the terminal grid follows the latest layout on unlock with the same connec
   store.terminalAttach = async () => '';
   let timer;
   const { TerminalPage } = load('pages/TerminalPage.ets', {
-    Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
+    TerminalOutput, Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
   });
   const page = Object.assign(new TerminalPage.struct(), {
     store, hostId: 'h1', terminalId: 'term', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,

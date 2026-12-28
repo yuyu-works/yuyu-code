@@ -893,9 +893,9 @@ export function ProjectSessionMentionItem({
             {t('mentions.sessionsOffline')}
           </span>
         ) : row.needsApproval ? (
-          <Badge variant="warning">{t('mentions.sessionNeedsApproval')}</Badge>
+          <Badge variant="attention">{t('mentions.sessionNeedsApproval')}</Badge>
         ) : row.running ? (
-          <Badge variant="success">{t('mentions.sessionRunning')}</Badge>
+          <Badge variant="attention">{t('mentions.sessionRunning')}</Badge>
         ) : (
           <span className="shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
             {compactAgo(row.updatedAt, now)}

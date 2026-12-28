@@ -17,7 +17,7 @@ export function SignInAgentMark({ agentId, size = ONE_MARK }: { agentId: AgentId
       <AgentMark agent={agentId} size={size} dot={null} />
       <span
         aria-hidden
-        className="absolute -right-0.5 -bottom-0.5 size-1.75 rounded-full bg-warning shadow-[0_0_0_1.5px_var(--shell-card)]"
+        className="absolute -right-0.5 -bottom-0.5 size-1.75 rounded-full bg-(--status-dot-warning) shadow-[0_0_0_1.5px_var(--shell-card)]"
       />
     </span>
   )
@@ -68,7 +68,7 @@ export function SignInMarkStack({
               {index === 0 && (
                 <span
                   aria-hidden
-                  className="absolute right-0 bottom-0 size-1.5 rounded-full bg-warning shadow-[0_0_0_1.5px_var(--shell-card)]"
+                  className="absolute right-0 bottom-0 size-1.5 rounded-full bg-(--status-dot-warning) shadow-[0_0_0_1.5px_var(--shell-card)]"
                 />
               )}
             </TooltipTrigger>

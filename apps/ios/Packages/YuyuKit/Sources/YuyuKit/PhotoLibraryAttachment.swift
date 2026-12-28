@@ -27,6 +27,36 @@ public struct StagedAttachmentFile: Hashable, Sendable {
   }
 }
 
+/// Result of importing an image through `FileRepresentation`, carried as a value so size-limit
+/// failures are not replaced by `CoreTransferable`'s generic `TransferableSupportError`.
+public enum PhotoLibraryImageOutcome: Hashable, Sendable {
+  case data(Data)
+  case tooLarge(byteCount: Int64)
+  case unreadable
+  case failed(message: String)
+}
+
+/// `Transferable` wrapper that imports a photo-library image as a temporary file on disk and
+/// checks its size before reading bytes into RAM.
+public struct PickedImageTransfer: Transferable, Sendable {
+  public let outcome: PhotoLibraryImageOutcome
+
+  public init(outcome: PhotoLibraryImageOutcome) {
+    self.outcome = outcome
+  }
+
+  public static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(importedContentType: .image) { received in
+      PickedImageTransfer(
+        outcome: PhotoLibraryAttachment.readTransferredImage(
+          from: received.file,
+          maxBytes: ByteStreams.maxUpload
+        )
+      )
+    }
+  }
+}
+
 /// Result of importing a video through `FileRepresentation`, carried as a value so size-limit and
 /// staging failures are not replaced by `CoreTransferable`'s generic `TransferableSupportError`.
 public enum PhotoLibraryVideoOutcome: Hashable, Sendable {
@@ -164,6 +194,31 @@ public enum PhotoLibraryAttachment {
 
     let base = isSyntheticFileName(cleaned) ? fallbackBase : cleaned
     return "\(base).\(inferredExt)"
+  }
+
+  /// Pre-checks the size of `sourceURL` and reads bounded image bytes without loading oversized
+  /// files into RAM.
+  public static func readTransferredImage(
+    from sourceURL: URL,
+    maxBytes: Int = ByteStreams.maxUpload
+  ) -> PhotoLibraryImageOutcome {
+    let resolvedSource = sourceURL.resolvingSymlinksInPath()
+    if let size = AttachmentFile.fileSize(at: resolvedSource) {
+      if size > Int64(maxBytes) {
+        return .tooLarge(byteCount: size)
+      }
+      if size == 0 {
+        return .unreadable
+      }
+    }
+    do {
+      let bytes = try AttachmentFile.readBoundedBytes(at: resolvedSource, maxBytes: maxBytes)
+      return bytes.isEmpty ? .unreadable : .data(bytes)
+    } catch AttachmentFile.ReadFailure.tooLarge {
+      return .tooLarge(byteCount: Int64(maxBytes) + 1)
+    } catch {
+      return .failed(message: error.localizedDescription)
+    }
   }
 
   /// Pre-checks the size of `sourceURL` and copies it into an isolated staging directory under

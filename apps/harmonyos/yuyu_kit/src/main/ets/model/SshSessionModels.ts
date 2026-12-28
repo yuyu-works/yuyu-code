@@ -358,7 +358,7 @@ export function sshBuiltInToolTitle(tool: SshBuiltInToolName, isZh: boolean): st
 
 export type SshAuthType = 'password' | 'key' | 'agent';
 export type SshAgentProvider = 'system' | '1password' | 'bitwarden' | 'custom';
-export type SshProbeStatus = 'matched' | 'unverified' | 'mismatch' | 'git_only' | 'unreachable' | 'error';
+export type SshProbeStatus = 'matched' | 'unverified' | 'mismatch' | 'auth_failed' | 'git_only' | 'unreachable' | 'error';
 
 export interface SshHostKey {
   algorithm: string;
@@ -369,6 +369,8 @@ export interface SshHostKey {
 export interface SshCredentialMeta {
   id: string;
   label: string;
+  keyFilePath?: string;
+  hasPassphrase?: boolean;
   // A host-local key file can be listed but is not a managed key the phone can edit.
   authType: SshAuthType | 'key_file';
   agentProvider?: SshAgentProvider;
@@ -385,6 +387,8 @@ export interface SshVaultServer {
   alias: string;
   name?: string;
   host: string;
+  fromSshConfig: boolean;
+  signsInBySshConfig: boolean;
   port: number;
   username: string;
   tier: SshServerTier;
@@ -410,7 +414,9 @@ export interface SshVaultFullSnapshot {
 
 export interface SshServerUpsertInput {
   id?: string;
-  alias: string;
+  alias?: string;
+  name?: string;
+  signsInBySshConfig?: boolean;
   host: string;
   port: number;
   username: string;
@@ -435,6 +441,8 @@ export interface SshCredentialUpsertInput {
 
 export interface SshTrustHostKeyEntry {
   serverId: string;
+  publicKeyBase64?: string;
+  hostPattern?: string;
   algorithm: string;
   fingerprint: string;
   replaceExisting?: boolean;
@@ -444,6 +452,9 @@ export interface SshAuditRecord {
   id: string;
   timestamp: number;
   action: string;
+  servers: string[];
+  summary: string;
+  ok?: boolean;
   serverId?: string;
   serverAlias?: string;
   sessionId?: string;
@@ -458,6 +469,7 @@ export interface SshAuditRecord {
 
 export interface SshAuditQuery {
   search?: string;
+  query?: string;
   action?: string;
   serverId?: string;
   limit?: number;
@@ -466,6 +478,8 @@ export interface SshAuditQuery {
 
 export interface SshProbeResult {
   serverId: string;
+  publicKeyBase64?: string;
+  hostPattern?: string;
   alias: string;
   endpoint: string;
   status: SshProbeStatus;
@@ -489,6 +503,19 @@ export interface SshPortForward {
   bytesIn?: number;
   bytesOut?: number;
   sessionId?: string;
+}
+
+export function sshVaultServerName(server: SshVaultServer): string {
+  return server.name !== undefined ? server.name : server.alias;
+}
+
+/** The port as typed, 22 when left empty, or undefined when it is no port. */
+export function sshPortFrom(typed: string): number | undefined {
+  const digits = typed.trim();
+  if (digits.length === 0) return 22;
+  if (!/^\d{1,5}$/.test(digits)) return undefined;
+  const port = Number(digits);
+  return port >= 1 && port <= 65535 ? port : undefined;
 }
 
 export function sshServerEndpoint(server: SshVaultServer): string {
@@ -561,12 +588,15 @@ export function trustableSshHostKeyEntries(
     const p = probes[i];
     if ((p.status === 'unverified' || p.status === 'mismatch')
       && p.receivedFingerprint !== undefined && p.receivedFingerprint.length > 0) {
-      entries.push({
+      const entry: SshTrustHostKeyEntry = {
         serverId: p.serverId,
         algorithm: p.receivedAlgorithm ?? 'ssh-ed25519',
         fingerprint: p.receivedFingerprint,
         replaceExisting: p.status === 'mismatch',
-      });
+      };
+      if (p.publicKeyBase64 !== undefined) entry.publicKeyBase64 = p.publicKeyBase64;
+      if (p.hostPattern !== undefined) entry.hostPattern = p.hostPattern;
+      entries.push(entry);
     }
   }
   return entries;

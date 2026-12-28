@@ -340,10 +340,11 @@ export function ComputerRail({
           computer,
           undefined,
         )
+        const broken = row.state === 'failed' || row.state === 'recalled'
         return {
           text: (
             <>
-              <span data-tone="bad">{attention.marker}</span> · {attention.note}
+              <span data-tone={broken ? 'bad' : 'warn'}>{attention.marker}</span> · {attention.note}
             </>
           ),
           end: (

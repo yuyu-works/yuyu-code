@@ -1,3 +1,4 @@
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -9,6 +10,7 @@ import { WorkflowNote, WorkflowStepOver } from '../main/ets/state/WorkflowNote.t
 import * as motion from '../main/ets/theme/PopMotion.ts';
 import * as place from '../main/ets/theme/PopPlace.ts';
 import { workflowParts } from './workflow-parts.mjs';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 
 const parts = workflowParts();
 const { TaskScreen } = load('pages/TaskScreen.ets', parts);
@@ -203,6 +205,7 @@ test('the way back to a Bot\'s conversation opens its chat, and its cards open t
   const session = { id: 'mac/chat', hostId: 'mac', bot: { botId: 'bot', role: 'main' } };
   const drawn = {};
   const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
     TaskScreen: props => { drawn.task = props; }, BotChatPage: props => { drawn.chat = props; },
     OverviewPage: props => { drawn.overview = props; }, SessionDetailPage: props => { drawn.session = props; },
     resolveThreadRefBotChat: (_, { bot, hostId }) => bot && { hostId, botId: bot.botId, chatId: chats[0].id },
@@ -252,6 +255,7 @@ test('the library plus opens workflow discovery for the selected computer and re
   let page;
   let market;
   const { Index } = load('pages/Index.ets', {
+    IOS_PARITY_UI: false, backSteps: new BackSteps(),
     WorkflowLibraryPage: props => {
       page = Object.assign(new WorkflowLibraryPage.struct(), props);
       page.aboutToAppear();
@@ -346,7 +350,7 @@ test('workflow rows keep computer order and count only that computer’s uses', 
 });
 
 test('workflow file errors replace the spinner with a retry for that file', async () => {
-  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', { ...parts, friendlyErrorWords });
   const reads = [];
   const store = { workflowFor: () => undefined, isHostConnected: () => true,
     readWorkflowFile: async (...args) => { reads.push(args); throw new Error('Unreadable'); } };
@@ -626,7 +630,7 @@ test('a stopped proposal can return to editing without starting work', async () 
   const task = { id: 'one', hostId: 'a', title: 'Export', status: 'cancelled', at: 1, from: { sessionId: 'source' },
     steps: [{ id: 'build', name: 'Build', state: 'cancelled', rounds: 1 }], createdAt: 1, updatedAt: 2, endedAt: 2 };
   const store = { ...reachable, tasks: [task], taskViewFor: () => ({ summary: task, needs: [], deliverables: [] }),
-    isHostConnected: () => false, answerWorkflowSuggestion: async (...args) => replies.push(args) };
+    isHostConnected: () => false, answerWorkflowSuggestion: async (...args) => { replies.push(args); return {}; } };
   const card = Object.assign(new WorkflowReturnCard.struct(),
     { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {} });
   const again = () => controls(card).find(c => c.label === parts.returnCopy('en').again);
@@ -649,4 +653,74 @@ test('only hide a delivery when its original, matching card is loaded on the sam
   assert.equal(row.shownAtSuggestion('one'), true);
   task.hostId = 'b';
   assert.equal(row.shownAtSuggestion('one'), false);
+});
+
+test('a refused workflow suggestion or restart shows a failure and leaves the card available', async () => {
+  const { store, toasts } = handedOver([]);
+  const { WorkflowSuggestionCard } = load('components/WorkflowSuggestionCard.ets', {
+    ...parts, PendingActionTracker, showAppToast: text => toasts.push(text),
+  });
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const props = { store, hostId: 'a', sessionId: 'a/source', lang: 'en', palette: {} };
+  const offer = Object.assign(new WorkflowSuggestionCard.struct(), props, { card: { id: 'card' } });
+  const back = Object.assign(new WorkflowReturnCard.struct(), props, { taskId: 'one', cardId: 'card' });
+  const sent = [];
+  store.answerWorkflowSuggestion = async (sid, id, reply) => {
+    sent.push([sid, id, reply]);
+    return { failureCode: 'offline', failure: 'offline' };
+  };
+  await offer.submit('start');
+  assert.equal(offer.busy(), false);
+  assert.equal(toasts.length, 1);
+  back.restart();
+  await settle();
+  assert.equal(back.busy, false);
+  assert.equal(toasts.length, 2);
+  for (const toast of toasts) assert.match(toast, /connect|offline/i);
+  assert.deepEqual(sent, [['a/source', 'card', 'start'], ['a/source', 'card', 'reconsider']]);
+  store.answerWorkflowSuggestion = async () => ({});
+  await offer.submit('start');
+  back.restart();
+  await settle();
+  assert.equal(toasts.length, 2);
+});
+
+test('the workflow menu opens pin places and undoes archive at the original place', async () => {
+  const given = { ...parts, ...motion, ...place, backSteps: new BackSteps() };
+  Object.assign(given, load('components/PopMenu.ets', given), load('components/PinPlaceSheet.ets', given));
+  const { TaskScreen } = load('pages/TaskScreen.ets', given);
+  const { page, store, summary } = handedOver([], { TaskScreen });
+  Object.assign(summary, { pinnedAt: 100, pinScope: 'project' });
+  const actions = page.taskEntries().flat();
+  actions.find(item => item.name === given.pinStrings('en').pinAction).action();
+  assert.equal(page.pinTarget.kind, 'task');
+  assert.equal(page.pinTarget.taskId, 'one');
+  assert.equal(page.pinTarget.currentScope, 'project');
+  page.pinTarget = null;
+  let undo;
+  const calls = [];
+  store.archiveTaskClearingPin = async (host, task, remember) => {
+    calls.push([host, task]);
+    remember(() => true);
+    return 'project';
+  };
+  store.showToast = (_text, _label, action) => { undo = action; };
+  store.unarchiveTaskRestoringPin = async (...args) => { calls.push(args); return true; };
+  actions.find(item => item.name === given.workflowCopy('en').archiveTask).action();
+  await settle();
+  undo();
+  assert.deepEqual(calls, [['a', 'one'], ['a', 'one', 'project']]);
+});
+
+test('an arriving workflow answer waits for the user who was writing a note', () => {
+  const { TaskScreen } = load('pages/TaskScreen.ets',
+    { ...parts, ...load('components/WorkflowNoteBar.ets', { ...parts, withAlpha: color => color }) });
+  const { page, view } = handedOver([{ id: 'build', state: 'running', sessionId: 'build', name: 'Build', rounds: 1 }], { TaskScreen });
+  const input = all(page, 'TextArea')[0];
+  input.onFocus[0]();
+  view.needs = [{ stepId: 'build', roundId: 'r', kind: 'review' }];
+  page.follow();
+  assert.equal(page.dockPlace.entry, 'cameUpWriting');
+  input.onBlur[0]();
+  assert.equal(page.writing, false);
 });

@@ -1238,7 +1238,8 @@ export struct SystemShareSheet {
           }
           Row({ space: 10 }) {
             Button(this.draftLabel(), { type: ButtonType.Normal })
-              .layoutWeight(this.hasPersonalAgentMode() ? 2 : 1)
+              .layoutWeight(1)
+              .padding({ left: 6, right: 6 })
               .height(46)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
@@ -1268,7 +1269,7 @@ export struct SystemShareSheet {
                     .fontColor(this.palette.control);
                 }
               }
-              .layoutWeight(3)
+              .layoutWeight(1)
               .height(46)
               .backgroundColor(this.palette.controlTint)
               .border({ width: 0.8, color: this.palette.control })

@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.isRequestGone
 import com.anzhiyu.yuyucode.android.testing.withComposition
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_MS
+import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.routines.cards.routineQuickPermission
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -593,6 +594,9 @@ class WaitingRequestReadsTest {
             computer.become(ConnectionState.Online)
             recompose()
             show()
+            assertTrue(pause.active)
+            time += ANSWER_PAUSE_OPEN_MS
+            val openCount = pause.count
             val before = store.shows(computer).map { it.id }
 
             overviewShown = true
@@ -600,7 +604,7 @@ class WaitingRequestReadsTest {
             show()
             assertEquals(2, computer.asks)
             assertEquals(before, store.shows(computer).map { it.id })
-            assertEquals(0, pause.count)
+            assertEquals(openCount, pause.count)
 
             computer.asks("second")
             sheetShown = true

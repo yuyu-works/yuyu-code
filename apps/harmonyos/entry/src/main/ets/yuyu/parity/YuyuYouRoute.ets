@@ -1,20 +1,21 @@
 import { notificationManager } from '@kit.NotificationKit';
-import { initialAccountState } from '@yuyu/kit';
+import { initialAccountState, OFFICIAL_INSTANCE_ID } from '@yuyu/kit';
 import type { AccountViewState } from '@yuyu/kit';
 import { DeviceNameDialog } from '../../components/DeviceNameDialog';
-import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountSession, signInAccount } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import {
   accountAvatarCacheRoot, artifactCacheRoot, botAvatarCacheRoot, deviceCache, folderSize, linkIconCacheRoot,
 } from '../../state/DeviceCacheStore';
-import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../../state/InstanceStore';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../../state/InstanceStore';
 import { emptyNotificationSnapshot, NOTIFICATION_STATE_KEY, NotificationSnapshot } from '../../state/NotificationController';
+import { securityLock } from '../../state/SecurityLockStore';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { YouActions } from './YuyuYouActions';
-import { canManageDevices, youConnections, youProfile, youStarAllowed } from './YuyuYouModel';
+import { accountMatchesInstance, canManageDevices, youConnections, youProfile, youStarAllowed } from './YuyuYouModel';
 import type { YouDestination, YouTarget } from './YuyuYouModel';
-import { YuyuYouPage } from './YuyuYouPage';
+import { YouAccountAction, YuyuYouPage } from './YuyuYouPage';
 
 @Component
 export struct YuyuYouRoute {
@@ -146,6 +147,41 @@ export struct YuyuYouRoute {
     return (): boolean => this.editingName && active();
   }
 
+  private accountAction(action: YouAccountAction): void {
+    const server = this.instance.activeId;
+    if (!this.active() || securityLock.isLocked || this.instance.leavingId || server !== instanceStore.activeInstance().id) return;
+    if (this.instance.policy.isPrivateInstance) {
+      this.open('account');
+      return;
+    }
+    const policy = instanceStore.activePolicy();
+    const live = accountSession.state;
+    if (server !== OFFICIAL_INSTANCE_ID || policy.isPrivateInstance || instanceStore.gate() ||
+      !accountMatchesInstance(live, server, false) || !accountMatchesInstance(this.account, server, false) ||
+      this.account.status !== live.status || this.account.reading?.account.id !== live.reading?.account.id ||
+      this.account.error !== live.error) return;
+    if (action === 'cancel') {
+      if (live.status === 'signingIn') accountSession.cancel();
+      return;
+    }
+    if (live.busy || this.account.busy) return;
+    if (action === 'signOut') {
+      if (live.status === 'signedIn' && live.reading?.account.id) {
+        this.actions.signOut(this.store, this.getUIContext(), this.strings.language, this.guard());
+      }
+      return;
+    }
+    if (live.status !== 'signedOut') return;
+    if (action === 'clearSignIn') {
+      if (live.error === 'storage') void accountSession.signOut();
+      return;
+    }
+    const view = youProfile(live, server, '', policy, this.strings.language);
+    if (!view.canSignIn || !this.instance.policy.allowOfficialAccount || this.instance.policy.policyBlocked ||
+      this.instance.policy.clientUpgradeRequired || (view.state === 'empty' ? 'signIn' : 'retry') !== action) return;
+    void signInAccount(this.getUIContext().getHostContext(), this.strings.language, this.store.chosenDeviceName);
+  }
+
   private manage(): void {
     const active = this.guard();
     this.actions.manage(this.store, this.getUIContext().getHostContext(), this.strings.language, (): boolean =>
@@ -191,7 +227,8 @@ export struct YuyuYouRoute {
         topInset: this.topInset, bottomInset: this.bottomInset, storageBytes: this.storageBytes,
         storageFailed: this.storageFailed, notificationAccess: this.access, actionKey: this.actionKey(),
         onRefresh: (): void => this.refresh(), onBack: this.onBack, onOpen: (target: YouTarget): void => this.open(target),
-        onAccount: (): void => this.open('account'), onManageDevices: (): void => this.manage(),
+        onAccount: (action: YouAccountAction): void => this.accountAction(action),
+        onManageDevices: (): void => this.manage(),
         onStar: (id: string): void => this.star(id), onDismissStar: (): void => this.star(),
       });
       if (this.editingName) {

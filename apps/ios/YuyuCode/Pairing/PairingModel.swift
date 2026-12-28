@@ -111,9 +111,10 @@ final class PairingModel {
 
   /// Ignore repeated frames until the user explicitly returns to scanning.
   var takesCodes: Bool {
+    guard !showsLocalNetworkNote else { return false }
     switch step {
-    case .scanning: !closed && app.teams.flow == nil
-    case .review, .renewal, .failed, .resolving, .connecting, .confirming, .added: false
+    case .scanning: return !closed && app.teams.flow == nil
+    case .review, .renewal, .failed, .resolving, .connecting, .confirming, .added: return false
     }
   }
 

@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { computePageTitleBarInsets } from '../main/ets/state/PageTitleBarLayout.ts';
 import { backSteps } from '../main/ets/state/BackSteps.ts';
 import { emptySecuritySnapshot } from '../main/ets/state/SecurityLockModel.ts';
 import * as instanceText from '../main/ets/yuyu/YuyuInstanceText.ts';
@@ -48,22 +49,23 @@ export class Pages {
     };
     const stop = (timer) => this.timers.delete(timer);
     this.parts = {
-      ...kit, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
+      ...kit, computePageTitleBarInsets, ...instanceText, ...teamText, ...pageText, TeamFlows, TeamInviteFlow, TeamJoinFlow, TeamLetInFlow,
       ...leaveText, emptySecuritySnapshot, TeamRevokeFlow, teamJoinCard, teamStepText, projectWaitingCount,
       takeTeamInvite: () => null, canScanQr: () => false, backSteps,
-      TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
+      LengthMetrics: { vp: (n) => n }, TEAM_INSTANCES: true, scaledFont: (size) => size, $r: (name) => name,
       setTimeout: after, setInterval: (run, ms) => after(run, ms, ms), clearTimeout: stop, clearInterval: stop,
       Date: class extends Date { static now = () => app?.now ?? Date.now(); },
       getAppVersionName: () => '1.2.0', accountMessage: ({ error }) => `error ${error}`, teamDesk: () => app?.desk ?? null,
       hdsMaterial: { MaterialType: {}, MaterialLevel: {} }, resolveProtectedPalette: () => palette,
       botStrings: (language) => ({ copy: language === 'zh-CN' ? '复制' : 'Copy' }),
       homeGreeting: (name) => ['早上好', name].filter(Boolean).join('，'),
-      openTeam: note('open the team'), showComputers: note('show the computers'),
+      openTeam: note('open the team', 'opened'), showComputers: note('show the computers'),
       backToMyComputers: note('back to my computers', true), copyPlainText: note('copy'),
       refreshAccount: note('refresh the account', Promise.resolve()), signInAccount: () => note('sign in')(),
-      accountSession: { state: this.account, cancel: note('cancel the sign-in') },
+      securityLock: { isLocked: false, lockCount: 0 },
+      accountSession: { sessionGeneration: 1, state: this.account, cancel: note('cancel the sign-in') },
       instanceStore: {
-        switchInstance: note('switch to', { ok: true }),
+        canSelectInstance: () => true, switchInstance: note('switch to', { ok: true }),
         activeInstance: () => this.instance.activeInstance, listInstances: () => this.instance.instances,
         isPersonalAllowed: () => true,
         recheckActiveCompanyServer: note('check the server', Promise.resolve()),

@@ -168,6 +168,11 @@ export interface YuyuPersonalAgentCopy {
   shareReuploadFailed: string;
   shareUploadUnconfirmed: string;
   shareSendUnconfirmed: string;
+  newSessionUnconfirmed: string;
+  newSessionTargetMissing: string;
+  newSessionChoiceMissing: string;
+  newSessionCannotCheck: string;
+  newSessionConfirmed: string;
   shareDraftNotSent: string;
   shareNotSent: string;
   shareSendRejected: string;
@@ -414,6 +419,11 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareImportFailed: '草稿未打开，原件已保留。请检查电脑上的附件后重试。',
   shareUploadUnconfirmed: '不知道电脑有没有收到附件。原件已保留，请先在电脑上核对，再决定要不要重新上传。',
   shareSendUnconfirmed: '还不确定电脑有没有收到上次发的内容。请先查看会话列表，再决定是否重发。',
+  newSessionUnconfirmed: '还不确定电脑有没有收到。再点发送时会先向电脑核实，确认没收到才会重发。',
+  newSessionTargetMissing: '暂时无法访问原项目或电脑，草稿已保留。请重新连接，或手动选择其他项目再发。',
+  newSessionChoiceMissing: '原智能体或模型提供商暂不可用。草稿已保留，请等恢复后再核实，或手动改选后发送。',
+  newSessionCannotCheck: '无法核实',
+  newSessionConfirmed: '电脑已收到，请在会话列表中查看。',
   shareDraftNotSent: '这次没发出去，因为草稿没能保存。请检查设备存储空间后重试。',
   shareNotSent: '这次没发出去。{reason}',
   shareSendRejected: '电脑拒绝了这次请求。',
@@ -475,7 +485,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
-  shareQueueCopyText: '复制文字',
+  shareQueueCopyText: '复制文本',
   shareQueueCopiedToast: '已复制文字',
   shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
   shareClaimChanged: '这份分享已按原来的选择提交。改动没有发送，请重新分享。',
@@ -660,6 +670,11 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareImportFailed: 'The draft didn’t open. Your files are still here. Check the attachments on the computer before retrying.',
   shareUploadUnconfirmed: 'The computer may have received the attachment. The original is still here. Check the computer before uploading again.',
   shareSendUnconfirmed: 'The computer may have received your earlier message. Check the session list before sending it again.',
+  newSessionUnconfirmed: 'No receipt yet. Tap Send to check with the computer before retrying. Only missing messages will be sent again.',
+  newSessionTargetMissing: 'The original project or computer is unavailable. Your draft is saved. Reconnect or choose another project to send it there.',
+  newSessionChoiceMissing: 'The original agent or model provider is unavailable. Your draft is saved. Wait to check delivery or choose another agent or provider to send a new request.',
+  newSessionCannotCheck: "Can't check",
+  newSessionConfirmed: 'The computer received your message. Check the session list.',
   shareDraftNotSent: 'This message wasn’t sent because the draft couldn’t be saved. Check your device storage and try again.',
   shareNotSent: 'This message wasn’t sent. {reason}',
   shareSendRejected: 'The computer declined this request.',
