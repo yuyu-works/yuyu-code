@@ -1431,6 +1431,10 @@ class AccountPairing(
                 continue
             }
             val welcome = Welcome.fromJson(msg.value) ?: continue
+            if (!mutex.withLock { matched } || lastClosing != null) {
+                fail(AccountPairingFailure.fromClosingReason(lastClosing))
+                return
+            }
             added(welcome, origin)
             return
         }
