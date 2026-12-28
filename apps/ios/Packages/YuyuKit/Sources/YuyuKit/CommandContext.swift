@@ -27,8 +27,8 @@ struct CommandContext {
     var standalone = raw == nil && cwd?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     detail = fields.keys.sorted().compactMap { key in
       guard let value = fields[key] else { return nil }
-      let masked = Self.masked(value, key: key)
-      if (key == "command" || key == "cwd") && masked != value { standalone = false }
+      let masked = key == "command" ? value : Self.masked(value, key: key)
+      if key == "cwd" && masked != value { standalone = false }
       guard let data = try? encoder.encode(masked) else {
         standalone = false
         return nil
@@ -67,12 +67,27 @@ struct CommandContext {
     return start == units.count + 1 ? .array(args) : nil
   }
 
+  private static let visibleEnvironment: Set<String> = [
+    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "NODE_ENV", "PYTHONPATH", "HOME", "SHELL", "LANG", "TERM",
+    "TZ", "CI", "DEBUG",
+  ]
+
   private static func masked(_ value: JSONValue, key: String) -> JSONValue {
     let name =
       #"api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key|authorization|cookie|yuyu-session-proof"#
     let secret =
-      #"(?:Bearer|Basic)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|://[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)="#
+      #"(?:Bearer|Basic|--token|--password)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|://[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)="#
     let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+    if key.range(of: #"^(env|environment)([_-]?(vars|variables))?$"#, options: options) != nil {
+      guard case .object(let fields) = value else { return "<redacted>" }
+      return .object(
+        Dictionary(
+          uniqueKeysWithValues: fields.map { variable, argument in
+            let visible =
+              visibleEnvironment.contains(variable) || variable.hasPrefix("DYLD_") || variable.hasPrefix("LC_")
+            return (variable, visible && argument.stringValue != nil ? masked(argument, key: variable) : "<redacted>")
+          }))
+    }
     if key.range(of: name, options: options) != nil { return "<redacted>" }
     switch value {
     case .object(let fields):

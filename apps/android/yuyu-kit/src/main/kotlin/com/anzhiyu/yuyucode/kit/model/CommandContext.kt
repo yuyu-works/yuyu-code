@@ -25,8 +25,8 @@ fun ToolEntry.commandContext(targetText: String? = null): CommandContext? {
         val detail = fields.mapNotNull { (key, value) ->
             if (key == "command" && commandShown) return@mapNotNull null
             val shown = if (key == "command") command else value
-            val masked = maskedArgument(key, shown)
-            if ((key == "command" || key == "cwd") && masked != shown) standalone = false
+            val masked = if (key == "command") shown else maskedArgument(key, shown)
+            if (key == "cwd" && masked != shown) standalone = false
             "$key: $masked"
         }.joinToString("\n")
         CommandContext(detail, !cut && (standalone || !rawInput.isNullOrBlank()))
@@ -62,16 +62,29 @@ private fun expandedCommand(ref: JsonElement?, raw: String?): JsonElement? {
     return JsonArray(args).takeIf { start == raw.length + 1 }
 }
 
+private val environment = Regex("""(?:env|environment)(?:[_-]?(?:vars|variables))?""", RegexOption.IGNORE_CASE)
+private val visibleEnvironment = setOf(
+    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "NODE_ENV", "PYTHONPATH", "HOME", "SHELL",
+    "LANG", "TERM", "TZ", "CI", "DEBUG",
+)
 private val sensitiveName = Regex(
     """api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key|authorization|cookie|yuyu-session-proof""",
     RegexOption.IGNORE_CASE,
 )
 private val secretValue = Regex(
-    """(?:Bearer|Basic)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|://[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)=""",
+    """(?:Bearer|Basic|--token|--password)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|://[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)=""",
     RegexOption.IGNORE_CASE,
 )
 
 private fun maskedArgument(key: String, value: JsonElement): JsonElement {
+    if (environment.matches(key)) {
+        if (value !is JsonObject) return JsonPrimitive("<redacted>")
+        return JsonObject(value.mapValues { (name, argument) ->
+            val visible = name in visibleEnvironment || name.startsWith("DYLD_") || name.startsWith("LC_")
+            if (visible && argument is JsonPrimitive && argument.isString) maskedArgument(name, argument)
+            else JsonPrimitive("<redacted>")
+        })
+    }
     if (sensitiveName.containsMatchIn(key)) return JsonPrimitive("<redacted>")
     return when (value) {
         is JsonObject -> JsonObject(value.mapValues { (k, v) -> maskedArgument(k, v) })

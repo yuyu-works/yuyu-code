@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario, attentionText } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
@@ -14,6 +15,7 @@ import {
   hasEditChanges,
   liveQuickOptions,
   replySummary,
+  requestMessage,
   requestParts,
   requestText,
   shouldSuppressBotWorkAttention,
@@ -195,6 +197,99 @@ describe('a request in a notification', () => {
     expect(quick !== undefined).toBe(allow !== null)
     return { text: requestText(entry, FOLDER), allow }
   }
+
+  it.each([
+    'API_TOKEN=hidden pwd',
+    "env PKG_AUTH='hidden 中文' pwd",
+    'export SIGNING_KEY="hidden\\\" hidden二"',
+    'env "RARE_NAME=hidden 中文" pwd',
+    "ODD='hidden\nhidden二' pwd",
+    "PATH='Bearer hidden' pwd",
+    'curl --token "hidden value"',
+    'curl --password=hidden',
+    'curl --token \\\nhidden',
+    'curl -H Authorization : hidden',
+    'env X=hidden --token "hidden 二" curl https://u:hidden@demo.test',
+    'sh -c "env RARE=hidden pwd"',
+    'curl --token=hidden --password "hidden 中文"',
+    'curl https://demo:hidden@site.test \\n --password=hidden',
+    "curl -H 'Authorization: Bearer hidden'",
+    'curl https://demo:hidden@site.test',
+    'echo ok && env UNUSUAL=hidden pwd',
+    'export ZZ=' + 'hidden'.repeat(90) + '\npwd',
+  ])('redacts the command before composing notices and push parts for %s', (command) => {
+    const entry = run(command)
+    const permission = { requestId: 'r', options }
+    const bot = workRequestNotice(
+      {
+        kind: 'bot_work_request',
+        workSessionId: 'w',
+        workSessionTitle: 'Check',
+        workAgentId: 'codex',
+        workHostId: null,
+        workHostName: null,
+        toolTitle: 'Check',
+        toolKind: 'execute',
+        locations: [],
+        rawInput: command,
+        permission,
+        permissionResult: null,
+      },
+      permission,
+      FOLDER,
+    )
+    for (const output of [
+      requestText(entry, FOLDER),
+      requestParts(entry, FOLDER),
+      requestMessage(entry, FOLDER),
+      bot,
+    ]) {
+      expect.soft(JSON.stringify(output)).not.toContain('hidden')
+    }
+    expect(requestText(entry, FOLDER)).toContain('<redacted>')
+    expect(allowOnceOption(entry, options, FOLDER)).toBeNull()
+    expect(liveQuickOptions(entry, options, undefined, false, FOLDER).quickOptions).toBeUndefined()
+    expect(bot.request.allow).toBeUndefined()
+    expect(entry.rawInput).toBe(command)
+  })
+
+  it('never splits a sensitive argv value at an embedded space', () => {
+    const command = ['curl', '--token', 'hidden hidden中文']
+    const entry = { ...run(command.join(' ')), commandInput: JSON.stringify({ command }) }
+    expect(requestText(entry, FOLDER)).not.toContain('hidden')
+    expect(JSON.stringify(requestParts(entry, FOLDER))).not.toContain('hidden')
+  })
+
+  it('uses the same environment policy as all three mobile reviews', () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        'apps/ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json',
+        'utf8',
+      ),
+    ) as {
+      visible: Record<string, string>
+      hidden: Record<string, string>
+      command: string
+      preview: string
+    }
+    const preview = (command: string) => {
+      const parts = requestParts(run(command), FOLDER)
+      return parts?.kind === 'run' ? parts.command : undefined
+    }
+    for (const [key, value] of Object.entries(fixture.visible)) {
+      const command = 'env ' + key + '=' + value + ' pwd'
+      expect(preview(command)).toBe(command)
+    }
+    for (const [key, value] of Object.entries(fixture.hidden)) {
+      expect(preview('export ' + key + '="' + value + '"')).toBe('export ' + key + '=<redacted>')
+    }
+    expect(preview(fixture.command)).toBe(fixture.preview)
+  })
+
+  it('leaves ordinary execution settings visible', () => {
+    const command = 'env PATH=/bin NODE_ENV=test LC_ALL=C pwd'
+    expect(said(run(command))).toEqual({ text: 'Wants to run ' + command, allow: 'once' })
+  })
 
   it('offers Allow once for a command it shows whole', () => {
     expect(said(run('pnpm test'))).toEqual({ text: 'Wants to run pnpm test', allow: 'once' })

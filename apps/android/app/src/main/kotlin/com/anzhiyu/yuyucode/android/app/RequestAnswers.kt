@@ -370,7 +370,7 @@ class RequestAnswerer(
                 val waiting = waitingRequests(entries.map { ThreadEntry.fromJson(it) })
                 val live = loadedPermissions(waiting).firstOrNull { it.permission.requestId == requestId }
                 check(
-                    live != null && live.tool.commandInput == null &&
+                    live != null && live.tool.commandInput == null && live.permission.commandPreview == null &&
                         !live.tool.asksForAccess && !live.permission.asksForAccess &&
                         live.permission.options.any { it.id == optionId && it.kind == PermissionKind.ALLOW_ONCE } &&
                         buildPermissionRequestPresentation(live).offersAllowOnce

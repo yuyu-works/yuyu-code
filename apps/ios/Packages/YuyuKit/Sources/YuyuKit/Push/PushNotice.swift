@@ -267,13 +267,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
     for entry in entries {
       switch entry {
       case .botWorkRequest(let work) where work.waits && work.permission?.requestId == requestId:
-        if work.commandInput != nil { return .rejectCommandContext }
+        if work.commandInput != nil || work.permission?.commandPreview != nil { return .rejectCommandContext }
         if work.lacksEditChanges {
           return .rejectUnshownBotWorkEdit
         }
         return .allow
       case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == requestId:
-        if tool.commandInput != nil { return .rejectCommandContext }
+        if tool.commandInput != nil || tool.permission?.commandPreview != nil { return .rejectCommandContext }
         return .allow
       default:
         continue

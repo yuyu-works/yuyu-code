@@ -6,6 +6,9 @@ import path from 'node:path'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { maskCommand } from '@shared/command-preview'
+import { requestFacts } from './plugin-runtime/hooks'
+import type { SessionEvents } from './sessions/deps'
 import { MAX_BODY } from '@shared/attention'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
@@ -49,14 +52,32 @@ interface Asked {
   whole: boolean
 }
 
+/** A redacted alternative for devices that rebuild a widget from a live request. */
+export function commandPreview(tool: ToolEntry | undefined): string | undefined {
+  if (!tool || (tool.toolKind !== 'execute' && !tool.commandInput)) return undefined
+  const raw = tool.rawInput ?? tool.title
+  const masked = maskCommand(raw, tool.commandInput)
+  if (
+    masked === raw &&
+    maskCommand(tool.title, tool.commandInput) === tool.title &&
+    (!tool.commandInput || maskCommand(tool.commandInput) === tool.commandInput)
+  )
+    return undefined
+  return cutText(masked.trim().split(/\r\n?|\n/, 1)[0] || '<redacted>', MAX_FIRST_LINE)
+}
+
 function askedCommand(tool: ToolEntry): Asked {
   const command = commandOf(tool.rawInput)
   if (command === null) {
     // The title is the agent's own words, which may be anything but the command.
-    const agentWords = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
+    const agentWords = cutText(
+      maskCommand(tool.title, tool.commandInput).replace(/\s+/g, ' ').trim(),
+      MAX_AGENT_WORDS,
+    )
     return { parts: { kind: 'run', ...(agentWords ? { agentWords } : {}) }, whole: false }
   }
-  const lines = command.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
+  const masked = maskCommand(command, tool.commandInput)
+  const lines = masked.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
   const first = lines[0]!.trim()
   const moreLines = lines.length - 1
   return {
@@ -64,7 +85,7 @@ function askedCommand(tool: ToolEntry): Asked {
       moreLines > 0
         ? { kind: 'run', command: cutText(first, MAX_FIRST_LINE), moreLines }
         : { kind: 'run', command: first },
-    whole: howShown(command, !previewsCommand(command)) === 'whole',
+    whole: masked === command && howShown(command, !previewsCommand(command)) === 'whole',
   }
 }
 
@@ -98,7 +119,7 @@ function askedOf(tool: ToolEntry | undefined, projectPath: string): Asked {
       return askedFiles(tool, tool.toolKind, projectPath)
   }
   return {
-    parts: { kind: 'use', tool: displayToolTitle(tool.title, currentLocale()) },
+    parts: { kind: 'use', tool: maskCommand(displayToolTitle(tool.title, currentLocale())) },
     whole: false,
   }
 }
@@ -326,7 +347,13 @@ export function allowOnceOption(
   projectPath: string,
   rules?: { requireEditChanges?: boolean },
 ): string | null {
-  if (!tool || tool.question !== undefined || tool.commandInput != null) return null
+  if (
+    !tool ||
+    tool.question !== undefined ||
+    tool.commandInput != null ||
+    tool.permission?.commandPreview !== undefined
+  )
+    return null
   if (askedAccessOf({ permission: { options }, content: tool.content }) !== null) return null
   const asks = tool.permission
   if (asks?.plan || asks?.questions || asks?.elicitation) return null
@@ -341,6 +368,60 @@ export function allowOnceOption(
   // Marks and joined emoji take few cells but many characters, which a notification cuts.
   if (!asked.whole || wordsOf(asked.parts).length > MAX_BODY) return null
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
+}
+
+export function permissionNotice(
+  tool: ToolEntry | undefined,
+  request: Pick<PendingPermission, 'requestId' | 'options' | 'questions' | 'risky'>,
+  folder: string,
+): [
+  string,
+  AttentionRequest,
+  ReturnType<typeof requestFacts>,
+  Parameters<SessionEvents['attention']>[6],
+] {
+  const { requestId, options, risky = false } = request
+  const optionId = allowOnceOption(tool, options, folder)
+  const allow = options.find((option) => option.id === optionId)
+  const deny = options.find((option) => option.kind === 'reject_once')
+  const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
+  const diff = permissionDiffCounts(tool)
+  const parts = requestParts(tool, folder, request.questions)
+  const body =
+    request.questions && request.questions.length > 0 && request.questions[0]!.question
+      ? request.questions[0]!.question
+      : requestMessage(tool, folder)
+  const bodyText = typeof body === 'string' ? body : requestText(tool, folder, request.questions)
+  const meta =
+    parts || typeof body !== 'string'
+      ? {
+          ...(parts ? { parts } : {}),
+          ...(typeof body !== 'string' ? { bodyTemplate: body } : {}),
+        }
+      : undefined
+  const facts = requestFacts(
+    tool && (tool.toolKind === 'execute' || tool.commandInput)
+      ? {
+          ...tool,
+          title: maskCommand(tool.title, tool.commandInput),
+          rawInput: maskCommand(tool.rawInput ?? tool.title, tool.commandInput),
+        }
+      : tool,
+  )
+  return [
+    bodyText,
+    {
+      id: requestId,
+      ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
+      ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
+      ...(quick.actionKind ? { actionKind: quick.actionKind } : {}),
+      ...(quick.quickOptions ? { quickOptions: quick.quickOptions } : {}),
+      ...(diff.diffAdded !== undefined ? { diffAdded: diff.diffAdded } : {}),
+      ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
+    },
+    facts,
+    meta,
+  ]
 }
 
 /** What a Bot's chat notifies of a request of its work session, and the answers it may give. */
@@ -365,7 +446,8 @@ export function workRequestNotice(
   const acts =
     !permission.plan &&
     !permission.elicitation &&
-    ['execute', 'edit', 'delete', 'move'].includes(draft.toolKind)
+    (permission.commandPreview !== undefined ||
+      ['execute', 'edit', 'delete', 'move'].includes(draft.toolKind))
   const allowId = allowOnceOption(tool, permission.options, projectPath, {
     requireEditChanges: true,
   })
@@ -374,7 +456,10 @@ export function workRequestNotice(
   return {
     body: acts
       ? requestText(tool, projectPath, permission.questions)
-      : permission.questions?.[0]?.question || draft.toolTitle || draft.workSessionTitle,
+      : permission.questions?.[0]?.question ||
+        permission.commandPreview ||
+        maskCommand(draft.toolTitle) ||
+        draft.workSessionTitle,
     parts: acts ? requestParts(tool, projectPath, permission.questions) : null,
     request: {
       id: permission.requestId,

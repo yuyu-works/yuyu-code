@@ -17,9 +17,25 @@ interface CommandContext {
 }
 
 const SENSITIVE = /api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key|authorization|cookie|yuyu-session-proof/i;
-const SECRET_VALUE = /(?:Bearer|Basic)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|:\/\/[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)=/i;
+const SECRET_VALUE = /(?:Bearer|Basic|--token|--password)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|:\/\/[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)=/i;
+
+const VISIBLE_ENVIRONMENT = new Set<string>([
+  'PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'NODE_OPTIONS', 'NODE_ENV', 'PYTHONPATH', 'HOME', 'SHELL',
+  'LANG', 'TERM', 'TZ', 'CI', 'DEBUG',
+]);
+
+function maskEnvironment(key: string, value: Object | null): Object | null {
+  if (key === '' && value !== null && typeof value === 'object') return value;
+  if (typeof value !== 'string' ||
+    !(VISIBLE_ENVIRONMENT.has(key) || key.startsWith('DYLD_') || key.startsWith('LC_'))) return '<redacted>';
+  return maskValue(key, value);
+}
 
 function maskValue(key: string, value: Object | null): Object | null {
+  if (/^(env|environment)([_-]?(vars|variables))?$/i.test(key)) {
+    if (value === null || typeof value !== 'object') return '<redacted>';
+    return JSON.parse(JSON.stringify(value, maskEnvironment)) as Object;
+  }
   if (SENSITIVE.test(key)) return '<redacted>';
   if (typeof value === 'string' && (SECRET_VALUE.test(value) || SENSITIVE.test(value) && /[:=]/.test(value))) {
     return '<redacted>';
@@ -59,11 +75,13 @@ export function commandContext(input: string, raw?: string): CommandContext {
       // Codex read, search and list actions can carry the whole command only here.
       const standalone = raw === undefined && typeof fields.cwd === 'string' && fields.cwd.trim().length > 0 &&
         maskValue('cwd', fields.cwd) === fields.cwd;
-      const command = standalone ? JSON.stringify(fields.command, maskValue) : undefined;
-      const complete = !cut && (standalone ? command === JSON.stringify(fields.command) : (raw ?? '').trim().length > 0);
+      const command = standalone ? JSON.stringify(fields.command) : undefined;
+      const complete = !cut && (standalone || (raw ?? '').trim().length > 0);
       // Mask nested values before composing the review text. Never display a clipped JSON tail.
-      if (command !== undefined || fields.command === raw) fields.command = undefined;
-      const detail = JSON.stringify(fields, maskValue);
+      const extra = command === undefined && fields.command !== raw ? JSON.stringify(fields.command) : '';
+      fields.command = undefined;
+      let detail = JSON.stringify(fields, maskValue);
+      if (extra.length > 0) detail = '{"command":' + extra + (detail === '{}' ? '}' : ',' + detail.slice(1));
       return { command, detail: detail === '{}' ? '' : detail, complete };
     }
   } catch {

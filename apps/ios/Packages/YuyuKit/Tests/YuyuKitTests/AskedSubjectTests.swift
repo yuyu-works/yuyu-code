@@ -39,13 +39,50 @@ struct AskedSubjectTests {
       fallbackTitle: "Approval", folder: folder)
   }
 
+  @Test func commandPrivacy() throws {
+    struct Fixture: Decodable {
+      var visible: [String: String]
+      var hidden: [String: String]
+      var command: String
+      var preview: String
+    }
+    let fixture = try JSONDecoder().decode(Fixture.self, from: resource("command-privacy"))
+    for (values, visible) in [(fixture.visible, true), (fixture.hidden, false)] {
+      let env = String(decoding: try JSONEncoder().encode(values), as: UTF8.self)
+      var entry = json(raw: "pwd")
+      entry["commandInput"] = .string(#"{"command":"pwd","env":\#(env)}"#)
+      let tool = try tool(entry)
+      let review = try #require(AskedSubject(tool).reviewText)
+      for (name, value) in values {
+        #expect(review.contains("\"\(name)\""))
+        #expect(review.contains(value) == visible)
+      }
+      #expect(!review.contains("hidden"))
+      #expect(review.contains("<redacted>") != visible)
+    }
+    var entry = json(raw: fixture.command)
+    var permission = try #require(entry["permission"]?.objectValue)
+    permission["commandPreview"] = .string(fixture.preview)
+    entry["permission"] = .object(permission)
+    let request = try tool(entry)
+    #expect(AskedSubject(request).reviewText == fixture.command)
+    #expect(AskedSubject(request).externalLine == fixture.preview)
+    #expect(PushNotice.checkNotificationAllow(entries: [.tool(request)], requestId: "req") == .rejectCommandContext)
+    entry["commandInput"] = #"{"command":"API_TOKEN=sample pwd","cwd":"/demo"}"#
+    entry.removeValue(forKey: "rawInput")
+    let standalone = try tool(entry)
+    #expect(AskedSubject(standalone).reviewText?.contains("API_TOKEN=sample pwd") == true)
+    #expect(!LiveActivityShown.allowsLocalInlineApproval(for: request, folder: nil))
+    #expect(SessionsSnapshot.Row.widgetInlinePermission(for: request, folder: nil, blockInlineAllow: false) == nil)
+  }
+
   @Test func commandContextRequiresReview() throws {
     var entry = json(raw: "pwd")
     let plain = try tool(entry)
     #expect(plain.isBatchSafePermission)
     for input in [
       #"{"command":"pwd","cwd":"/demo/sub"}"#,
-      #"{"command":"pwd","env":{"MODE":"demo","API_TOKEN":"sample"}}"#,
+      #"{"command":"pwd","env":{"NODE_ENV":"demo","API_TOKEN":"sample"}}"#,
       #"{"command":"pwd","remote":{"host":"demo"}}"#, "{",
     ] {
       entry["commandInput"] = .string(input)
@@ -122,7 +159,7 @@ struct AskedSubjectTests {
     for input in [
       #"{"cwd":"/demo"}"#, #"{"command":"ls"}"#, #"{"command":[" "],"cwd":"/demo"}"#,
       #"{"command":"ls","cwd":" "}"#, #"{"command":["ls",2],"cwd":"/demo"}"#,
-      #"{"command":"echo token=sample","cwd":"/demo"}"#, #"{"command":"ls","cwd":"/token=sample"}"#,
+      #"{"command":"ls","cwd":"/token=sample"}"#,
       #"{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}"#,
       #"{"command":{"lengths":[2]},"cwd":"/demo"}"#, full + "\n{\"env\":\"sample\n…",
     ] {

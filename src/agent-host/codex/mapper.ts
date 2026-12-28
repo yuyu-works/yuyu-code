@@ -1,6 +1,7 @@
 // Turns `codex app-server` items and their deltas into the patches and effects the ACP mapper
 // produces for the same work, so a Codex thread reads as it did through codex-acp.
 
+import { approvalInputOf, commandFields } from '@shared/command-input'
 import path from 'node:path'
 import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
 import { yuyuGatewayCallOf } from '@shared/mcp-call'
@@ -1176,15 +1177,22 @@ export class ThreadMapper {
     done: boolean,
   ): void {
     const facts = commandFacts(item.command, item.cwd, item.commandActions)
+    // Progress items lack the network and remote environment of an outstanding approval.
+    const id = findActiveToolEntryId(ctx, item.id)
+    const previous = id ? ctx.thread.byId[id] : undefined
+    const context =
+      previous?.kind === 'tool' && previous.permission && previous.commandInput
+        ? commandFields(approvalInputOf(previous))
+        : null
     const commandInput = commandInputOf(
-      { command: item.command, cwd: item.cwd },
+      { ...context, command: item.command, cwd: item.cwd },
       ctx.cwd ?? ctx.thread.session.projectPath,
       ctx.platform,
       facts.rawInput ?? null,
     )
     const changes: ToolChanges = {
       ...facts,
-      ...(commandInput ? { commandInput } : {}),
+      ...(commandInput || context ? { commandInput } : {}),
       status: done ? toolStatus(item.status) : 'in_progress',
     }
     if (done) {

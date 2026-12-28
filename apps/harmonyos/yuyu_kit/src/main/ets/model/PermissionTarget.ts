@@ -661,6 +661,9 @@ function noticeAllowsOnce(permission: PermissionRequest, target: PermissionTarge
 }
 
 export function permissionNotice(permission: PermissionRequest, folder: string, zh: boolean): PermissionNotice {
+  if (permission.commandPreview !== undefined) {
+    return { body: permission.commandPreview, expanded: permission.commandPreview, allowOnce: false };
+  }
   if (permission.commandInput !== undefined) {
     const body = permissionHeadline(permission, folder, zh);
     return { body, expanded: body, allowOnce: false };

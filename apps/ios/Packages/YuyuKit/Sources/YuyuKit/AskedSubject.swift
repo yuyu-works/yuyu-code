@@ -45,6 +45,8 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   private var builtinName: String?
 
   // Keep arguments out of previews, notifications and encoded subjects.
+  public private(set) var commandPreview: String?
+  public var externalLine: String { commandPreview ?? line }
   private var contextKey: String?
   private var contextDetail: String?
   public var reviewText: String? {
@@ -71,6 +73,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   }
 
   public init(_ tool: ToolEntry, folder: String? = nil) {
+    commandPreview = tool.permission?.commandPreview
     let sent = Self.filled(tool.rawInput)
     let toolHasDiff = tool.content.contains { if case .diff = $0 { true } else { false } }
     switch tool.toolKind {
@@ -245,7 +248,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
-    guard contextKey == nil, !isIncomplete, !hasDiff else { return false }
+    guard commandPreview == nil, contextKey == nil, !isIncomplete, !hasDiff else { return false }
     guard let text = told?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return false }
     guard Self.fitsLine(text), !text.contains(where: \.isNewline), !text.contains(Self.gap) else {
       return false

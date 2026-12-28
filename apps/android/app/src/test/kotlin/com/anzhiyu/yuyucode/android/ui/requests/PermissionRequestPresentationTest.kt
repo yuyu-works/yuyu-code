@@ -127,7 +127,7 @@ class PermissionRequestPresentationTest {
         assertTrue(buildPermissionRequestPresentation(plain).offersAllowOnce)
         for (input in listOf(
             """{"command":"pwd","cwd":"/demo/sub"}""",
-            """{"command":"pwd","env":{"MODE":"demo","API_TOKEN":"sample"}}""",
+            """{"command":"pwd","env":{"NODE_ENV":"demo","API_TOKEN":"sample"}}""",
             """{"command":"pwd","remote":{"host":"demo"}}""",
             "{",
         )) {
@@ -199,7 +199,7 @@ class PermissionRequestPresentationTest {
         for (input in listOf(
             """{"cwd":"/demo"}""", """{"command":"ls"}""", """{"command":[" "],"cwd":"/demo"}""",
             """{"command":"ls","cwd":" "}""", """{"command":["ls",2],"cwd":"/demo"}""",
-            """{"command":"echo token=sample","cwd":"/demo"}""", """{"command":"ls","cwd":"/token=sample"}""",
+            """{"command":"ls","cwd":"/token=sample"}""",
             """{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}""",
             """{"command":{"lengths":[2]},"cwd":"/demo"}""", full + "\n{\"env\":\"sample\n…",
         )) {
@@ -394,6 +394,35 @@ class PermissionRequestPresentationTest {
             assertFalse(isInboxEntryBatchEligible(entry(request(input = input))), input)
             assertFalse(buildPermissionRequestPresentation(request(input = input)).offersAllowOnce, input)
         }
+    }
+
+    @Test
+    fun commandPrivacy() {
+        val file = java.io.File("../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json")
+        val fixture = Json.parseToJsonElement(file.readText()).jsonObject
+        for (group in listOf("visible", "hidden")) {
+            val env = fixture.getValue(group).jsonObject
+            val tool = request(input = "pwd").tool.copy(commandInput = """{"command":"pwd","env":$env}""")
+            val review = requireNotNull(buildPermissionRequestPresentation(tool).inputText)
+            env.keys.forEach { assertTrue("\"$it\"" in review) }
+            assertFalse("hidden" in review)
+            if (group == "visible") env.values.forEach { assertTrue(it.toString() in review) }
+            assertEquals(group == "hidden", "<redacted>" in review)
+        }
+        val command = (fixture.getValue("command") as JsonPrimitive).content
+        val preview = fixture.getValue("preview") as JsonPrimitive
+        val original = request(input = command)
+        val req = original.copy(permission = Json.decodeFromString<PendingPermission>(
+            """{"requestId":"r1","commandPreview":$preview,"options":[{"id":"allow","kind":"allow_once","name":"Allow"}]}""",
+        ))
+        assertEquals(command, buildPermissionRequestPresentation(req).targetText)
+        val standalone = request(input = null).tool.copy(commandInput = """{"command":"API_TOKEN=sample pwd","cwd":"/demo"}""")
+        assertTrue("API_TOKEN=sample pwd" in buildPermissionRequestPresentation(standalone).inputText.orEmpty())
+        val shown = widget(null, listOf(req))
+        assertEquals(preview.content, shown.summary)
+        assertNull(shown.allowOptionId)
+        val live = LivePendingApproval(summary = "Run", denyRequestId = "r1").heldTo(listOf(req))
+        assertEquals(preview.content, live.summary)
     }
 
     private fun widget(

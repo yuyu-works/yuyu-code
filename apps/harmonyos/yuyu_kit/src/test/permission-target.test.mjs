@@ -43,11 +43,30 @@ function entryOf(over, permission = {}) {
 }
 const permissionOf = (over, permission) => entryOf(over, permission).permission;
 
+test('command privacy protects notice text and preserves the full command', () => {
+  const file = '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json';
+  const fixture = JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
+  for (const env of [fixture.visible, fixture.hidden]) {
+    const perm = permissionOf({ rawInput: 'pwd', commandInput: JSON.stringify({ command: 'pwd', env }) });
+    const detail = permissionTarget(perm).detail;
+    for (const [key, value] of Object.entries(env)) {
+      assert.ok(detail.includes(JSON.stringify(key)));
+      assert.ok(detail.includes(JSON.stringify(env === fixture.visible ? value : '<redacted>')));
+    }
+    assert.doesNotMatch(detail, /hidden/);
+  }
+  const perm = permissionOf({ rawInput: fixture.command }, { commandPreview: fixture.preview });
+  assert.equal(permissionTarget(perm).text, fixture.command);
+  const standalone = permissionOf({ commandInput: JSON.stringify({ command: 'API_TOKEN=sample pwd', cwd: '/demo' }) });
+  assert.match(permissionTarget(standalone).text, /API_TOKEN=sample pwd/);
+  assert.deepEqual(permissionNotice(perm, '', false), { body: fixture.preview, expanded: fixture.preview, allowOnce: false });
+});
+
 test('command context requires review and binds the answer to the original input', () => {
   const rawInput = 'pwd';
   const plain = permissionOf({ rawInput });
   assert.equal(permissionNotice(plain, '', false).allowOnce, true);
-  for (const extra of [{ cwd: '/demo/sub' }, { env: { MODE: 'demo', API_TOKEN: 'sample' } }, { remote: { host: 'demo' } }]) {
+  for (const extra of [{ cwd: '/demo/sub' }, { env: { NODE_ENV: 'demo', API_TOKEN: 'sample' } }, { remote: { host: 'demo' } }]) {
     const commandInput = JSON.stringify({ command: rawInput, ...extra });
     const perm = permissionOf({ rawInput, commandInput });
     const notice = permissionNotice(perm, '', false);
@@ -94,7 +113,7 @@ test('a title cannot supply missing command input or restore references', () => 
   for (const commandInput of [
     '{"cwd":"/demo"}', '{"command":"ls"}', '{"command":[" "],"cwd":"/demo"}',
     '{"command":"ls","cwd":" "}', '{"command":["ls",2],"cwd":"/demo"}',
-    '{"command":"echo token=sample","cwd":"/demo"}', '{"command":"ls","cwd":"/token=sample"}',
+    '{"command":"ls","cwd":"/token=sample"}',
     '{"command":{"prefix":"sh -c ","suffix":""},"cwd":"/demo"}',
     '{"command":{"lengths":[2]},"cwd":"/demo"}', full + '\n{"env":"sample\n…',
   ]) {

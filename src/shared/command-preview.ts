@@ -19,3 +19,97 @@ export function canExpandSshExecSettled(
 ): boolean {
   return hasCommandText(command) || nodeCount > 0
 }
+
+// Keep the original input on the approval. Only previews outside the app use this rendering.
+const VISIBLE =
+  /^(?:PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w*|NODE_OPTIONS|NODE_ENV|PYTHONPATH|HOME|SHELL|LANG|LC_\w*|TERM|TZ|CI|DEBUG)$/
+const SECRET =
+  /(?:Bearer|Basic|--token|--password)\s+|-----BEGIN .*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|yc[ar]_)[\w-]{12}|(?:AKIA|ASIA)[\dA-Z]{16}|eyJ[\w-]+\.eyJ|:\/\/[^/ ]+:[^/ ]+@|[?&](?:sig|sign|signature|code|state|code_challenge|x-(?:amz|goog|oss|cos)-signature|auth_key)=/i
+const SENSITIVE =
+  /api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key|authorization|cookie|yuyu-session-proof/i
+const MASK = '<redacted>'
+
+function visible(name: string, value: string): boolean {
+  return (
+    VISIBLE.test(name) &&
+    !SENSITIVE.test(name) &&
+    !SECRET.test(value) &&
+    !(/[:=]/.test(value) && SENSITIVE.test(value))
+  )
+}
+
+// A quoted or escaped space belongs to the value. An unfinished quote consumes the rest,
+// including any line breaks, so clipping the preview cannot expose the start of a secret.
+function wordEnd(text: string, start: number): number {
+  let quote = ''
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '\\' && quote !== "'") i++
+    else if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === "'" || ch === '"' || ch === '\u0060') quote = ch
+    else if (/[\s;|&]/.test(ch)) return i
+  }
+  return text.length
+}
+
+export function maskCommand(text: string, commandInput?: string | null): string {
+  if (!/[=:]/.test(text) && !text.includes('--')) return text
+  if (
+    /^\s*\{/.test(text) &&
+    (/"env(?:ironment)?(?:[_-]?(?:vars|variables))?"\s*:/i.test(text) ||
+      (/"command"\s*:/.test(text) && /[=@]|--(?:token|password)|authorization\s*:/i.test(text)))
+  ) {
+    // An expanded approval can be JSON, not shell text. Never treat that environment as argv.
+    return MASK
+  }
+  // A joined argv loses the boundary after a value that contains spaces. Do not expose
+  // its trailing words by guessing where a token or assignment ends.
+  if (
+    commandInput &&
+    /"command"\s*:\s*(?:\[|\{\s*"lengths")/.test(commandInput) &&
+    /(?:^|\s)[A-Za-z_]\w*=|--(?:token|password)|authorization\s*:|:\/\/[^/]*@/i.test(text)
+  )
+    return MASK
+  text = text.replace(/\\\r?\n/g, '')
+  let result = ''
+  let hideNext = false
+  for (let i = 0; i < text.length;) {
+    const end = wordEnd(text, i)
+    if (end === i) {
+      result += text[i++]
+      continue
+    }
+    const word = text.slice(i, end)
+    i = end
+    const plain = word.replace(/^['"]|['"]$/g, '')
+    const assignment = /^([A-Za-z_]\w*)=(.*)$/s.exec(plain)
+    const flag = /^(--(?:token|password))(=|$)/i.exec(plain)
+    if (hideNext) {
+      result += MASK
+      hideNext = false
+    } else if (assignment && !visible(assignment[1]!, assignment[2]!)) {
+      result += assignment[1] + '=' + MASK
+    } else if (flag) {
+      hideNext = !flag[2]
+      result += flag[1] + (hideNext ? '' : '=' + MASK)
+    } else if (
+      /authorization\s*:/i.test(plain) ||
+      (/authorization$/i.test(plain) && /^\s*:/.test(text.slice(i)))
+    ) {
+      // Headers may contain multiple words, even without quotes.
+      return result + 'Authorization: ' + MASK
+    } else if (/:\/\/[^/:]*:[^/]*@/.test(plain)) {
+      result += word.replace(/(:\/\/)[^/:]*:[^/]*@/g, '$1' + MASK + '@')
+    } else if (
+      /(?:^|[\s;'"(])(?:[A-Za-z_]\w*=|--(?:token|password)(?:=|\s))/i.test(plain) &&
+      !assignment
+    ) {
+      // Do not try to interpret a nested shell script in an argument.
+      result += MASK
+    } else {
+      result += word
+    }
+  }
+  return result
+}
