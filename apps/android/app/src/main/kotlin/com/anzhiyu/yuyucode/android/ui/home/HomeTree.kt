@@ -411,11 +411,11 @@ private fun computeHostHomeTree(host: HostModel, state: HostUiState): List<HomeN
         var parent = session.parentId
         while (parent != null && seen.add(parent)) {
             if (parent in listedSteps) return true
-            val above = byId[parent]
-            when (above?.origin) {
-                SessionOrigin.USER -> return true
+            val above = byId[parent] ?: return false
+            when (above.origin) {
+                SessionOrigin.TASK -> return false
                 SessionOrigin.SUBAGENT -> parent = above.parentId
-                else -> return false
+                else -> return true
             }
         }
         return false

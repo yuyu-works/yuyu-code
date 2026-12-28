@@ -411,6 +411,8 @@ class HomeTreeUnreadTest {
             val started = listOf(
                 session("source"), session("own", parentId = "round-1"), session("later", parentId = "round-2"),
                 session("next", parentId = "own"),
+                // What a routine's run started is with that run, which Home does not list.
+                session("nightly", origin = SessionOrigin.ROUTINE), session("check", parentId = "nightly"),
             )
             // The step was done again, which gave it another session.
             val step = TaskStepSummary(
