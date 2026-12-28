@@ -675,6 +675,95 @@ describe('deleted work of a hand-off', () => {
     await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
   })
 
+  describe.each([false, true])('clock corrections (restart: %s)', (restart) => {
+    it.each(['delete first', 'correct first'])(
+      'never restores deleted work on a late correction (%s)',
+      async (order) => {
+        listed.set('s-a', state('ready', { lastTurnEndedAt: clock }))
+        await pair()
+        const { storage } = manager as unknown as { storage: BotStorage }
+        const initial = clock
+        if (order === 'delete first') listed.set('s-a', state('running'))
+        clock -= 100
+        const send = await manager.rearmForRework(null, 's-a')
+        expect(send).not.toBeNull()
+        const snapshot = restart ? await tempFolder('kettu-handoff-restart-') : null
+        const commit = storage.records.saveRequests.bind(storage.records)
+        const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValueOnce(false)
+        try {
+          if (order === 'correct first') {
+            await send!.rollback()
+          } else {
+            // A real result lets the user delete the job before the failed send answers.
+            await endTurn('a')
+          }
+          expect(await work('a')).toMatchObject({
+            status: 'delivered',
+            updatedAt: Math.max(initial, clock),
+          })
+          if (snapshot) {
+            save.mockImplementationOnce(async (...args) => {
+              const saved = await commit(...args)
+              await cp(dir, snapshot, { recursive: true })
+              return saved
+            })
+          }
+          expect((await manager.deleteRequests(['a'])).deletedRequestIds).toEqual(['a'])
+        } finally {
+          save.mockRestore()
+        }
+        if (snapshot) {
+          dir = snapshot
+          await start()
+        }
+        if (order === 'delete first') await send!.rollback()
+        expect(await manager.rearmForRework(null, 's-a')).toBeNull()
+        expect(await work('a')).toBeUndefined()
+        expect(await openHandoff()).toMatchObject({ deletedRequestIds: ['a'] })
+        await endTurn('b')
+        await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+        expect(reports[0]!.handoff).toMatchObject({ status: 'completed', result: 'Done in s-b.' })
+      },
+    )
+
+    it.each(['delete first', 'correct first'])(
+      'keeps a settled hand-off closed through an equal-time correction (%s)',
+      async (order) => {
+        await pair()
+        if (order === 'delete first') await manager.deleteRequests(['a'])
+        await endTurn('b')
+        await vi.waitFor(() => expect(reports).toHaveLength(1), PATIENT)
+        const { history } = await ledger()
+        expect(history).toMatchObject([{ id: 'h', status: 'completed' }])
+        const published = (clock += 100)
+        const send = await manager.rearmForRework(null, 's-b')
+        expect(send).not.toBeNull()
+        const { storage } = manager as unknown as { storage: BotStorage }
+        const save = vi.spyOn(storage.records, 'saveRequests').mockResolvedValueOnce(false)
+        try {
+          clock -= 200
+          await send!.rollback()
+        } finally {
+          save.mockRestore()
+        }
+        if (restart) {
+          // No session result is available to repair a failed rollback on startup.
+          listed.set('s-b', state('ready'))
+          await start()
+        }
+        if (order === 'correct first') await manager.deleteRequests(['a'])
+        expect(await work('b')).toMatchObject({
+          status: 'delivered',
+          updatedAt: published,
+          summary: 'Done in s-b.',
+        })
+        expect(await work('a')).toBeUndefined()
+        expect(await ledger()).toMatchObject({ handoffs: [], history })
+        expect(reports).toHaveLength(1)
+      },
+    )
+  })
+
   describe.each(['direct', 'session'])('%s deletion', (via) => {
     const remove = async (): Promise<string[]> =>
       via === 'direct'

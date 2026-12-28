@@ -1,6 +1,8 @@
 // The host's side of the Bots' database: what of memory is saved there already, so a change writes
 // only its own row, and what could not be saved, which the JSON files keep until it can.
 
+import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import type { BotPageCursor } from '@shared/bot-paging'
 import {
@@ -25,6 +27,7 @@ import type {
   StoredRequest,
 } from './records/calls'
 import { BOT_RECORDS_FILE, BotRecordsDb } from './records/db'
+import { requestForStorage, requestTimes } from './request-times'
 import { isUnseenFailure } from './unseen-failures'
 
 /** Requests the host starts with for each Bot, besides the open ones and those of today. */
@@ -68,19 +71,28 @@ export function isOpenBotRequest(request: BotRequest): boolean {
 /** What a request looked like when it was saved; the host changes requests in place. */
 interface SavedRequest {
   fields: Record<string, unknown>
+  times: ReturnType<typeof requestTimes>
   nested: string
+  digest: string
 }
 
-function snapshotOf(request: BotRequest): SavedRequest {
+function snapshotOf(request: BotRequest, json: string): SavedRequest {
   const nested: unknown[] = []
   for (const value of Object.values(request)) {
     if (typeof value === 'object' && value !== null) nested.push(value)
   }
-  return { fields: { ...request }, nested: JSON.stringify(nested) }
+  // Match the actual row on restart, before parsing fills in defaults or normalizes fields.
+  const digest = createHash('sha256').update(json).digest('hex')
+  return {
+    fields: { ...request },
+    times: requestTimes(request),
+    nested: JSON.stringify(nested),
+    digest,
+  }
 }
 
 function isSaved(saved: SavedRequest | undefined, request: BotRequest): boolean {
-  if (!saved) return false
+  if (!saved || !isDeepStrictEqual(saved.times, requestTimes(request))) return false
   const fields = request as unknown as Record<string, unknown>
   const nested: unknown[] = []
   for (const key in fields) {
@@ -122,7 +134,7 @@ function requestRow(request: BotRequest): BotRequestRow {
     archived: request.archivedAt !== null,
     createdAt: request.createdAt,
     updatedAt: request.updatedAt,
-    json: JSON.stringify(request),
+    json: JSON.stringify(requestForStorage(request)),
   }
 }
 
@@ -283,6 +295,7 @@ export class BotRecords {
   private parseRequestRows(
     rows: readonly StoredRequest[],
     skipped?: StoredRequest[],
+    adopt = false,
   ): BotRequest[] {
     const values: BotRequest[] = []
     const unreadable: unknown[] = []
@@ -292,6 +305,7 @@ export class BotRecords {
         raw = JSON.parse(row.json)
         const request = this.parseRequest(raw)
         if (request && request.id === row.id) {
+          if (adopt) this.savedRequests.set(request.id, snapshotOf(request, row.json))
           values.push(request)
           continue
         }
@@ -318,9 +332,12 @@ export class BotRecords {
   }
 
   private adopt(rows: readonly StoredRequest[]): BotRequest[] {
-    const requests = this.parseRequestRows(rows)
-    for (const request of requests) this.savedRequests.set(request.id, snapshotOf(request))
-    return requests
+    return this.parseRequestRows(rows, undefined, true)
+  }
+
+  /** Which database row a failed save would have replaced. */
+  savedRequestDigest(id: string): string | undefined {
+    return this.savedRequests.get(id)?.digest
   }
 
   /** Saves the requests that changed and removes those deleted; false when it failed. */
@@ -333,8 +350,9 @@ export class BotRecords {
     const snapshots: [string, SavedRequest][] = []
     for (const request of requests) {
       if (isSaved(this.savedRequests.get(request.id), request)) continue
-      put.push(requestRow(request))
-      snapshots.push([request.id, snapshotOf(request)])
+      const row = requestRow(request)
+      put.push(row)
+      snapshots.push([request.id, snapshotOf(request, row.json)])
     }
     if (put.length === 0 && removed.length === 0) return true
     if (!(await this.call('saveRequests', { put, remove: [...removed], deletions }))) return false

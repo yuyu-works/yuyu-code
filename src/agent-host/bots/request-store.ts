@@ -11,6 +11,7 @@ import type { BotRecords } from './bot-records'
 import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
+import { requestForStorage } from './request-times'
 
 /** The most requests the file left for older versions holds, which is what those keep. */
 export const OLDER_REQUESTS = 500
@@ -26,6 +27,8 @@ export interface LoadedRequests {
 interface RequestsEnvelope {
   version: 1
   requests: BotRequest[]
+  /** Only for failed writes, never for a file left for older versions. */
+  retryAgainst?: Record<string, string>
 }
 
 /** `request` with the texts an older version cut short put back as the database has them. */
@@ -49,6 +52,7 @@ export class RequestStore implements RequestSource {
   /** The file did not read whole and could not be copied, so it stays as it is. */
   private stuck = false
   private windowRead = false
+  private readonly retryAgainst = new Map<string, string>()
 
   constructor(
     private readonly file: string,
@@ -124,6 +128,13 @@ export class RequestStore implements RequestSource {
       requests.flatMap((request) => {
         const before = saved.get(request.id)
         if (!before) return request
+        // An id can be reused on a slower clock. A failed correction belongs only to
+        // its original row, even when its timestamp looks newer than the replacement.
+        const expected = this.retryAgainst.get(request.id)
+        if (expected !== undefined) {
+          if (this.records.savedRequestDigest(request.id) !== expected) return []
+          if (request.updatedAt === before.updatedAt) return request
+        }
         return request.updatedAt > before.updatedAt ? unclipped(request, before) : []
       }),
     )
@@ -152,7 +163,13 @@ export class RequestStore implements RequestSource {
     if (text === null && !this.unreadable.any) return null
     let found: unknown = []
     try {
-      if (text !== null) found = (JSON.parse(text) as Partial<RequestsEnvelope>).requests
+      if (text !== null) {
+        const envelope = JSON.parse(text) as Partial<RequestsEnvelope>
+        found = envelope.requests
+        for (const [id, digest] of Object.entries(envelope.retryAgainst ?? {})) {
+          if (typeof digest === 'string') this.retryAgainst.set(id, digest)
+        }
+      }
     } catch (error) {
       found = null
       this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
@@ -180,6 +197,7 @@ export class RequestStore implements RequestSource {
 
   private async dropFile(): Promise<void> {
     if (!this.stuck) await rm(this.file, { force: true })
+    this.retryAgainst.clear()
   }
 
   /**
@@ -204,7 +222,10 @@ export class RequestStore implements RequestSource {
         this.inFile && keep.size
           ? (JSON.parse(await readFile(this.file, 'utf8')) as RequestsEnvelope).requests
           : []
-      await this.writeFile([...requests, ...previous.filter(({ id }) => keep.has(id))])
+      await this.writeFallback(
+        requests,
+        previous.filter(({ id }) => keep.has(id)),
+      )
     } else {
       if (this.inFile) await this.dropFile()
       if (removed.length) await this.records.removeList('request_deletion', '')
@@ -213,9 +234,29 @@ export class RequestStore implements RequestSource {
     return saved
   }
 
-  private async writeFile(requests: readonly BotRequest[]): Promise<void> {
+  private async writeFallback(
+    requests: readonly BotRequest[],
+    retained: readonly BotRequest[],
+  ): Promise<void> {
+    for (const request of requests) {
+      const digest = this.records.savedRequestDigest(request.id)
+      if (!digest) continue
+      if (this.records.isRequestSaved(request)) this.retryAgainst.delete(request.id)
+      else this.retryAgainst.set(request.id, digest)
+    }
+    await this.writeFile([...requests, ...retained], Object.fromEntries(this.retryAgainst))
+  }
+
+  private async writeFile(
+    requests: readonly BotRequest[],
+    retryAgainst?: Record<string, string>,
+  ): Promise<void> {
     if (this.stuck) return
-    const payload: RequestsEnvelope = { version: 1, requests: [...requests] }
+    const payload: RequestsEnvelope = {
+      version: 1,
+      requests: requests.map(requestForStorage),
+      retryAgainst,
+    }
     await writeFileAtomic(this.file, `${JSON.stringify(payload)}\n`)
   }
 

@@ -4,7 +4,12 @@
 import { harnessOf, isFullAccessMode } from '@shared/agents'
 import { grantLevelOfScope, minGrantLevel, requestedModeGrantLevel } from '@shared/bot-grants'
 import { readBotWorker, type BotWorker } from '@shared/bot-worker'
-import type { BotGrantLevel, BotRequest, BotWorkSessionState } from '@shared/bots'
+import {
+  isWorkingSessionStatus,
+  type BotGrantLevel,
+  type BotRequest,
+  type BotWorkSessionState,
+} from '@shared/bots'
 
 /** A session's worker with when its last turn ended, null while one runs and before the first. */
 export type SeenWorker = BotWorker & { lastTurnEndedAt?: number | null }
@@ -70,6 +75,8 @@ export interface RequestWorkersHost {
 export class RequestWorkers {
   /** Requests looked at since the start; session updates keep them right from then on. */
   private readonly checked = new Set<string>()
+  /** A read can see the next worker before its resume arrives. Only show it for this retry. */
+  private readonly returning = new WeakMap<NonNullable<BotRequest['remoteRetry']>, BotWorker>()
 
   constructor(private readonly host: RequestWorkersHost) {}
 
@@ -79,6 +86,7 @@ export class RequestWorkers {
     const changed: BotRequest[] = []
     for (const request of this.host.requests.values()) {
       if (request.sessionId !== sessionId || request.targetHostId !== hostId) continue
+      if (request.remoteRetry) this.returning.delete(request.remoteRetry)
       if (noteWorker(request, worker)) changed.push(request)
     }
     if (changed.length > 0) this.host.changed(changed)
@@ -111,11 +119,23 @@ export class RequestWorkers {
   private async askRemote(asked: readonly BotRequest[]): Promise<void> {
     const answers = Promise.all(
       asked.map(async (request) => {
-        const { sessionId } = request
+        const { sessionId, remoteRetry } = request
         const state = await this.host.remoteState(request).catch(() => null)
-        if (!state || request.sessionId !== sessionId) return
+        if (!state || request.sessionId !== sessionId || request.remoteRetry !== remoteRetry) return
         this.checked.add(request.id)
         if (state === 'gone' || this.host.requests.get(request.id) !== request) return
+        if (
+          remoteRetry &&
+          state.agentId === remoteRetry.from &&
+          state.agentId !== request.agentId
+        ) {
+          // A session read has no resume marker. Keep the last worker and its failure together
+          // until an update distinguishes a return from a replay of the displaced worker.
+          const worker = readBotWorker(state)
+          if (worker && isWorkingSessionStatus(state.status))
+            this.returning.set(remoteRetry, worker)
+          return
+        }
         if (noteWorker(request, state)) {
           this.host.changed([request])
         }
@@ -127,6 +147,14 @@ export class RequestWorkers {
     })
     await Promise.race([answers, late])
     clearTimeout(timer)
+  }
+
+  /** Show a live worker without changing which turn the next remote result must replace. */
+  shownRemote(request: BotRequest): BotRequest {
+    const worker = request.remoteRetry && this.returning.get(request.remoteRetry)
+    if (!worker) return request
+    const copy = { ...request }
+    return noteWorker(copy, worker) ? copy : request
   }
 
   /** A request read only to be shown, with what runs its local session now. */
