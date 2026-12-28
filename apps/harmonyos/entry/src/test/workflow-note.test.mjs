@@ -12,7 +12,7 @@ const WORDS = 'Keep the old name';
 /** A computer with a workflow at `step`. It runs what reaches it once per `requestId`, as its `Sends` does. */
 function computer() {
   const known = new Set();
-  const mac = { ran: [], step: 'step-1', lost: 0, late: null, refuses: null, on() {} };
+  const mac = { ran: [], stopped: 0, step: 'step-1', lost: 0, late: null, refuses: null, on() {} };
   const view = () => ({ rounds: [], needs: [], deliverables: [], summary: { id: 'run', hostId: 'h1', title: 'Export', at: 1,
     status: 'running', from: { sessionId: 'source' }, agents: [], updatedAt: 1,
     steps: [{ id: 'build', name: 'Build', state: 'running', rounds: 1, sessionId: mac.step }] } });
@@ -23,6 +23,7 @@ function computer() {
   mac.call = async ({ method, params }) => {
     mac.on(method);
     if (method === 'sessions.checkSend') return { result: { sent: known.has(params.scope + params.requestId) } };
+    if (method === 'tasks.cancel') mac.stopped++;
     if (method === 'sessions.queue' || method === 'tasks.note') {
       if (mac.refuses) throw mac.refuses;
       const sent = [params.sessionId ?? params.taskId, params.text ?? params.content[0].text, params.requestId];
@@ -186,7 +187,7 @@ test('one that could not be read is shown before anything of it goes', async () 
   assert.ok(store.workflowNoteRevision > workflowNoteRevision);
 });
 
-test('nothing is told for someone else who signed in while the computer was asked', async () => {
+test('nothing is told or stopped for someone else who signed in while the computer was asked', async () => {
   const mac = computer();
   const store = device(mac).start();
   const note = noteOf(store);
@@ -194,5 +195,10 @@ test('nothing is told for someone else who signed in while the computer was aske
   mac.on = method => { if (method === 'tasks.get') store.signIn('bob'); };
   await assert.rejects(store.sendWorkflowNote('h1', 'run', 'step-1'), HostRequestNotStarted);
   assert.deepEqual([noteOf(store).text(), note.text(), note.unanswered()], ['', WORDS, undefined]);
-  assert.deepEqual(mac.ran, []);
+  store.signIn('ann');
+  assert.equal(await store.stopEmptyWorkflow('h1', 'run'), false);
+  assert.deepEqual([mac.ran, mac.stopped], [[], 0]);
+  mac.on = () => {};
+  assert.equal(await store.stopEmptyWorkflow('h1', 'run'), true);
+  assert.equal(mac.stopped, 1);
 });

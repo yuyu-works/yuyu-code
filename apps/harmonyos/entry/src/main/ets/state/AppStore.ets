@@ -4355,8 +4355,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async stopEmptyWorkflow(hostId: string, taskId: string): Promise<boolean> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return false;
+    // Whoever uses the computer by the time it answers did not ask for this.
+    const mine = this.hostWriteGuard(hostId);
     const view = (await client.call(client.wire.getTask(taskId))).taskView;
-    if (!view || this.clients.get(hostId) !== client) return false;
+    if (!view || !mine()) return false;
     this.upsertTaskView(hostId, view);
     if (!activeWorkflow(view.summary)) return true;
     if (!canStopWorkflowImmediately(view.summary, view.deliverables?.length, view.needs)) return false;
