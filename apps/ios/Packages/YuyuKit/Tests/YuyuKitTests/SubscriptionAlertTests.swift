@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @testable import YuyuKit
@@ -53,6 +54,173 @@ import Testing
   ) -> SubscriptionAlert.Destination? {
     let now = sent.addingTimeInterval(age)
     return message.destination(pairedHost: host, snapshot: (host.id, now, agents, providers), now: now)
+  }
+
+  private func delivered(_ fields: JSONObject) throws -> PushNotice {
+    let content = try #require(PushContent(json: .object(fields), subscriptions: true))
+    let notice = try #require(PushNotice(content))
+    return try #require(PushNotice(userInfo: notice.userInfo))
+  }
+
+  @Test func deliveryPreservesRouteAndTimeWithoutPrintingThem() throws {
+    let notice = try delivered(event)
+    #expect(try SubscriptionAlert(notice: notice) == alert(event))
+    var changed = event
+    changed["route"] = nil
+    #expect(try delivered(changed) != notice)
+    changed = event
+    changed["at"] = .double((sent.timeIntervalSince1970 + 1) * 1000)
+    #expect(try delivered(changed) != notice)
+    let route = try #require(event["route"]?.stringValue)
+    for text in [String(describing: notice), String(reflecting: notice)] {
+      #expect(!text.contains(route))
+      #expect(!text.contains(sent.description))
+      #expect(!text.contains("1800000000"))
+    }
+  }
+
+  @MainActor
+  @Test func tapsUseOnlyTheFreshAccountAndBothHostReplies() async throws {
+    let store = KnownHostStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.file) }
+    try store.save(host)
+    let account = await AccountSetup().signedIn()
+    let notice = try delivered(event)
+    let original = try agent()
+    let replacement = try agent(account: "workspace/b")
+    let tap = SubscriptionAlertTap()
+    let time = sent.addingTimeInterval(1)
+    func open(_ notice: PushNotice, _ agents: [AgentStatus]) async -> SubscriptionAlert.Destination? {
+      await tap.destination(for: notice, store: store, owner: account.pairingAccount, now: { time }) { timeout in
+        #expect(timeout == .seconds(3))
+        return try await SubscriptionAlertTap.profiles(from: HostClient(channel: ProfilesHost(agents: agents)))
+      }
+    }
+    #expect(await open(notice, [original]) == detail)
+    #expect(await open(notice, [replacement]) == usage)
+    var grouped = event
+    grouped["keys"] = ["one", "two"]
+    #expect(await open(try delivered(grouped), [original]) == usage)
+    let old = try #require(
+      PushNotice(userInfo: [
+        "kettu": """
+        {"host":"\(notice.host)","hostName":"Studio","tag":"test","kind":"subscriptionExpiry","agentId":"codex~work","limitLevel":"soon"}
+        """
+      ]))
+    #expect(old.subscriptionRoute == nil && old.subscriptionSentAt == nil)
+    #expect(await open(old, [original]) == usage)
+    let client = HostClient(channel: ProfilesHost(agents: [original], supportsProviders: false))
+    #expect(try await client.listAllAgentProviders().isEmpty)
+    let incomplete = await tap.destination(for: notice, store: store, owner: account.pairingAccount, now: { time }) {
+      _ in
+      try await SubscriptionAlertTap.profiles(from: client)
+    }
+    #expect(incomplete == usage)
+  }
+
+  private struct ProfilesHost: HostChannel {
+    let agents: [AgentStatus]
+    var supportsProviders = true
+
+    func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+    func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      if method == "agents.list" { return try JSONValue(encoding: agents) }
+      #expect(method == "agentProviders.listAll")
+      guard supportsProviders else { throw HostRequestError(code: "unknown_method", message: "") }
+      return .object([:])
+    }
+  }
+
+  @MainActor
+  @Test func unpairedOrRemovedSendersNeverStartARead() async throws {
+    let store = KnownHostStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.file) }
+    let account = await AccountSetup().signedIn()
+    let notice = try delivered(event)
+    var removed = host
+    removed.wasRemoved = true
+    for pairing in [nil, removed] {
+      if let pairing { try store.save(pairing) }
+      let result = await SubscriptionAlertTap().destination(for: notice, store: store, owner: account.pairingAccount) {
+        _ in
+        Issue.record("Read from an unavailable pairing")
+        return ([], [:])
+      }
+      #expect(result == nil)
+    }
+  }
+
+  @MainActor
+  @Test func tapsRejectLateSuccessAndFallBackOnFailure() async throws {
+    let store = KnownHostStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.file) }
+    try store.save(host)
+    let account = await AccountSetup().signedIn()
+    let notice = try delivered(event)
+    let original = try agent()
+    let tap = SubscriptionAlertTap()
+    var instant = ContinuousClock.now
+    let late = await tap.destination(
+      for: notice, store: store, owner: account.pairingAccount, now: { sent }, instant: { instant }
+    ) { timeout in
+      #expect(timeout == .seconds(3))
+      instant += .seconds(3)
+      return ([original], [:])
+    }
+    #expect(late == usage)
+    let timedOut = await tap.destination(
+      for: notice, store: store, owner: account.pairingAccount, now: { sent }, instant: { instant }
+    ) { timeout in
+      instant += timeout
+      throw URLError(.timedOut)
+    }
+    #expect(timedOut == usage)
+    let failed = await tap.destination(for: notice, store: store, owner: account.pairingAccount, now: { sent }) { _ in
+      throw URLError(.notConnectedToInternet)
+    }
+    #expect(failed == usage)
+  }
+
+  @Observable fileprivate final class Navigation { var page = 0 }
+
+  enum Interruption: CaseIterable { case anotherTap, navigation, removal, repaired, signOut, switchAccount }
+
+  @MainActor
+  @Test(arguments: Interruption.allCases)
+  func interruptedTapsCannotNavigate(_ interruption: Interruption) async throws {
+    let store = KnownHostStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: store.file) }
+    try store.save(host)
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let notice = try delivered(event)
+    let original = try agent()
+    let tap = SubscriptionAlertTap()
+    let navigation = Navigation()
+    let result = await tap.destination(
+      for: notice, store: store, owner: account.pairingAccount, now: { sent },
+      observeNavigation: { _ = navigation.page }
+    ) { _ in
+      switch interruption {
+      case .anotherTap: tap.cancel()
+      case .navigation:
+        navigation.page = 1
+        navigation.page = 0
+      case .removal: try store.remove(host.id)
+      case .repaired:
+        try store.remove(host.id)
+        try store.save(host)
+      case .signOut: await account.signOut()
+      case .switchAccount:
+        await account.signOut()
+        setup.service.state.withLock { $0.id = "account-b" }
+        _ = await account.signIn { setup.service.approve($0) }
+        #expect(account.pairingAccount.id == "account-b")
+        throw URLError(.notConnectedToInternet)
+      }
+      return ([original], [:])
+    }
+    #expect(result == nil)
   }
 
   @Test func rechecksTheCurrentAccountOnThePairedComputer() throws {

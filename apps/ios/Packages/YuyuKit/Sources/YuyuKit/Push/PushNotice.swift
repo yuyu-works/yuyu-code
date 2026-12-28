@@ -2,7 +2,9 @@ import Foundation
 
 /// What the notification extension leaves in a notification it opened, for the app: enough to open
 /// its session, answer its request, mute its session, and tell when it no longer applies.
-public struct PushNotice: Codable, Hashable, Sendable {
+public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
+  public var description: String { "PushNotice(\(kind.rawValue))" }
+
   /// 权限审批通知分类：允许一次 + 打开 + 拒绝，或仅允许一次 + 打开。
   public static let permissionCategory = "permission"
   public static let allowOnlyCategory = "permission.allow"
@@ -73,6 +75,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// Digests of the opaque event keys, shared by different computers reporting the same event.
   public var subscriptionKeys: [String]?
   public var subscriptionReplay: Bool?
+  var subscriptionRoute: String?
+  var subscriptionSentAt: Date?
   /// The Bot whose chat or job it is, as `BotCard.key` names it.
   public var botKey: String?
   /// What was typed as an answer that wasn't used, on the notification that says so. Only the person
@@ -185,6 +189,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
         host: content.host, hostName: alert.safeHost(content.hostName), tag: content.tag,
         kind: .subscriptionExpiry, agentId: alert.agentId, limitLevel: alert.level.rawValue)
       subscriptionKeys = alert.digests
+      subscriptionRoute = alert.route
+      subscriptionSentAt = alert.sentAt
       return
     case .planLimit(let agent):
       kind = .planLimit
