@@ -1,5 +1,6 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
+import { activeWorkflow, canStopWorkflowImmediately, workflowNoteSession } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -854,6 +855,7 @@ import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
+import { WorkflowNote, workflowNoteId, WorkflowStepOver } from './WorkflowNote';
 import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } from './UsageLimitsFeed';
 import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
 import { UsageCalendar } from './UsageCalendar';
@@ -1277,6 +1279,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   noProjectByHost: Record<string, NoProject> = {};
   projectsLoadedHosts: Record<string, boolean> = {};
   hostOfflineSince: Record<string, number> = {};
+  /** When each computer went offline that the user then had tried again. */
+  private readonly hostTriedAgain: Map<string, number> = new Map();
   slowHosts: Record<string, boolean> = {};
   homeBotOrder: string = '';
   hostOrder: string[] = [];
@@ -2475,7 +2479,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Counts Ready to deliver items across all paired hosts (legacy helper; badge strictly uses blocking). */
   overviewReadyCount(): number {
     const combinedSessions = this.sessions.concat(this.subSessions);
-    const groups = buildHomeGroups(combinedSessions, this.tasks, this.taskSessions, null);
+    const groups = buildHomeGroups(combinedSessions, this.tasks, this.taskSessions, null, this.unlistedSessions());
     const allNodes = groups.needsYou.concat(groups.running).concat(groups.recent);
     return countOverviewReady(allNodes);
   }
@@ -3902,6 +3906,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private removeTaskLocal(hostId: string, taskId: string): void {
     const key = `${hostId}/${taskId}`;
+    this.forgetWorkflowNote(hostId, taskId);
     this.taskViewLoadedAt.delete(key);
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => !(t.hostId === hostId && t.id === taskId));
     if (this.taskViews[key] !== undefined) {
@@ -4296,6 +4301,96 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
+  private readonly workflowNotes: Map<string, WorkflowNote> = new Map();
+  /** Grows with every change of one that was not typed. */
+  workflowNoteRevision: number = 0;
+
+  /** What is typed to a workflow's steps, for who uses its computer now. */
+  workflowNote(hostId: string, taskId: string): WorkflowNote {
+    const id = workflowNoteId(hostId, taskId, this.workflowOwner());
+    let note = this.workflowNotes.get(id);
+    if (note === undefined) {
+      const changed = (): void => { this.workflowNoteRevision++; };
+      note = new WorkflowNote(id, this.drafts, (scope: string, requestId: string): Promise<boolean> =>
+        this.checkSend(hostId, scope, requestId), (): string => util.generateRandomUUID(), changed);
+      this.workflowNotes.set(id, note);
+      // Told too when one that could not be read is read after all.
+      this.tileWatchers.set(id, changed);
+    }
+    return note;
+  }
+
+  private forgetWorkflowNote(hostId: string, taskId: string): void {
+    const id = workflowNoteId(hostId, taskId, this.workflowOwner());
+    this.workflowNotes.delete(id);
+    this.tileWatchers.delete(id);
+    void this.drafts.discard(id);
+  }
+
+  async resolveWorkflowSource(hostId: string, id: string): Promise<SessionSummary | null | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      const result = await client.call(client.wire.sessionSummary(id));
+      if (client === this.clients.get(hostId)) return client.wire.workflowSource(id, result);
+    } catch (error) {
+      if (client === this.clients.get(hostId) && (error as HostCallError).code === 'not_found') return null;
+    }
+    return undefined;
+  }
+
+  /** Reads what a workflow's step did without opening its session. */
+  async readStepThread(hostId: string, sessionId: string): Promise<SessionThread | undefined> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return undefined;
+    try {
+      const thread = (await client.call(client.wire.readAheadSnapshot(rawSessionIdOf(sessionId)))).readAheadThread;
+      return this.clients.get(hostId) === client ? thread : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Stops a workflow that has nothing to lose. False when it has by now, so the user is asked first. */
+  async stopEmptyWorkflow(hostId: string, taskId: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return false;
+    // Whoever uses the computer by the time it answers did not ask for this.
+    const mine = this.hostWriteGuard(hostId);
+    const view = (await client.call(client.wire.getTask(taskId))).taskView;
+    if (!view || !mine()) return false;
+    this.upsertTaskView(hostId, view);
+    if (!activeWorkflow(view.summary)) return true;
+    if (!canStopWorkflowImmediately(view.summary, view.deliverables?.length, view.needs)) return false;
+    await this.cancelTask(hostId, taskId);
+    return true;
+  }
+
+  /**
+   * Tells the step at work what is typed to it, in its own session, or without one the workflow
+   * itself. Returns where it went, undefined when nothing did. Throws `WorkflowStepOver` once the
+   * workflow is past that step.
+   */
+  async sendWorkflowNote(hostId: string, taskId: string, stepId: string): Promise<string | undefined> {
+    const note = this.workflowNote(hostId, taskId);
+    if (!this.prepareDraftSend(workflowNoteId(hostId, taskId, this.workflowOwner()))) return undefined;
+    const client = this.requireHostClient(hostId);
+    // Whoever uses the computer by the time it answers did not write this.
+    const mine = this.hostWriteGuard(hostId);
+    return await note.send(async (): Promise<string> => {
+      if (stepId.length === 0) return taskId;
+      const view = (await client.call(client.wire.getTask(taskId))).taskView;
+      if (view === undefined) throw new Error('Missing task view');
+      if (this.clients.get(hostId) === client) this.upsertTaskView(hostId, view);
+      if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) throw new WorkflowStepOver();
+      return stepId;
+    }, async (words: string, requestId: string): Promise<void> => {
+      if (!mine()) throw new HostRequestNotStarted('offline');
+      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId);
+      else await client.call(client.wire.queueText(stepId, words, [], [], requestId));
+    });
+  }
+
   async cancelTask(hostId: string, taskId: string): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
@@ -4308,10 +4403,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  async addTaskNote(hostId: string, taskId: string, text: string): Promise<TaskViewSummary> {
+  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.addTaskNote(taskId, text));
+    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId));
     if (res.taskView !== undefined) {
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
@@ -5472,6 +5567,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return buildHomeGroups(this.sessions.concat(this.subSessions), this.tasks, this.taskSessions, null).totalNeedsYou;
   }
 
+  /** Conversations without a row in the list that a workflow may have come from. */
+  unlistedSessions(): SessionSummary[] {
+    return this.archivedSessions.concat(this.botSessions);
+  }
+
   get botNeedsYouTotal(): number {
     let total = 0;
     for (let i = 0; i < this.bots.length; i++) {
@@ -5492,6 +5592,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   isHostConnected(hostId: string): boolean {
     const h = this.hostById(hostId);
     return h !== undefined && this.signal(h) === 'connected';
+  }
+
+  /**
+   * Out of reach, also while the user has it tried again: what is shown of it stays as it was instead
+   * of flashing by.
+   */
+  isHostCutOff(hostId: string): boolean {
+    const signal = this.signal(this.hostById(hostId));
+    if (signal === 'offline' || signal === 'unreachable') return true;
+    const tried = this.hostTriedAgain.get(hostId);
+    return signal !== 'connected' && tried !== undefined && tried === this.hostOfflineSince[hostId];
+  }
+
+  async tryHostAgain(hostId: string): Promise<void> {
+    const since = this.hostOfflineSince[hostId];
+    if (since !== undefined) this.hostTriedAgain.set(hostId, since);
+    await this.reconnect(hostId);
   }
 
   requestsForBot(hostId: string, botId: string): BotRequest[] {
@@ -13672,8 +13789,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!current() || !sameVersion()) throw new Error('stale');
       }
       dispatched = true;
+      const carried = trial?.carried;
       const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId,
-        attachments, undefined, worktree, resolvedProvider, role, requestId), undefined, share ? current : undefined,
+        attachments, undefined, worktree, resolvedProvider, role, requestId,
+        carried?.hostId === hostId ? carried.documents : []), undefined, share ? current : undefined,
         share ? 'noReplay' : undefined);
       if (!response.summary) throw new Error('Missing session');
       if (preparedId !== undefined) this.clearPreparedState(hostId, preparedId);
@@ -13693,6 +13812,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return hostId + '/' + response.summary.id;
       }
       if (sent !== undefined) await this.retireNewDraft(key, hostId, sent);
+      // The user's own draft went along with it, unless it was changed or taken out since.
+      if (carried?.before && promptText?.includes(carried.before) && this.draftText(key).trim() === carried.before) {
+        this.setDraft(key, '');
+      }
       box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {

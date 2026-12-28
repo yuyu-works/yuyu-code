@@ -82,7 +82,7 @@ export function homeTreeProjectMeta(row: HomeProjectRowModel): HomeTreeProjectMe
   return {
     id: homeProjectFoldKey(row.hostId, projectPath),
     isEmpty: row.nodes.length === 0,
-    hasActiveAttention: row.line.kind === 'waiting' || row.line.kind === 'running',
+    hasActiveAttention: row.nodes.some((node: HomeNode): boolean => node.needsYou || node.group === 'running'),
   };
 }
 
