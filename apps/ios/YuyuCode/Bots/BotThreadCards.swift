@@ -61,7 +61,7 @@ struct BotJobRow: View {
   /// "now", "2 min", "3 h".
   private var since: String {
     guard let at = live?.startedAt ?? live?.createdAt, at > 0 else { return String(localized: "now") }
-    let minutes = Int((Date.now.timeIntervalSince1970 - at / 1000) / 60)
+    let minutes = Int((host.clock.hostMs() - at) / 1000 / 60)
     if minutes < 1 { return String(localized: "now") }
     return minutes < 60 ? String(localized: "\(minutes) min") : String(localized: "\(minutes / 60) h")
   }

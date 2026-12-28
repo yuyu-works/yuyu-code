@@ -103,17 +103,19 @@ struct PublishedSections: View {
 
   var body: some View {
     if !model.accountLoaded {
-      FormLoadingRow().padding(.vertical, 40).formBareRow()
+      if let error = model.accountError {
+        accountReadFailed(error)
+      } else {
+        FormLoadingRow().padding(.vertical, 40).formBareRow()
+      }
+    } else if let error = model.accountError {
+      accountReadFailed(error)
     } else if model.account == nil {
       signedOutGuide
-    } else if let published = model.published {
-      if published.account == nil {
-        signedOutGuide
-      } else {
-        content(published)
-      }
     } else if let error = model.publishedError {
       readFailed(error)
+    } else if let published = model.published, published.account == model.account {
+      content(published)
     } else {
       FormLoadingRow().padding(.vertical, 40).formBareRow()
     }
@@ -201,6 +203,15 @@ struct PublishedSections: View {
       phone.caseInsensitiveCompare(hostEmail) != .orderedSame
     else { return nil }
     return String(localized: "Publishing uses \(host.displayName)'s Kettu account, \(hostEmail), not this iPhone's.")
+  }
+
+  private func accountReadFailed(_ error: String) -> some View {
+    Section {
+      Text("Couldn't check sign-in status: \(error)")
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+      Button("Try again") { Task { await model.loadAccount() } }
+    }
   }
 
   private func readFailed(_ error: String) -> some View {
@@ -706,7 +717,9 @@ private struct PublishCheckPage: View {
       .padding(16)
     }
     .background(Palette.desk)
-    .navigationTitle(draftId == nil ? Text("Publish from a folder") : Text("Review and publish"))
+    .yuyuNavigationTitle(
+      draftId == nil ? Text("Publish from a folder") : Text("Review and publish"), ground: Palette.desk
+    )
     .navigationBarTitleDisplayMode(.inline)
     .task(id: attempt) {
       plan = nil
@@ -1108,7 +1121,7 @@ struct MineListingPage: View {
     }
     .deskForm()
     .contentMargins(.top, -16, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       MarketBar {
@@ -1130,7 +1143,13 @@ struct MineListingPage: View {
     .alert(Text("Unlist \(listing.name)?"), isPresented: $unlisting) {
       Button("Cancel", role: .cancel) {}
       Button("Unlist", role: .destructive) {
-        Task { try? await model.updateListing(listing, ListingChange(visibility: .unlisted)) }
+        Task {
+          do {
+            try await model.updateListing(listing, ListingChange(visibility: .unlisted))
+          } catch {
+            model.show(error.localizedDescription, ok: false)
+          }
+        }
       }
     } message: {
       Text(unlistBody(listing.installs.total))

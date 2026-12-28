@@ -104,8 +104,10 @@ private struct PairsComputers: ViewModifier {
 /// it, what spans them, and the account's other computers to connect.
 struct AllComputersSections: View {
   let discovery: ComputerDiscovery
+  @Binding var asking: ComputerAsk?
   let choose: (String) -> Void
   @Environment(AppModel.self) private var app
+  @State private var draggingHost: String?
 
   var body: some View {
     let hosts = app.hosts
@@ -120,7 +122,53 @@ struct AllComputersSections: View {
             ComputerOverviewRow(host: host)
           }
           .buttonStyle(.plain)
+          .opacity(draggingHost == host.id ? 0.5 : 1)
           .formRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 12))
+          .background {
+            ListDragReorder(
+              scope: "computers.all",
+              id: host.id,
+              enabled: hosts.count > 1,
+              onDragging: { active in
+                withAnimation(.snappy(duration: 0.2)) {
+                  if active {
+                    draggingHost = host.id
+                  } else if draggingHost == host.id {
+                    draggingHost = nil
+                  }
+                }
+              }
+            ) { source in
+              withAnimation(.snappy(duration: 0.2)) {
+                app.moveHost(source, to: host.id)
+              }
+            }
+          }
+          .contextMenu {
+            if hosts.count > 1, let index = hosts.firstIndex(where: { $0.id == host.id }) {
+              Section {
+                if index > 0 {
+                  Button {
+                    withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index - 1) }
+                  } label: {
+                    Label("Move up", image: .arrowUp)
+                  }
+                }
+                if index < hosts.count - 1 {
+                  Button {
+                    withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index + 2) }
+                  } label: {
+                    Label("Move down", image: .arrowDown)
+                  }
+                }
+              }
+            }
+            ComputerMenu(host: host, asking: $asking)
+          }
+        }
+      } footer: {
+        if hosts.count > 1 {
+          FormFootnoteMark { Text("Hold and drag to set the order they appear in.") }
         }
       }
       across(hosts)
@@ -129,7 +177,7 @@ struct AllComputersSections: View {
     let folded = app.otherAccountHosts.count
     if folded > 0 {
       Section {
-        NavigationLink(value: AppRoute.otherAccountHosts) {
+        RouteRow(route: .otherAccountHosts) {
           Label {
             Text("^[\(folded) computer](inflect: true) of another account")
           } icon: {
@@ -166,18 +214,18 @@ struct AllComputersSections: View {
   @ViewBuilder private func across(_ hosts: [HostModel]) -> some View {
     let updates = UpdatesDigest(hosts)
     Section {
-      NavigationLink(value: AppRoute.updates) {
+      RouteRow(route: .updates) {
         LabeledContent {
           if updates.count > 0 { Pill(Text(updates.count, format: .number), tone: .blue) }
         } label: {
           TwoLineLabel(title: Text("Updates"), note: updates.summary, icon: .download)
         }
       }
-      NavigationLink(value: AppRoute.usage(hostId: nil)) {
+      RouteRow(route: .usage(hostId: nil)) {
         // No figure: one number cannot stand for limits of separate accounts.
         TwoLineLabel(title: Text("Usage"), note: Text("Every account and its limits"), icon: .usage)
       }
-      NavigationLink(value: AppRoute.network) {
+      RouteRow(route: .network) {
         LabeledContent {
           let routes = hosts.count { $0.state.isConnected }
           if routes > 0 { Text("^[\(routes) route](inflect: true)") }

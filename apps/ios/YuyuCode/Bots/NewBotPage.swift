@@ -456,9 +456,7 @@ struct NewBotPage: View {
     let current = (model?.isEmpty == false ? model : nil) ?? models?.stringValue
     let stops = host.selectableEffortOption(agentId: agent, model: current)
     let choices = host.modelPickerChoices(for: agent, currentModel: model)
-    let modelName =
-      host.formatModelChoiceLabel(agentId: agent, model: current)
-      ?? host.agentName(agent)
+    let modelName = current.map { host.modelTitle($0, agentId: agent).words } ?? host.agentName(agent)
     let effortValue = effort ?? stops?.stringValue
     let effortName =
       host.formatEffortChoiceLabel(agentId: agent, model: current, effort: effortValue)
@@ -481,7 +479,7 @@ struct NewBotPage: View {
           .more(
             String(localized: "Model"), icon: .cpu, value: modelName,
             choices.map { choice in
-              .row(choice.name, on: choice.value == current) {
+              .row(host.modelTitle(choice.value, agentId: agent).words, on: choice.value == current) {
                 guard !creating, choice.value != model else { return }
                 model = choice.value
                 let currentEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -509,6 +507,7 @@ struct NewBotPage: View {
       }
       return items
     }
+    .truncationMode(.head)
   }
 
   // MARK: Can touch

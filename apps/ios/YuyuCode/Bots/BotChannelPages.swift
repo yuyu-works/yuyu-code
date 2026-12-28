@@ -182,6 +182,8 @@ struct BotChannelPage: View {
   @State private var testing = false
   @State private var pairing = false
   @State private var code: BotPairingCode?
+  @State private var copiedPairCode = false
+  @State private var pairCodeResetTask: Task<Void, Never>?
   @State private var scopeDraft = ""
 
   private var bot: BotView? { host.bot(botId) }
@@ -311,7 +313,8 @@ struct BotChannelPage: View {
           Image(icon: .users).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 22)
           BotRowText(
             Text(verbatim: group.title),
-            note: group.lastAt.map { Text("Group · last asked \(BotV2Labels.relativeTime($0))") } ?? Text("Group"))
+            note: group.lastAt.map { Text("Group · last asked \(BotV2Labels.relativeTime(host.clock.local($0)))") }
+              ?? Text("Group"))
           Spacer(minLength: 8)
           Button("Remove") { remove(group) }.buttonStyle(.secondary(.small)).disabled(!online)
         }
@@ -321,13 +324,23 @@ struct BotChannelPage: View {
           }
         }
       }
-      if let code, code.expiresAt > Date.now.timeIntervalSince1970 * 1000 {
+      if let code, code.expiresAt > host.clock.hostMs() {
         HStack(spacing: 12) {
           BotRowText(
             Text(verbatim: "/pair \(code.code)").font(Typography.mono(17, relativeTo: .body, weight: .semibold)),
-            note: Text("Send this to it in a private message."))
+            note: copiedPairCode
+              ? Text("Copied on this device · clears in 60 seconds.")
+              : Text("Send this to it in a private message."))
           Spacer(minLength: 8)
-          BotCopyButton(text: "/pair \(code.code)")
+          BotCopyButton(text: "/pair \(code.code)", sensitive: true) {
+            copiedPairCode = true
+            pairCodeResetTask?.cancel()
+            pairCodeResetTask = Task {
+              try? await Task.sleep(for: .seconds(4))
+              guard !Task.isCancelled else { return }
+              copiedPairCode = false
+            }
+          }
         }
       } else {
         Button(action: pair) {

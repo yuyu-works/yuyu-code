@@ -101,7 +101,7 @@ struct MarketItemPage: View {
     }
     .deskForm()
     .contentMargins(.top, -6, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let link = shareLink {

@@ -66,7 +66,8 @@ private struct WaitingLine: View {
 
 /// An agent's workflow card: the host's card, kept beside the thread, which a dock at the bottom
 /// answers; a call that names no card came from a host before those cards and is read as it was,
-/// answered on the card itself.
+/// answered on the card itself. A card the host named but its list lacks, as one that doesn't read,
+/// leaves the call's own row.
 struct WorkflowSuggestionCard: View {
   let tool: ToolEntry
   let model: SessionModel
@@ -476,7 +477,7 @@ struct WorkflowCreatedCard: View {
               ? Text("It changed since you approved it; approve it again to use it.")
               : Text("It can't start a task until you approve it."))
           if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
-            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt, clock: host.clock)
               .threadFont(12.5, relativeTo: .caption)
               .foregroundStyle(.secondary)
               .padding(.leading, 29)

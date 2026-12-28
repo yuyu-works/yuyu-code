@@ -8,14 +8,21 @@
   /// away, `new-none` one without an agent and `new-many` five, three of them Macs, with many projects.
   /// On `new-provider` a provider serves Claude Code's models, and what the computer last saw of the
   /// model's effort is out of date; on `new-waiting` the agent has not started yet, and its own
-  /// levels lack the highest the provider's model offers.
+  /// levels lack the highest the provider's model offers. `new-models` has models of one name from
+  /// several sources: a gateway with several upstreams, two providers of one name, a gateway in the
+  /// agent's own settings and an agent signed in to several providers; `new-models-down` has the
+  /// gateway not running.
   enum NewSessionGallery {
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     static var isOn: Bool {
-      ["new", "new-one", "new-off", "new-none", "new-many", "new-provider", "new-waiting"].contains(page ?? "")
+      [
+        "new", "new-one", "new-off", "new-none", "new-many", "new-provider", "new-waiting", "new-models",
+        "new-models-down",
+      ].contains(page ?? "")
     }
 
     fileprivate static var waits: Bool { page == "new-waiting" }
+    private static var showsSources: Bool { page?.hasPrefix("new-models") == true }
 
     @MainActor static func stage(_ app: AppModel) {
       app.account.showGallery(YouGallery.account(), clients: YouGallery.clients(.now))
@@ -30,14 +37,16 @@
       answers["sessions.list"] = .array(sessions(now))
       answers["projects.list"] = projects(["habit-tracker", "kettu-ios", "habits-web"], now)
       answers["roles.list"] = ["roles": roles]
+      answers["roles.listEditable"] = ["occupiedSlugs": [], "roles": []]
       answers["commands.list"] = ["commands": []]
       if page == "new-provider" || page == "new-waiting" { answers.merge(provider) { $1 } }
+      if showsSources { answers.merge(sources) { $1 } }
       let flows = MarketplaceGallery.hosts().first?.client.channel
       let mac = HostModel(
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
         channel: NewSessionChannel(
           answers: answers, cpu: 34, memory: (24.5, "plenty"), away: page == "new-off", workflows: flows))
-      if ["new-one", "new-off", "new-provider", "new-waiting"].contains(page) { return [mac] }
+      if showsSources || ["new-one", "new-off", "new-provider", "new-waiting"].contains(page) { return [mac] }
       if page == "new-many" { return many(answers, now) }
       var box = answers
       box["sessions.list"] = []
@@ -158,7 +167,15 @@
       gemini["authMethods"] = [["id": "google", "name": "Sign in with Google", "type": "agent"]]
       var opencode = find("opencode") ?? [:]
       opencode["hidden"] = false
-      return [claude, codex, gemini, opencode].filter { !$0.isEmpty }.map(JSONValue.object)
+      if showsSources { opencode["disabled"] = false }
+      var gateway = claude
+      gateway["id"] = "claude-code~gateway"
+      gateway["name"] = "Claude Code 2"
+      gateway["account"] = ["kind": "gateway", "label": "Custom model gateway"]
+      gateway["limits"] = []
+      gateway["color"] = "green"
+      let agents = showsSources ? [claude, gateway, codex, opencode] : [claude, codex, gemini, opencode]
+      return agents.filter { !$0.isEmpty }.map(JSONValue.object)
     }
 
     /// The main agents on a computer that has none yet: Claude Code's program is there.
@@ -254,8 +271,56 @@
       ]
     }
 
+    /// Claude Code with its models replaced by those of a gateway in its own settings.
+    private static var gatewayConfig: JSONValue {
+      withModels(
+        [
+          ("opencode/deepseek-v4.1-flash[1m]", "DeepSeek V4.1 Flash · opencode"),
+          ("workbuddy/deepseek-v4.1-flash[1m]", "DeepSeek V4.1 Flash · workbuddy"),
+          ("workbuddy/minimax-m4", "MiniMax-M4 · workbuddy"), ("opencode/glm-5.4", "GLM-5.4 · opencode"),
+          ("qoder/qwen-4-max", "Qwen 4 Max · qoder"), ("qoder/kimi-k3", "Kimi K3 · qoder"),
+          ("opencode/kimi-k3", "Kimi K3 · opencode"),
+        ].map { ["value": .string($0.0), "name": .string($0.1), "description": "via magpie"] })
+    }
+
+    /// An agent signed in to several providers of its own.
+    private static var opencodeConfig: JSONValue {
+      withModels(
+        [
+          ("openrouter/anthropic/claude-opus-5.6", "Claude Opus 5.6", "OpenRouter"),
+          ("openrouter/deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "OpenRouter"),
+          ("openrouter/z-ai/glm-5.4", "GLM-5.4", "OpenRouter"),
+          ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "DeepSeek"),
+          ("deepseek/deepseek-v4.1-pro", "DeepSeek V4.1 Pro", "DeepSeek"),
+          ("opencode/grok-5", "Grok 5", "OpenCode Zen"),
+          ("opencode/gpt-6.2-sol", "GPT-6.2 Sol", "OpenCode Zen"),
+        ].map { ["value": .string($0.0), "name": .string($0.1), "group": .string($0.2)] })
+    }
+
+    private static func withModels(_ models: [JSONValue]) -> JSONValue {
+      guard case .array(let config) = claudeConfig else { return claudeConfig }
+      return .array(
+        config.map { option in
+          guard case .object(var fields) = option, fields["id"]?.stringValue == "model" else { return option }
+          fields["value"] = models.first?["value"]
+          fields["choices"] = .array(models)
+          return .object(fields)
+        })
+    }
+
+    private static func config(of agent: String) -> JSONValue {
+      switch agent {
+      case "codex": codexConfig
+      case "claude-code~gateway": gatewayConfig
+      case "opencode" where showsSources: opencodeConfig
+      default: page == "new-provider" ? servedConfig : claudeConfig
+      }
+    }
+
     private static var options: [JSONValue] {
-      [("claude-code", claudeConfig), ("codex", codexConfig)].map { id, config in
+      let own = [("claude-code", claudeConfig), ("codex", codexConfig)]
+      let more = [("claude-code~gateway", gatewayConfig), ("opencode", opencodeConfig)]
+      return (showsSources ? own + more : own).map { id, config in
         [
           "agentId": .string(id), "config": config, "levels": page == "new-provider" ? ["opus": servedEffort] : [:],
           "remembered": [:], "defaults": [:], "observedAt": 1_795_351_008_484,
@@ -313,6 +378,60 @@
       ],
     ]
 
+    private static var sources: [String: JSONValue] {
+      func provider(_ id: String, _ name: String, _ endpoints: JSONValue, _ models: [(String, String, Int)])
+        -> JSONValue
+      {
+        let down = id == "magpie" && page == "new-models-down"
+        return [
+          "id": .string(id), "name": .string(name), "kind": "custom", "authKind": "bearer", "endpoints": endpoints,
+          "key": ["set": true, "last4": "8f2a"],
+          "status": ["state": down ? "unreachable" : "connected", "checkedAt": 1_795_351_008_484],
+          "models": .array(
+            models.map {
+              [
+                "id": .string($0.0), "name": .string($0.1), "contextWindow": .double(Double($0.2)), "enabled": true,
+                "source": "synced", "reasoning": true, "reasoningLevels": ["low", "medium", "high", "max"],
+              ]
+            }),
+        ]
+      }
+      return [
+        "providers.list": [
+          provider(
+            "magpie", "Magpie", ["anthropic": "http://127.0.0.1:8317"],
+            [
+              ("opencode/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", 1_000_000),
+              ("workbuddy/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", 1_000_000),
+              ("workbuddy/minimax-m4", "MiniMax-M4", 512_000), ("opencode/glm-5.4", "GLM-5.4", 256_000),
+              ("qoder/qwen-4-max", "Qwen 4 Max", 256_000), ("qoder/kimi-k3", "Kimi K3", 256_000),
+              ("opencode/kimi-k3", "Kimi K3", 256_000),
+            ]),
+          provider(
+            "deepseek", "DeepSeek", ["anthropic": "https://api.deepseek.com/anthropic"],
+            [
+              ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", 1_000_000),
+              ("deepseek-v4.1-pro", "DeepSeek V4.1 Pro", 1_000_000),
+            ]),
+          provider(
+            "proxy-1", "Proxy", ["responses": "https://a.example.com/v1"],
+            [("gpt-6.2-sol", "GPT-6.2 Sol", 922_000), ("gpt-6.2-luna", "GPT-6.2 Luna", 922_000)]),
+          provider(
+            "proxy-2", "Proxy", ["responses": "https://b.example.com/v1"], [("gpt-6.2-sol", "GPT-6.2 Sol", 922_000)]),
+        ],
+        "agentProviders.listAll": [
+          "claude-code": [
+            "bindings": [["providerId": "magpie"], ["providerId": "deepseek"]],
+            "defaultSelection": ["kind": "provider", "providerId": "magpie", "model": "opencode/deepseek-v4.1-flash"],
+          ],
+          "codex": [
+            "bindings": [["providerId": "proxy-1"], ["providerId": "proxy-2"]],
+            "defaultSelection": ["kind": "provider", "providerId": "proxy-2", "model": "gpt-6.2-sol"],
+          ],
+        ],
+      ]
+    }
+
     private static let roles: JSONValue = [
       [
         "ref": "reviewer", "title": "Reviewer", "description": "Reads diffs and finds what breaks",
@@ -335,7 +454,7 @@
         "title": nil, "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": .double(now),
         "updatedAt": .double(now), "origin": "user", "missing": false,
         "prepared": [
-          "config": agent == "codex" ? codexConfig : page == "new-provider" ? servedConfig : claudeConfig,
+          "config": config(of: agent),
           "openedAt": .double(now),
           "commands": [
             ["name": "review", "description": "Review the current changes"],

@@ -117,7 +117,8 @@ struct SshServerPage: View {
           SetRow(
             Text(verbatim: bot.name),
             note: level == .exec ? Text("Bot · runs any command") : Text("Bot · only reads"),
-            lead: .view(BotAvatarView(avatar: bot.avatar, size: 24)),
+            lead: .view(
+              BotAvatarView(avatar: bot.avatar, size: 24, host: host, botId: bot.id, fallbackName: bot.name)),
             value: level == .exec ? Text("Full access") : Text("Read-only"))
         }
       }

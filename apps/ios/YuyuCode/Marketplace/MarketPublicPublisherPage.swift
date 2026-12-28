@@ -91,7 +91,7 @@ struct MarketPublicPublisherPage: View {
     }
     .deskForm()
     .contentMargins(.top, -10, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .modifier(MarketSheetPresenter(open: $open))
     .marketToasts(quiet: open != nil)

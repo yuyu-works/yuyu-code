@@ -299,6 +299,26 @@ struct HomeRunningTests {
     #expect(!items.contains { $0.group == .running })
   }
 
+  @Test(arguments: [false, true])
+  func escalationClaimsOnlyItsTargetBeforeRunningDispatches(escalationFirst: Bool) throws {
+    let running = BotRequest(
+      id: "job", botId: "b", title: "Build", targetHostId: "remote", sessionId: "work", status: .running)
+    var approval = running
+    approval.id = "ask"
+    approval.status = .approvalTimeout
+    approval.escalatedEntryId = "permission"
+    let local = try makeOverviewSession(id: "work", status: .running)
+    let remote = try makeOverviewSession(id: "work", status: .running, origin: .botWork)
+    func collect(_ request: BotRequest) -> [String] {
+      let home = OverviewRunningNowHostSnapshot(hostId: "mac", botRequests: [running], sessions: [local])
+      let target = OverviewRunningNowHostSnapshot(hostId: "remote", botRequests: [request], sessions: [remote])
+      return OverviewRunningNowLogic.collect(hosts: escalationFirst ? [target, home] : [home, target]).map(\.id)
+    }
+    #expect(collect(approval) == ["session:mac/work"])
+    approval.supersededBy = "replacement"
+    #expect(Set(collect(approval)) == ["botreq:mac/job", "session:mac/work"])
+  }
+
   @Test func dispatchHeldOnlyForBackgroundTasksDoesNotRun() throws {
     let work = try makeOverviewSession(
       id: "work", status: .running, origin: .botWork, phase: "waiting_background", backgroundTasks: 1)

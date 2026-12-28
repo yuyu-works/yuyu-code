@@ -183,6 +183,15 @@ public struct HostClient: Sendable {
       call("sessions.snapshot", ["sessionId": .string(sessionId), "from": end]))
   }
 
+  /// What names a session's models, read without its entries: from a position past its last one.
+  public func modelMenus(_ sessionId: String) async throws -> ModelMenus {
+    let end: JSONValue = .int(Int(Int32.max))
+    let read: SessionSnapshot = try await timed(
+      call("sessions.snapshot", ["sessionId": .string(sessionId), "from": end]))
+    return ModelMenus(
+      config: try (read.session["config"] ?? []).decode(), provider: try? read.session["provider"]?.decode())
+  }
+
   private func timed(_ snapshot: SessionSnapshot) async -> SessionSnapshot {
     await clock.read(hostNow: snapshot.hostNow, at: .now)
     return snapshot
@@ -247,6 +256,16 @@ public struct HostClient: Sendable {
     let result = try await channel.request(
       "sessions.checkSend", ["scope": .string(scope), "requestId": .string(requestId)])
     return result["sent"]?.boolValue ?? false
+  }
+
+  /// Whether the send `requestId` to `scope` ran; nil while the host still runs it.
+  public func sendRan(_ requestId: String, to scope: String) async throws -> Bool? {
+    let result = try await channel.request(
+      "sessions.checkSend", ["scope": .string(scope), "requestId": .string(requestId)])
+    guard let sent = result["sent"]?.boolValue else { return nil }
+    if sent { return true }
+    if let pending = result["pending"], pending.boolValue != false { return nil }
+    return false
   }
 
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks
@@ -357,8 +376,15 @@ public struct HostClient: Sendable {
     try await send("sessions.rename", ["sessionId": .string(sessionId), "title": title.map(JSONValue.string) ?? .null])
   }
 
-  public func pin(_ sessionId: String, pinned: Bool) async throws {
-    try await send("sessions.pin", ["sessionId": .string(sessionId), "pinned": .bool(pinned)])
+  public func pin(
+    _ sessionId: String,
+    pinned: Bool,
+    scope: PinScope? = nil,
+    sidebarPins: Bool = false
+  ) async throws {
+    let params = try PinWireParams.sessionPin(
+      sessionId: sessionId, pinned: pinned, scope: scope, sidebarPins: sidebarPins)
+    try await send("sessions.pin", .object(params))
   }
 
   /// Archives the session with its sub-sessions, or with `subSessions` false only it and its

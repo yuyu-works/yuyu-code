@@ -15,7 +15,7 @@ struct BotChatRoute: Hashable, Codable {
   var revealRequestId: String? = nil
 }
 
-/// 指向某只 Bot 的三段式工作面板（Tasks / Memory / Space）。
+/// Route to one of a Bot's dedicated pages (Tasks, Memory, or Files).
 struct BotPanelRoute: Hashable, Codable {
   enum Tab: String, Hashable, Codable, CaseIterable, Identifiable {
     case tasks

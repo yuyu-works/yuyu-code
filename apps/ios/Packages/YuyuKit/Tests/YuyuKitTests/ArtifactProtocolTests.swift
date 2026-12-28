@@ -449,3 +449,31 @@ private func json(_ text: String) throws -> JSONValue {
     }
   }
 }
+
+@Suite struct CommentSubmissionTests {
+  @Test func rejectsBlankDraftsAndPreservesRawTextForMatching() {
+    #expect(CommentSubmission(draft: "") == nil)
+    #expect(CommentSubmission(draft: "  \n\t ") == nil)
+
+    let submission = CommentSubmission(draft: "  Fix spacing \n")
+    #expect(submission?.body == "Fix spacing")
+    #expect(submission?.sent == "  Fix spacing \n")
+    #expect(submission?.shouldClear(current: "  Fix spacing \n", succeeded: true) == true)
+    #expect(submission?.shouldClear(current: "Fix spacing", succeeded: true) == false)
+  }
+
+  @Test func keepsDraftOnFailureOrWhenEditedDuringSend() {
+    let comment = CommentSubmission(draft: "First note")!
+    #expect(comment.shouldClear(current: "First note", succeeded: false) == false)
+    #expect(comment.shouldClear(current: "First note, updated", succeeded: true) == false)
+    #expect(comment.shouldClear(current: "Different note", succeeded: true) == false)
+    #expect(comment.shouldClear(current: "First note", succeeded: true) == true)
+
+    let reply = CommentSubmission(draft: "Looks good", target: "thr_1")!
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_1", succeeded: false) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_2", succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: nil, succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good and ship", target: "thr_1", succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_1", succeeded: true) == true)
+  }
+}

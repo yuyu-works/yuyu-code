@@ -70,9 +70,15 @@ final class ThreadRefDirectory {
 
   // MARK: Opening
 
-  /// Opens the session or the job a link names, when this device lists it. The link is an agent's:
-  /// it can lead to a page of a listed record and do nothing else.
+  /// Opens the session or the job a link names, when this device lists it, or the artifact one
+  /// names, whose viewer says so when the computer has none. The link is an agent's: it can lead
+  /// to such a page and do nothing else.
   func open(_ url: URL) -> Bool {
+    if let id = Artifacts.id(link: url.absoluteString), let app = host.app {
+      Self.dismissSheets()
+      app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+      return true
+    }
     guard let target = ThreadRefs.parse(link: url.absoluteString), let record = find(target), let app = host.app else {
       return false
     }

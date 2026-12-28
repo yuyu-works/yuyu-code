@@ -25,6 +25,7 @@ struct WorkLine: View {
   let model: SessionModel
   /// The last thing in the thread of a turn that still runs.
   var latest = false
+  @Environment(\.openInPlace) private var openInPlace
 
   /// 工作组标识，用于将展开状态按组持久化到 `SessionModel`，避免增量补丁重绘丢失展开态。
   private var workId: String { id ?? ("work:" + (steps.first?.id ?? "")) }
@@ -115,7 +116,7 @@ struct WorkLine: View {
   private var running: Bool { steps.contains(where: \.isActive) }
 
   private func toggle() {
-    model.toggleWorkExpanded(workId)
+    openInPlace { model.toggleWorkExpanded(workId) }
   }
 
   /// "Edited 2 files, running 1 command" in gray, the failures in red, then the latest thought's
@@ -409,6 +410,7 @@ struct StepRow: View {
   var first = false
   var last = false
   var lone = false
+  @Environment(\.openInPlace) private var openInPlace
 
   init(step: WorkStep, model: SessionModel, first: Bool = false, last: Bool = false, lone: Bool = false) {
     self.step = step
@@ -532,7 +534,7 @@ struct StepRow: View {
   }
 
   private func toggle() {
-    model.toggleToolExpanded(step.id, defaultOpen: defaultOpen)
+    openInPlace { model.toggleToolExpanded(step.id, defaultOpen: defaultOpen) }
   }
 }
 
@@ -998,6 +1000,7 @@ private struct CardSection<Content: View>: View {
 /// Show all.
 private struct ClampedCommand: View {
   let command: String
+  @Environment(\.openInPlace) private var openInPlace
   @State private var whole = false
   @State private var isLong = false
 
@@ -1066,7 +1069,7 @@ private struct ClampedCommand: View {
       }
       if long {
         Button {
-          whole.toggle()
+          openInPlace { whole.toggle() }
         } label: {
           HStack(spacing: 4) {
             Image(icon: whole ? .chevronUp : .chevronDown).font(Typography.icon(13))
@@ -1090,6 +1093,7 @@ private struct ClampedCommand: View {
 private struct OutputSection: View {
   let label: LocalizedStringKey
   let text: String
+  @Environment(\.openInPlace) private var openInPlace
   @State private var whole = false
 
   private struct Prepared {
@@ -1138,7 +1142,7 @@ private struct OutputSection: View {
       VStack(alignment: .leading, spacing: 4) {
         if prepared.hidden > 0 {
           Button {
-            whole = true
+            openInPlace { whole = true }
           } label: {
             HStack(spacing: 5) {
               Image(icon: .chevronRight).font(Typography.icon(11))

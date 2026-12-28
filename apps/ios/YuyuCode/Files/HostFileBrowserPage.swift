@@ -18,7 +18,11 @@ struct HostFileBrowserPage: View {
   @State private var truncated = false
   @AppStorage("hostFiles.hidden") private var includeHidden = false
   @State private var query = ""
-  @State private var loading = false
+  @State private var load = LatestLoad()
+  /// Ends the wait of whoever awaits the pending load, as pulling to refresh does.
+  @State private var stopAwaiting: AsyncStream<Void>.Continuation?
+  /// The first folder was given up on, so there is none to show.
+  @State private var gaveUp = false
   @State private var error: String?
   @State private var downloadingPath: String?
   @State private var previewItem: SharedFileItem?
@@ -48,8 +52,12 @@ struct HostFileBrowserPage: View {
           .padding(.top, 4)
           .padding(.bottom, 8)
         if !currentPath.isEmpty { crumbs }
-        if entries.isEmpty, loading || !host.state.isConnected {
+        if entries.isEmpty, load.pending != nil || !host.state.isConnected {
           LoadingRow(host: host).padding(.horizontal, 20).padding(.top, 20)
+        } else if gaveUp, currentPath.isEmpty {
+          Button("Try again") { Task { await reload(preferPending: true) } }
+            .buttonStyle(.secondary(.small))
+            .padding(.top, 20)
         } else if filteredEntries.isEmpty {
           Text(query.isEmpty ? "This folder is empty." : "Nothing here has that name.")
             .font(Typography.scaled(15, relativeTo: .subheadline))
@@ -95,18 +103,21 @@ struct HostFileBrowserPage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if !currentPath.isEmpty, host.state.isConnected { bar }
     }
-    .refreshable { await reload() }
-    .task(id: host.state.isConnected) { if entries.isEmpty { await loadInitial() } }
+    .refreshable { await reload(preferPending: currentPath.isEmpty) }
+    .task(id: host.state.isConnected) { if entries.isEmpty { await open(currentPath.isEmpty ? nil : currentPath) } }
     .onChange(of: includeHidden) {
       Task { await reload() }
     }
-    .onDisappear { cleanupTemp() }
+    .onDisappear {
+      giveUp()
+      cleanupTemp()
+    }
     .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { send($0) }
     .sheet(item: $previewItem) { item in
       NavigationStack {
         QuickLookPreview(url: item.url)
           .ignoresSafeArea(edges: .bottom)
-          .navigationTitle(Text(verbatim: item.name))
+          .yuyuNavigationTitle(Text(verbatim: item.name), ground: Color(.systemBackground))
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -172,6 +183,13 @@ struct HostFileBrowserPage: View {
       Text("This moves the item to Trash on \(host.displayName) when available.")
     }
     .failureAlert($error)
+    .stillWaitingAlert(asksToWait, host: host, keepWaiting: { load.keepWaiting() }, cancel: cancelLoad)
+  }
+
+  /// Only one thing asks at a time: the notice waits behind a failure, another prompt or a sheet.
+  private var asksToWait: Bool {
+    load.asks && host.state.isConnected && error == nil && !newFolderPrompt && renameTarget == nil
+      && deleteTarget == nil && editingEntry == nil && previewItem == nil && shareItem == nil && !picking
   }
 
   // MARK: The way here
@@ -179,7 +197,22 @@ struct HostFileBrowserPage: View {
   /// "Home › code › habit-tracker": each folder on the way down opens again.
   private var crumbs: some View {
     let steps = steps
-    return ScrollViewReader { proxy in
+    return HStack(spacing: 0) {
+      crumbTrail(steps)
+      // A folder with a row of its own says so there; a crumb or a place from the menu says it here.
+      if let target = load.pending?.target, target != currentPath,
+        !filteredEntries.contains(where: { $0.path == target })
+      {
+        DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
+          .padding(.trailing, 20)
+          .accessibilityElement()
+          .accessibilityLabel("Loading")
+      }
+    }
+  }
+
+  private func crumbTrail(_ steps: [(name: String, path: String)]) -> some View {
+    ScrollViewReader { proxy in
       ScrollView(.horizontal) {
         HStack(spacing: 6) {
           ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
@@ -187,7 +220,7 @@ struct HostFileBrowserPage: View {
               Image(icon: .chevronRight).font(Typography.icon(12, .semibold)).foregroundStyle(Palette.faint)
             }
             Button {
-              Task { await openDirectory(step.path) }
+              Task { await open(step.path) }
             } label: {
               Text(verbatim: step.name)
                 .fontWeight(index == steps.count - 1 ? .semibold : .regular)
@@ -239,7 +272,7 @@ struct HostFileBrowserPage: View {
       items.append(.line)
       items += roots.map { root in
         .row(root.label, icon: icon(forRoot: root.kind), on: currentPath == root.path) {
-          Task { await openDirectory(root.path) }
+          Task { await open(root.path) }
         }
       }
     }
@@ -272,7 +305,7 @@ struct HostFileBrowserPage: View {
 
   private func row(_ entry: HostFsEntry) -> some View {
     Button {
-      Task { if entry.isDirectory { await openDirectory(entry.path) } else { await openFile(entry) } }
+      Task { if entry.isDirectory { await open(entry.path) } else { await openFile(entry) } }
     } label: {
       HStack(spacing: 12) {
         Image(icon: entry.isDirectory ? .folder : fileIcon(for: entry.name))
@@ -283,8 +316,10 @@ struct HostFileBrowserPage: View {
           .lineLimit(1)
           .truncationMode(.middle)
         Spacer(minLength: 8)
-        if downloadingPath == entry.path {
+        if downloadingPath == entry.path || load.pending?.target == entry.path {
           DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
+            .accessibilityElement()
+            .accessibilityLabel("Loading")
         } else {
           Text(verbatim: facts(entry)).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
             .lineLimit(1).layoutPriority(1)
@@ -377,43 +412,71 @@ struct HostFileBrowserPage: View {
 
   // MARK: Reading and changing
 
-  private func loadInitial() async {
-    loading = true
-    defer { loading = false }
-    do {
-      let result = try await host.client.fsRoots()
-      roots = result.roots
-      sep = result.sep
-      home = result.home
-      let first = result.home.isEmpty ? result.roots.first?.path ?? "/" : result.home
-      await openDirectory(currentPath.isEmpty ? start ?? first : currentPath)
-      if currentPath.isEmpty, start != nil { await openDirectory(first) }
-    } catch {
-      self.error = error.localizedDescription
-    }
+  /// Reads the current folder again; only an empty initial load retries a pending target.
+  private func reload(preferPending: Bool = false) async {
+    await open(load.reloadTarget(currentPath: currentPath, preferPending: preferPending), again: true)
   }
 
-  private func reload() async {
-    guard !currentPath.isEmpty else {
-      await loadInitial()
-      return
+  /// Opens a folder, the one the page starts at for nil, and returns once it is answered, replaced
+  /// or given up. The request runs in a task of its own, which outlives the view's.
+  private func open(_ path: String?, again: Bool = false) async {
+    guard let ticket = load.begin(path, again: again) else { return }
+    stopAwaiting?.finish()
+    let (ended, end) = AsyncStream<Void>.makeStream()
+    stopAwaiting = end
+    gaveUp = false
+    let notice = Task {
+      try await Task.sleep(for: LatestLoad.noticeAfter)
+      load.overdue(ticket)
     }
-    await openDirectory(currentPath)
+    Task {
+      defer {
+        notice.cancel()
+        end.finish()
+      }
+      await read(ticket)
+    }
+    for await _ in ended {}
   }
 
-  private func openDirectory(_ path: String) async {
-    query = path == currentPath ? query : ""
-    loading = true
-    defer { loading = false }
+  private func read(_ ticket: LatestLoad.Ticket) async {
     do {
-      let listing = try await host.client.fsListDir(path: path, includeHidden: includeHidden)
+      if home.isEmpty {
+        let result = try await host.client.fsRoots()
+        roots = result.roots
+        sep = result.sep
+        home = result.home
+      }
+      guard load.pending == ticket else { return }
+      let first = home.isEmpty ? roots.first?.path ?? "/" : home
+      let listing: HostFsListDirResult
+      do {
+        listing = try await host.client.fsListDir(path: ticket.target ?? start ?? first, includeHidden: includeHidden)
+      } catch {
+        // The folder the page was to open on cannot be read: the home folder stands in.
+        guard load.pending == ticket, ticket.target == nil, start != nil else { throw error }
+        listing = try await host.client.fsListDir(path: first, includeHidden: includeHidden)
+      }
+      guard load.finish(ticket) else { return }
+      if listing.path != currentPath { query = "" }
       currentPath = listing.path
       entries = listing.entries
       truncated = listing.truncated
       error = nil
     } catch {
+      guard load.finish(ticket) else { return }
       self.error = error.localizedDescription
     }
+  }
+
+  private func cancelLoad() {
+    gaveUp = true
+    giveUp()
+  }
+
+  private func giveUp() {
+    load.cancel()
+    stopAwaiting?.finish()
   }
 
   private func openFile(_ entry: HostFsEntry) async {
@@ -567,7 +630,9 @@ private struct HostFsTextEditorPage: View {
   @State private var editable = false
   @State private var loading = true
   @State private var saving = false
+  @State private var loadError: String?
   @State private var error: String?
+  @State private var confirmDiscard = false
   @Environment(\.dismiss) private var dismiss
 
   private var isDirty: Bool { editable && text != originalText }
@@ -576,6 +641,14 @@ private struct HostFsTextEditorPage: View {
     Group {
       if loading {
         ProgressView()
+      } else if let loadError {
+        ContentUnavailableView {
+          Label("Couldn't read file", image: .alert)
+        } description: {
+          Text(verbatim: loadError)
+        } actions: {
+          Button("Try again") { Task { await load() } }
+        }
       } else if editable {
         TextEditor(text: $text)
           .font(Typography.mono(13.5, relativeTo: .body))
@@ -590,11 +663,18 @@ private struct HostFsTextEditorPage: View {
         }
       }
     }
-    .navigationTitle(Text(verbatim: entry.name))
+    .yuyuNavigationTitle(Text(verbatim: entry.name), ground: Color(.systemBackground))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
-        Button("Close") { dismiss() }
+        Button("Close") {
+          if isDirty {
+            confirmDiscard = true
+          } else {
+            dismiss()
+          }
+        }
+        .disabled(saving)
       }
       if editable {
         ToolbarItem(placement: .confirmationAction) {
@@ -603,12 +683,21 @@ private struct HostFsTextEditorPage: View {
         }
       }
     }
+    .interactiveDismissDisabled(isDirty || saving)
     .task { await load() }
+    .alert("Save changes to \(entry.name)?", isPresented: $confirmDiscard) {
+      Button("Don't save", role: .destructive) { dismiss() }
+      Button("Save") { Task { await saveAndDismiss() } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Your changes are lost if you don't save them.")
+    }
     .failureAlert($error)
   }
 
   private func load() async {
     loading = true
+    loadError = nil
     defer { loading = false }
     do {
       switch try await host.client.fsRead(path: entry.path, asText: true) {
@@ -618,23 +707,30 @@ private struct HostFsTextEditorPage: View {
         version = ver
         editable = canEdit && entry.writable
       default:
-        error = String(localized: "This file cannot be displayed as text.")
+        loadError = String(localized: "This file cannot be displayed as text.")
       }
     } catch {
-      self.error = error.localizedDescription
+      loadError = host.words(for: error) ?? error.localizedDescription
     }
   }
 
   private func save() async {
     saving = true
     defer { saving = false }
+    // What is typed while the write is out is still unsaved.
+    let sent = text
     do {
-      let written = try await host.client.fsWrite(path: entry.path, text: text, version: version)
+      let written = try await host.client.fsWrite(path: entry.path, text: sent, version: version)
       version = written.version
-      originalText = text
+      originalText = sent
       onSaved()
     } catch {
       self.error = error.localizedDescription
     }
+  }
+
+  private func saveAndDismiss() async {
+    await save()
+    if !isDirty, error == nil { dismiss() }
   }
 }

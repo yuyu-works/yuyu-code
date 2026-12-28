@@ -7,6 +7,7 @@ import SwiftUI
 struct MemoryProposalCard: View {
   let entry: MemoryWriteEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var answered = 0
   @Environment(\.answersInDock) private var answersInDock
   @State private var open = false
@@ -84,7 +85,7 @@ struct MemoryProposalCard: View {
         .clipped()
       if long {
         Button(open ? "Show less" : "Show more") {
-          withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+          openInPlace { open.toggle() }
         }
         .threadFont(12.5, .medium, relativeTo: .caption)
         .foregroundStyle(.secondary)

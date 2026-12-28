@@ -19,6 +19,8 @@ struct PopItem {
   /// Drawn in place of `icon`, such as an agent's or a computer's mark.
   var art: AnyView?
   var name = ""
+  /// Optional short secondary line under `name`, e.g. why a disabled choice cannot be picked yet.
+  var note: String?
   var value: String?
   /// The value's color, where it says a state: orange for what waits for the user, yellow for a
   /// warning, red for a failure.
@@ -41,12 +43,13 @@ struct PopItem {
   static func tiles(_ items: [PopItem]) -> PopItem { PopItem(kind: .tiles(items)) }
 
   static func row(
-    _ name: String, icon: ImageResource? = nil, value: String? = nil, tone: Color = Palette.ink3, on: Bool = false,
-    danger: Bool = false, disabled: Bool = false, stays: Bool = false, action: @escaping @MainActor () -> Void
+    _ name: String, icon: ImageResource? = nil, note: String? = nil, value: String? = nil,
+    tone: Color = Palette.ink3, on: Bool = false, danger: Bool = false, disabled: Bool = false, stays: Bool = false,
+    action: @escaping @MainActor () -> Void
   ) -> PopItem {
     PopItem(
-      icon: icon, name: name, value: value, tone: tone, on: on, danger: danger, disabled: disabled, stays: stays,
-      action: action)
+      icon: icon, name: name, note: note, value: value, tone: tone, on: on, danger: danger, disabled: disabled,
+      stays: stays, action: action)
   }
 
   /// A row with its own mark in place of an icon.
@@ -66,8 +69,10 @@ struct PopItem {
   }
 
   /// A row that opens another level in the card.
-  static func more(_ name: String, icon: ImageResource? = nil, value: String? = nil, _ items: [PopItem]) -> PopItem {
-    PopItem(icon: icon, name: name, value: value, more: items)
+  static func more(
+    _ name: String, icon: ImageResource? = nil, value: String? = nil, disabled: Bool = false, _ items: [PopItem]
+  ) -> PopItem {
+    PopItem(icon: icon, name: name, value: value, disabled: disabled, more: items)
   }
 }
 
@@ -214,6 +219,9 @@ private struct PopHost: ViewModifier {
   @State private var pop = PopState()
   /// The wider of the two side insets, such as beside the camera of a phone on its side.
   @State private var side: CGFloat = 0
+
+  /// A long name is cut here on a wide window rather than drawing the menu across all of it.
+  private static let widest: CGFloat = 400
 
   func body(content: Content) -> some View {
     content.environment(\.popState, pop).onGeometryChange(for: CGFloat.self) {
@@ -539,12 +547,23 @@ private struct PopCard: View {
           Image(icon: icon).font(Typography.icon(17)).frame(width: 20)
             .foregroundStyle(item.danger ? ink : Palette.ink2)
         }
-        PopWords {
-          Text(verbatim: item.name).font(Typography.scaled(16, item.on ? .medium : .regular, relativeTo: .callout))
-            .foregroundStyle(ink)
-          if let value = item.value {
-            Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline))
-              .foregroundStyle(item.tone).minimumScaleFactor(0.7)
+        if let note = item.note {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: item.name).font(Typography.scaled(16, item.on ? .medium : .regular, relativeTo: .callout))
+              .foregroundStyle(ink)
+            Text(verbatim: note).font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer(minLength: 12)
+        } else {
+          PopWords {
+            Text(verbatim: item.name).font(Typography.scaled(16, item.on ? .medium : .regular, relativeTo: .callout))
+              .foregroundStyle(ink)
+            if let value = item.value {
+              Text(verbatim: value).font(Typography.scaled(15, relativeTo: .subheadline))
+                .foregroundStyle(item.tone).minimumScaleFactor(0.7)
+            }
           }
         }
         if let tail = item.tail { tail }
@@ -553,8 +572,9 @@ private struct PopCard: View {
           Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint).padding(.leading, -4)
         }
       }
-      .lineLimit(1)
+      .lineLimit(item.note == nil ? 1 : 2)
       .padding(.horizontal, 10)
+      .padding(.vertical, item.note == nil ? 0 : 6)
       .frame(minWidth: min(224, max(0, widest - 12)), minHeight: 44)
       .opacity(item.disabled ? 0.4 : 1)
       .contentShape(Rectangle())

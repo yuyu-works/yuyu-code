@@ -62,6 +62,59 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(RemoteDesktopNoticeCode.permissionLost.staysAfterEnd)
   }
 
+  @Test func doesNotReopenEndedStreamOnConnect() {
+    for hasBinarySession in [false, true] {
+      for hasViewerId in [false, true] {
+        for hasRenderedFrame in [false, true] {
+          for usingLegacyRpc in [false, true] {
+            #expect(
+              !RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+                started: true,
+                ended: true,
+                hasBinarySession: hasBinarySession,
+                hasViewerId: hasViewerId,
+                hasRenderedFrame: hasRenderedFrame,
+                usingLegacyRpc: usingLegacyRpc
+              ))
+            #expect(
+              !RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+                started: false,
+                ended: false,
+                hasBinarySession: hasBinarySession,
+                hasViewerId: hasViewerId,
+                hasRenderedFrame: hasRenderedFrame,
+                usingLegacyRpc: usingLegacyRpc
+              ))
+          }
+        }
+      }
+    }
+
+    // Initial open when started before the host finished connecting.
+    #expect(
+      RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: true, ended: false, hasBinarySession: false, hasViewerId: false,
+        hasRenderedFrame: false, usingLegacyRpc: false))
+
+    // Non-ended session without a binary session or rendered frame still opens on connect.
+    #expect(
+      RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: true, ended: false, hasBinarySession: false, hasViewerId: true,
+        hasRenderedFrame: false, usingLegacyRpc: false))
+
+    // Non-ended legacy RPC stream still opens on connect.
+    #expect(
+      RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: true, ended: false, hasBinarySession: false, hasViewerId: true,
+        hasRenderedFrame: true, usingLegacyRpc: true))
+
+    // Active binary session does not re-open on connect.
+    #expect(
+      !RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: true, ended: false, hasBinarySession: true, hasViewerId: true,
+        hasRenderedFrame: true, usingLegacyRpc: false))
+  }
+
   @Test func keepsWhereThePointerIsDrawn() throws {
     let name = "kettu-pointer-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: name))

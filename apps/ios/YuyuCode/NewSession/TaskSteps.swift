@@ -86,7 +86,7 @@ struct TaskSteps: View {
         Text("You")
       } else if let pick {
         AgentMark(pick.agentId, size: 13)
-        Text(verbatim: host.pickNames(pick).model ?? host.agentName(pick.agentId))
+        ModelName(model: host.pickNames(pick).model ?? ModelTitle(name: host.agentName(pick.agentId)))
       } else {
         Image(icon: .sparkles).font(Typography.icon(13))
         // A review goes to someone other than who did the work.

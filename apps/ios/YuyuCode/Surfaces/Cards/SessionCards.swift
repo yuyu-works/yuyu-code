@@ -4,20 +4,23 @@ import SwiftUI
 extension SessionsSnapshot.Row {
   /// What a request is about: the agent's words, the question, else what it does.
   var heading: String {
-    if let ask, !ask.isEmpty { return ask }
-    if isTask { return line ?? title }
-    return line.map { isQuestion == true || isCommand != true ? $0 : String(localized: "Run a command") }
-      ?? String(localized: "Waiting for you")
+    requestHeading(
+      runCommand: String(localized: "Run a command"),
+      waitingForYou: String(localized: "Waiting for you"))
   }
 
   /// The command or file under the heading; nil when the heading says it all.
-  var command: String? {
-    guard waits, !isTask, isQuestion != true, let line, !line.isEmpty, line != heading else { return nil }
-    return line
+  var command: String? { requestCommand(heading: heading) }
+
+  /// Layout fit for a command or file path in a Home Screen widget slot.
+  func commandFit(maxLines: Int, availableWidth: Double) -> AskedSubject.CardCommandFit {
+    commandFit(heading: heading, maxLines: maxLines, availableWidth: availableWidth)
   }
 
-  /// How far the command may shrink: one that is allowed from the card is drawn whole.
-  var commandScale: CGFloat { allowOptionId != nil ? 0.6 : 1 }
+  /// Readable scale floor used only when the whole command fits cleanly in its widget slot.
+  func commandScale(fitsWhole: Bool) -> CGFloat {
+    isCodeRequest && fitsWhole ? AskedSubject.CardCommandFit.widgetMinScaleFactor : 1
+  }
 }
 
 /// Who a row is about: a Bot's face, a Workflow's ring or the agent's mark.
@@ -153,17 +156,18 @@ struct RequestBox: View {
   @Environment(\.inks) private var inks
 
   var body: some View {
+    let fit = row.commandFit(maxLines: 1, availableWidth: AskedSubject.CardCommandFit.widgetRequestBoxWidth)
     VStack(alignment: .leading, spacing: 0) {
       RequestHead(row: row, count: count)
       Text(verbatim: row.heading).cardText(.title).lineLimit(row.command == nil ? 2 : 1).padding(.top, 7)
       if let command = row.command {
-        Text(verbatim: command).cardText(row.isCommand == true ? .code : .small).lineLimit(1)
-          .minimumScaleFactor(row.commandScale).padding(.top, 1)
+        Text(verbatim: command).cardText(row.isCodeRequest ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(row.commandScale(fitsWhole: fit.fitsWhole)).padding(.top, 1)
       }
       if caution, let words = row.caution {
         Text(verbatim: words).cardText(.caution).lineLimit(1).padding(.top, 2)
       }
-      InlineAnswers(row: row).padding(.top, 9)
+      InlineAnswers(row: row, allowsInline: fit.fitsWhole).padding(.top, 9)
     }
     .padding(EdgeInsets(top: 11, leading: 12, bottom: 12, trailing: 12))
     .background(inks.request, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -321,6 +325,7 @@ struct SessionsMediumCard: View {
   }
 
   @ViewBuilder private func asking(_ request: SessionsSnapshot.Row) -> some View {
+    let fit = request.commandFit(maxLines: 1, availableWidth: AskedSubject.CardCommandFit.widgetMediumWidth)
     if request.isBot == true {
       HStack(spacing: 3) {
         FaceView(key: request.faceKey, mood: .needs, size: 54)
@@ -336,8 +341,8 @@ struct SessionsMediumCard: View {
       .padding(.top, -7)
       .padding(.leading, -7)
       if let command = request.command {
-        Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1)
-          .minimumScaleFactor(request.commandScale)
+        Text(verbatim: command).cardText(request.isCodeRequest ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(request.commandScale(fitsWhole: fit.fitsWhole))
       }
       HStack(spacing: 8) {
         if let project = request.projectName { FolderName(name: project, repo: request.projectIsRepo == true) }
@@ -349,8 +354,8 @@ struct SessionsMediumCard: View {
       Text(verbatim: request.heading).cardText(.title, size: 17).lineLimit(request.command == nil ? 2 : 1).padding(
         .top, 8)
       if let command = request.command {
-        Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1)
-          .minimumScaleFactor(request.commandScale).padding(.top, 2)
+        Text(verbatim: command).cardText(request.isCodeRequest ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(request.commandScale(fitsWhole: fit.fitsWhole)).padding(.top, 2)
       }
       HStack(spacing: 8) {
         if let project = request.projectName { FolderName(name: project, repo: request.projectIsRepo == true) }
@@ -362,7 +367,7 @@ struct SessionsMediumCard: View {
     if request.options != nil, (request.optionsCount ?? 0) > 2 {
       Link(destination: request.url) { CardButtonLabel("Answer", role: .open) }
     } else {
-      InlineAnswers(row: request)
+      InlineAnswers(row: request, allowsInline: fit.fitsWhole)
     }
   }
 }

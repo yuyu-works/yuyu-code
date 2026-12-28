@@ -332,6 +332,7 @@ struct WorkflowReturnCard: View {
   var card: YuyuKit.WorkflowSuggestion?
   /// The entry its result left, when the card stands at that.
   var entry: TaskDeliveryEntry?
+  @State private var openedFile: WorkflowOutput.File?
   @State private var view: TaskView?
   @State private var confirming = false
   @State private var busy = false
@@ -368,6 +369,7 @@ struct WorkflowReturnCard: View {
           TaskDeliveryWritten(entry: delivery, written: written, model: model).padding(.top, 14)
         }
       }
+      .sheet(item: $openedFile) { DeliveredFileSheet(host: host, path: $0.id) }
       .modifier(WorkflowStop(task: task, host: host, presented: $confirming, inConversation: true))
       .task(id: "\(task?.updatedAt ?? 0)/\(connected)") { await read(delivery) }
       .task(id: delivery?.deliverables ?? seen?.deliverables ?? []) {
@@ -405,6 +407,7 @@ struct WorkflowReturnCard: View {
         model.focusComposer = true
       }
     case .output(.document(let id, _)): app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+    case .output(.file(let file)): openedFile = file
     case .output(.link(let url)): openURL(url)
     }
   }

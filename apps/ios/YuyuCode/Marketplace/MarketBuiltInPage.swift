@@ -20,7 +20,7 @@ struct MarketBuiltInPage: View {
       terminalSection
     }
     .deskForm()
-    .navigationTitle(Text("Built into Kettu"))
+    .yuyuNavigationTitle(Text("Built into Kettu"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .marketSheets(model, $sheet)
     .alert(
@@ -218,7 +218,7 @@ struct McpTerminalPage: View {
       McpTerminalGroup(model: model, sheet: $sheet)
     }
     .deskForm()
-    .navigationTitle(Text("Terminal and apps"))
+    .yuyuNavigationTitle(Text("Terminal and apps"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .marketSheets(model, $sheet)
     .task {

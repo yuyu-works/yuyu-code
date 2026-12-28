@@ -209,3 +209,19 @@ extension EnvironmentValues {
   /// Optional override answerer used by `bot_work` sessions for direct approval with legacy `restricted` fallback.
   @Entry var requestAnswerer: RequestAnswerer? = nil
 }
+
+extension OpenRequest {
+  func canApproveSSH(at hostTime: Double) -> Bool {
+    if let expiresAt, expiresAt <= hostTime { return false }
+    switch self {
+    case .sshAccess(let entry):
+      return entry.outcome == nil && !entry.targets.isEmpty
+    case .sshExec(let entry):
+      return entry.phase == .pendingExec && !entry.targets.isEmpty && !entry.command.isEmpty
+    case .sshRollout(let entry):
+      return entry.phase == .pendingRollout && !entry.targets.isEmpty && !entry.command.isEmpty
+    default:
+      return false
+    }
+  }
+}

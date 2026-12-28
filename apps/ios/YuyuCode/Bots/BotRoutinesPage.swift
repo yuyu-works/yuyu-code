@@ -62,8 +62,9 @@ struct BotRoutinesPage: View {
   private func when(_ routine: Routine) -> String {
     let words = RoutineFormat.words(routine.schedule, short: true)
     guard routine.enabled else { return "\(words) · \(String(localized: "Off (routine)", table: "Yuyu"))" }
+    if case .owed(let wait, _) = routine.activity { return "\(words) · \(RoutineFormat.waitingTitle(wait))" }
     guard let next = routine.nextRunAt else { return words }
-    return "\(words) · \(String(localized: "next \(RoutineFormat.away(next))"))"
+    return "\(words) · \(String(localized: "next \(RoutineFormat.away(next, now: host.clock.hostTime(.now)))"))"
   }
 
   private func turn(_ routine: Routine, _ on: Bool) {
