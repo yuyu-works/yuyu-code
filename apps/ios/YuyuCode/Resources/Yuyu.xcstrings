@@ -4909,6 +4909,17 @@
         }
       }
     },
+    "Couldn’t cover %@’s screen. People nearby can still see it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能盖住 %@ 的屏幕，旁边的人还看得到。"
+          }
+        }
+      }
+    },
     "Couldn’t finish": {
       "extractionState": "manual",
       "localizations": {
@@ -9423,6 +9434,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送给电脑前先预览"
+          }
+        }
+      }
+    },
+    "Privacy screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私屏"
           }
         }
       }

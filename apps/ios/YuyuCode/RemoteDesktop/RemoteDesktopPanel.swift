@@ -191,7 +191,7 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, voice, display, node, fit }
+    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, display, node, fit }
 
     let id: Kind
     let icon: ImageResource
@@ -213,6 +213,12 @@ struct RemoteDesktopPanel: View {
         id: .viewOnly, icon: .eye, name: Text("View only", tableName: "Yuyu"),
         isOn: stream.touchLocked || stream.mode == .view, works: !needsTakeOver
       ) { stream.setTouchLocked(!stream.touchLocked) })
+    if stream.privacy.visible {
+      tiles.append(
+        Tile(
+          id: .privacy, icon: .privacyScreen, name: Text("Privacy screen", tableName: "Yuyu"),
+          isOn: stream.privacy.selected, works: stream.privacy.enabled, action: stream.togglePrivacy))
+    }
     tiles.append(
       Tile(
         id: .voice, icon: .mic, name: Text("Voice input", tableName: "Yuyu"), works: stream.canControl, action: onVoice)

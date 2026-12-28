@@ -332,6 +332,14 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
+      if stream.privacy.warns {
+        notice(
+          Text("Couldn’t cover \(host.displayName)’s screen. People nearby can still see it.", tableName: "Yuyu"),
+          icon: .alert, tint: Self.warning
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
       if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
@@ -353,6 +361,7 @@ struct RemoteDesktopView: View {
     .frame(width: max(0, width), alignment: .top)
     .offset(x: room.minX, y: top)
     .animation(motion, value: stream.agentOperator?.sessionId)
+    .animation(motion, value: stream.privacy.warns)
     .animation(motion, value: stream.notice?.id)
     .animation(motion, value: rotationRefused)
   }
@@ -662,7 +671,8 @@ struct RemoteDesktopView: View {
     case .unknown where !notice.isOwn:
       return String(
         localized: "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.")
-    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .unknown:
+    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .privacyCovered, .privacyUncovered,
+      .unknown:
       return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }
