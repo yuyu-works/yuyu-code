@@ -1,10 +1,6 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
     "Stop and archive": "停止并归档",
-    "Check plan limits in Yuyu Code": "在鱼鱼 Code 中查看套餐限额",
-    "Check what needs you in Yuyu Code": "在鱼鱼 Code 中查看待处理事项",
-    "View sessions in %@": "查看 %@ 中的对话",
-    "Yuyu Code is locked. Unlock Yuyu Code and try again.": "鱼鱼 Code 已锁定，请解锁后重试。",
     "Ask before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines.": "智能体或 Bot 创建或修改 Bot、访问未授权的项目、打开新网址、修改设置或使用标签页、终端和定时任务前，都会先问你。",
     "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.": "智能体会直接输入你给它的或项目里写着的密码和验证码，输入的内容会经过它的模型服务商。",
     "Subscription plan": "账号额度",

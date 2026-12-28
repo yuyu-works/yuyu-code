@@ -24,11 +24,6 @@ public struct AppLockState: Equatable, Sendable {
     case failed(String)
   }
 
-  /// Error thrown when a background App Intent is blocked by App Lock.
-  public enum IntentError: Error, Equatable, Sendable {
-    case locked
-  }
-
   /// Side effects the app should apply after a state transition.
   public struct Effect: Equatable, Sendable {
     /// Target cover state to display.
@@ -99,39 +94,6 @@ public struct AppLockState: Equatable, Sendable {
   /// Whether disabling App Lock may proceed after biometric/passcode confirmation.
   public static func canDisable(confirmation: ConfirmationOutcome) -> Bool {
     confirmation == .confirmed
-  }
-
-  /// Whether a background App Intent (`openAppWhenRun = false`) requires biometric confirmation
-  /// before accessing private snapshots or sending commands to paired computers.
-  ///
-  /// Always returns `true` when App Lock is enabled and no live unlocked foreground session
-  /// exists, including cold background launches (`state == nil`), locked sessions, backgrounded
-  /// sessions, or scenes mid-resume with a pending lock timer.
-  public static func backgroundIntentRequiresConfirmation(
-    isEnabled: Bool,
-    state: AppLockState?
-  ) -> Bool {
-    guard isEnabled else { return false }
-    guard let state else { return true }
-    return !state.guardsMain || state.locked || state.phase == .background || state.leftAt != nil
-  }
-
-  /// Runs `action` only when App Lock permits the background intent (disabled, already unlocked in
-  /// the foreground, or confirmed via `confirm`). Throws `IntentError.locked` without running
-  /// `action` when confirmation is cancelled or fails.
-  public static func performBackgroundIntent<T>(
-    isEnabled: Bool,
-    state: AppLockState?,
-    isolation: isolated (any Actor)? = #isolation,
-    confirm: () async -> ConfirmationOutcome,
-    action: () async throws -> T
-  ) async throws -> T {
-    if backgroundIntentRequiresConfirmation(isEnabled: isEnabled, state: state) {
-      guard case .confirmed = await confirm() else {
-        throw IntentError.locked
-      }
-    }
-    return try await action()
   }
 
   /// Whether transitioning from `previous` to `next` should animate when animation is allowed.

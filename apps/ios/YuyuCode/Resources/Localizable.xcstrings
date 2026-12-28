@@ -116165,46 +116165,6 @@
         }
       }
     },
-    "Check plan limits in Yuyu Code": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在鱼鱼 Code 中查看套餐限额"
-          }
-        }
-      }
-    },
-    "Check what needs you in Yuyu Code": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在鱼鱼 Code 中查看待处理事项"
-          }
-        }
-      }
-    },
-    "View sessions in %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看 %@ 中的对话"
-          }
-        }
-      }
-    },
-    "Yuyu Code is locked. Unlock Yuyu Code and try again.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "鱼鱼 Code 已锁定，请解锁后重试。"
-          }
-        }
-      }
-    },
     "Stop and archive": {
       "localizations": {
         "zh-Hans": {

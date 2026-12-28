@@ -20,17 +20,6 @@ final class AppLock {
   typealias Cover = AppLockState.Cover
   typealias Outcome = AppLockState.ConfirmationOutcome
 
-  enum IntentAuthorizationError: LocalizedError, Equatable {
-    case locked
-
-    var errorDescription: String? {
-      switch self {
-      case .locked:
-        String(localized: "Yuyu Code is locked. Unlock Yuyu Code and try again.")
-      }
-    }
-  }
-
   @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
   private var coordinator: MultiSceneAppLockState<ObjectIdentifier> {
     didSet { shareRequests.setReady(canProcessShares) }
@@ -62,10 +51,6 @@ final class AppLock {
   }
 
   var locked: Bool { coordinator.lock.locked }
-
-  /// Snapshot of the current lock state used by background App Intents to decide whether biometric
-  /// confirmation is required.
-  var currentState: AppLockState { coordinator.lock }
 
   var canProcessShares: Bool { coordinator.lock.canProcessShares && !unlocking }
 
@@ -157,23 +142,6 @@ final class AppLock {
     }
   }
 
-  /// Authorizes a background App Intent (`openAppWhenRun = false`) when App Lock is enabled.
-  ///
-  /// Reads `unlockKey` directly from `UserDefaults` so cold background wakes (where `app == nil`)
-  /// still require biometric confirmation before accessing private snapshots or paired computers.
-  static func authorizeBackgroundIntent(reason: String) async throws {
-    do {
-      try await AppLockState.performBackgroundIntent(
-        isEnabled: UserDefaults.standard.bool(forKey: unlockKey),
-        state: NotificationsModel.shared.app?.lock.currentState,
-        confirm: { await confirm(reason: reason, requirePasscode: true) },
-        action: {}
-      )
-    } catch AppLockState.IntentError.locked {
-      throw IntentAuthorizationError.locked
-    }
-  }
-
   nonisolated struct ExternalActionLocked: Error {}
 
   /// Check again after connecting or refreshing a request, just before the external action.
@@ -213,9 +181,9 @@ final class AppLock {
     return await gate.authorize(allow: mayAllow, fullAccess: mayChooseFullAccess)
   }
 
-  /// Whether a lock setting may be turned off: only once Face ID or the passcode has confirmed it.
+  /// Confirm changes to lock settings when the device has a passcode.
   static func mayTurnOff(reason: String) async -> Bool {
-    AppLockState.canDisable(confirmation: await confirm(reason: reason, requirePasscode: true))
+    AppLockState.canDisable(confirmation: await confirm(reason: reason))
   }
 
   private func observeScenes() {
@@ -412,12 +380,12 @@ final class AppLock {
       || problem?.code != LAError.passcodeNotSet.rawValue
   }
 
-  static func confirm(reason: String, requirePasscode: Bool = false) async -> Outcome {
+  static func confirm(reason: String) async -> Outcome {
     let context = LAContext()
     var problem: NSError?
     guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else {
       // A phone with no passcode has no lock to ask for.
-      if !requirePasscode, problem?.code == LAError.passcodeNotSet.rawValue { return .confirmed }
+      if problem?.code == LAError.passcodeNotSet.rawValue { return .confirmed }
       return .failed(problem?.localizedDescription ?? "")
     }
     do {
