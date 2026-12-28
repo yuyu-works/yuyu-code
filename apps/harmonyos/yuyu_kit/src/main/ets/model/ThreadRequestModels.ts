@@ -3,6 +3,7 @@
 // WorkflowSuggestion.swift, GenUiTypes.swift).
 
 import type { HostMessage } from '../yuyu/HostMessage';
+import type { WorkflowDefinition } from './WorkflowModels';
 
 export interface FromDevice {
   id: string;
@@ -692,12 +693,6 @@ export interface WorkflowSuggestionAnswer {
   workflowId?: string;
 }
 
-export interface WorkflowSuggestionStepPreview {
-  id: string;
-  title: string;
-  role?: string;
-}
-
 export interface WorkflowSuggestionItem {
   id: string;
   sessionId: string;
@@ -705,7 +700,8 @@ export interface WorkflowSuggestionItem {
   source: WorkflowSuggestionSource;
   workflowName: string;
   workflowDescription?: string;
-  steps: WorkflowSuggestionStepPreview[];
+  /** The steps it plans, as the computer would run them. */
+  workflow?: WorkflowDefinition;
   hash: string;
   approves: boolean;
   task: string;

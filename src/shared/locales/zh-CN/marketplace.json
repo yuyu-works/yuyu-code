@@ -4163,6 +4163,8 @@
     }
   },
   "pluginConsent": {
+    "copyOriginal": "复制原文",
+    "copyOriginalHidden": "复制原文（含不可见字符）",
     "unknownVersion": "未写版本",
     "host": "主机 {{app}} · 插件平台 {{platform}}",
     "requiredCapabilities": "需要的能力",

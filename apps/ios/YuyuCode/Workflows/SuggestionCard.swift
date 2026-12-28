@@ -2,8 +2,8 @@ import SwiftUI
 import YuyuHighlight
 import YuyuKit
 
-// An agent's workflow card in its session, as the host keeps it: in the thread what it plans,
-// what it needs and Start's progress, answered in the dock at the bottom; once answered, one line.
+// An agent's workflow card in its session, as the host keeps it: what it plans, what it needs, its
+// answers and Start's progress; once started, how that workflow stands; otherwise one line.
 
 /// The words a card's parts share.
 enum SuggestionText {
@@ -48,16 +48,6 @@ enum SuggestionText {
     }
   }
 
-  /// Where it comes from, short enough for the card's Details row.
-  static func shortSource(_ card: YuyuKit.WorkflowSuggestion, agent: String) -> String {
-    if card.purpose == .save { return String(localized: "Written by \(agent)") }
-    switch card.source {
-    case .library: return String(localized: "From your workflows")
-    case .marketplace(_, _, let handle, _, _, _): return String(localized: "From the Marketplace · @\(handle)")
-    case .draft, .unknown: return String(localized: "Written by \(agent) for this task alone")
-    }
-  }
-
   /// What the agents may do, where and with which tools.
   static func may(_ card: YuyuKit.WorkflowSuggestion) -> String {
     let where_ =
@@ -68,14 +58,30 @@ enum SuggestionText {
     return tools.isEmpty ? where_ : String(localized: "\(where_), and use \(TaskWords.list(tools))")
   }
 
-  /// "About 40 min": five minutes under an hour, a quarter of one above.
-  static func about(_ ms: Double) -> String {
+  /// "40 min": five minutes under an hour, a quarter of one above.
+  static func time(_ ms: Double) -> String {
     let minutes = ms / 60_000
     let step = minutes < 60 ? 5.0 : 15.0
-    let rounded = max(step, (minutes / step).rounded() * step)
-    let time = Duration.seconds(rounded * 60).formatted(
-      .units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
-    return String(localized: "About \(time)")
+    return WorkflowWords.took(max(step, (minutes / step).rounded() * step) * 60_000)
+  }
+
+  /// What starting it means for this conversation, with how long it took before.
+  static func starts(_ card: YuyuKit.WorkflowSuggestion) -> Text {
+    guard let past = card.facts.pastMs else {
+      return Text(
+        "It runs on its own. This conversation stays here, and you can keep chatting any time.", tableName: "Yuyu")
+    }
+    return Text(
+      "It runs on its own and takes about \(time(past)). This conversation stays here, and you can keep chatting any time.",
+      tableName: "Yuyu")
+  }
+
+  /// What the answer approves with it.
+  static func approval(_ card: YuyuKit.WorkflowSuggestion) -> Text? {
+    if card.purpose == .save { return Text("Saving approves this version") }
+    guard card.approves else { return nil }
+    if case .draft = card.source { return Text("Starting approves this workflow") }
+    return Text("Starting approves this version")
   }
 
   static func progress(_ item: YuyuKit.WorkflowSuggestion.Progress.Item) -> String? {
@@ -98,15 +104,13 @@ extension YuyuKit.WorkflowSuggestion.Answer {
 
 // MARK: In the thread
 
-/// The card in the thread: who suggested it, what it plans, the chart, what it costs and needs, and
-/// Details; Start's progress while it starts. Its answers are in the dock; where the session has
-/// none, under the card.
+/// The card in the thread: what it plans, who does each step, what it needs and its answers, the rest
+/// behind the button at its corner; Start's progress while it starts.
 struct SuggestionCard: View {
   let tool: ToolEntry
   let card: YuyuKit.WorkflowSuggestion
   let model: SessionModel
   let cards: SuggestionCards
-  @Environment(\.answersInDock) private var inDock
   @Environment(AppModel.self) private var app
   @State private var details = false
 
@@ -117,7 +121,12 @@ struct SuggestionCard: View {
   var body: some View {
     Group {
       switch card.answer {
-      case .started(let taskId, _): started(taskId)
+      case .started(let taskId, _):
+        if host.tasks[taskId]?.from?.sessionId == model.id {
+          WorkflowReturnCard(model: model, taskId: taskId, card: card)
+        } else {
+          started(taskId)
+        }
       case .declined: declined
       case .saved(let workflowId):
         answered(
@@ -144,119 +153,70 @@ struct SuggestionCard: View {
       }
     }
     .drawer(isPresented: $details) {
-      SuggestionDetails(card: card, model: model, cards: cards)
+      SuggestionDetails(card: card, model: model)
     }
   }
 
   // MARK: Waiting, starting or stopped
 
   private var pending: some View {
-    let starting = card.answer.isStarting
-    return VStack(alignment: .leading, spacing: 7) {
-      label(waits: !starting)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(save ? "Save a new workflow “\(SuggestionText.name(card))”" : "I plan to do it like this")
-          .threadFont(16, .semibold, relativeTo: .callout)
-          .foregroundStyle(Palette.threadInk)
+    WorkflowCard(
+      save ? Text("Save a new workflow “\(SuggestionText.name(card))”") : Text("I plan to do it like this"),
+      detail: Text(verbatim: SuggestionText.summary(card)), lines: 2
+    ) {
+      Image(icon: .flow).font(Typography.icon(18)).foregroundStyle(Palette.ink)
+    } end: {
+      more
+    } content: {
+      WorkflowSteps(workflow: card.workflow, agentId: card.agentId).padding(.top, 13)
+      if !save {
+        SuggestionText.starts(card)
+          .threadFont(15.5, relativeTo: .callout)
+          .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal, 14)
-          .padding(.top, 13)
-        VStack(alignment: .leading, spacing: 0) {
-          Text(verbatim: SuggestionText.summary(card))
-            .threadFont(14.5, relativeTo: .subheadline)
-            .foregroundStyle(Palette.threadText)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
-          WorkflowTiles(workflow: card.workflow, agentId: card.agentId, tools: card.tools)
-            .padding(.top, 8)
-            .padding(.leading, -2)
-            .padding(.trailing, -14)
-          if save {
-            saveFacts
-          } else if card.answer.isWaiting {
-            facts
-          }
-          switch card.answer {
-          case .starting(let items), .failed(let items): SuggestionProgress(items: items)
-          default: EmptyView()
-          }
-          if card.answer.isWaiting && !save { tools }
-          if card.answer.isWaiting { detailsRow }
-          if !inDock {
-            SuggestionAnswers(card: card, model: model, cards: cards, replyInstead: nil, inCard: true)
-              .padding(.top, 12)
-          }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
-        .padding(.bottom, 14)
+          .lines(23, of: 15.5)
+          .padding(.top, 11)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .requestCard()
-      .waitingCard(!starting)
+      switch card.answer {
+      case .starting(let items), .failed(let items): SuggestionProgress(items: items)
+      default: if !save { tools }
+      }
+      SuggestionAnswers(card: card, model: model, cards: cards).padding(.top, 14)
     }
+    .yuyuProtectedSurface()
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("Workflow suggestion"))
   }
 
-  /// "Suggested by Claude Code · Waiting for you".
-  private func label(waits: Bool) -> some View {
-    HStack(spacing: 6) {
-      AgentMark(card.agentId, size: 14)
-      Text(save ? "Written by \(agent)" : "Suggested by \(agent)").lineLimit(1)
-      if waits {
-        Text(verbatim: "·").opacity(0.5)
-        Text(String(localized: "Suggestion waiting for you", defaultValue: "Waiting for you"))
-          .foregroundStyle(Palette.fox).fixedSize()
+  private var more: some View {
+    PopButton(items: { moreItems }) {
+      Image(icon: .more).font(Typography.icon(18)).foregroundStyle(Palette.ink3)
+        .frame(width: 30, height: 30)
+        .contentShape(Rectangle().inset(by: -7))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text("More"))
+  }
+
+  private var moreItems: [PopItem] {
+    var items: [PopItem] = [.row(String(localized: "Details"), icon: .info) { details = true }]
+    guard card.purpose == .start, card.answer.isWaiting else { return items }
+    items.append(
+      // The card keeps waiting while the user tells the agent what to change.
+      .row(String(localized: "Change it", table: "Yuyu"), icon: .edit) { model.focusComposer = true })
+    items.append(
+      .row(String(localized: "Another way"), icon: .flow, disabled: !host.state.isConnected) { reply(.another) })
+    return items
+  }
+
+  private func reply(_ reply: YuyuKit.WorkflowSuggestion.Reply) {
+    Task {
+      do {
+        try await cards.answer(card, reply, session: model.session)
+      } catch {
+        host.actionError = host.words(for: error)
       }
     }
-    .threadFont(12.5, relativeTo: .caption)
-    .foregroundStyle(Palette.threadMuted)
-    .padding(.leading, 3)
-  }
-
-  /// How long it took before, how much more it uses, and where it works.
-  private var facts: some View {
-    let steps = card.workflow.steps
-    let agents = steps.count { $0.by == .agent }
-    let branches = steps.contains { $0.outcomes.contains { $0.to.count > 1 } }
-    return WrapLayout(spacing: 12, lineSpacing: 4) {
-      fact(
-        .clock,
-        card.facts.pastMs.map(SuggestionText.about) ?? String(localized: "First run, no time estimate yet"))
-      fact(
-        .speed,
-        agents > 6 || branches
-          ? String(localized: "Uses a lot more than doing it here")
-          : String(localized: "Uses some more than doing it here"))
-      if let worktree = card.facts.worktree {
-        fact(
-          worktree ? .branch : .folder,
-          worktree ? String(localized: "New worktree") : String(localized: "In the project folder"))
-      }
-    }
-    .padding(.top, 8)
-  }
-
-  private var saveFacts: some View {
-    let steps = card.workflow.steps
-    let waits = steps.count { $0.by == .you || $0.youReview }
-    let agents = steps.count { $0.by == .agent }
-    return WrapLayout(spacing: 12, lineSpacing: 4) {
-      fact(.sparkles, Inflected.text("^[\(agents) step](inflect: true) by agents"))
-      if waits > 0 { fact(.user, Inflected.text("Waits for you ^[\(waits) time](inflect: true)")) }
-      if !card.tools.isEmpty { fact(.plug, String(localized: "Uses \(TaskWords.list(card.tools.map(\.title)))")) }
-    }
-    .padding(.top, 8)
-  }
-
-  private func fact(_ icon: ImageResource, _ text: String) -> some View {
-    HStack(spacing: 5) {
-      Image(icon: icon).font(Typography.icon(13))
-      Text(verbatim: text).lineLimit(1)
-    }
-    .threadFont(13, relativeTo: .footnote)
-    .foregroundStyle(Palette.threadMuted)
   }
 
   /// The tools it needs that are not yet kept and on, with what each still needs.
@@ -312,27 +272,6 @@ struct SuggestionCard: View {
     }
   }
 
-  private var detailsRow: some View {
-    Button {
-      details = true
-    } label: {
-      HStack(spacing: 9) {
-        Text("Details").fontWeight(.medium).foregroundStyle(Palette.threadInk).fixedSize()
-        Text(verbatim: SuggestionText.shortSource(card, agent: agent)).lineLimit(1)
-        Spacer(minLength: 4)
-        Image(icon: .chevronRight).font(Typography.icon(15)).foregroundStyle(Palette.threadFaint).padding(.leading, -3)
-      }
-      .threadFont(13.5, relativeTo: .footnote)
-      .foregroundStyle(Palette.threadMuted)
-      .padding(.top, 11)
-      .frame(minHeight: 32 + 11)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
-    .padding(.top, 11)
-  }
-
   // MARK: Answered
 
   /// Once its task started: the title, which workflow, and Open task.
@@ -374,13 +313,7 @@ struct SuggestionCard: View {
 
   private var declined: some View {
     answered(icon: .flow, Text("Doing it here, without a workflow"), action: Text("Use it instead")) {
-      Task {
-        do {
-          try await cards.answer(card, .reconsider, session: model.session)
-        } catch {
-          host.actionError = host.words(for: error)
-        }
-      }
+      reply(.reconsider)
     }
   }
 
@@ -465,16 +398,12 @@ private struct SuggestionProgress: View {
 
 // MARK: The answers
 
-/// A card's answers: Start (Retry, Add and start) or Save on top, Edit and Do it here or Not now
-/// under it, and a line on what Start does. In the dock, or under a card where the session has
-/// none.
-struct SuggestionAnswers: View {
+/// A card's answers: Do it here or Not now, and Start (Retry, Add and start) or Save; under them what
+/// holds it up, if anything does.
+private struct SuggestionAnswers: View {
   let card: YuyuKit.WorkflowSuggestion
   let model: SessionModel
   let cards: SuggestionCards
-  /// Swaps the dock for the composer, to tell the agent what to change.
-  let replyInstead: (() -> Void)?
-  var inCard = false
   @State private var busy: YuyuKit.WorkflowSuggestion.Reply?
   @State private var error: String?
 
@@ -490,58 +419,42 @@ struct SuggestionAnswers: View {
   var body: some View {
     VStack(spacing: 0) {
       if let error {
-        Text(verbatim: error).yuyuFont(.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.dangerStrong)
-          .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.bottom, 8)
+        Text(verbatim: error).threadFont(13, relativeTo: .footnote).foregroundStyle(Palette.dangerStrong)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
       }
-      DockActions {
-        Button {
-          answer(save ? .save : .start)
-        } label: {
-          Label {
-            primaryTitle
-          } icon: {
-            if starting || busy == .start || busy == .save {
-              ProgressView().controlSize(.small)
-            } else {
-              Image(icon: save ? .save : card.answer.isFailed ? .refresh : .play)
-            }
-          }
-        }
-        .buttonStyle(inCard ? .card(.primary) : .dock(.primary))
-        .tint(Palette.primaryInk)
-        .disabled(!blocked.isEmpty)
-      } others: {
-        if !save, let replyInstead {
-          Button("Edit") {
-            // The card keeps waiting while the user tells the agent what to change.
-            model.focusComposer = true
-            replyInstead()
-          }
-          .buttonStyle(inCard ? .card(.ghost) : .dock(.ghost))
-          .tint(Palette.ink)
-        }
+      WorkflowAnswers {
         Button {
           answer(save ? .notSave : .decline)
         } label: {
-          save ? Text("Not now") : Text("Do it here")
+          save ? Text("Don’t save", tableName: "Yuyu") : Text("Do it here")
         }
-        .buttonStyle(inCard ? .card(.secondary) : .dock(.secondary))
-        .tint(Palette.ink)
+        .buttonStyle(.secondary(.thread, fill: true))
+        Button {
+          answer(save ? .save : .start)
+        } label: {
+          HStack(spacing: 7) {
+            if starting || busy == .start || busy == .save { ProgressView().controlSize(.small) }
+            primaryTitle
+          }
+        }
+        .buttonStyle(.primary(.thread, fill: true))
+        .disabled(!blocked.isEmpty)
       }
       .disabled(starting || busy != nil || !model.host.state.isConnected)
       if let note {
         note
-          .yuyuFont(.scaled(13, relativeTo: .footnote))
+          .threadFont(13, relativeTo: .footnote)
           .foregroundStyle(blocked.isEmpty ? Palette.ink3 : Palette.warning)
           .multilineTextAlignment(.center)
-          .frame(maxWidth: .infinity, minHeight: 20)
-          .padding(.top, 8)
+          .frame(maxWidth: .infinity)
+          .padding(.top, 11)
       }
     }
   }
 
   private var primaryTitle: Text {
-    if save { return Text("Save") }
+    if save { return Text("Save it", tableName: "Yuyu") }
     if card.answer.isFailed { return Text("Retry") }
     if case .marketplace = card.source, card.approves { return Text("Add and start") }
     return Text("Start")
@@ -550,11 +463,7 @@ struct SuggestionAnswers: View {
   private var note: Text? {
     if starting { return Text("Starting…") }
     if card.answer.isFailed { return Text("What already worked is not done again") }
-    if !blocked.isEmpty { return Text("Connect \(TaskWords.list(blocked)) to start") }
-    if save { return Text("Saving approves this version") }
-    guard card.approves else { return nil }
-    if case .draft = card.source { return Text("Starting approves this workflow") }
-    return Text("Starting approves this version")
+    return blocked.isEmpty ? nil : Text("Connect \(TaskWords.list(blocked)) to start")
   }
 
   private func answer(_ reply: YuyuKit.WorkflowSuggestion.Reply) {
@@ -571,59 +480,15 @@ struct SuggestionAnswers: View {
   }
 }
 
-/// The card's dock: the workflow and its steps on the head with Reply instead, then the answers.
-/// Calm while it starts, when nothing waits for the user.
-struct SuggestionDock: View {
-  let card: YuyuKit.WorkflowSuggestion
-  let model: SessionModel
-  let cards: SuggestionCards
-  let replyInstead: () -> Void
-
-  var body: some View {
-    let starting = card.answer.isStarting
-    AnswerDock(waiting: !starting) {
-      DockHead(icon: .flow) {
-        // A long name gives way before its step count.
-        HStack(spacing: 0) {
-          Text(verbatim: SuggestionText.name(card)).fontWeight(.medium).foregroundStyle(Palette.ink)
-          Text(verbatim: " · \(SuggestionText.steps(card))").fixedSize()
-        }
-      } trail: {
-        if !starting {
-          Button(action: replyInstead) {
-            HStack(spacing: 6) {
-              Image(icon: .keyboard).font(Typography.icon(16))
-              Text("Reply instead")
-            }
-            .yuyuFont(.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-            .frame(minHeight: 32)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-        }
-      }
-    } content: {
-      EmptyView()
-    } actions: {
-      SuggestionAnswers(card: card, model: model, cards: cards, replyInstead: replyInstead)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel(Text("Workflow suggestion"))
-  }
-}
-
 // MARK: Details
 
-/// The card's details: where the workflow comes from, its publisher, what it lets agents do, the
-/// pace the agent chose and who does each step, and its file. The pace and the steps' agents are
-/// the agent's choice, which the user changes by telling it.
+/// The card's details: where the workflow comes from, its publisher, what it lets agents do and what
+/// that costs, the pace the agent chose and who does each step, and its file. The pace and the steps'
+/// agents are the agent's choice, which the user changes by telling it.
 private struct SuggestionDetails: View {
   let card: YuyuKit.WorkflowSuggestion
   let model: SessionModel
-  let cards: SuggestionCards
   @State private var file = false
-  @Environment(\.putAway) private var putAway
 
   private var agent: String { model.host.harnessName(card.agentId) }
 
@@ -667,6 +532,7 @@ private struct SuggestionDetails: View {
           }
         }
         row(Text("Lets agents")) { Text(verbatim: SuggestionText.may(card)) }
+        row(Text("Usage")) { Text(verbatim: usage) }
         if card.purpose != .save {
           row(Text("Pace")) {
             PaceControl(pace: .constant(card.pace)).allowsHitTesting(false)
@@ -681,18 +547,9 @@ private struct SuggestionDetails: View {
           steps
         }
         link(icon: .sourceCode, Text("View workflow file")) { file = true }
-        if card.purpose == .start && card.answer.isWaiting {
-          link(icon: .flow, Text("Another way")) {
-            putAway()
-            Task {
-              do {
-                try await cards.answer(card, .another, session: model.session)
-              } catch {
-                model.host.actionError = model.host.words(for: error)
-              }
-            }
-          }
-          .disabled(!model.host.state.isConnected)
+        if let approval = SuggestionText.approval(card) {
+          approval.yuyuFont(.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+            .padding(.horizontal, 4).padding(.top, 8)
         }
       }
       .padding(.horizontal, 16)
@@ -703,6 +560,20 @@ private struct SuggestionDetails: View {
     .sheet(isPresented: $file) {
       SuggestionFileSheet(host: model.host, card: card).progressViewStyle(.dots)
     }
+  }
+
+  /// How long it took before and how much more it uses than doing it here.
+  private var usage: String {
+    let steps = card.workflow.steps
+    let agents = steps.count { $0.by == .agent }
+    let branches = steps.contains { $0.outcomes.contains { $0.to.count > 1 } }
+    return [
+      card.facts.pastMs.map { String(localized: "About \(SuggestionText.time($0))") }
+        ?? String(localized: "First run, no time estimate yet"),
+      agents > 6 || branches
+        ? String(localized: "Uses a lot more than doing it here")
+        : String(localized: "Uses some more than doing it here"),
+    ].joined(separator: " \u{00B7} ")
   }
 
   private func row<Content: View>(_ label: Text, @ViewBuilder content: () -> Content) -> some View {

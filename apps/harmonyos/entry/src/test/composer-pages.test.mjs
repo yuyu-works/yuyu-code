@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '@yuyu/kit';
-import { load, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
@@ -116,6 +116,29 @@ test('both slash popups fill the selected qualified invocation without sending',
     bar.commands = bar.commands.map(command => ({ ...command, inputHint: '<branch>' }));
     assert.ok(controls(bar).find(row => row.label.includes('/kit:run')).label.includes('<branch>'));
   }
+});
+
+test('the note on a draft gets a line of its own before the name of the project is gone', () => {
+  const { NewSessionComposer } = load('components/NewSessionComposer.ets', parts);
+  const ui = { px2vp: n => n, getMeasureUtils: () => ({ measureTextSize: ({ textContent }) => ({ width: textContent.length * 8 }) }) };
+  const bar = Object.assign(new NewSessionComposer.struct(), {
+    strings: { language: 'en' }, palette: {}, note: 'Not sent yet', host: { name: 'Laptop' }, project: { name: 'shop-backend' },
+    getUIContext: () => ui,
+  });
+  bar.build = bar.LocationPickerRow;
+  const words = width => {
+    all(bar, 'Row')[0].onSizeChange[0]({}, { width });
+    return textOn(bar);
+  };
+  assert.match(words(404), /shop-backend.*Not sent yet/);
+  assert.equal(bar.noteBelow(), false);
+  const narrow = words(284);
+  assert.match(narrow, /shop-backend/);
+  assert.doesNotMatch(narrow, /Not sent yet/);
+  assert.equal(bar.noteBelow(), true);
+  // A short name leaves room for both.
+  bar.project = { name: 'web' };
+  assert.match(words(320), /web.*Not sent yet/);
 });
 
 test('the commands card displays the argument hint separately from the invocation', () => {

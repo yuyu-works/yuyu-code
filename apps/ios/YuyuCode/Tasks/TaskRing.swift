@@ -10,8 +10,6 @@ enum TaskInk {
   static let auto = Palette.violet
   /// A step not reached yet.
   static let track = Palette.ringTrack
-  /// A step an ended task never reached.
-  static let off = Palette.lineSubtle
   /// The Flowchart's ground and its dots.
   static let canvas = Palette.desk
   static let dot = Palette.ringTrack
@@ -32,8 +30,8 @@ extension StepState {
 }
 
 /// A task's progress as a session's plan ring draws a plan: a segment per step of its workflow,
-/// clockwise from the top, in the step's color; a running step breathes. An ended task's steps it
-/// never reached fade further.
+/// clockwise from the top, in the step's color; a running step breathes. What an ended task left
+/// undone is gray, also the step it ended in.
 struct TaskRing: View {
   let states: [StepState]
   var ended = false
@@ -75,8 +73,9 @@ struct TaskRing: View {
   private var arcs: [(state: StepState, start: Double, end: Double)] {
     let count = max(states.count, 1)
     let step = 1 / Double(count)
-    // Past twelve steps the segments join, as on the desktop.
-    let gap = count > 12 || count == 1 ? 0 : (2.2 + line) / (Double.pi * Double(size - line))
+    // The round ends take the line's width of each gap. Past twelve steps the segments join, as on
+    // the desktop.
+    let gap = count > 12 || count == 1 ? 0 : (size * 0.05 + line) / (Double.pi * Double(size - line))
     return states.enumerated().map { index, state in
       (state, (Double(index) * step + gap / 2) * 360 - 90, (Double(index + 1) * step - gap / 2) * 360 - 90)
     }
@@ -98,6 +97,6 @@ struct TaskRing: View {
   }
 
   private func color(_ state: StepState) -> Color {
-    ended && state != .done && state != .error ? TaskInk.off : state.ringColor
+    ended && state != .done && state != .error ? TaskInk.track : state.ringColor
   }
 }

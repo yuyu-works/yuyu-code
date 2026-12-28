@@ -191,6 +191,61 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(task.from?.sessionId == "s-parent")
   }
 
+  @Test func stopsWithoutAQuestionOnlyBeforeAnythingWasMade() throws {
+    var fields = try #require(taskView().objectValue)
+    fields["steps"] = [
+      [
+        "id": "plan", "name": "Plan", "state": "running", "rounds": 1, "agentId": "claude-code",
+        "sessionId": "s-plan", "startedAt": 1_000, "endedAt": nil,
+      ]
+    ]
+    fields["at"] = 1
+    fields["needs"] = []
+    func immediate(_ change: JSONObject) throws -> Bool {
+      let task: TaskView = try JSONValue.object(fields.merging(change) { $1 }).decode()
+      return task.canStopImmediately
+    }
+    #expect(try immediate(["deliverables": []]))
+    // A host that does not say what was made says nothing about it.
+    #expect(try !immediate([:]))
+    #expect(try !immediate(["deliverables": [["kind": "link", "title": "Notes", "url": "https://example.org"]]]))
+    #expect(try !immediate(["deliverables": [], "at": 2]))
+    #expect(try !immediate(["deliverables": [], "status": "done"]))
+    // What the step handed in waits for the person.
+    #expect(try !immediate(["deliverables": [], "needs": [["kind": "review", "stepId": "plan", "roundId": "r1"]]]))
+  }
+
+  @Test func namesTheStepAWorkflowIsAtOrStoppedAt() throws {
+    func step(_ id: String, _ state: String, _ startedAt: Double?, _ endedAt: Double?) -> JSONValue {
+      [
+        "id": .string(id), "name": .string(id), "state": .string(state), "rounds": startedAt == nil ? 0 : 1,
+        "agentId": nil, "sessionId": nil, "startedAt": startedAt.map { .double($0) } ?? .null,
+        "endedAt": endedAt.map { .double($0) } ?? .null,
+      ]
+    }
+    func task(_ status: String, at: Int, _ steps: JSONValue...) throws -> TaskSummary {
+      try JSONValue.object(summaryFields(status: status).merging(["at": .int(at), "steps": .array(steps)]) { $1 })
+        .decode()
+    }
+    // A review sent it back to the build, which then was stopped: the review was the furthest step.
+    let sentBack = try task(
+      "cancelled", at: 3, step("plan", "done", 1, 2), step("build", "not_reached", 3, 9), step("review", "done", 5, 6))
+    #expect(sentBack.currentWorkflowStep?.id == "build" && sentBack.workflowStepAt == 2)
+    #expect(sentBack.steps.map(\.wasCut) == [false, true, false])
+    // Of two that were cut, the later one.
+    let both = try task(
+      "cancelled", at: 3, step("plan", "done", 1, 2), step("build", "not_reached", 3, 9),
+      step("docs", "not_reached", 3, 8))
+    #expect(both.currentWorkflowStep?.id == "build" && both.steps.map(\.wasCut) == [false, true, true])
+    // Between two steps, the one about to start.
+    let between = try task(
+      "running", at: 1, step("plan", "done", 1, 2), step("build", "waiting", nil, nil),
+      step("review", "not_reached", nil, nil))
+    #expect(between.currentWorkflowStep?.id == "build" && between.workflowStepAt == 2)
+    let done = try task("done", at: 2, step("plan", "done", 1, 2), step("build", "done", 3, 4))
+    #expect(done.workflowStepAt == 2)
+  }
+
   @Test func readsATaskFromAHostThatOmitsPace() throws {
     guard case .object(var fields) = taskView() else { return }
     fields["pace"] = nil
