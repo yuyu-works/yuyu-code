@@ -411,7 +411,7 @@ export class RpcPeer {
   private readonly relaySecrets = new Set<string>()
   private readonly configReads = new Set<RequestId>()
   private readonly pending = new Map<RequestId, Pending>()
-  private readonly served = new Map<string, AbortController>()
+  private readonly served = new Map<RequestId, AbortController>()
   private readonly channel: RpcChannel
   private nextId = 1
   private ended = false
@@ -528,8 +528,9 @@ export class RpcPeer {
 
   /** Aborts the server's request `id`, which it no longer waits for. */
   withdraw(id: RequestId): boolean {
-    const served = this.served.get(String(id))
+    const served = this.served.get(id)
     if (!served) return false
+    this.served.delete(id)
     served.abort(new Error('The request was withdrawn'))
     return true
   }
@@ -617,8 +618,10 @@ export class RpcPeer {
   }
 
   private async serve(id: RequestId, method: string, params: unknown): Promise<void> {
+    // A replay of an outstanding request must leave the original prompt and reply intact.
+    if (this.served.has(id)) return
     const abort = new AbortController()
-    this.served.set(String(id), abort)
+    this.served.set(id, abort)
     try {
       const result = await this.handlers.request(method, params, id, abort.signal)
       if (!abort.signal.aborted) this.send({ jsonrpc: '2.0', id, result })
@@ -630,7 +633,8 @@ export class RpcPeer {
       }
       this.send({ jsonrpc: '2.0', id, error: { code, message: (error as Error).message } })
     } finally {
-      this.served.delete(String(id))
+      // A withdrawn request can finish after its ID has been reused.
+      if (this.served.get(id) === abort) this.served.delete(id)
     }
   }
 

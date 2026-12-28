@@ -49,7 +49,10 @@ function currentSeat(): TeamSeat | null {
   if (state.status === 'loading') {
     return null;
   }
-  return { scope: accountScopeKey(), accountId: state.reading?.account.id ?? '' };
+  return {
+    scope: accountScopeKey(), accountId: state.reading?.account.id ?? '',
+    sessionGeneration: accountSession.sessionGeneration,
+  };
 }
 
 /** Needs the servers and the sign-in to be there. */

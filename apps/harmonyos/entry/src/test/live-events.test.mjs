@@ -11,6 +11,8 @@ import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
@@ -172,6 +174,7 @@ function storeClass() {
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
     ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },

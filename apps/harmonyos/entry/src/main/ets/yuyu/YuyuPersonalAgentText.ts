@@ -226,6 +226,7 @@ export interface YuyuPersonalAgentCopy {
   sharePairingUnknown: string;
   shareQueueCancel: string;
   shareCancelFailed: string;
+  shareCancelStopped: string;
   shareQueueRemove: string;
   shareQueueRetry: string;
   shareQueueSendNow: string;
@@ -469,7 +470,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareAccountChanged: '这台电脑换了账号，请重新分享。',
   sharePairingUnknown: '无法确认这台电脑原来的配对，请重新分享。',
   shareQueueCancel: '取消',
-  shareCancelFailed: '没能保存取消操作。请再试一次移除这条分享。',
+  shareCancelFailed: '取消操作未保存。重启应用后，这条分享可能会自动发送。请再次点按「移除」。',
+  shareCancelStopped: '已停止自动发送，但未能移除这条分享。请再次点按「移除」。',
   shareQueueRemove: '移除',
   shareQueueRetry: '再发一次',
   shareQueueSendNow: '立即发出',
@@ -714,7 +716,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareAccountChanged: 'The account on this computer changed. Please share this item again.',
   sharePairingUnknown: 'The original pairing could not be verified. Please share this item again.',
   shareQueueCancel: 'Cancel',
-  shareCancelFailed: 'The cancellation could not be saved. Try removing this share again.',
+  shareCancelFailed: 'The cancellation wasn’t saved. This share may be sent automatically when the app restarts. Tap Remove again.',
+  shareCancelStopped: 'Automatic sending has stopped, but this share couldn’t be removed. Tap Remove again.',
   shareQueueRemove: 'Remove',
   shareQueueRetry: 'Send again',
   shareQueueSendNow: 'Send now',
@@ -767,7 +770,7 @@ export function shareFailureReason(item: QueuedBotShare, botName: string, langua
   if (item.recipientChange === 'legacy') return c.sharePairingUnknown;
   if (failure?.kind === 'file_missing') return c.shareFileMissing;
   if (failure?.kind === 'not_saved') return c.shareNotStored;
-  if (failure?.kind === 'cancel_failed') return c.shareCancelFailed;
+  if (failure?.kind === 'cancel_failed') return failure.stopSaved ? c.shareCancelStopped : c.shareCancelFailed;
   if (failure?.code === 'unsupported' && item.fileUris.length > 0) return c.shareUploadUnsupported;
   return botActionErrorText(
     failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language,

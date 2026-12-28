@@ -17,6 +17,7 @@ import {
   type OptionAnswer,
   type PermissionAnswer,
   type PermissionRequest,
+  type SessionTarget,
 } from '../connection'
 import { formFields, isWebUrl } from '../elicitation'
 import { named, t, titled } from '../i18n'
@@ -54,6 +55,47 @@ export interface Approval {
   answerForm?(values: FormValues): unknown
   /** The status its entry takes once answered, for a request no item of Codex's settles. */
   settled?(answer: PermissionAnswer): ToolEntry['status']
+}
+
+/** One Codex item can have several unanswered requests. Keep the original tool binding for
+ * item updates, giving each overlapping prompt a private entry in the same thread. */
+export function approvalContext(
+  ctx: MapperContext,
+  itemId: unknown,
+  pending: ReadonlySet<Approval> | undefined,
+): MapperContext {
+  if (typeof itemId !== 'string' || !itemId) return ctx
+  if (!pending || ![...pending].some((a) => a.request.toolCallId === itemId)) return ctx
+  const tools = new Map([[itemId, ctx.nextId()]])
+  return { ...ctx, scope: { ...ctx.scope, tools } }
+}
+
+export function settleApproval(
+  target: SessionTarget,
+  mapper: ThreadMapper,
+  approval: Approval,
+  answer: PermissionAnswer,
+  separate: boolean,
+  autoOption?: Option,
+): void {
+  const { toolCallId, toolEntryId, options } = approval.request
+  if (separate) {
+    // Only the original tool will receive item/completed. This entry represents the prompt.
+    if (target.context().thread.byId[toolEntryId]?.kind !== 'tool') return
+    const choice = optionAnswer(answer)
+    const kind = choice !== 'cancelled' && options.find((o) => o.id === choice.optionId)?.kind
+    const status =
+      approval.settled?.(answer) ??
+      (kind === 'allow_once' || kind === 'allow_always' ? 'completed' : 'cancelled')
+    const changes = autoOption
+      ? { status, permissionResult: { optionId: autoOption.id, kind: autoOption.kind } }
+      : { status }
+    target.apply({ patches: [{ op: 'entry.update', id: toolEntryId, changes }], effects: [] })
+  } else if (approval.settled) {
+    const out = output()
+    mapper.tool(target.context(), out, toolCallId, { status: approval.settled(answer) })
+    target.apply(out)
+  }
 }
 
 const KIND_ORDER: Record<PermissionKind, number> = {
@@ -201,12 +243,18 @@ export function commandApproval(
   params: CommandExecutionRequestApprovalParams,
   mapper: ThreadMapper,
   ctx: MapperContext,
+  original = ctx,
 ): Approval {
   const out = output()
   const network = params.networkApprovalContext
+  const started = findActiveToolEntryId(ctx, params.itemId)
+  const source = original === ctx ? started : findActiveToolEntryId(original, params.itemId)
+  const existing = source ? ctx.thread.byId[source] : undefined
   const facts = params.command
     ? commandFacts(params.command, params.cwd ?? '', params.commandActions)
-    : null
+    : original !== ctx && existing?.kind === 'tool'
+      ? existing
+      : null
   const access = askedAccess(params.additionalPermissions)
   const content = [
     ...(network
@@ -220,8 +268,6 @@ export function commandApproval(
       : []),
     ...access.content,
   ]
-  const started = findActiveToolEntryId(ctx, params.itemId)
-  const existing = started ? ctx.thread.byId[started] : undefined
   // Codex builds the RPC envelope. Only its execution fields belong on the command card.
   const input: Record<string, unknown> = {
     command: params.command,
@@ -236,15 +282,15 @@ export function commandApproval(
   // A running command can ask for approval with only part of its original input.
   const previous = existing?.kind === 'tool' ? existing.commandInput : null
   if (existing?.kind === 'tool') {
-    const original = previous ? commandFields(approvalInputOf(existing)) : null
-    input.command ??= original?.command ?? existing.rawInput
-    if (original?.cwd != null) input.cwd ??= original.cwd
+    const fields = previous ? commandFields(approvalInputOf(existing)) : null
+    input.command ??= fields?.command ?? existing.rawInput
+    if (fields?.cwd != null) input.cwd ??= fields.cwd
   }
   const commandInput = commandInputOf(
     input,
     ctx.cwd ?? ctx.thread.session.projectPath,
     ctx.platform,
-    (existing?.kind === 'tool' ? existing.rawInput : facts?.rawInput) ?? null,
+    (started && existing?.kind === 'tool' ? existing.rawInput : facts?.rawInput) ?? null,
   )
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(commandInput || (previous && params.cwd != null) ? { commandInput } : {}),
@@ -582,7 +628,7 @@ export function elicitationApproval(
   approvalOptions?: ElicitationApprovalOptions,
 ): Approval | null {
   const server = params.serverName
-  const toolCallId = `elicitation:${String(requestId)}`
+  const toolCallId = `elicitation:${JSON.stringify(requestId)}`
   if (params.mode === 'url') {
     if (!isWebUrl(params.url)) return null
     const out = output()
