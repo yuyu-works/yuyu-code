@@ -422,7 +422,7 @@ function findTrailingRetryableNotice(
       }
       continue;
     }
-    if (item.kind === 'git') continue;
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
     if (item.kind === 'plan' && allowLatePlan) {
       latePlan = true;
       continue;
@@ -438,7 +438,7 @@ function findTrailingStartupNotice(
 ): ThreadEntry | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i];
-    if (item.kind === 'git') continue;
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
     if (item.kind === 'notice') {
       if (item.dismissed === true) continue;
       if (item.severity === 'error' &&
@@ -504,7 +504,7 @@ export function resolveBotWorkFailure(
   let latePlan = false;
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i];
-    if (item.kind === 'git') continue;
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
     if (item.kind === 'plan' && !startup && summary.supportsTargetedRetry === true) {
       latePlan = true;
       continue;
