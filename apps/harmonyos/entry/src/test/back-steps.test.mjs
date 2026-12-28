@@ -192,3 +192,31 @@ test('PageTitleBar reserves responsive HdsNavigation button margins across phone
   assert.equal(wideZero.left, wideZero.right);
   assert.ok(wideZero.left >= 32 + 40 + 12);
 });
+
+test('a page retains local overlays only while visible, including over a tab', () => {
+  const steps = new BackSteps();
+  const log = [];
+  const open = title => {
+    const id = steps.open(() => { steps.close(id); log.push(title); }, false, true);
+  };
+  open('tab');
+  const a = steps.tick();
+  steps.page = a;
+  assert.equal(steps.covered, false);
+  const b = steps.tick();
+  steps.page = b;
+  open('b');
+  assert.equal(steps.covered, true);
+  steps.page = a;
+  assert.equal(steps.covered, false);
+  assert.equal(steps.back(a, true), false);
+  const workbench = steps.tick();
+  open('workbench');
+  assert.equal(steps.back(workbench), true);
+  assert.deepEqual(log, ['workbench']);
+  steps.page = b;
+  assert.equal(steps.back(b), true);
+  steps.page = undefined;
+  assert.equal(steps.back(), true);
+  assert.deepEqual(log, ['workbench', 'b', 'tab']);
+});

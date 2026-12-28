@@ -34,7 +34,7 @@ function knownServers(): TeamServer[] {
     return [];
   }
   return instanceStore.listInstances()
-    .filter((record: SavedInstanceRecord): boolean => record.mode !== 'hosted' || instanceStore.isPersonalAllowed())
+    .filter((record: SavedInstanceRecord): boolean => instanceStore.canSelectInstance(record.id))
     .map((record: SavedInstanceRecord): TeamServer => {
       const server: TeamServer = {
         id: record.id, scope: storageScopeKeyForInstance(record), isHosted: record.mode === 'hosted',
@@ -105,10 +105,15 @@ export function backToMyComputers(): boolean {
   return instanceStore.switchInstance(OFFICIAL_INSTANCE_ID).ok;
 }
 
-/** Opens a team on any server that the app knows. */
-export function openTeam(serverId: string, teamId: string): void {
-  void desk?.choose(serverId, teamId);
+/** Remember the team only after its server has accepted the switch. */
+export function openTeam(serverId: string, teamId: string): 'opened' | 'managed_locked' | 'not_found' {
+  if (!desk) return 'not_found';
   if (instanceStore.activeInstance().id !== serverId) {
-    instanceStore.switchInstance(serverId);
+    const result = instanceStore.switchInstance(serverId);
+    if (!result.ok) return result.error === 'managed_locked' ? 'managed_locked' : 'not_found';
+  } else if (!instanceStore.canSelectInstance(serverId)) {
+    return 'managed_locked';
   }
+  void desk.choose(serverId, teamId);
+  return 'opened';
 }

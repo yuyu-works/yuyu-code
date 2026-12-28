@@ -739,6 +739,7 @@ export struct ThemeOptionsCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   onChanged?: () => void;
+  canEdit?: () => boolean;
 
   private ms(): MarketplaceStrings {
     return marketplaceStrings(this.lang);
@@ -799,6 +800,7 @@ export struct ThemeOptionsCard {
   }
 
   private updateOption(optionId: string, value: string | boolean | number): void {
+    if (this.canEdit && !this.canEdit()) return;
     themeStore.setThemeOption(this.theme.id, optionId, value);
     if (this.onChanged !== undefined) this.onChanged();
   }
@@ -945,6 +947,7 @@ export struct ThemeOptionsCard {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.control)
               .onClick((): void => {
+                if (this.canEdit && !this.canEdit()) return;
                 themeStore.resetThemeOptions(this.theme.id);
                 if (this.onChanged !== undefined) this.onChanged();
               });

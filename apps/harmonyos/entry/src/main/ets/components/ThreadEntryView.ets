@@ -11,6 +11,7 @@ import {
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
   openRequestFromEntry,
+  parseArtifactLink,
   stepCheckDataOf,
   stepTime,
   stripLegacyBotContext,
@@ -58,6 +59,7 @@ import type {
 import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
+import type { TranscriptHit } from './TranscriptSearch';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -143,6 +145,8 @@ export struct ThreadEntryView {
   @Prop row: ConversationRow;
   @Prop anchorId: string = '';
   @Prop @Watch('revealSearchHit') searchTarget: boolean = false;
+  @Prop searchHit: TranscriptHit | null = null;
+  onSearchText?: (controller: TextController) => void;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -316,6 +320,7 @@ export struct ThreadEntryView {
         Column({ space: 5 }) {
           MarkdownText({
             blocks: this.row.markdown,
+            searchHit: this.searchHit, onSearchText: this.onSearchText,
             user: true,
             threadRefs: this.threadRefs,
             availableWidthVp: this.userBubbleAvailableWidthVp,
@@ -430,6 +435,7 @@ export struct ThreadEntryView {
       } else if (this.row.entries[0].kind === 'assistant') {
         MarkdownText({
           blocks: this.row.markdown,
+          searchHit: this.searchHit, onSearchText: this.onSearchText,
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,

@@ -150,7 +150,6 @@ import type {
   PermissionScope,
   PermissionScopeLevel,
   PluginSetting,
-  PluginSettingOption,
   FromHandoff,
   SessionConfig,
   SshVaultSnapshot,
@@ -1554,6 +1553,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     model: optStr(raw.model),
     effort: optStr(raw.effort),
     grants: parseBotGrants(raw.grants),
+    showWorkInProjects: optBool(raw.showWorkInProjects),
     authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
     unassignedTargetPolicy: optStr(raw.unassignedTargetPolicy),
     targetMode: optStr(raw.targetMode),
@@ -1884,6 +1884,8 @@ export function parseBotSessionRef(value: unknown): BotSessionRef | undefined {
   return {
     botId,
     role: str(raw.role) === 'main' ? 'main' : 'work',
+    visibility: raw.visibility === 'project' ? 'project' :
+      raw.visibility === undefined ? undefined : 'bot_private',
     requestId: optStr(raw.requestId),
     homeHostId: optStr(raw.homeHostId),
     botName: optStr(raw.botName),

@@ -477,3 +477,84 @@ test('cold redraws recover missing legacy plan keys per view but reject invalid 
   }
   assert.equal(keys.size, 4);
 });
+
+test('a detached demo publishes the session list and usage to installed widgets', async () => {
+  const { launch } = await import('./external-arrival.mjs');
+  const { openApp } = await import('./app-store.mjs');
+  const { DEMO_MAC_HOST_ID, DemoHostResponder } = await import('../main/ets/state/DemoHostResponder.ts');
+  const { widget, installed, shown, lock } = usageLauncher();
+  const { store: demo } = openApp(new Map(), { IOS_PARITY_UI: true });
+  installed.push('Sessions', 'Usage');
+  widget.observeCardAccount('app', 'official', { status: 'signedOut' });
+  const responder = new DemoHostResponder(DEMO_MAC_HOST_ID);
+  const reply = (method, params = {}) => JSON.parse(responder.handle(JSON.stringify({ id: 1, method, params }))).result;
+  demo.requestHost = async (_, method, params) => reply(method, params);
+  demo.refreshPendingAsks = () => {};
+  demo.loadDemoHosts = () => {
+    const wire = demo.clients.get('h1').wire;
+    demo.receiveUpdate('h1', wire.receive({ type: 'response', id: wire.listSessions().id, result: reply('sessions.list') }));
+  };
+  const { page } = launch({ ...widget, IOS_PARITY_UI: true, accountScopeKey: () => 'official',
+    AppStore: class { constructor() { return demo; } } });
+  const previous = page.store;
+  previous.onHostEvent = () => () => {};
+  previous.closeConnections = () => {};
+  delete page.applyDemoLaunch;
+  page.demoLaunchJson = JSON.stringify({ enabled: true, seq: 1 });
+  page.aboutToAppear();
+  await settle();
+  assert.ok(demo.sessions.length);
+  const row = shown.get('Sessions').rows[0];
+  assert.ok(row, 'the demo list reached the launcher');
+  assert.equal(row.title, demo.sessions.find(session => session.id === row.id).title);
+  const feed = widget.sessionCardFeed;
+  assert.deepEqual(feed.destination(feed.link({ sessionCardId: row.id }), demo.hosts, demo.sessions, 'en'),
+    { sessionId: row.id });
+  assert.equal(shown.get('Usage').rows.length, 2);
+  for (const name of ['cardOwner', 'onSessionCardChange', 'onCardRead', 'onCardUsage', 'onCardProjects', 'onCardBots']) {
+    assert.equal(previous[name], null, name);
+    assert.equal(typeof demo[name], 'function', name);
+  }
+  lock();
+  demo.onSessionCardChange();
+  await settle();
+  assert.ok(!JSON.stringify(shown.get('Sessions')).includes(row.title));
+});
+
+test('a usage reply from the detached store cannot replace the new session list', async () => {
+  const { widget, installed, shown } = usageLauncher();
+  const delayed = Promise.withResolvers();
+  const old = { sessionCardHosts: () => [host], sessions: [session], bots: [], cardForeground: () => true,
+    sessionCardHostsReady: true, requestHost: () => delayed.promise, onCardUsage() {} };
+  installed.push('Sessions', 'Usage');
+  widget.observeCardAccount('app', 'official', { status: 'signedOut' });
+  widget.updateSessionCard(old, host.id);
+  const read = widget.readCardUsage(old);
+  await settle();
+  old.onCardUsage = null;
+  const next = { sessionCardHosts: () => [{ ...host, id: 'demo' }], bots: [],
+    sessions: [{ ...session, id: 'demo/one', hostId: 'demo', title: 'Demo' }] };
+  widget.updateSessionCard(next, 'demo');
+  await settle();
+  assert.equal(shown.get('Sessions').rows[0].title, 'Demo');
+  delayed.resolve(summary);
+  await read;
+  await settle();
+  assert.equal(shown.get('Sessions').rows[0]?.title, 'Demo');
+  const feed = widget.sessionCardFeed;
+  assert.deepEqual(feed.destination(feed.link({ sessionCardId: 'demo/one' }), next.sessionCardHosts(), next.sessions, 'en'),
+    { sessionId: 'demo/one' });
+});
+
+test('a detached store cannot start a widget read for the replacement computers', async () => {
+  const { widget, installed } = usageLauncher();
+  installed.push('Usage');
+  const calls = [];
+  const old = { cardForeground: () => true, onCardUsage() {}, requestHost: async id => calls.push(id) };
+  widget.observeCardAccount('app', 'official', { status: 'signedOut' });
+  const read = widget.readCardUsage(old);
+  old.onCardUsage = null;
+  widget.updateSessionCard({ sessionCardHosts: () => [host], sessions: [session], bots: [] }, host.id);
+  await read;
+  assert.deepEqual(calls, []);
+});

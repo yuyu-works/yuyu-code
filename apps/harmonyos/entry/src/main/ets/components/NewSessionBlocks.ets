@@ -52,6 +52,7 @@ import { TurnDots } from './TurnDots';
 import type { WorktreeDraftChoice, WorktreeMode } from './WorktreeSheet';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from './Scrim';
+import type { PickerPosition } from '../yuyu/parity/YuyuNewSessionPosition';
 
 function shortPathLabel(rawPath: string): string {
   const clean = rawPath.replace(/[\\/]+$/, '');
@@ -545,6 +546,21 @@ export struct NewSessionComputerSheet {
 
   @State private query: string = '';
 
+  pickerPosition?: PickerPosition;
+  private list?: Scroller;
+
+  aboutToAppear(): void {
+    if (!this.pickerPosition) return;
+    this.list = new Scroller();
+    this.query = this.pickerPosition.query;
+  }
+
+  aboutToDisappear(): void {
+    if (!this.pickerPosition) return;
+    this.pickerPosition.query = this.query;
+    this.pickerPosition.offset = Math.max(0, this.list?.currentOffset()?.yOffset ?? 0);
+  }
+
   private filteredHosts(): HostSummary[] {
     const q = this.query.trim().toLowerCase();
     const list = q.length === 0
@@ -603,7 +619,7 @@ export struct NewSessionComputerSheet {
         .width('100%')
         .padding({ left: 20, right: 16, bottom: 10 });
 
-        if (this.hosts.length > 5) {
+        if (this.hosts.length > 5 || (this.pickerPosition !== undefined && this.query.length > 0)) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
             TextInput({
@@ -626,7 +642,7 @@ export struct NewSessionComputerSheet {
           .backgroundColor(this.palette.subtle);
         }
 
-        Scroll() {
+        Scroll(this.list) {
           Column({ space: 6 }) {
             if (this.filteredHosts().length === 0) {
               Text(homeNewSessionStrings(this.lang).noMatchingComputers)
@@ -696,6 +712,7 @@ export struct NewSessionComputerSheet {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
         }
+        .initialOffset({ xOffset: 0, yOffset: this.pickerPosition?.offset ?? 0 })
         .scrollBar(BarState.Off)
         .constraintSize({ maxHeight: 420 })
         .width('100%');
@@ -907,6 +924,23 @@ export struct NewSessionProjectSheet {
   @State private query: string = '';
   @State private showAllRecent: boolean = false;
 
+  pickerPosition?: PickerPosition;
+  private list?: Scroller;
+
+  aboutToAppear(): void {
+    if (!this.pickerPosition) return;
+    this.list = new Scroller();
+    this.query = this.pickerPosition.query;
+    this.showAllRecent = this.pickerPosition.expanded;
+  }
+
+  aboutToDisappear(): void {
+    if (!this.pickerPosition) return;
+    this.pickerPosition.query = this.query;
+    this.pickerPosition.offset = Math.max(0, this.list?.currentOffset()?.yOffset ?? 0);
+    this.pickerPosition.expanded = this.showAllRecent;
+  }
+
   private matchingProjects(): LiveProject[] {
     const q = this.query.trim().toLowerCase();
     if (q.length === 0) return this.projects;
@@ -993,7 +1027,7 @@ export struct NewSessionProjectSheet {
         .borderRadius(12)
         .backgroundColor(this.palette.subtle);
 
-        Scroll() {
+        Scroll(this.list) {
           Column({ space: 6 }) {
             // No project row
             if (this.allowNoProject && this.query.trim().length === 0) {
@@ -1149,6 +1183,7 @@ export struct NewSessionProjectSheet {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
         }
+        .initialOffset({ xOffset: 0, yOffset: this.pickerPosition?.offset ?? 0 })
         .scrollBar(BarState.Off)
         .constraintSize({ maxHeight: 450 })
         .width('100%');
@@ -1660,6 +1695,21 @@ export struct NewSessionAgentSheet {
 
   @State private query: string = '';
 
+  pickerPosition?: PickerPosition;
+  private list?: Scroller;
+
+  aboutToAppear(): void {
+    if (!this.pickerPosition) return;
+    this.list = new Scroller();
+    this.query = this.pickerPosition.query;
+  }
+
+  aboutToDisappear(): void {
+    if (!this.pickerPosition) return;
+    this.pickerPosition.query = this.query;
+    this.pickerPosition.offset = Math.max(0, this.list?.currentOffset()?.yOffset ?? 0);
+  }
+
   private matches(row: AgentDisplayRow): boolean {
     const q = this.query.trim().toLowerCase();
     if (q.length === 0) return true;
@@ -1733,7 +1783,7 @@ export struct NewSessionAgentSheet {
         .width('100%')
         .padding({ left: 20, right: 16, bottom: 10 });
 
-        if (this.rows.length > 6) {
+        if (this.rows.length > 6 || (this.pickerPosition !== undefined && this.query.length > 0)) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
             TextInput({
@@ -1756,7 +1806,7 @@ export struct NewSessionAgentSheet {
           .backgroundColor(this.palette.subtle);
         }
 
-        Scroll() {
+        Scroll(this.list) {
           Column({ space: 8 }) {
             if (this.roleFailed) {
               Button(roleText(this.lang).retry).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
@@ -1977,6 +2027,7 @@ export struct NewSessionAgentSheet {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
         }
+        .initialOffset({ xOffset: 0, yOffset: this.pickerPosition?.offset ?? 0 })
         .scrollBar(BarState.Off)
         .constraintSize({ maxHeight: 470 })
         .width('100%');

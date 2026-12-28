@@ -8,6 +8,8 @@
 
 import { prioritizeBotChats } from '../state/BotHelpers';
 import { showAppAlert } from '../state/AppAlert';
+import { accountSession } from '../state/AccountState';
+import { securityLock } from '../state/SecurityLockStore';
 import {
   allBotChats,
   botChannelTitle,
@@ -80,7 +82,10 @@ let botHubScreenSeq: number = 0;
 export struct BotPage {
   private closed: boolean = false;
   @ObjectLink store: AppStore;
-  @Prop hostId: string;
+  @Prop @Watch('closeInitialPanel') hostId: string;
+  @Prop @Watch('onInitialActionChanged') initialAction: '' | 'dispatch' | 'pausedCalls' | 'pause' | 'resume' = '';
+  takeAction?: (hostId: string, botId: string, action: string) => boolean;
+  private initialPanel: boolean = false;
   @Prop @Watch('onBotTargetChanged') botId: string;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -123,10 +128,73 @@ export struct BotPage {
     botHubScreenSeq += 1;
     this.screenId = `bot-hub-${botHubScreenSeq}`;
     this.registerAndRefresh();
+    this.openInitialAction();
+  }
+
+  onInitialActionChanged(): void {
+    if (this.takeAction && this.initialAction) this.openInitialAction();
+  }
+
+  private openInitialAction(): void {
+    const action = this.initialAction;
+    this.initialAction = '';
+    if (!action || this.closed || securityLock.snapshot().locked) return;
+    if (this.takeAction && !this.takeAction(this.hostId, this.botId, action)) return;
+    const bot = this.liveBot();
+    const words = botStrings(this.lang());
+    if (!bot || !this.hostOnline()) {
+      this.store.showToast(words.botNotFoundBody);
+      return;
+    }
+    if (action === 'dispatch') {
+      if (bot.paused) this.store.showToast(words.botIsPaused);
+      else {
+        this.initialPanel = true;
+        this.quickDispatchOpen = true;
+      }
+      return;
+    }
+    if (action === 'pausedCalls') {
+      if (!bot.pausedCalls?.length) this.store.showToast(botV2Strings(this.lang()).noPausedCalls);
+      else {
+        this.initialPanel = true;
+        this.pausedCallsOpen = true;
+      }
+      return;
+    }
+    const pause = action === 'pause';
+    if (bot.paused === pause || this.isPauseBusy()) return;
+    const host = this.hostId;
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const generation = this.store.hostConnectionGeneration(host);
+    const id = bot.id;
+    const created = bot.createdAt;
+    const current = (): boolean => !this.closed && this.hostId === host && this.botId === id &&
+      owner === this.store.workflowOwner() && account === accountSession.sessionGeneration &&
+      generation === this.store.hostConnectionGeneration(host) && this.hostOnline() &&
+      this.liveBot()?.createdAt === created && this.liveBot()?.paused === !pause && !this.isPauseBusy();
+    showAppAlert(this.getUIContext(), {
+      title: pause ? words.pauseBot : words.resumeBot,
+      message: bot.name,
+      primaryButton: { value: words.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: pause ? words.pause : words.resume,
+        action: (): void => { void this.setPaused(pause, 'entry'); },
+      },
+    }, current, (): void => {});
+  }
+
+  closeInitialPanel(): void {
+    if (!this.initialPanel) return;
+    this.initialPanel = false;
+    this.quickDispatchOpen = false;
+    this.pausedCallsOpen = false;
   }
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.closeInitialPanel();
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
@@ -175,6 +243,7 @@ export struct BotPage {
   }
 
   onBotTargetChanged(): void {
+    this.closeInitialPanel();
     this.searchQuery = '';
     this.archivedSheetOpen = false;
     this.inspectingRequest = null;

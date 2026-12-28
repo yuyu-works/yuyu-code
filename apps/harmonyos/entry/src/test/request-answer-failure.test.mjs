@@ -75,6 +75,7 @@ function loadAppStoreClass() {
 function createSheetHarness(items, lang = 'en') {
   const src = read('components/RequestSheet.ets');
   const methods = extractMethods(src, [
+    'pagerId',
     'items',
     'safeIndex',
     'current',

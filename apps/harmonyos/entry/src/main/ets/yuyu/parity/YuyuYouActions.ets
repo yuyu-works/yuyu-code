@@ -1,7 +1,8 @@
+import type { UIContext } from '@kit.ArkUI';
 import type { common } from '@kit.AbilityKit';
 import { YUYU_REPOSITORY_URL } from '@yuyu/kit';
 import { showAppToast } from '../../components/ToastOverlay';
-import { openAccountDevices } from '../../state/AccountState';
+import { confirmAccountSignOut, openAccountDevices } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { openGuardedExternalLink } from '../../state/ExternalLinkGuard';
 import type { YuyuStrings } from '../../theme/Strings';
@@ -22,6 +23,12 @@ export class YouActions {
     } finally {
       this.busy.delete(key);
     }
+  }
+
+  signOut(store: AppStore, context: UIContext, language: string, current: () => boolean): void {
+    const zh = language === 'zh-CN';
+    void this.run('signOut', store, current, zh ? '无法弹出退出确认框，请重试' : 'Could not open sign-out confirmation',
+      async (): Promise<void> => { await confirmAccountSignOut(context, zh); });
   }
 
   manage(store: AppStore, context: common.Context | undefined, language: string, current: () => boolean): void {

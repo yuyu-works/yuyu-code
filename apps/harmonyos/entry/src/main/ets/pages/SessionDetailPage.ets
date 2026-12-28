@@ -1,3 +1,8 @@
+import { text } from '@kit.ArkGraphics2D';
+import { transcriptHit } from '../components/TranscriptSearch';
+import type { TranscriptHit } from '../components/TranscriptSearch';
+import { accountSession } from '../state/AccountState';
+import { securityLock } from '../state/SecurityLockStore';
 import { showAppAlert } from '../state/AppAlert';
 import type {
   AnswerCheck,
@@ -45,6 +50,7 @@ import type {
   ThreadRefTarget,
 } from '@yuyu/kit';
 import {
+  IOS_PARITY_UI,
   botChatForSessionId,
   allocTargetSightViewportOwner,
   setTargetSightViewportHeight,
@@ -171,6 +177,7 @@ import { RunStatusLine } from '../components/RunStatusLine';
 import { BoardWorkButton } from '../components/BoardWorkButton';
 import { SessionBarMenuLayer } from '../components/SessionBarMenus';
 import type { SessionBarMenuKind, SessionPanelKind, SessionSheetPanelKind } from '../components/SessionBarMenus';
+import { YuyuSessionHeader } from '../yuyu/parity/YuyuSessionHeader';
 import { SessionFindBar, SessionHeader } from '../components/SessionHeader';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { GitHubReferenceSheet } from '../components/GitSheets';
@@ -232,13 +239,31 @@ type ActiveSheetKind =
   | 'switchAgent'
   | 'threadRef';
 
+export interface ThreadReading {
+  sessionId: string;
+  offset: number;
+  followReplies: boolean;
+  expandedKeys: string[];
+}
+
+export interface ThreadVisit {
+  reading?: ThreadReading;
+  save: (reading: ThreadReading) => void;
+  consume: (entry: string, request: string) => void;
+}
+
 @Component
 export struct SessionDetailPage {
+  threadVisit?: ThreadVisit;
+  private restoreOffset?: number;
+  private lastOffset?: number;
   private closed: boolean = false;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
-  @Prop @Watch('searchChanged') searchEntryId: string = '';
+  @Prop @Watch('onSearchHitChanged') searchEntryId: string = '';
+  @Prop @Watch('onSearchHitChanged') searchPos: number = -1;
+  @Prop @Watch('onSearchHitChanged') fromParitySearch: boolean = false;
   /** The finished request whose result the chat was opened for, as from its notification. */
   @Prop @Watch('revealJob') revealRequestId: string = '';
   @Prop palette: ThemePalette;
@@ -266,6 +291,9 @@ export struct SessionDetailPage {
   @State followReplies: boolean = true;
   @State searching: boolean = false;
   @State searchRowId: string = '';
+  @State private searchHit: TranscriptHit | null = null;
+  private searchText?: TextController;
+  private currentSearch?: () => boolean;
   @State expandedKeys: string[] = [];
   @State card: ComposerCardKind = 'none';
   @State private modelRefreshFailed: boolean = false;
@@ -282,6 +310,8 @@ export struct SessionDetailPage {
   @State renaming: boolean = false;
   @State renameDraft: string = '';
   @State finding: boolean = false;
+  bindInputEscape?: (dismiss: () => boolean) => () => void;
+  private releaseInputEscape?: () => void;
   @State findQuery: string = '';
   @State findMatches: string[] = [];
   @State findIndex: number = 0;
@@ -370,6 +400,7 @@ export struct SessionDetailPage {
   private mentionFilesFolder: string = '';
   private scrollGeneration: number = 0;
   private searchDeadline: number = 0;
+  private searchPausedAt?: number;
   private searchPages: number = 0;
   private searchBefore: number = Number.POSITIVE_INFINITY;
   private revealEntryId: string = '';
@@ -395,6 +426,7 @@ export struct SessionDetailPage {
   onOpenTask?: (hostId: string, taskId: string, left?: ReadingPlace) => void;
   /** Where this conversation was left for its workflow, once, on the way back. */
   takePlace: (sessionId: string) => ReadingPlace | undefined = (): ReadingPlace | undefined => undefined;
+  onOpenProject?: (hostId: string, path: string | null) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
@@ -411,6 +443,7 @@ export struct SessionDetailPage {
   }
 
   private resolvedHostId(): string {
+    if (!this.sessionId) return '';
     const summaryHost = this.store.activeSummary?.hostId;
     if (summaryHost !== undefined && summaryHost.length > 0) return summaryHost;
     const slash = this.sessionId.indexOf('/');
@@ -433,6 +466,15 @@ export struct SessionDetailPage {
 
   aboutToAppear(): void {
     this.closed = false;
+    this.releaseInputEscape = this.bindInputEscape?.((): boolean => {
+      if (this.keyboardUp) {
+        this.getUIContext().getFocusController().clearFocus();
+        return true;
+      }
+      if (!this.finding) return false;
+      this.closeFinding();
+      return true;
+    });
     this.threadRefs.onPluginLink = (url: string): boolean => this.openPluginLink(url);
     this.threadRefs.onGitHub = (url: string): void => this.openGitHub(url);
     this.cardsPause.setActive(this.hostForeground);
@@ -459,6 +501,10 @@ export struct SessionDetailPage {
   onStoreChanged(): void {
     this.syncThreadRefs();
     this.syncDockPlace();
+    if (this.currentSearch) {
+      const paused = this.searchPausedAt !== undefined;
+      if (!this.holdSearch() && paused) this.scheduleSearch();
+    }
     if (this.store.activeThread.sessionId !== this.sessionId) return;
     this.cardsPause.showCards(waitingOpenRequests(
       this.store.activeThread.entries,
@@ -503,6 +549,7 @@ export struct SessionDetailPage {
   }
 
   private syncThreadRefs(): void {
+    if (!this.sessionId) return;
     this.syncGitWatch();
     this.threadRefs.sync(this.store, this.sessionId.split('/')[0], this.strings.language, this.sessionId, this.resolvedFolder());
     // The message that switched it arrived though its answer did not.
@@ -539,6 +586,8 @@ export struct SessionDetailPage {
   }
 
   resetScroll(): void {
+    // A closing detail can receive a final prop update before ArkUI removes it.
+    if (!this.sessionId) return;
     this.recalled = undefined;
     this.card = 'none';
     this.modelRequest++;
@@ -549,7 +598,11 @@ export struct SessionDetailPage {
     if (this.sessionId.startsWith(hostId + '/')) void this.store.refreshPluginRefs?.(hostId);
     this.cardsPause.leave();
     this.writing = false;
-    this.expandedKeys = [];
+    const saved = this.threadVisit?.reading;
+    const reading = saved?.sessionId === this.sessionId ? saved : undefined;
+    this.expandedKeys = reading?.expandedKeys.slice() ?? [];
+    this.restoreOffset = undefined;
+    this.lastOffset = undefined;
     this.barMenu = 'none';
     this.renaming = false;
     this.finding = false;
@@ -614,12 +667,28 @@ export struct SessionDetailPage {
       this.goBackTo(left);
       return;
     }
+    if (reading && !reading.followReplies && !this.revealRequestId) {
+      this.followReplies = false;
+      this.restoreOffset = reading.offset;
+      return;
+    }
     this.followReplies = true;
     this.toBottom();
   }
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.releaseInputEscape?.();
+    if (this.threadVisit) {
+      // The scroller can already be detached when ArkUI removes a covered page.
+      let offset = this.restoreOffset ?? this.lastOffset;
+      if (offset === undefined) {
+        try { offset = this.scroller.currentOffset()?.yOffset; } catch (_) { offset = 0; }
+      }
+      this.threadVisit.save({ sessionId: this.sessionId, offset: offset ?? 0,
+        followReplies: this.followReplies, expandedKeys: this.expandedKeys.slice() });
+      this.threadVisit.consume(this.searchEntryId, this.revealRequestId);
+    }
     setTargetSightViewportHeight(0, this.sightViewportOwner);
     this.pluginLinkGeneration++;
     this.threadRefs.dispose();
@@ -747,24 +816,80 @@ export struct SessionDetailPage {
     this.watchedGitFolder = '';
   }
 
-  private cancelSearch(): void {
+  private cancelSearch(consume: boolean = true): void {
+    if (consume && this.searching && !this.findTargetEntryId) this.threadVisit?.consume(this.searchEntryId, '');
     clearTimeout(this.searchTimer);
     clearTimeout(this.scrollTimer);
     this.scrollGeneration++;
     this.searching = false;
     this.searchRowId = '';
     this.resting = undefined;
+    this.searchHit = null;
+    this.searchText = undefined;
+    this.currentSearch = undefined;
+    this.searchPausedAt = undefined;
+  }
+
+  onSearchHitChanged(): void {
+    if (this.threadVisit && this.searchEntryId) this.findTargetEntryId = '';
+    if (IOS_PARITY_UI && this.fromParitySearch) {
+      if (this.currentSearch && securityLock.isLocked) {
+        this.cancelSearch();
+        return;
+      }
+      this.findTargetEntryId = '';
+    }
+    this.searchChanged();
+  }
+
+  // The desktop lock updates the observed store. Stop polling while covered and
+  // leave the rest of the search budget for the same target after unlock.
+  private holdSearch(): boolean {
+    if (!this.currentSearch) return false;
+    if (!this.currentSearch() || this.store.activeSessionId !== this.sessionId) {
+      this.cancelSearch();
+      return true;
+    }
+    if (securityLock.isLocked) {
+      if (this.searchPausedAt === undefined) {
+        this.searchPausedAt = Date.now();
+        clearTimeout(this.searchTimer);
+      }
+      return true;
+    }
+    if (this.searchPausedAt !== undefined) {
+      this.searchDeadline += Date.now() - this.searchPausedAt;
+      this.searchPausedAt = undefined;
+    }
+    return false;
+  }
+
+  private missingSearchEntry(): void {
+    if (this.currentSearch?.()) this.store.showToast(sessionStrings(this.strings.language).mentionEmpty);
+    this.cancelSearch();
   }
 
   searchChanged(): void {
-    this.cancelSearch();
+    this.cancelSearch(false);
     if (this.resolvedJumpEntryId().length === 0) return;
+    this.restoreOffset = undefined;
+    if (IOS_PARITY_UI && this.fromParitySearch && !this.findTargetEntryId && this.searchEntryId) {
+      if (this.closed) return;
+      const account = accountSession.sessionGeneration;
+      const owner = this.store.workflowOwner();
+      const session = this.sessionId;
+      const entry = this.searchEntryId;
+      const position = this.searchPos;
+      this.currentSearch = (): boolean => !this.closed && this.sessionId === session &&
+        this.fromParitySearch && !this.findTargetEntryId && this.searchEntryId === entry && this.searchPos === position &&
+        account === accountSession.sessionGeneration && owner === this.store.workflowOwner();
+    }
     this.followReplies = false;
     this.searching = true;
     this.searchPages = 0;
     this.searchBefore = Number.POSITIVE_INFINITY;
     this.searchDeadline = Date.now() + 30000;
-    this.scheduleSearch();
+    if (!this.holdSearch()) this.scheduleSearch();
   }
 
   private scheduleSearch(): void {
@@ -773,7 +898,7 @@ export struct SessionDetailPage {
   }
 
   private seekSearchEntry(generation: number): void {
-    if (generation !== this.scrollGeneration) return;
+    if (generation !== this.scrollGeneration || this.holdSearch()) return;
     const targetId = this.resolvedJumpEntryId();
     if (targetId.length === 0 || Date.now() >= this.searchDeadline || this.store.activeSessionId !== this.sessionId) {
       this.cancelSearch();
@@ -788,10 +913,14 @@ export struct SessionDetailPage {
       this.scheduleSearch();
       return;
     }
+    const hit = this.currentSearch && this.searchPos >= 0 ?
+      transcriptHit(this.store.conversation, targetId, this.searchPos, this.sessionId) : null;
     const row = this.store.conversation.find((item: ConversationRow): boolean =>
-      item.entries.some((entry): boolean => entry.id === targetId));
+      hit ? item.id === hit.rowId : item.entries.some((entry): boolean => entry.id === targetId));
     if (this.store.activeThread.sessionId === this.sessionId && row !== undefined) {
-      if (this.searchRowId !== row.id) {
+      if (this.searchRowId !== row.id || this.searchHit?.block !== hit?.block || this.searchHit?.cell !== hit?.cell) {
+        this.searchText = undefined;
+        this.searchHit = hit;
         this.searchRowId = row.id;
         if (row.work && this.resting === undefined) {
           this.expandedKeys = Array.from(new Set(this.expandedKeys.concat([row.id, targetId])));
@@ -803,11 +932,23 @@ export struct SessionDetailPage {
       const context = this.getUIContext();
       const components = context.getComponentUtils();
       const anchor = `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`;
-      const target = components.getRectangleById(row.work && row.entries.length > 1 && this.resting === undefined ?
+      let target = components.getRectangleById(row.work && row.entries.length > 1 && this.resting === undefined ?
         `${anchor}:${encodeURIComponent(targetId)}` : anchor);
+      let lineTop = 0;
+      if (hit) {
+        const marked = components.getRectangleById(hit.anchor);
+        if (marked.size.height > 0) {
+          target = marked;
+          if (hit.line < 0 && this.searchText) {
+            const rects = this.searchText.getLayoutManager().getRectsForRange(
+              { start: hit.column, end: hit.column + 1 }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX);
+            lineTop = rects[0]?.rect.top ?? 0;
+          }
+        }
+      }
       const viewport = components.getRectangleById(`transcript:${encodeURIComponent(this.sessionId)}`);
       if (target.size.height > 0 && viewport.size.height > 0) {
-        const offset = this.scroller.currentOffset().yOffset + context.px2vp(target.windowOffset.y - viewport.windowOffset.y);
+        const offset = this.scroller.currentOffset().yOffset + context.px2vp(target.windowOffset.y + lineTop - viewport.windowOffset.y);
         this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset + (this.resting?.above ?? -16)) });
         this.cancelSearch();
         this.followReplies = false;
@@ -815,14 +956,14 @@ export struct SessionDetailPage {
         return;
       }
     } else if (useCache) {
-      this.cancelSearch();
+      this.missingSearchEntry();
       return;
     } else if (!this.store.pageLoading) {
       const before = this.store.activeThread.older;
       // A finite page budget also bounds hosts that keep returning empty pages.
       if (before === undefined || before >= this.searchBefore || this.searchPages >= 20 ||
         this.store.activeThread.entries.some((entry): boolean => entry.id === targetId)) {
-        this.cancelSearch();
+        this.missingSearchEntry();
         return;
       }
       this.searchBefore = before;
@@ -879,6 +1020,8 @@ export struct SessionDetailPage {
 
   /** Shows the result the chat was opened for once it is there, and until then the job's receipt. */
   revealJob(): void {
+    // Consuming the request clears the incoming prop while the result is still being laid out.
+    if (this.threadVisit && !this.revealRequestId && !this.searchEntryId && this.revealEntryId) return;
     this.stopRevealing();
     if (this.revealRequestId.length === 0) return;
     this.receiptShown = false;
@@ -894,12 +1037,16 @@ export struct SessionDetailPage {
   }
 
   private seekJob(): void {
-    if (Date.now() >= this.revealDeadline) return;
+    if (Date.now() >= this.revealDeadline) {
+      this.threadVisit?.consume('', this.revealRequestId);
+      return;
+    }
     if (this.store.activeSessionId === this.sessionId && this.store.activeThread.sessionId === this.sessionId) {
       const entries = this.store.activeThread.entries;
       const result = botJobResultEntryId(this.revealRequestId, '', this.store.botRequests, entries);
       if (result !== undefined) {
         this.revealEntry(result);
+        this.threadVisit?.consume('', this.revealRequestId);
         return;
       }
       const receipt = this.receiptShown
@@ -948,6 +1095,11 @@ export struct SessionDetailPage {
       if (this.keyboardUp && !this.fieldScrolledAway) this.scheduleKeepFocusedFieldVisible();
     } else if (this.followReplies) {
       this.toBottom();
+    } else if (this.restoreOffset !== undefined) {
+      if (height > 0 && this.store.activeThread.sessionId === this.sessionId && this.store.conversation.length > 0) {
+        this.toPlace(this.restoreOffset);
+        this.restoreOffset = undefined;
+      }
     } else if (back !== undefined) {
       this.toPlace(back);
     } else if (grew) {
@@ -1015,6 +1167,10 @@ export struct SessionDetailPage {
    * when the keyboard closes, and shorter when a part of it folds.
    */
   private didScroll(y: number, state: ScrollState): void {
+    if (this.threadVisit) {
+      this.lastOffset = this.scroller.currentOffset().yOffset;
+      if (state !== ScrollState.Idle) this.restoreOffset = undefined;
+    }
     const atEnd = this.scroller.isAtEnd();
     this.place.scrolled(y, state !== ScrollState.Idle && (!this.focusedFieldId || this.userScrollGesture), atEnd);
     if (this.searching || state === ScrollState.Idle) {
@@ -2391,6 +2547,16 @@ export struct SessionDetailPage {
       this.store.activeThread.config ?? []);
   }
 
+  private sessionProject(): string | null | undefined {
+    const session = this.store.activeSummary;
+    if (!IOS_PARITY_UI || !this.onOpenProject || !session || session.id !== this.sessionId ||
+      session.task || session.origin === 'task' || session.origin === 'bot_main' || session.origin === 'bot_work' ||
+      session.bot?.role === 'work' || session.origin === 'routine') return undefined;
+    if (session.scratch) return null;
+    const project = this.store.projectFor(session.hostId, session.projectPath);
+    return project && project.archivedAt === undefined ? project.path : undefined;
+  }
+
   private parentSessionSummary(): SessionSummary | undefined {
     const fromStore = this.store.parentSummaryOf?.(this.sessionId);
     if (fromStore !== undefined) return fromStore;
@@ -2766,7 +2932,61 @@ export struct SessionDetailPage {
         reduceMotion: this.store.reduceMotion,
       });
       Column() {
-        if (!this.hideHeader) {
+        if (!this.hideHeader && IOS_PARITY_UI === true) {
+          YuyuSessionHeader({
+            session: this.store.activeSummary,
+            host: this.store.activeHost,
+            projectIcon: this.store.activeSummary !== undefined
+              ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : undefined,
+            projectRepo: this.store.activeSummary !== undefined
+              ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+              : false,
+            palette: this.palette,
+            strings: this.strings,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            showBack: this.showBackButton,
+            showPanelButton: this.showPanelButton,
+            displayTitle: this.store.activeSummary?.title ?? this.store.activeThread.title ?? '',
+            isSubAgent: this.isSubAgentSession(),
+            parentTitle: this.parentSessionSummary()?.title ?? '',
+            openOn: this.showsAlsoOpenCapsule() ? 1 : this.otherViewers().length + 1,
+            waitingElsewhere: this.store.waitingElsewhereCount(this.sessionId),
+            panelHasNew: this.panelHasNew(),
+            renaming: this.renaming,
+            renameDraft: this.renameDraft,
+            finding: this.finding,
+            findQuery: this.findQuery,
+            findIndex: this.findIndex,
+            findTotal: this.findMatches.length,
+            hasSwarm: this.hasSwarmSession(),
+            swarmWorkingCount: this.swarmActivityCounts().workingCount,
+            swarmNeedsYouCount: this.swarmActivityCounts().needsYouCount,
+            swarmPanelOpen: this.swarmPanelOpen,
+            slowNotice: this.store.slowNoticeForHost(this.resolvedHostId(), this.strings.language),
+            reduceMotion: this.store.reduceMotion,
+            onBack: (): void => this.onBack(),
+            onRetry: (): void => this.handleRetrySession(),
+            onTitle: (): void => this.toggleBarMenu('session'),
+            onTools: (): void => {
+              if (this.onOpenWorkbench !== undefined) {
+                this.onOpenWorkbench();
+              } else {
+                this.toggleBarMenu('panel');
+              }
+            },
+            onOpenLastPanel: (): void => this.openLastPanel(),
+            onOpenSwarm: (): void => this.openSwarmPanel(),
+            onViewers: (): void => this.toggleBarMenu('viewers'),
+            onRenameChange: (val: string): void => { this.renameDraft = val; },
+            onFinishRename: (): void => this.finishRename(),
+            onFindQueryChange: (val: string): void => this.onFindQueryChange(val),
+            onFindStep: (delta: number): void => this.stepFind(delta),
+            onCloseFind: (): void => this.closeFinding(),
+            onBarHeightChange: (h: number): void => { this.headerBarHeight = h; },
+          });
+        } else if (!this.hideHeader) {
           SessionHeader({
             workflow: this.workflowBeside(),
             away: this.store.isHostCutOff(this.resolvedHostId()),
@@ -3056,6 +3276,10 @@ export struct SessionDetailPage {
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     searchTarget: this.searchRowId === row.id,
+                    searchHit: this.searchHit?.rowId === row.id ? this.searchHit : null,
+                    onSearchText: (controller: TextController): void => {
+                      if (this.searchHit?.rowId === row.id) this.searchText = controller;
+                    },
                   });
                   if ((row.entries[0]?.kind === 'user' || row.entries[0]?.kind === 'assistant') &&
                     row.id === row.entries[0].id &&
@@ -3666,6 +3890,12 @@ export struct SessionDetailPage {
           hostSessions: this.store.allHostSessions(this.resolvedHostId()),
           board: this.store.boardWork(this.sessionId),
           parentSession: this.parentSessionSummary(),
+          showProject: this.sessionProject() !== undefined,
+          onOpenProject: (hostId: string, path: string | null): void => {
+            if (this.store.activeSummary?.hostId === hostId && this.sessionProject() === path) {
+              this.onOpenProject?.(hostId, path);
+            }
+          },
           agentDisplayName: this.store.agentNameForHost(
             this.resolvedHostId(), this.store.activeThread.agentId || this.store.activeSummary?.agentId || ''),
           modelWords: this.chosenModelWords(),
@@ -3693,6 +3923,7 @@ export struct SessionDetailPage {
           isDark: this.isDark,
           onClose: (): void => this.closeBarMenu(),
           onOpenPanel: (panel: SessionPanelKind): void => this.openPanel(panel),
+          onOpenTask: this.onOpenTask,
           onOpenFind: (): void => this.startFinding(),
           onOpenOutline: (): void => this.openSheet('outline'),
           onOpenBranches: (): void => this.openSheet('branches'),
@@ -4205,6 +4436,7 @@ export struct SessionDetailPage {
         initialPlace: this.viewingArtifactPlace,
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
+        onOpenSession: (fullId: string): void => this.onOpenSession(fullId),
         onRevise: (target: RevisionTarget, prompt: string): void => this.reviseArtifact(target, prompt),
         onOpenArtifactLink: (rawUrl: string): void => this.openArtifactLink(rawUrl,
           this.viewingArtifact?.deliverableSourceHostId || this.viewingArtifact?.hostId),

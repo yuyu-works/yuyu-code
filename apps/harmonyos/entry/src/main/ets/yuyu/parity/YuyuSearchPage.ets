@@ -1,10 +1,11 @@
 import { allBotChats, isUnknownMethodError, sanitizeSessionText, TEAM_INSTANCES } from '@yuyu/kit';
 import { AgentBubble } from '../../components/AgentMark';
 import { BotAvatarView } from '../../components/BotAvatarView';
+import { DeviceNameDialog } from '../../components/DeviceNameDialog';
 import { GlassButton, glassEdge, glassOptions } from '../../components/GlassParts';
+import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { ProjectIconMark } from '../../components/ProjectIconMark';
 import { YuyuIcon } from '../../components/YuyuIcon';
-import type { HostManageDestination } from '../../pages/HostViewPage';
 import type { YouSubPage } from '../../pages/SettingsPage';
 import type { AppStore } from '../../state/AppStore';
 import { backSteps } from '../../state/BackSteps';
@@ -19,8 +20,10 @@ import { hostAdminStrings } from '../../theme/HostAdminStrings';
 import { marketplaceStrings } from '../../theme/MarketplaceStrings';
 import { BarSize, HomeSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
+import type { PopAnchor } from '../../theme/PopPlace';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { providersThemesStrings } from '../../theme/ProvidersThemesStrings';
+import { formatRoutineDateTime } from '../../theme/RoutineStrings';
 import { sessionStrings } from '../../theme/SessionStrings';
 import type { YuyuStrings } from '../../theme/Strings';
 import { terminalDevicesCopy } from '../../theme/TerminalDevicesStrings';
@@ -28,10 +31,13 @@ import { scaledFont } from '../../theme/Typography';
 import { workbenchSwarmCopy } from '../../theme/WorkbenchSwarmStrings';
 import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { yuyuInstanceCopy } from '../YuyuInstanceText';
+import { partsWords } from '../YuyuParityText';
 import { voiceText } from '../YuyuVoiceText';
 import { openKey, recentStrings, rememberRecent, savedHit, searchIndex, searchPage } from './YuyuSearchModel';
 import type { SearchDisplay, SearchGroup, SearchIndex, SearchNotice, SearchProject,
-  SearchRead, SearchReply, SearchRow, SearchScope, SearchSetting } from './YuyuSearchModel';
+  SearchDestination, SearchRead, SearchReply, SearchRow, SearchScope, SearchSetting } from './YuyuSearchModel';
+import { computersWords } from './YuyuComputersText';
+import { settingsGuard } from './YuyuSettingsGuard';
 import { searchWords, SearchWords } from './YuyuSearchText';
 
 const OPENED = 'globalSearch.opened';
@@ -61,11 +67,12 @@ export struct YuyuSearchPage {
   onSettings: (page: YouSubPage) => void = () => {};
   onOpenComputers: () => void = () => {};
   onOpenRoutines: () => void = () => {};
-  onHostSettings: (hostId: string, page: HostManageDestination | 'host', agentId: string) => void = () => {};
-  onOpenSession: (id: string, entryId: string, pos?: number) => void = () => {};
+  onHostSettings: (hostId: string, page: SearchDestination, agentId: string) => void = () => {};
+  onOpenSession: (id: string, entryId: string) => void = () => {};
   onOpenBot: (hostId: string, id: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, hit: SearchHit) => void = () => {};
   onOpenProject: (hostId: string, path: string) => void = () => {};
+  onOpenArchived: (hostId: string, path: string) => void = () => {};
   onOpenArtifact: (row: SearchRow) => boolean = () => false;
   onOpenRoutine: (hostId: string, id: string) => void = () => {};
   onRetry: (notice: SearchNotice) => void = () => {};
@@ -74,6 +81,11 @@ export struct YuyuSearchPage {
   @State private scope: SearchScope = 'all';
   @State private project: SearchProject | undefined = undefined;
   @State private display: SearchDisplay = { state: 'loading', groups: [], chips: [], notices: [], recent: [] };
+  @State private editingName: boolean = false;
+  @State private recentAnchor: PopAnchor | undefined = undefined;
+  @State private recentMenuOpen: boolean = false;
+  private recentActions: PopEntry[] = [];
+  private nameCurrent?: () => boolean;
   private limit: number = 24;
   private previous: string = '';
   private step: number = 0;
@@ -93,6 +105,8 @@ export struct YuyuSearchPage {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.recentMenuOpen = false;
+    this.closeName();
     this.lookups.forEach(lookup => lookup.cancel());
     this.lookups.clear();
     this.versions.clear();
@@ -113,17 +127,14 @@ export struct YuyuSearchPage {
     const providers = providersThemesStrings(lang);
     const admin = hostAdminStrings(lang);
     const list: SearchSetting[] = [];
-    const local = (id: YouSubPage, title: string, detail: string = s.youThisDevice): void => {
+    const local = (id: YouSubPage | 'rename', title: string, detail: string = s.youThisDevice): void => {
       list.push({ hostId: '', id, title, detail });
     };
     local('none', s.youTitle, s.navSettings);
     if (this.signedIn) local('account', s.accountTitle);
-    local('none', s.youName);
-    list.push({ hostId: '', id: 'computers', title: s.youComputers, detail: s.addComputer });
-    if (this.store.hosts.some(h => this.access(h.id)?.routines === 'ready')) {
-      list.push({ hostId: '', id: 'routines', title: s.tabRoutines, detail: s.youComputers });
-    }
-    local('notifications', s.youNotifications, w.alertSounds);
+    local('rename', w.rename, s.youName);
+    local('notifications', s.youNotifications);
+    local('notificationSounds', w.alertSounds, s.youNotifications);
     local('security', w.appLock, s.youSecurity);
     local('input', s.youInput, w.input);
     local('voice', voiceText(lang).title);
@@ -132,15 +143,20 @@ export struct YuyuSearchPage {
     local('appIcon', s.youAppIcon);
     local('language', s.settingsLanguage);
     local('storage', s.youStorage);
+    list.push({ hostId: '', id: 'computers', title: s.youComputers, detail: s.addComputer });
+    if (this.store.hosts.some(h => this.access(h.id)?.routines === 'ready')) {
+      list.push({ hostId: '', id: 'routines', title: s.tabRoutines, detail: s.youComputers });
+    }
     local('connection', s.youRelay, w.connection + ' · ' + s.youConnection);
     local('report', s.youReport);
     local('help', s.youHelp);
     local('whatsNew', s.youWhatsNew);
     local('about', s.youAbout, w.about);
+    local('licenses', w.licenses, s.aboutLicenses === w.licenses ? s.youAbout : s.aboutLicenses);
     if (TEAM_INSTANCES) local('server', yuyuInstanceCopy(lang).serverSwitcherTitle);
     for (const host of this.store.hosts) {
       const offered = this.access(host.id)?.destinations;
-      const add = (id: HostManageDestination | 'host', title: string, allowed: boolean = false, agentId?: string): void => {
+      const add = (id: SearchDestination, title: string, allowed: boolean = false, agentId?: string): void => {
         if (id !== 'host' && !(offered ? offered.includes(id) : allowed)) return;
         list.push({ hostId: host.id, id, title, detail: host.name, agentId });
       };
@@ -149,13 +165,17 @@ export struct YuyuSearchPage {
       add('providers', providers.providersTitle);
       add('general', sessionStrings(lang).newSessionFallback, true);
       add('remoteAccess', w.remote);
+      add('network', s.youRelay);
       add('notifications', providers.hostAddedNotifySection, host.pushSupported === true);
       add('updates', admin.hostManageUpdates, this.store.hostUpdateSupportedByHost[host.id] === true);
       add('report', s.youReport);
       add('memory', botV2Strings(lang).memory);
       add('ssh', providers.sshTitle);
       add('storage', s.youStorage);
+      if (this.instance.initialized && this.instance.policy.allowCloudSync) add('sync', providers.syncTitle);
+      add('developerTools', 'Git');
       add('archived', admin.hostManageArchived, true);
+      add('permissions', computersWords(lang).permissions);
       add('artifactsPermissions', botV2Strings(lang).settingsJumpAccess);
       add('sharing', admin.hostManageSharing);
       if (host.terminalAllowed !== false) add('terminal', workbenchSwarmCopy(lang).tileTerminal, host.terminalAllowed === true);
@@ -204,7 +224,8 @@ export struct YuyuSearchPage {
         for (const row of read.routineRows) if (row.hostId === h.id) routines.push(row);
       } else {
         for (const r of store.routines) {
-          if (r.hostId === h.id) routines.push({ hostId: h.id, id: r.id, name: r.name, prompt: r.prompt, enabled: r.enabled });
+          if (r.hostId === h.id) routines.push({ hostId: h.id, id: r.id, name: r.name, prompt: r.prompt,
+            enabled: r.enabled, state: r.state, nextRunAt: r.nextRunAt });
         }
       }
       if (read?.botRows && !bots.some(bot => bot.hostId === h.id)) bots = bots.concat(read.botRows);
@@ -304,6 +325,7 @@ export struct YuyuSearchPage {
   }
 
   private change(text: string): void {
+    this.recentMenuOpen = false;
     this.query = text;
     this.limit = 24;
     if (!text.trim()) this.scope = this.project ? 'sessions' : 'all';
@@ -322,33 +344,55 @@ export struct YuyuSearchPage {
     this.change(this.previous);
   }
 
+  private searchProject(item: SearchRow): void {
+    if (!this.active || this.project) return;
+    this.remember();
+    this.previous = this.query;
+    this.project = { hostId: item.hostId, path: item.id, name: item.title };
+    this.step = backSteps.open((): void => this.leaveProject());
+    this.change('');
+  }
+
   private choose(item: SearchRow): void {
+    if (this.recentMenuOpen) return;
     if (item.kind === 'artifact' && (!this.active || !this.onOpenArtifact(item))) return;
     this.remember();
     const host = item.hostId;
+    this.editor.stopEditing();
     if (item.kind === 'project') {
-      this.previous = this.query;
-      this.project = { hostId: host, path: item.id, name: item.title };
-      this.step = backSteps.open((): void => this.leaveProject());
-      this.change('');
+      this.onOpenProject(host, item.id);
       return;
     }
-    this.editor.stopEditing();
     if (item.kind === 'session' || item.kind === 'artifact' || item.kind === 'routine') {
       this.opened = rememberRecent(openKey(item), recentStrings(this.opened, 12), 12);
     }
     if (item.kind === 'artifact') return;
     if (item.kind === 'session') {
-      const pos = item.hit?.pos ?? -1;
-      this.onOpenSession(item.id, item.hit?.entryId ?? '', pos < 0 ? undefined : pos);
+      // The host sends a message ordinal, not an offset into the entry text.
+      this.onOpenSession(item.id, item.hit?.entryId ?? '');
     } else if (item.kind === 'routine') this.onOpenRoutine(host, item.id);
     else if (item.kind === 'bot') {
       if (item.hit && item.chatId) this.onOpenBotChat(host, item.id, item.chatId, item.hit);
       else this.onOpenBot(host, item.id);
-    } else if (host) this.onHostSettings(host, item.id as HostManageDestination | 'host', item.agentId ?? '');
+    } else if (host) this.onHostSettings(host, item.id as SearchDestination, item.agentId ?? '');
     else if (item.id === 'computers') this.onOpenComputers();
     else if (item.id === 'routines') this.onOpenRoutines();
+    else if (item.id === 'rename') this.rename();
     else this.onSettings(item.id as YouSubPage);
+  }
+
+  private rename(): void {
+    if (!this.active || this.editingName) return;
+    const current = settingsGuard(this.store, '');
+    if (!current()) return;
+    const valid = (): boolean => this.active && this.nameCurrent === valid && current();
+    this.nameCurrent = valid;
+    this.editingName = true;
+  }
+
+  private closeName(): void {
+    this.editingName = false;
+    this.nameCurrent = undefined;
   }
 
   private label(scope: SearchScope): string {
@@ -386,7 +430,10 @@ export struct YuyuSearchPage {
       this.strings.tabArtifacts : item.kind === 'session' && !item.detail ? this.strings.homeNoProject : item.detail;
     const count = item.hit && item.hit.matches > 1 ?
       sessionStrings(this.strings.language).exportMessagesCount.replace('{count}', String(item.hit.matches)) : '';
-    return [suffix, host, count, item.time ? formatRelativeTimestamp(item.time, this.strings.language) : '']
+    const when = item.routineStopped ? this.words().stopped : !item.time ? '' : item.kind === 'routine' ?
+      this.words().nextRun + ' ' + formatRoutineDateTime(item.time, this.strings.language) :
+      formatRelativeTimestamp(item.time, this.strings.language);
+    return [suffix, host, count, when]
       .filter((s: string | undefined) => !!s).join(' · ');
   }
 
@@ -407,20 +454,36 @@ export struct YuyuSearchPage {
 
   @Builder
   private Result(item: SearchRow) {
+    if (item.kind === 'project') {
+      Row() {
+        this.ResultBody(item);
+        GlassButton({ icon: 'search', label: this.words().searchProject + ' ' + item.title,
+          palette: this.palette, isDark: this.isDark, buttonSize: BarSize.button,
+          onTap: (): void => this.searchProject(item) });
+      }.width('100%');
+    } else {
+      this.ResultBody(item);
+    }
+  }
+
+  @Builder
+  private ResultBody(item: SearchRow) {
     Row({ space: 12 }) {
       if (item.avatar) {
         BotAvatarView({ avatar: item.avatar, botHostId: item.hostId, botId: item.id, avatarSize: 30,
           botUpdatedAt: item.time ?? 0, listItem: true, fallbackName: item.title, palette: this.palette, isDark: this.isDark });
       } else if (item.kind === 'session') {
         AgentBubble({ agentId: item.agentId ?? '', agentName: item.agentName ?? '', bubbleSize: 30,
-          isDark: this.isDark, bubbleColor: this.palette.subtle, ink: this.palette.ink });
+          isDark: this.isDark, bubbleColor: this.palette.subtle, ink: this.palette.ink })
+          .accessibilityLevel('no-hide-descendants');
       } else if (item.kind === 'project') {
         ProjectIconMark({ icon: this.store.projectIconFor(item.hostId, item.id), markSize: HomeSize.mark,
           fallbackKind: 'folder', repo: this.store.projectIsRepo(item.hostId, item.id),
           defaultIconTint: this.palette.ink2, palette: this.palette });
       } else {
         YuyuIcon({ icon: item.kind === 'setting' ? 'settings' : item.kind === 'artifact' ? 'artifacts' : 'routines',
-          iconSize: HomeSize.mark, tint: this.palette.ink2 });
+          iconSize: HomeSize.mark, tint: this.palette.ink2 })
+          .accessibilityLevel('no-hide-descendants');
       }
       Column({ space: 3 }) {
         this.Marked(item.title, TypeSize.row);
@@ -430,19 +493,43 @@ export struct YuyuSearchPage {
         this.Marked(this.subline(item), TypeSize.facts);
       }.layoutWeight(1).alignItems(HorizontalAlign.Start);
     }
-    .width('100%').constraintSize({ minHeight: HomeSize.row }).padding({ top: 8, bottom: 8 })
+    .width('100%').layoutWeight(item.kind === 'project' ? 1 : 0)
+    .constraintSize({ minHeight: HomeSize.row }).padding({ top: 8, bottom: 8 })
     .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-    .accessibilityText(item.title + ' ' + this.subline(item))
+    .accessibilityText([item.title, item.hit ? sanitizeSessionText(item.hit.snippet) : '', this.subline(item)].join(' '))
     .onClick((): void => this.choose(item));
   }
 
   @Builder
   private Action(icon: string, title: string, tap: () => void) {
     Row({ space: 12 }) {
-      YuyuIcon({ icon, iconSize: HomeSize.endMark, tint: this.palette.ink3 });
+      YuyuIcon({ icon, iconSize: HomeSize.endMark, tint: this.palette.ink3 })
+        .accessibilityLevel('no-hide-descendants');
       Text(title).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink).layoutWeight(1);
     }.width('100%').constraintSize({ minHeight: BarSize.button })
     .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(title).onClick(tap);
+  }
+
+  private removeRecent(text: string): void {
+    this.history = JSON.stringify(recentStrings(this.history, 8).filter(q => q !== text));
+  }
+
+  private showRecentMenu(text: string, index: number): void {
+    const ui = this.getUIContext();
+    const utils = ui.getComponentUtils();
+    const stage = utils.getRectangleById('search-stage');
+    const id = 'search-recent-' + index;
+    const row = utils.getRectangleById(id);
+    if (!stage.size.width || !stage.size.height || !row.size.width || !row.size.height) return;
+    this.recentAnchor = {
+      id, x: ui.px2vp(row.windowOffset.x - stage.windowOffset.x),
+      y: ui.px2vp(row.windowOffset.y - stage.windowOffset.y),
+      width: ui.px2vp(row.size.width), height: ui.px2vp(row.size.height),
+      hostWidth: ui.px2vp(stage.size.width), hostHeight: ui.px2vp(stage.size.height), prefer: 'down',
+    };
+    this.recentActions = [PopEntry.row(providersThemesStrings(this.strings.language).remove, 'trash',
+      (): void => this.removeRecent(text)).dangerous()];
+    this.recentMenuOpen = true;
   }
 
   @Builder
@@ -457,19 +544,20 @@ export struct YuyuSearchPage {
       Row() {
         Text(this.words().recentSearches).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3).layoutWeight(1);
         Text(this.strings.storageClear).fontColor(this.palette.control).fontSize(this.font(TypeSize.facts))
-          .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => { this.history = '[]'; });
       }.width('100%');
-      ForEach(recentStrings(this.history, 8), (text: string) => {
+      ForEach(recentStrings(this.history, 8), (text: string, index: number) => {
         Row() {
-          Text(text).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink)
-            .layoutWeight(1).constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick((): void => { this.change(text); this.remember(); });
+          Text(text).id('search-recent-' + index).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink)
+            .layoutWeight(1).constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => { this.change(text); this.remember(); })
+            .gesture(LongPressGesture().onAction((): void => this.showRecentMenu(text, index)));
           GlassButton({ icon: 'trash', palette: this.palette, isDark: this.isDark, buttonSize: BarSize.button,
             label: providersThemesStrings(this.strings.language).remove + ' ' + text,
-            onTap: (): void => { this.history = JSON.stringify(recentStrings(this.history, 8).filter(q => q !== text)); } });
+            onTap: (): void => this.removeRecent(text) });
         }.width('100%');
-      }, (text: string) => text);
+      }, (text: string, index: number) => String(index) + ':' + text);
     }
     Text(this.words().actions).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
     ForEach([this.strings.language], (lang: string) => {
@@ -491,6 +579,12 @@ export struct YuyuSearchPage {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
           buttonSize: BarSize.button, onTap: (): void => this.leaveProject() });
         Text(this.project.name).fontSize(this.font(TypeSize.title)).fontColor(this.palette.ink).layoutWeight(1);
+        GlassButton({ icon: 'archive', label: projectStrings(this.strings.language).archivedSessions,
+          palette: this.palette, isDark: this.isDark, buttonSize: BarSize.button, onTap: (): void => {
+            if (!this.project) return;
+            this.editor.stopEditing();
+            this.onOpenArchived(this.project.hostId, this.project.path);
+          } });
         GlassButton({ icon: 'folder', label: this.strings.homeTreeOpenProject, palette: this.palette,
           isDark: this.isDark, buttonSize: BarSize.button, onTap: (): void => {
             if (this.project) this.onOpenProject(this.project.hostId, this.project.path);
@@ -502,7 +596,7 @@ export struct YuyuSearchPage {
           ForEach(this.display.chips, (chip: SearchGroup) => {
             Text(this.label(chip.scope) + (chip.scope === 'all' ? '' : ' ' + chip.total))
               .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink)
-              .padding({ left: 12, right: 12 }).constraintSize({ minHeight: BarSize.button })
+              .padding({ left: 12, right: 12, top: 4, bottom: 4 }).constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
               .backgroundColor(chip.scope === this.scope ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(BarSize.button / 2).accessibilityRole(AccessibilityRoleType.BUTTON)
               .accessibilitySelected(chip.scope === this.scope).onClick((): void => this.select(chip.scope));
@@ -520,7 +614,7 @@ export struct YuyuSearchPage {
         if (g.rows.length < g.total) {
           Text((this.scope === 'all' ? this.label('all') : sessionStrings(this.strings.language).showMore) + ' ' + g.total)
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.control)
-            .constraintSize({ minHeight: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button }).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.select(g.scope, true));
         }
       }.width('100%').constraintSize({ minHeight: HomeSize.part });
@@ -537,16 +631,41 @@ export struct YuyuSearchPage {
   }
 
   build() {
+    Stack() {
+      this.SearchContent();
+      if (this.recentAnchor) {
+        PopMenu({ bottomInset: this.bottomInset, anchor: this.recentAnchor, open: this.recentMenuOpen,
+          entries: (): PopEntry[] => this.recentActions, palette: this.palette, isDark: this.isDark,
+          textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+          closeLabel: partsWords(this.strings.language).closeMenu, onClose: (): void => { this.recentMenuOpen = false; } });
+      }
+      if (this.editingName) {
+        DeviceNameDialog({
+          store: this.store, palette: this.palette, strings: this.strings, current: this.nameCurrent,
+          onClose: (): void => this.closeName(),
+          onSaved: (): void => this.store.showToast(this.strings.deviceNameUpdated),
+        });
+      }
+    }
+    .id('search-stage').width('100%').height('100%')
+    .onSizeChange((): void => { this.recentMenuOpen = false; });
+  }
+
+  @Builder
+  private SearchContent() {
     Column({ space: BarSize.gap }) {
       Row({ space: BarSize.gap }) {
         Search({ value: this.query, placeholder: this.strings.navSearch, controller: this.editor })
-          .defaultFocus(true).enableKeyboardOnFocus(true).layoutWeight(1).height(BarSize.button)
+          .defaultFocus(true).enableKeyboardOnFocus(true).layoutWeight(1)
+          .textFont({ size: this.font(TypeSize.row) }).placeholderFont({ size: this.font(TypeSize.row) })
+          .constraintSize({ minHeight: Math.max(BarSize.button, this.font(TypeSize.row) * 1.6 + 12) })
           .maxLength(200).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
           .backgroundColor(this.palette.subtle).borderRadius(BarSize.button / 2)
           .accessibilityText(this.strings.navSearch).enterKeyType(EnterKeyType.Search)
           .onChange((value: string): void => this.change(value)).onSubmit((): void => this.remember());
         Text(this.strings.actionCancel).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink)
-          .padding({ left: 14, right: 14 }).constraintSize({ minHeight: BarSize.button }).borderRadius(22)
+          .padding({ left: 14, right: 14, top: 6, bottom: 6 }).wordBreak(WordBreak.BREAK_WORD)
+          .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button, maxWidth: '40%' }).borderRadius(22)
           .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, glassOptions(this.palette, this.isDark))
           .border(glassEdge(this.palette, this.isDark)).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick(this.onCancel);
@@ -563,6 +682,7 @@ export struct YuyuSearchPage {
             Text(this.message(note)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2)
               .backgroundColor(this.palette.subtle).padding(10).borderRadius(HomeSize.selectedRadius)
               .constraintSize({ minHeight: BarSize.button }).width('100%')
+              .accessibilityRole(note.state === 'failed' ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
               .enabled(note.state === 'failed').onClick((): void => {
                 if (note.scope === 'conversations') this.search(note.hostId, true);
                 else this.onRetry(note);
@@ -573,6 +693,7 @@ export struct YuyuSearchPage {
     }
     .width('100%').height('100%').constraintSize({ maxWidth: 760 })
     .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset })
-    .backgroundColor(this.palette.desk);
+    .backgroundColor(this.palette.desk)
+    .accessibilityLevel(this.recentMenuOpen ? 'no-hide-descendants' : 'auto');
   }
 }

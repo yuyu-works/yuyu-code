@@ -195,6 +195,6 @@ export struct WorkflowTabs {
     .borderRadius(22)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, glassOptions(this.palette, this.isDark))
     .border(glassEdge(this.palette, this.isDark))
-    .shadow(glassShadow(this.isDark));
+    .shadow(glassShadow(this.isDark, this.palette));
   }
 }

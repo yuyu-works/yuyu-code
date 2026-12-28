@@ -335,7 +335,8 @@ test('the panel of waiting requests draws one item as a whole and checks every a
   assert.match(sheet, /ForEach\(\[this\.current\(\)!\], \(item: NeedItem\) => \{\s*this\.ItemPage\(item\);\s*\}, \(item: NeedItem\): string => this\.revisionOf\(item\)\);/);
   const revision = sheet.slice(sheet.indexOf('private revisionOf('), sheet.indexOf('private checkFor('));
   assert.ok(['this.redraws', 'this.answerIdOf(item)', 'item.title', 'item.hostOnline'].every((part) => revision.includes(part)));
-  const drawn = sheet.slice(sheet.indexOf('private JustSaidBlock('), sheet.indexOf('  build() {'));
+  const drawn = sheet.slice(sheet.indexOf('private JustSaidBlock('), sheet.indexOf('  private Pager() {'));
+  assert.ok(drawn.includes('private ItemPage('), 'the page of an item is in this part');
   assert.ok(!drawn.includes('this.current()'), 'the page of an item reads only that item');
   assert.match(drawn, /ReviewItemTitle\(\{\s*title: item\.title,\s*itemId: this\.answerIdOf\(item\),/);
 
@@ -372,7 +373,7 @@ test('the panel and the bottom of a session drop the second tap where an answer 
   const check = sheet.slice(sheet.indexOf('private checkFor('), sheet.indexOf('private async answerOnCard('));
   assert.match(check, /if \(this\.secondTap\.drops\(id, Date\.now\(\)\)\) throw new AnswerNotShown\(''\);\s*return;/);
   assert.match(sheet, /this\.shownId = id;\s*this\.secondTap\.show\(this\.shownAnswerId\(\), Date\.now\(\)\);/);
-  assert.match(sheet, /this\.shownId = this\.items\(\)\[next\]\.id;\s*this\.secondTap\.choose\(this\.shownAnswerId\(\)\);/);
+  assert.match(sheet, /this\.shownId = this\.pagerId\(this\.items\(\)\[next\]\);\s*this\.secondTap\.choose\(this\.shownAnswerId\(\)\);/);
   const dock = source('components/RequestDock.ets');
   assert.match(dock, /if \(allow && this\.secondTap\.drops\(requestAnswerId\(req\), Date\.now\(\)\)\) throw new AnswerNotShown\(''\);/);
   assert.match(dock, /this\.secondTap\.appear\(answerId, Date\.now\(\)\);/);

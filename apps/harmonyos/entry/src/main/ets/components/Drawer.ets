@@ -6,7 +6,7 @@
 import { curves } from '@kit.ArkUI';
 import { BOTTOM_INSET_KEY, SYSTEM_REDUCE_MOTION_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
 import { backSteps } from '../state/BackSteps';
-import { DrawerSize, Motion, TypeSize } from '../theme/Metrics';
+import { BarSize, DrawerSize, Motion, TypeSize } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
 import { withAlpha } from '../theme/PullColors';
 import { scaledFont } from '../theme/Typography';
@@ -87,9 +87,14 @@ export struct Drawer {
   }
 
   private move(duration: number, bounce: number, change: () => void, done?: () => void): void {
+    if (this.reduced()) {
+      change();
+      done?.();
+      return;
+    }
     this.getUIContext().animateTo({
-      duration: this.reduced() ? Motion.reduced : duration,
-      curve: this.reduced() ? Curve.EaseOut : curves.springMotion(duration / 1000, 1 - bounce),
+      duration,
+      curve: curves.springMotion(duration / 1000, 1 - bounce),
       onFinish: done,
     }, change);
   }
@@ -205,9 +210,9 @@ export struct Drawer {
     return { topLeft: r, topRight: r, bottomLeft: low, bottomRight: low };
   }
 
-  private shade(): string {
-    if (!this.out) return '#00000000';
-    return withAlpha('#000000', this.card() ? 0.04 : this.isDark ? 0.44 : 0.2);
+  private shade(): ResourceColor {
+    if (!this.out) return Color.Transparent;
+    return withAlpha(this.palette.scrim, this.card() ? 0.04 : this.isDark ? 0.44 : 0.2);
   }
 
   private offsetY(): number {
@@ -225,7 +230,7 @@ export struct Drawer {
           .height(this.stageHeight() + (this.sideways() ? 0 : this.topInset))
           .margin({ top: this.sideways() ? 0 : -this.topInset })
           .backgroundColor(this.shade())
-          .accessibilityText(this.closeLabel)
+          .accessibilityText(this.closeLabel).accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onPutAway());
 
         Stack({ alignContent: Alignment.Top }) {
@@ -244,7 +249,7 @@ export struct Drawer {
           .align(Alignment.Top)
           .padding({ bottom: this.bottomRoom() })
           .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+          .edgeEffect(this.reduced() ? EdgeEffect.None : EdgeEffect.Spring, { alwaysEnabled: false })
           .enableScrollInteraction(this.sideways() || (this.half <= 0 && this.natural + this.bottomRoom() > this.room()));
 
           if (!this.sideways() && !this.card()) {
@@ -254,7 +259,7 @@ export struct Drawer {
               .borderRadius(2.5)
               .backgroundColor(withAlpha(this.palette.ink, 0.22))
               .margin({ top: 5 })
-              .hitTestBehavior(HitTestMode.None);
+              .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
           }
         }
         .width(this.sideways() ? this.sideWidth() : this.card() ? DrawerSize.cardWidth : '100%')
@@ -265,18 +270,18 @@ export struct Drawer {
         .border({ width: this.isDark || this.card() ? 0.5 : 0, color: withAlpha(this.palette.ink, 0.1) })
         .shadow({
           radius: 20,
-          color: withAlpha('#000000', this.isDark ? 0 : this.card() ? 0.2 : 0.1),
+          color: withAlpha(this.palette.scrim, this.isDark ? 0 : this.card() ? 0.2 : 0.1),
           offsetY: this.card() ? 8 : -4,
         })
         .margin({ left: this.cardLeft(), top: this.cardTop() })
         .translate({ x: this.offsetX(), y: this.offsetY() })
-        .scale(this.card() && !this.out ? { x: 0.9, y: 0.9, centerX: '0%', centerY: '0%' } : { x: 1, y: 1 })
+        .scale(this.card() && !this.reduced() && !this.out ? { x: 0.9, y: 0.9, centerX: '0%', centerY: '0%' } : { x: 1, y: 1 })
         .opacity(this.out || (!this.card() && !this.reduced()) ? 1 : 0)
-        .onClick((): void => {})
+        .accessibilityLevel('no').onClick((): void => {})
         .gesture(
           PanGesture({ direction: this.sideways() ? PanDirection.Horizontal : PanDirection.Vertical, distance: 8 })
             .onActionUpdate((event: GestureEvent): void => {
-              if (!this.card()) this.pull = this.sideways() ? event.offsetX : event.offsetY;
+              if (!this.card() && !this.reduced()) this.pull = this.sideways() ? event.offsetX : event.offsetY;
             })
             .onActionEnd((event: GestureEvent): void => {
               if (!this.card()) this.settle(this.sideways() ? event.offsetX : event.offsetY, event.velocityY);
@@ -319,9 +324,10 @@ export struct DrawerBar {
         .minFontSize(Math.min(13, scaledFont(TypeSize.navTitle, this.textSizeIndex)))
         .fontWeight(600)
         .fontColor(this.palette.ink)
-        .maxLines(1)
+        .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .wordBreak(WordBreak.BREAK_ALL)
+        .wordBreak(WordBreak.BREAK_WORD)
+        .accessibilityText(this.title)
         .padding({ left: this.beside, right: this.beside });
       Row({ space: 8 }) {
         GlassButton({

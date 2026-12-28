@@ -82,6 +82,7 @@ function showStatusBar(shown: boolean): void {
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop setupOnly: boolean = false;
   @Prop language: string;
   @Prop palette: ThemePalette;
   onBack: () => void = () => {};
@@ -139,6 +140,7 @@ export struct RemoteDesktopPage {
           store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
           reconnecting: this.reconnecting, reconnect: this.reconnect, choices: this.choices,
           phone: this.phone, retry: attempt > 0, onBack: this.onBack,
+          setupOnly: this.setupOnly && attempt === 0,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (user: boolean = true): void => {
             this.reconnect.stop();
@@ -162,6 +164,7 @@ struct DesktopStage {
   reconnect?: DesktopReconnect;
   choices: DesktopChoices = new DesktopChoices();
   retry: boolean = false;
+  setupOnly: boolean = false;
   onBack: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (user?: boolean) => void = () => {};
@@ -245,6 +248,12 @@ struct DesktopStage {
     this.areaWidth = this.windowWidth;
     this.areaHeight = this.windowHeight;
     this.arrange();
+    // A permission shortcut is only a guide, even if access changed since the last status check.
+    if (this.setupOnly) {
+      this.info.phase = 'stopped';
+      this.info.issue = 'permission';
+      return;
+    }
     this.choices.reopen = (): void => this.reopen();
     this.openViewer(this.retry);
   }

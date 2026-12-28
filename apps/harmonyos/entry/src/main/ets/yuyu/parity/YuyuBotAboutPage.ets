@@ -53,6 +53,7 @@ export struct YuyuBotAboutPage {
   @State private waiting: number = 0;
   @State private working: number = 0;
   @State private today: number = 0;
+  @State private refreshing: boolean = false;
   @State private menuOpen: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
 
@@ -69,6 +70,7 @@ export struct YuyuBotAboutPage {
     this.profile = botAbout(this.hostId, this.botId, this.store.hosts, this.store.bots,
       this.store.isHostConnected(this.hostId), this.readings);
     const bot = this.profile.bot;
+    if (this.profile.state !== 'reading') this.refreshing = false;
     if (!bot) {
       this.facts = undefined;
       this.menuOpen = false;
@@ -207,17 +209,18 @@ export struct YuyuBotAboutPage {
   }
 
   private openRow(tab: BotSettingsTab, row: BotAboutRow): void {
-    if (row === 'workspace') this.onOpenPanel(this.hostId, this.botId, 'space');
-    else this.onOpenSettings(this.hostId, this.botId, tab, row);
+    this.onOpenSettings(this.hostId, this.botId, tab, row);
   }
 
   private menu(): PopEntry[] {
     const rows: PopEntry[] = [];
     const bot = this.profile.bot;
     if (!bot) return rows;
-    if (this.profile.hub) {
-      rows.push(PopEntry.row(botV2Strings(this.language).allChats, 'chat',
-        (): void => this.onOpenHub(bot.hostId, bot.id)));
+    if (this.profile.newChat) {
+      rows.push(PopEntry.row(this.actionLabel(true), 'new-session', this.startTap(true)).enabled(this.profile.canChat));
+    }
+    if (this.profile.dispatch) {
+      rows.push(PopEntry.row(this.actionLabel(false), 'task-daily', this.startTap(false)).enabled(this.profile.canDispatch));
     }
     if (this.profile.togglePause) {
       const s = botStrings(this.language);
@@ -226,8 +229,12 @@ export struct YuyuBotAboutPage {
       rows.push(PopEntry.row(bot.paused ? s.resume : s.pause, bot.paused ? 'play' : 'pause',
         (): void => {
           if (epoch === this.actionEpoch && bot.hostId === this.hostId && bot.id === this.botId &&
-            this.profile.bot?.paused === paused) this.onSetPaused(bot.hostId, bot.id, !paused);
-        }));
+            this.profile.state !== 'offline' && this.profile.bot?.paused === paused) this.onSetPaused(bot.hostId, bot.id, !paused);
+        }).enabled(this.profile.state !== 'offline'));
+    }
+    if (this.profile.hub) {
+      rows.push(PopEntry.row(botV2Strings(this.language).allChats, 'chat',
+        (): void => this.onOpenHub(bot.hostId, bot.id)));
     }
     return rows;
   }
@@ -258,12 +265,12 @@ export struct YuyuBotAboutPage {
         GlassButton({ icon: 'refresh', label: stringsFor(this.language).acctRefresh, palette: this.palette,
           isDark: this.isDark, onTap: (): void => this.onRefresh(this.hostId, this.botId) });
       }
-      if (this.profile.bot && (this.profile.hub || this.profile.togglePause)) {
+      if (this.profile.bot && (this.profile.newChat || this.profile.dispatch || this.profile.togglePause || this.profile.hub)) {
         GlassButton({ icon: 'more', label: stringsFor(this.language).ovMore, palette: this.palette,
           isDark: this.isDark, onTap: (): void => this.showMenu() }).id('bot-about-more');
       }
     }
-    .width('100%').height(BarSize.top)
+    .width('100%').constraintSize({ minHeight: BarSize.top })
     .padding({ left: BarSize.edge, right: BarSize.edge });
   }
 
@@ -319,54 +326,35 @@ export struct YuyuBotAboutPage {
     const botId = this.botId;
     const epoch = this.actionEpoch;
     return (): void => {
-      if (epoch !== this.actionEpoch || hostId !== this.hostId || botId !== this.botId || !this.profile.canStart) return;
+      if (epoch !== this.actionEpoch || hostId !== this.hostId || botId !== this.botId) return;
+      if (chat ? !this.profile.canChat : !this.profile.canDispatch) return;
       if (chat) this.onNewChat(hostId, botId);
       else this.onDispatch(hostId, botId);
     };
   }
 
   @Builder
-  private Action(chat: boolean) {
-    Column() {
-      Row({ space: BarSize.gap }) {
-        YuyuIcon({ icon: chat ? 'new-session' : 'task-daily', iconSize: 18,
-          tint: chat ? this.palette.primaryInk : this.palette.ink });
-        Text(this.actionLabel(chat)).fontWeight(FontWeight.Medium)
-          .fontSize(scaledFont(TypeSize.row, this.textSizeIndex)).flexShrink(1)
-          .fontColor(chat ? this.palette.primaryInk : this.palette.ink);
-      }
-      .width('100%').justifyContent(FlexAlign.Center).constraintSize({ minHeight: BarSize.button })
-      .padding(12).backgroundColor(chat ? this.palette.primaryBg : this.palette.card)
-      .borderRadius(DrawerSize.groupRadius).opacity(this.profile.canStart ? 1 : 0.5)
-      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.actionLabel(chat))
-      .enabled(this.profile.canStart)
-      .onClick(this.startTap(chat));
-    }
-    .padding(4).flexGrow(1).width(this.textSizeIndex > 2 ? '100%' : '50%');
-  }
-
-  @Builder
   private Panels() {
-    Flex({ wrap: FlexWrap.Wrap }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Stretch }) {
       ForEach(this.profile.panels, (panel: BotAboutPanel) => {
-        Column() {
-          Column({ space: 5 }) {
-            YuyuIcon({ icon: panel === 'tasks' ? 'task-daily' : (panel === 'space' ? 'folder' : 'database'),
-              iconSize: 23, tint: this.palette.ink });
-            Text(this.panelTitle(panel)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
-              .fontSize(scaledFont(TypeSize.row, this.textSizeIndex));
-            if (this.panelNote(panel)) {
-              Text(this.panelNote(panel)).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex))
-                .fontColor(panel === 'tasks' && this.waiting > 0 ? this.palette.att : this.palette.ink3);
-            }
+        Column({ space: 5 }) {
+          YuyuIcon({ icon: panel === 'tasks' ? 'task-daily' : (panel === 'space' ? 'folder' : 'database'),
+            iconSize: 23, tint: this.palette.ink })
+            .accessibilityLevel('no-hide-descendants');
+          Text(this.panelTitle(panel)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+            .fontSize(scaledFont(TypeSize.row, this.textSizeIndex));
+          if (this.panelNote(panel)) {
+            Text(this.panelNote(panel)).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex))
+              .fontColor(panel === 'tasks' && this.waiting > 0 ? this.palette.att : this.palette.ink3);
           }
-          .width('100%').alignItems(HorizontalAlign.Start).constraintSize({ minHeight: 96 })
-          .padding(12).backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
-          .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .accessibilityText(this.panelTitle(panel) + ' ' + this.panelNote(panel))
-          .onClick((): void => this.onOpenPanel(this.hostId, this.botId, panel));
         }
-        .padding(4).flexGrow(1).width(this.textSizeIndex > 2 ? '100%' : '33.3%');
+        .margin(4).flexGrow(1).width(this.textSizeIndex > 2 ? 'calc(100% - 8vp)' :
+          this.language === 'en' ? 'calc(50% - 8vp)' : 'calc(33.3% - 8vp)')
+        .alignItems(HorizontalAlign.Start).constraintSize({ minHeight: 96 })
+        .padding(12).backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.panelTitle(panel) + ' ' + this.panelNote(panel))
+        .onClick((): void => this.onOpenPanel(this.hostId, this.botId, panel));
       }, (panel: BotAboutPanel): string => panel);
     }
     .width('100%');
@@ -375,7 +363,8 @@ export struct YuyuBotAboutPage {
   @Builder
   private Setting(tab: BotSettingsTab, row: BotAboutRow) {
     Row({ space: 12 }) {
-      YuyuIcon({ icon: this.icon(row), iconSize: 20, tint: this.palette.ink2 });
+      YuyuIcon({ icon: this.icon(row), iconSize: 20, tint: this.palette.ink2 })
+        .accessibilityLevel('no-hide-descendants');
       Column({ space: 3 }) {
         Text(this.title(row)).fontColor(this.palette.ink)
           .fontSize(scaledFont(TypeSize.row, this.textSizeIndex));
@@ -385,11 +374,12 @@ export struct YuyuBotAboutPage {
         }
       }
       .layoutWeight(1).alignItems(HorizontalAlign.Start);
-      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint })
+        .accessibilityLevel('no-hide-descendants');
     }
     .width('100%').constraintSize({ minHeight: BarSize.button })
     .padding({ left: BarSize.edge, right: BarSize.edge, top: 12, bottom: 12 })
-    .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title(row) + ' ' + this.detail(row))
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.title(row) + ' ' + this.detail(row))
     .onClick((): void => this.openRow(tab, row));
   }
 
@@ -417,38 +407,38 @@ export struct YuyuBotAboutPage {
     Stack({ alignContent: Alignment.Top }) {
       Column() {
         this.Bar();
-        Scroll() {
-          Column({ space: 12 }) {
-            if (!this.profile.bot || this.profile.state === 'failed' || this.profile.state === 'reading') {
-              Text(this.readLabel()).fontSize(scaledFont(TypeSize.row, this.textSizeIndex))
-                .fontColor(this.palette.ink2).textAlign(TextAlign.Center)
-                .padding(BarSize.edge).backgroundColor(this.palette.controlTint).borderRadius(DrawerSize.groupRadius);
-            }
-            if (this.profile.bot) {
-              this.Header();
-              if (this.profile.newChat || this.profile.dispatch) {
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  if (this.profile.newChat) {
-                    this.Action(true);
-                  }
-                  if (this.profile.dispatch) {
-                    this.Action(false);
-                  }
+        Refresh({ refreshing: $$this.refreshing }) {
+          Scroll() {
+            Column({ space: 12 }) {
+              if (!this.profile.bot || this.profile.state === 'failed' || this.profile.state === 'reading') {
+                Text(this.readLabel()).fontSize(scaledFont(TypeSize.row, this.textSizeIndex))
+                  .fontColor(this.palette.ink2).textAlign(TextAlign.Center)
+                  .padding(BarSize.edge).backgroundColor(this.palette.controlTint).borderRadius(DrawerSize.groupRadius);
+              }
+              if (this.profile.bot) {
+                this.Header();
+                if (this.profile.panels.length > 0) {
+                  this.Panels();
                 }
-                .width('100%');
+                this.Settings();
               }
-              if (this.profile.panels.length > 0) {
-                this.Panels();
-              }
-              this.Settings();
             }
+            .constraintSize({ maxWidth: 680 }).width('100%')
+            .padding({ left: 12, right: 12, top: 12, bottom: this.bottomInset + 24 });
           }
-          .constraintSize({ maxWidth: 680 }).width('100%')
-          .padding({ left: 12, right: 12, top: 12, bottom: this.bottomInset + 24 });
+          .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off);
         }
-        .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
+        .width('100%').layoutWeight(1)
+        .onRefreshing((): void => {
+          if (this.profile.state === 'offline' || this.profile.state === 'reading') {
+            this.refreshing = false;
+            return;
+          }
+          this.onRefresh(this.hostId, this.botId);
+        });
       }
-      .width('100%').height('100%').padding({ top: this.topInset });
+      .width('100%').height('100%').padding({ top: this.topInset })
+      .accessibilityLevel(this.menuOpen ? 'no-hide-descendants' : 'auto');
       PopMenu({
         anchor: this.anchor, entries: (): PopEntry[] => this.menu(), palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu, reduceMotion: this.reduceMotion,

@@ -481,6 +481,7 @@ export const BOT_IDLE_THRESHOLD_MS: number = 30 * 24 * 60 * 60 * 1000;
 export const BOT_DEFAULT_CHAT_LEVEL: BotGrantLevel = 'commands';
 
 export interface BotView {
+  showWorkInProjects?: boolean;
   id: string;
   hostId: string;
   name: string;
@@ -782,6 +783,7 @@ export function botRequestGroupTaskId(req: BotRequest): string {
 export type BotSessionRole = 'main' | 'work';
 
 export interface BotSessionRef {
+  visibility?: 'project' | 'bot_private';
   botId: string;
   role: BotSessionRole;
   requestId?: string;
@@ -1312,6 +1314,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
 function copyOfBot(bot: BotView): BotView {
   return {
+    showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
     hostId: bot.hostId,
     name: bot.name,

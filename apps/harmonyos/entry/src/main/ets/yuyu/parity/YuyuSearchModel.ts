@@ -4,7 +4,9 @@ import type { BotAvatar, BotView } from '../../../../../../yuyu_kit/src/main/ets
 import { findInLoadedEntries } from '../../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
 import type { SearchHit, SearchRoutine } from '../../state/LiveSessions';
 import { conversationQueryReady, SearchCatalog } from '../../state/SearchCatalog';
+import type { ComputerDestination } from './YuyuComputersModel';
 
+export type SearchDestination = ComputerDestination | 'report' | 'host';
 export type SearchScope = 'all' | 'bots' | 'sessions' | 'projects' | 'library' | 'settings' |
   'conversations' | 'artifacts' | 'routines';
 export type SearchLoad = 'loading' | 'ready' | 'failed' | 'unsupported';
@@ -84,6 +86,7 @@ export interface SearchRow {
   title: string;
   detail?: string;
   time?: number;
+  routineStopped?: boolean;
   agentId?: string;
   agentName?: string;
   avatar?: BotAvatar;
@@ -246,7 +249,12 @@ export function searchPage(index: SearchIndex, options: SearchOptions): SearchDi
       revision: input.reads.find(read => read.hostId === a.hostId)?.revision,
       time: a.updatedAt, detail: a.scratch ? '' : a.project });
   }
-  for (const r of found.routines) library.push({ kind: 'routine', hostId: r.hostId, id: r.id, title: r.name });
+  for (const r of found.routines) {
+    const stopped = r.enabled === false || r.state === 'off' || r.state === 'paused';
+    const next = stopped || r.state === 'done' ? undefined : r.nextRunAt;
+    library.push({ kind: 'routine', hostId: r.hostId, id: r.id, title: r.name, routineStopped: stopped,
+      time: typeof next === 'number' && next > 0 && Number.isFinite(new Date(next).getTime()) ? next : undefined });
+  }
   if (!query && !project) {
     const sessions = found.sessions.map(s => sessionRow(s));
     const recent: SearchRow[] = [];

@@ -9,6 +9,7 @@
 
 import {
   HOME_PINNED_COLLAPSED_KEY,
+  IOS_PARITY_UI,
   buildPinMenuModel,
   effectiveSessionPinScope,
 } from '@yuyu/kit';
@@ -59,10 +60,21 @@ export function buildPinMenuForTarget(store: AppStore, target: PinTarget): PinMe
   });
 }
 
+function pinGuard(store: AppStore, target: PinTarget): (() => boolean) | undefined {
+  if (!IOS_PARITY_UI) return undefined;
+  if (target.kind === 'project' || target.kind === 'no_project') {
+    return store.projectPinGuard(target.hostId, target.projectPath ?? null);
+  }
+  if (target.kind === 'session' && target.sessionId) return store.sessionPinGuard(target.sessionId);
+  if (target.kind === 'task' && target.taskId) return store.taskWriteGuard(target.hostId, target.taskId);
+  return undefined;
+}
+
 async function applyTargetPinState(
   store: AppStore,
   target: PinTarget,
   scope: PinScope | null,
+  onTaskApplied?: (current: () => boolean) => void,
 ): Promise<boolean> {
   const pinned = scope !== null;
   if (target.hostId.length === 0) return false;
@@ -74,7 +86,7 @@ async function applyTargetPinState(
     return store.pinSession(target.sessionId, pinned, scope ?? undefined);
   }
   if (target.kind === 'task' && target.taskId !== undefined) {
-    return store.pinTask(target.hostId, target.taskId, pinned, scope ?? undefined);
+    return store.pinTask(target.hostId, target.taskId, pinned, scope ?? undefined, onTaskApplied);
   }
   if (target.kind === 'project' || target.kind === 'no_project') {
     if (target.kind === 'project' && !target.projectPath) return false;
@@ -100,6 +112,9 @@ export async function executePinChoice(
   lang: AppLanguage,
   uiContext?: UIContext,
 ): Promise<boolean> {
+  const valid = pinGuard(store, target);
+  if (valid && !valid()) return false;
+  const owner = valid ? store.projectWriteGuard(target.hostId) : undefined;
   const prevScope = target.currentScope;
   // On a sidebarPins host, picking any place for a legacy phone-local Bot pin migrates it to the host.
   const isMigratingLocalBot =
@@ -124,9 +139,14 @@ export async function executePinChoice(
     AppStorage.setOrCreate<boolean>(HOME_PINNED_COLLAPSED_KEY, false);
   }
 
+  let taskApplied: (() => boolean) | undefined = undefined;
   let runPromise: Promise<boolean> | undefined = undefined;
   const start = (): void => {
-    runPromise = applyTargetPinState(store, target, nextScope);
+    if (!valid || valid()) {
+      runPromise = applyTargetPinState(store, target, nextScope, (current: () => boolean): void => {
+        taskApplied = current;
+      });
+    }
   };
   if (uiContext !== undefined && !store.reduceMotion) {
     uiContext.animateTo({ duration: 240, curve: Curve.EaseOut }, start);
@@ -134,18 +154,23 @@ export async function executePinChoice(
     start();
   }
   const ok = runPromise !== undefined ? await runPromise : false;
+  if (owner && !owner()) return false;
   const copy = pinStrings(lang);
   if (!ok) {
-    store.showToast(copy.pinFailedToast, '', undefined, 'alert');
+    if (!IOS_PARITY_UI || target.kind !== 'task') store.showToast(copy.pinFailedToast, '', undefined, 'alert');
     return false;
   }
+  // The first caller of a shared task write owns the single Undo action.
+  if (IOS_PARITY_UI && target.kind === 'task' && !taskApplied) return true;
   if (target.outOfView === true) {
+    const samePin = taskApplied ?? pinGuard(store, target);
     const toastMsg = pinToastMessage(nextScope, lang);
     const icon = nextScope !== null ? 'pin' : 'unpin';
     store.showToast(toastMsg, copy.undoAction, (): void => {
       const undoStart = (): void => {
+        if (samePin && !samePin()) return;
         void applyTargetPinState(store, target, prevScope).then((restored: boolean): void => {
-          if (!restored) {
+          if (!restored && (!owner || owner()) && (!IOS_PARITY_UI || target.kind !== 'task')) {
             store.showToast(copy.pinFailedToast, '', undefined, 'alert');
           }
         });
@@ -174,10 +199,12 @@ export async function archiveSessionWithPinUndo(
   const prevPinScope: PinScope | null = existing !== undefined
     ? effectiveSessionPinScope(existing.pinnedAt, existing.pinScope)
     : null;
+  const owner = IOS_PARITY_UI && existing ? store.projectWriteGuard(existing.hostId) : undefined;
   const ok = await store.archiveSession(fullSessionId, subSessions);
-  if (ok) {
+  if (ok && (!owner || owner())) {
     const copy = pinStrings(lang);
     store.showToast(copy.archivedToast, copy.undoAction, (): void => {
+      if (owner && !owner()) return;
       void store.unarchiveSessionRestoringPin(fullSessionId, prevPinScope);
     }, 'undo');
   }
@@ -194,10 +221,16 @@ export async function archiveTaskWithPinUndo(
   taskId: string,
   lang: AppLanguage,
 ): Promise<boolean> {
-  const prevPinScope = await store.archiveTaskClearingPin(hostId, taskId);
+  let sameArchive: (() => boolean) | undefined;
+  const prevPinScope = await store.archiveTaskClearingPin(hostId, taskId, (current: () => boolean): void => {
+    sameArchive = current;
+  });
   if (prevPinScope === undefined) return false;
+  if (IOS_PARITY_UI && !sameArchive) return true;
+  if (sameArchive && !sameArchive()) return false;
   const copy = pinStrings(lang);
   store.showToast(copy.archivedToast, copy.undoAction, (): void => {
+    if (sameArchive && !sameArchive()) return;
     void store.unarchiveTaskRestoringPin(hostId, taskId, prevPinScope);
   }, 'undo');
   return true;
@@ -214,6 +247,7 @@ export struct PinPlaceSheet {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  canSubmit?: () => boolean;
   onDismiss: () => void = () => {};
 
   private model(): PinMenuModel {
@@ -221,12 +255,20 @@ export struct PinPlaceSheet {
   }
 
   private chooseScope(scope: PinScope): void {
+    if (this.canSubmit && !this.canSubmit()) {
+      this.onDismiss();
+      return;
+    }
     const currentTarget = this.target;
     this.onDismiss();
     void executePinChoice(this.store, currentTarget, scope, this.lang, this.getUIContext());
   }
 
   private chooseUnpin(): void {
+    if (this.canSubmit && !this.canSubmit()) {
+      this.onDismiss();
+      return;
+    }
     const currentTarget = this.target;
     this.onDismiss();
     void executePinChoice(this.store, currentTarget, null, this.lang, this.getUIContext());

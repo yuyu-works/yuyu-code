@@ -157,6 +157,36 @@ function press(page, label) {
   result.press();
 }
 
+test('only confirmed empty quota opens agents on the filtered online computer', async () => {
+  const data = input([a, b], await reading([b]));
+  data.limitHosts = [a, b].map(h => ({ ...h, connected: true, agents: [] }));
+  const opened = [];
+  const page = open(usagePage(), { store: storeFor([a, b], data.usage), input: data, initialHostId: 'b',
+    palette: {}, onOpenAgent: link => opened.push(link) });
+  press(page, 'Open agents');
+  assert.equal(opened[0].hostId, 'b');
+  for (const change of [{ phase: 'reading' }, { busy: true }, { phase: 'failed' }, { missingLimits: ['Laptop'] },
+    { hosts: [a, { ...b, online: false }] }]) {
+    page.input = { ...data, ...change };
+    page.update();
+    assert.doesNotMatch(textOn(page), /Open agents/);
+  }
+});
+
+test('a quota card offers sign-in and verification for the affected places only', async () => {
+  const data = input([a, b], await reading([a, b]), 'ready');
+  data.limitHosts = [a, b].map(h => computer(h, 'same@example.invalid', 30));
+  data.limitHosts[0].agents[0].planAccess = 'signIn';
+  data.limitHosts[1].agents[0].planAccess = 'verify';
+  data.limits = limits.usageLimitsCards(data.limitHosts);
+  const opened = [];
+  const page = open(usagePage(), { store: storeFor([a, b], data.usage), input: data, palette: {},
+    onOpenAgent: link => opened.push(link.hostId) });
+  press(page, 'Sign in');
+  press(page, 'Open agent');
+  assert.deepEqual(opened, ['a', 'b']);
+});
+
 test('large usage text gets full-width notes and legends while figures stay on one line', async () => {
   const columns = [];
   const { UsageDashboard } = load('components/UsageDashboard.ets', {
@@ -353,4 +383,27 @@ test('filter options compare agents in the visible range and explain estimates o
   assert.match(textOn(page), /2026-10-30。订阅的实际费用可能不同/);
   summary.pricesAsOf = '';
   assert.doesNotMatch(textOn(page), /订阅的实际费用/);
+});
+
+test('the usage subtitle announces a pending read and clears it on completion', async () => {
+  const store = storeFor([a], await reading([a]));
+  const page = open(usagePage(), { store, palette: {} });
+  store.usageLimitsBusy = true;
+  assert.match(textOn(page), /Studio · Reading/);
+  store.usageLimitsBusy = false;
+  assert.doesNotMatch(textOn(page), /Studio · Reading/);
+});
+
+test('a failed statistics page offers an inline retry for the displayed computer only', async () => {
+  const ids = [];
+  const store = storeFor([b], await reading([b], b.id, true));
+  const page = open(usagePage(), { store, palette: {}, initialHostId: 'b', onRefresh: id => ids.push(id) });
+  page.stats = true;
+  assert.equal(page.board.stats, 'failed');
+  const retry = controls(page).find(button => button.label === 'Read again');
+  assert.ok(retry);
+  retry.press();
+  store.usageLimitsBusy = true;
+  retry.press();
+  assert.deepEqual(ids, ['b']);
 });

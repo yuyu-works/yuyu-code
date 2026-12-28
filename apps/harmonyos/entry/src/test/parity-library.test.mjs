@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
@@ -119,10 +119,10 @@ const tables = Object.assign({}, ...[
   'Artifact', 'BotV2', 'Project', 'Marketplace', 'HomeNewSession', 'ProvidersThemes', 'UsageFilter',
 ].map(name => load('theme/' + name + 'Strings.ets', kit)));
 
-function mount(t, data, props = {}) {
+function mount(t, data, props = {}, cachedArtifactPreview = () => undefined) {
   const { PopEntry } = load('components/PopMenu.ets', { ...theme, backSteps: new BackSteps() });
   const { YuyuLibraryPage } = load('yuyu/parity/YuyuLibraryPage.ets', {
-    ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry,
+    ...kit, ...theme, ...tables, ...model, libraryWords, PopEntry, cachedArtifactPreview,
     ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
     ...load('components/GlassParts.ets', theme),
     emptyInstanceSnapshot: () => ({}), partsWords: () => ({ closeMenu: 'Close menu' }),
@@ -173,6 +173,33 @@ test('both routes build empty and full, in English and Chinese at large type', t
     assert.match(content, allTasks ? /等你处理.*正在运行/ : /资料库.*Document 10.*工作流需求.*市场/);
     page.strings = stringsFor('en');
     assert.match(textOn(page), allTasks ? /Needs you.*Running/ : /Library.*Document 10.*Workflow tasks.*Marketplace/);
+  }
+});
+
+test('the Library filter lists the first twelve projects of each computer in host order', t => {
+  const data = input();
+  data.projects = data.hosts.flatMap(host => Array.from({ length: 14 }, (_, n) =>
+    ({ hostId: host.id, path: '/' + n, name: host.id + n })));
+  const page = mount(t, data);
+  const names = page.filters().filter(entry => entry.kind === 'row' && !entry.more).map(entry => entry.name);
+  assert.deepEqual(page.filters().filter(entry => entry.more).map(item => item.more.map(row => row.name)),
+    [['a12', 'a13'], ['b12', 'b13']]);
+  assert.deepEqual(names.slice(3), ['a', 'b'].flatMap(id => Array.from({ length: 12 }, (_, n) => id + n)));
+  page.filters().find(entry => entry.name === 'b11').action();
+  assert.deepEqual(page.page.scope, { hostId: 'b', project: '/11' });
+});
+
+test('the timestamp wraps independently of a long computer name in the artifact preview', t => {
+  const data = input();
+  const hostName = 'HK Build Server';
+  data.artifacts = [art('a', 1, { hostName })];
+  const { formatRelativeTimestamp } = load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets'));
+  for (const language of ['zh-CN', 'en']) {
+    const page = mount(t, data, { strings: stringsFor(language) });
+    const labels = textNodes(page).map(node => node.text);
+    const position = labels.indexOf(hostName);
+    assert.ok(position >= 0);
+    assert.equal(labels[position + 1], formatRelativeTimestamp(1, language, page.now));
   }
 });
 
@@ -230,6 +257,32 @@ test('failures, loading, unpaired and unsupported do not substitute for one anot
   assert.doesNotMatch(textOn(page), /Add computer/);
   page.store.hostsUnread = false;
   assert.match(textOn(page), /Add computer/);
+});
+
+test('the full task list names the computer on active rows only', t => {
+  const data = input();
+  data.tasks = [task('a', 1), task('b', 2, { status: 'done' })];
+  const page = mount(t, data, { allTasks: true });
+  assert.match(textOn(page), /Task 1 .*Computer a/);
+  assert.doesNotMatch(textOn(page), /Task 2 .*Computer b/);
+  assert.doesNotMatch(textOn(mount(t, data)), /Task 1 .*Computer a/);
+});
+
+test('both the library and all tasks distinguish holding a task from tapping it', t => {
+  for (const allTasks of [false, true]) {
+    const data = input();
+    data.tasks = [task('b', 1)];
+    const events = [];
+    const page = mount(t, data, { allTasks,
+      onOpenTask: (...args) => events.push(['open', ...args]),
+      onTaskActions: (...args) => events.push(['actions', ...args]),
+    });
+    const taskRow = controls(page).find(row => row.label.includes('Task 1') && row.hold);
+    taskRow.hold();
+    assert.deepEqual(events, [['actions', 'b', 't1']]);
+    taskRow.press();
+    assert.deepEqual(events.at(-1), ['open', 'b', 't1']);
+  }
 });
 
 test('finished disclosure, retry and task taps stay bound to the current host and step', t => {
@@ -406,4 +459,45 @@ test('market actions respect a policy change even after the row has been drawn',
   update.press();
   assert.doesNotMatch(textOn(page), /Marketplace|Notes|Installed/);
   assert.deepEqual(log, [['a', 'id', true], ['a', 'installed'], ['a']]);
+});
+
+test('Library preview renderers leave dock shortcuts and help to the shell, and cards still open', t => {
+  const KeyType = { Down: 0, Up: 1 };
+  const KeyCode = { KEYCODE_1: 1, KEYCODE_2: 2, KEYCODE_3: 3, KEYCODE_4: 4, KEYCODE_SLASH: 5 };
+  const { dispatchHardwareKeyShortcut } = load('components/AdaptiveShellLayout.ets', { ...kit, KeyType, KeyCode });
+  const actions = [];
+  const shell = { onSelectTab: index => actions.push(index), onToggleHelp: () => actions.push('help') };
+  const key = keyCode => ({ type: KeyType.Down, keyCode, getModifierKeyState: names => names[0] === 'Ctrl' });
+  dispatchHardwareKeyShortcut(key(KeyCode.KEYCODE_2), shell);
+  const page = mount(t, { ...input(), artifacts: [art('a', 1), art('b', 2)] },
+    { onOpenArtifact: row => actions.push(row.id) });
+  const previews = all(page, 'Stack').filter(node => node.height?.[0] === 112);
+  assert.equal(previews.length, 2);
+  for (const preview of previews) {
+    assert.equal(preview.focusable?.[0], false);
+    // The preview must let key events reach the shell, including while a cached image is visible.
+    for (const code of [KeyCode.KEYCODE_3, KeyCode.KEYCODE_4, KeyCode.KEYCODE_1, KeyCode.KEYCODE_SLASH]) {
+      const event = key(code);
+      assert.equal(preview.onKeyEventDispatch?.[0](event), false);
+      assert.equal(dispatchHardwareKeyShortcut(event, shell), true);
+    }
+  }
+  press(page, 'Document 2');
+  assert.deepEqual(actions, [1, 2, 3, 0, 'help', 2, 3, 0, 'help', 'doc2']);
+});
+
+test('the Library never starts Web renderers for thumbnails, even when only one picture is cached', t => {
+  const first = art('a', 1, { version: 3 });
+  const second = art('b', 2, { version: 4, kind: 'slides' });
+  const seen = [];
+  const page = mount(t, { ...input(), artifacts: [first, second] }, {
+    strings: stringsFor('zh-CN'), isDark: true, onOpenArtifact: row => seen.push(row),
+  }, (row, dark) => row === first && dark ? { image: 1 } : undefined);
+  assert.equal(all(page, 'ArtifactPreview').length, 0);
+  assert.equal(all(page, 'Web').length, 0);
+  assert.equal(all(page, 'Image').length, 1);
+  assert.match(textOn(page), /幻灯片/);
+  press(page, 'Document 1');
+  press(page, 'Document 2');
+  assert.deepEqual(seen, [first, second]);
 });

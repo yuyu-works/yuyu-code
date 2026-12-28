@@ -4,7 +4,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { PublishedNotices } from '../../../entry/src/main/ets/state/PublishedNotices.ts';
 import * as kit from '../main/ets/index.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -16,6 +15,7 @@ import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
 import { waitingNotification } from '../../../entry/src/main/ets/yuyu/YuyuWaitingText.ts';
 import { notificationPermissionOption } from '../../../entry/src/main/ets/state/NotificationActions.ts';
 import * as noticeAnswers from '../../../entry/src/main/ets/state/NotificationAnswers.ts';
+import { PublishedNotices } from '../../../entry/src/main/ets/state/PublishedNotices.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 import { hostModule } from './host-source.mjs';
@@ -581,4 +581,35 @@ test('sound names reserve scaled space while the picker and preview can wrap tog
   page.textSizeIndex = 2;
   assert.ok(labels().every(label => label.flexShrink[0] === 1));
   assert.equal(all(page, 'Row').filter(row => row.bindMenu).length, count);
+});
+
+test('reset clears all device overrides together only after a current confirmation', () => {
+  const device = controller();
+  const app = device.start();
+  app.setSoundChoice('approval', 'glass');
+  app.setSoundChoice('error', 'none');
+  const { NotificationSoundRows } = load('components/NotificationSoundRows.ets', {
+    ...kit, ...words, scaledFont: n => n, LengthMetrics: { vp: n => n }, notificationController: app,
+    themeSoundPlayer: { hasSound: () => false },
+  });
+  let generation = 1;
+  const page = open(NotificationSoundRows, {
+    palette: {}, guard: () => { const captured = generation; return () => captured === generation; },
+  });
+  const press = label => controls(page).find(c => c.label === label).press();
+  assert.doesNotMatch(textOn(page), /Reset to defaults/);
+  page.allowReset = true;
+  press('Reset to defaults');
+  press('Cancel');
+  assert.equal(app.soundChoice('error'), 'none');
+  press('Reset to defaults');
+  generation++;
+  press('Reset all sounds');
+  assert.equal(app.soundChoice('approval'), 'glass');
+  press('Reset to defaults');
+  press('Reset all sounds');
+  assert.doesNotMatch(textOn(page), /Reset to defaults/);
+  const restored = device.start();
+  for (const key of kit.NOTIFICATION_SOUND_SCENARIOS) assert.equal(restored.soundChoice(key), 'auto');
+  assert.deepEqual(device.played, []);
 });

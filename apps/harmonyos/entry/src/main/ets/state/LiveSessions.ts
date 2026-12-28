@@ -417,6 +417,8 @@ export interface SearchRoutine {
   name: string;
   prompt: string;
   enabled: boolean;
+  state?: string;
+  nextRunAt?: number;
 }
 
 export interface LiveSessionAck {
@@ -805,6 +807,7 @@ interface PendingRequest {
   acceptRoutine?: (routine: Routine) => boolean;
   clockGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
+  acceptTaskDelete?: () => boolean;
 }
 
 interface WireThread {
@@ -2864,8 +2867,11 @@ export class LiveSessions {
     if (patch.unread !== undefined) params.unread = patch.unread;
     return this.request('tasks.update', params);
   }
-  deleteTask(taskId: string): LiveSessionRequest {
-    return this.request('tasks.delete', { taskId: identifier(taskId) });
+  deleteTask(taskId: string, current?: () => boolean): LiveSessionRequest {
+    const request = this.request('tasks.delete', { taskId: identifier(taskId) });
+    const pending = this.pending.get(request.id);
+    if (pending && current) pending.acceptTaskDelete = current;
+    return request;
   }
   /** What removing a worktree an ended task left on disk would lose. */
   inspectTaskWorktree(taskId: string, lane: string): LiveSessionRequest {
@@ -4977,7 +4983,7 @@ export class LiveSessions {
   }
 
   // Accept decoded JSON or JSON text. null means the message belongs to another handler.
-  receive(message: unknown): LiveSessionUpdate | null {
+  receive(message: unknown, forwardAgentStatus: boolean = false): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
     let sessionId: string | undefined;
     let resyncSessionId: string | undefined;
@@ -5100,7 +5106,11 @@ export class LiveSessions {
             read.agentEvents.set(rich.id, object(raw));
           }
         }
-        return { agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich) };
+        const update: LiveSessionUpdate = {
+          agentChanged: parseLiveAgentStatus(object(raw)), richAgentChanged: this.keepInstallLog(rich),
+        };
+        if (forwardAgentStatus) update.hostEvent = wireEvent(event);
+        return update;
       }
       if (event.type === 'agents.signInLink') {
         const agentId = text(event.agentId);
@@ -5443,7 +5453,8 @@ export class LiveSessions {
           throw new Error('Invalid search routine');
         }
         return { id: identifier(routine.id), hostId: this.hostId, name: routine.name,
-          prompt: routine.prompt, enabled: routine.enabled };
+          prompt: routine.prompt, enabled: routine.enabled, state: text(routine.state) || undefined,
+          nextRunAt: optionalNumber(routine.nextRunAt) };
       });
       return {
         routines,
@@ -5846,6 +5857,8 @@ export class LiveSessions {
       return workflowSettings !== undefined ? { workflowSettings } : {};
     }
     if (request.method === 'tasks.delete') {
+      // This response updates the task and its steps before the caller resumes.
+      if (pending.acceptTaskDelete && !pending.acceptTaskDelete()) return {};
       const taskId = text(request.params?.taskId);
       if (taskId.length === 0) return {};
       const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);

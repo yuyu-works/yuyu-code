@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
@@ -76,6 +76,7 @@ test('the strip uses the newest 22 results, in reading order, with a separate sl
 });
 
 const scope = {
+  securityLock: { lockCount: 0, isLocked: false },
   ...kit, ...model, ...words, partsWords, scaledFont: (n, i) => i > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
@@ -91,7 +92,7 @@ function fixture(props = {}, data = {}) {
   const store = {
     hosts, selectedHostId: 'c', routines: list, routinesLoadedByHost: { a: true, b: true, c: true },
     routinesErrorByHost: {}, hostsUnread: false, unreadableHostIds: [], pendingAsksBySession: {},
-    isHostConnected: () => true, routineRunsFor: () => [],
+    isHostConnected: () => true, routineRunsFor: () => [], routineRunPending: () => false,
     globalNeedItems: () => [{
       hostId: 'a', sessionId: 'a/work', kind: 'routine_run',
       request: { kind: 'questions', id: 'question', entry: { question: { prompt: 'Pick a time?' } } },
@@ -142,7 +143,8 @@ test('the full page reads pending cards, keeps the old run link and filters loca
     assert.ok(full.includes(words.routinesWords(language).legend));
     assert.match(full, /75%.*90%/);
     assert.equal(calls.filter(c => c[0] === 'history').length, 7);
-    assert.ok(textNodes(page).every(node => !node.set.maxLines));
+    const capped = textNodes(page).filter(node => node.set.maxLines);
+    assert.deepEqual(capped.map(node => [node.text, node.set.maxLines[0]]), [[scope.routineCopy(language).routinesTitle, 2]]);
     controls(page).find(c => !c.hold && c.label.includes('Pick a time?')).press();
     assert.deepEqual(calls.pop(), ['request', 'a', 'question']);
     find(page, scope.routineCopy(language).openRun).press();
@@ -177,6 +179,27 @@ test('a long press exposes callbacks only, with live eligibility checked again b
   page.support = [{ hostId: 'a', missing: ['routines.delete'] }];
   textOn(page);
   assert.ok(!page.entries().some(item => item.danger));
+});
+
+test('the menu cannot pass a pre-lock tap to a routine after unlocking', () => {
+  const { page, calls } = fixture();
+  card(page, 'later').hold();
+  const entries = page.entries();
+  const count = calls.length;
+  scope.securityLock.lockCount++;
+  for (const entry of entries) entry.action();
+  assert.equal(calls.length, count);
+});
+
+test('completed uses the localized success label on the card and in the run strip', () => {
+  for (const language of ['zh-CN', 'en']) {
+    const { page } = fixture({ language }, { routines: [routine('same')], routineRunsFor: () => [run('completed')] });
+    const label = scope.routineCopy(language).runStatusDone;
+    assert.ok(textNodes(page).some(node => node.text === label));
+    assert.ok(page.stripLabel(page.view.rows[0]).includes(label));
+    assert.equal(page.color('completed'), page.palette.ok);
+    assert.equal(page.color('done'), page.palette.ok);
+  }
 });
 
 test('strip announcements name every outcome and the next slot in chronological order', () => {
@@ -224,4 +247,44 @@ test('only a change in the rendered routine or its actions remounts the card', (
   textOn(page);
   assert.equal(key(), current);
   assert.deepEqual(mounted, []);
+});
+
+test('pulling down refreshes only the computers in the current routine filter', () => {
+  const ids = [];
+  const { page } = fixture({ onRefresh: id => ids.push(id) });
+  const pull = () => all(page, 'Refresh')[0].onRefreshing[0]();
+  pull();
+  find(page, 'Computer b').press();
+  pull();
+  page.menuOpen = true;
+  pull();
+  assert.deepEqual(ids, ['', 'b']);
+});
+
+test('entering from a project names the computer-wide scope without changing the routines tab', () => {
+  for (const [language, title] of [['zh-CN', '这台电脑的全部定时任务'], ['en', 'All routines on this computer']]) {
+    const routines = [
+      routine('First', { projectPath: '/one' }), routine('Second', { projectPath: '/two' }),
+      routine('Elsewhere', { hostId: 'b', projectPath: '/one' }),
+    ];
+    const { page } = fixture({ scopeHostId: 'a', language }, { routines, projectFor: () => undefined });
+    const shown = textOn(page);
+    assert.ok(shown.includes(title), shown);
+    assert.match(shown, /First/);
+    assert.match(shown, /Second/);
+    assert.doesNotMatch(shown, /Elsewhere/);
+    assert.ok(!textOn(fixture({ language }, { routines, projectFor: () => undefined }).page).includes(title));
+  }
+});
+
+test('routines only offers back when pushed and keeps the tab title on the root row', () => {
+  for (const root of [true, false]) {
+    const { page } = fixture({ root, topInset: 25 });
+    const buttons = all(page, 'GlassButton').length;
+    page.root = !root;
+    assert.equal(all(page, 'GlassButton').length - buttons, root ? 1 : -1);
+    const row = all(page, 'Column').find(c => c.padding?.[0]?.top === 25);
+    assert.equal(row.padding[0].left, scope.BarSize.edge);
+    assert.ok(all(page, 'Row').some(c => c.constraintSize?.[0]?.minHeight === scope.BarSize.top));
+  }
 });

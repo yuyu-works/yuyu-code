@@ -1287,6 +1287,7 @@ export struct RenameSessionModal {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  canSubmit?: () => boolean;
   onDismiss: () => void = () => {};
 
   @State private titleDraft: string = '';
@@ -1298,6 +1299,10 @@ export struct RenameSessionModal {
 
   private async submit(): Promise<void> {
     if (this.saving) return;
+    if (this.canSubmit && !this.canSubmit()) {
+      this.onDismiss();
+      return;
+    }
     this.saving = true;
     const trimmed = this.titleDraft.trim();
     try {
@@ -1396,6 +1401,8 @@ export struct ArchiveWithChildrenSheet {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
+  canSubmit?: () => boolean;
+  onArchive?: (includeChildren: boolean) => Promise<void>;
   onDismiss: () => void = () => {};
 
   @State private workByRawId: Record<string, RunningWork> = {};
@@ -1407,6 +1414,19 @@ export struct ArchiveWithChildrenSheet {
 
   private lang(): AppLanguage {
     return this.strings.language;
+  }
+
+  private async archive(includeChildren: boolean): Promise<void> {
+    if (this.canSubmit && (this.busy || !this.canSubmit())) return;
+    if (this.onArchive && this.busy) return;
+    this.busy = true;
+    try {
+      if (this.onArchive) await this.onArchive(includeChildren);
+      else await archiveSessionWithPinUndo(this.store, this.ask.summary.id, this.lang(), includeChildren);
+    } finally {
+      this.busy = false;
+      this.onDismiss();
+    }
   }
 
   private async loadRunningWork(): Promise<void> {
@@ -1566,13 +1586,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void archiveSessionWithPinUndo(this.store, this.ask.summary.id, this.lang(), false).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(false); });
 
           Button(homeNewSessionStrings(this.lang()).stopAndArchiveAll, { type: ButtonType.Normal })
             .width('100%')
@@ -1583,13 +1597,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.dangerStrong)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void archiveSessionWithPinUndo(this.store, this.ask.summary.id, this.lang(), true).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(true); });
 
           Button(projectStrings(this.lang()).cancel, { type: ButtonType.Normal })
             .width('100%')

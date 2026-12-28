@@ -14,6 +14,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import {
+  IOS_PARITY_UI,
   botActiveChannels,
   botChatById,
   botChatCeiling,
@@ -92,7 +93,8 @@ import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
 import { SlowConnectionBanner } from '../components/SlowConnectionBanner';
 import { TurnDots } from '../components/TurnDots';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { SessionDetailPage } from './SessionDetailPage';
+import { YuyuBotChatHeader } from '../yuyu/parity/YuyuBotChatHeader';
+import { SessionDetailPage, ThreadVisit } from './SessionDetailPage';
 import { BOTTOM_INSET_KEY, SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
@@ -112,7 +114,11 @@ export struct BotChatPage {
   @Prop hostId: string;
   @Prop @Watch('onTargetChanged') botId: string;
   @Prop @Watch('onTargetChanged') chatId: string = 'main';
-  @Prop draftQuote: string = '';
+  @Prop @Watch('onDraftQuoteChanged') draftQuote: string = '';
+  @Prop @Watch('bindSearch') searchEntryId: string = '';
+  @Prop @Watch('bindSearch') searchPos: number = -1;
+  @Prop fromParitySearch: boolean = false;
+  @State private searchOwner: string = '';
   /** The finished request whose result the chat was opened for. */
   @Prop revealRequestId: string = '';
   @Prop palette: ThemePalette;
@@ -190,6 +196,10 @@ export struct BotChatPage {
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
+  onAbout?: (hostId: string, botId: string) => void;
+  onChatChanged?: (hostId: string, botId: string, chatId: string) => void;
+  onQuoteApplied?: (chatId: string, quote: string) => void;
+  threadVisit?: ThreadVisit;
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenBotChat: (hostId: string, botId: string, chatId: string, draftQuote?: string) => void = () => {};
   onOpenPanel: (hostId: string, botId: string, tab: BotPanelTab, requestId?: string) => void = () => {};
@@ -204,8 +214,10 @@ export struct BotChatPage {
   aboutToAppear(): void {
     botChatScreenSeq += 1;
     this.screenId = `bot-chat-${botChatScreenSeq}`;
+    this.bindSearch();
     this.currentChatId = this.chatId.length > 0 ? this.chatId : 'main';
     this.shownChat = this.chatInView();
+    this.syncRouteChat();
     this.seedDefaultsFromBot();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
@@ -266,14 +278,42 @@ export struct BotChatPage {
     );
   }
 
+  private searchKey(): string {
+    return JSON.stringify([this.hostId, this.botId, this.chatId || 'main']);
+  }
+
+  bindSearch(): void {
+    this.searchOwner = this.searchEntryId ? this.searchKey() : '';
+  }
+
+  private hasSearch(): boolean {
+    return this.searchOwner.length > 0 && this.searchOwner === this.searchKey() &&
+      this.currentChatId === (this.chatId || 'main');
+  }
+
   onTargetChanged(): void {
+    if (this.onChatChanged && this.currentChatId === this.chatId && this.shownChat === this.chatInView()) return;
     this.currentChatId = this.chatId.length > 0 ? this.chatId : 'main';
     this.resetForChatSwitch();
+  }
+
+  private syncRouteChat(): void {
+    if (!this.onChatChanged || this.closed) return;
+    const chat = this.effectiveChatId();
+    if (chat === this.chatId) return;
+    this.currentChatId = chat;
+    this.searchOwner = '';
+    this.revealRequestId = '';
+    this.draftQuote = '';
+    // A second selection can arrive before the parent echoes the first one.
+    this.chatId = chat;
+    this.onChatChanged(this.hostId, this.botId, chat);
   }
 
   private resetForChatSwitch(): void {
     this.voiceIssue = null;
     this.shownChat = this.chatInView();
+    this.syncRouteChat();
     this.closeFirstDraft();
     this.terminalOf = '';
     this.sendError = '';
@@ -363,6 +403,7 @@ export struct BotChatPage {
 
   private switchToChat(nextChatId: string): void {
     if (nextChatId === this.currentChatId) return;
+    this.searchOwner = '';
     this.currentChatId = nextChatId;
     this.resetForChatSwitch();
   }
@@ -408,7 +449,8 @@ export struct BotChatPage {
         : botChatById(bot, this.currentChatId);
       if (found !== undefined) return found;
     }
-    return defaultBotChat(bot);
+    if (this.onChatChanged && this.revealRequestId && this.currentChatId === this.chatId) return undefined;
+    return this.hasSearch() ? undefined : defaultBotChat(bot);
   }
 
   private effectiveChatId(): string {
@@ -438,7 +480,7 @@ export struct BotChatPage {
 
   private rawSessionId(): string {
     // botChatById already covers legacy hosts. mainSessionId follows the current default chat.
-    return this.liveChat()?.sessionId || this.activeSessionId;
+    return this.liveChat()?.sessionId || (this.hasSearch() ? '' : this.activeSessionId);
   }
 
   private resolvedFullSessionId(): string {
@@ -484,6 +526,12 @@ export struct BotChatPage {
     this.pickedMode = '';
   }
 
+  onDraftQuoteChanged(): void {
+    if (!this.onQuoteApplied || !this.draftQuote || this.closed || this.chatId !== this.effectiveChatId()) return;
+    this.appliedDraftQuote = '';
+    this.syncSessionAndVisibility();
+  }
+
   private syncSessionAndVisibility(): void {
     const raw = this.rawSessionId();
     const fullId = this.resolvedFullSessionId();
@@ -492,6 +540,7 @@ export struct BotChatPage {
       this.store.botAppear(this.hostId, this.screenId, this.botId, tracked);
       this.lastTrackedSessionId = raw;
     }
+    if (this.hasSearch() && !fullId) return;
     if (fullId.length > 0) {
       if (this.store.activeSessionId !== fullId) {
         void this.store.openSession(fullId);
@@ -512,6 +561,10 @@ export struct BotChatPage {
           this.setFirstDraft(this.firstDraft.length > 0 ? `${this.firstDraft}\n${this.draftQuote}` : this.draftQuote);
         }
       }
+    }
+    if (this.onQuoteApplied && this.draftQuote && this.appliedDraftQuote === this.draftQuote) {
+      this.onQuoteApplied(this.effectiveChatId(), this.draftQuote);
+      this.draftQuote = '';
     }
   }
 
@@ -1353,7 +1406,15 @@ export struct BotChatPage {
                 .backgroundColor(this.palette.controlTint)
                 .borderRadius(999);
             }
-            YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
+            if (this.onAbout) {
+              Button() {
+                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+              }
+              .width(32).height(24).padding(0).backgroundColor(Color.Transparent)
+              .onClick((): void => { this.switcherOpen = true; });
+            } else {
+              YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
+            }
           }
           // With a width of its own the row shortens a long title; without, the arrow ends up under the button.
           .width('100%')
@@ -1370,7 +1431,10 @@ export struct BotChatPage {
       }
       .layoutWeight(1)
       .alignItems(VerticalAlign.Center)
-      .onClick((): void => { this.switcherOpen = true; });
+      .onClick((): void => {
+        if (!this.onAbout) this.switcherOpen = true;
+        else if (!this.closed && !securityLock.snapshot().locked && this.liveBot()) this.onAbout(this.hostId, this.botId);
+      });
 
       // Top-right Liquid Glass Status Capsule -> BotColumnSheet
       BotStatusCapsuleButton({
@@ -2025,7 +2089,7 @@ export struct BotChatPage {
     Stack({ alignContent: Alignment.Center }) {
       PanelCover({ covered: this.coversVoiceInput(), current: (): boolean => this.coversVoiceInput() });
       Column({ space: 0 }) {
-        if (this.liveBot() === undefined) {
+        if (this.liveBot() === undefined || (this.hasSearch() && !this.liveChat()?.sessionId)) {
           Row() {
             if (this.showBackButton) {
               Stack({ alignContent: Alignment.Center }) {
@@ -2068,7 +2132,26 @@ export struct BotChatPage {
           .justifyContent(FlexAlign.Center)
           .padding(24);
         } else {
-          this.NavBar();
+          if (IOS_PARITY_UI === true && this.onAbout !== undefined) {
+            YuyuBotChatHeader({
+              store: this.store, hostId: this.hostId, bot: this.liveBot()!, hostName: this.hostName(),
+              status: this.currentBotStatus(), badge: this.isPersonalAssistant() ? this.personalCopy().assistantBadge : '',
+              chatId: this.effectiveChatId(), chatTitle: this.currentChatDisplayTitle(),
+              online: this.hostConnected(), waiting: this.currentTotalWaitingCount(), active: this.currentBotActiveCount(),
+              palette: this.palette, strings: this.strings, isDark: this.isDark, topInset: this.topInset,
+              showBack: this.showBackButton, onBack: (): void => this.onBack(),
+              onAbout: (): void => {
+                if (!this.closed && !securityLock.isLocked && this.liveBot()) this.onAbout?.(this.hostId, this.botId);
+              },
+              onSelectChat: (id: string): void => this.switchToChat(id),
+              onNewChat: (): void => { void this.startAndSwitchNewChat(); },
+              onManageChat: (): void => { this.switcherOpen = true; },
+              onArchived: (): void => { this.archivedOpen = true; },
+              onTools: (): void => { this.columnOpen = true; },
+            });
+          } else {
+            this.NavBar();
+          }
           this.StatusBanners();
 
           if (this.resolvedFullSessionId().length > 0) {
@@ -2078,7 +2161,11 @@ export struct BotChatPage {
                   store: this.store,
                   onOpenVoiceSettings: this.onOpenVoiceSettings,
                   sessionId: this.resolvedFullSessionId(),
+                  threadVisit: this.threadVisit,
                   revealRequestId: this.revealRequestId,
+                  searchEntryId: this.hasSearch() ? this.searchEntryId : '',
+                  searchPos: this.hasSearch() ? this.searchPos : -1,
+                  fromParitySearch: this.fromParitySearch && this.hasSearch(),
                   palette: this.palette,
                   strings: this.strings,
                   showBackButton: false,

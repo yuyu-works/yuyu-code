@@ -14,6 +14,7 @@ import {
   classifyHostActiveRoute,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
+  IOS_PARITY_UI,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
   PRO_RELAY,
@@ -35,12 +36,15 @@ import type {
 import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
+import { computerRemoval } from '../yuyu/parity/YuyuComputersActions';
+import type { ComputerRemoval } from '../yuyu/parity/YuyuComputersActions';
 import { storageDestination } from '../state/HostStorageProtocol';
 import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import { roleText } from '../yuyu/YuyuRoleText';
 import { SettingsScroll } from '../state/SettingsScroll';
+import { revealComputerSection } from './HostsView';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -54,6 +58,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { HostRenameSheet } from '../components/HostRenameSheet';
+import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
@@ -105,6 +110,9 @@ export struct HostViewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop @Watch('probeFiles') hostId: string = '';
+  initialAction: '' | 'network' | 'sessions' | 'saved' | 'commands' | 'permissions' | 'developerTools' | 'screenSetup' = '';
+  onInitialConsumed?: () => void;
+  private cancelAction?: () => void;
   /** The page is built anew when the one opened from it closes, so its place is kept outside it. */
   routeId: number = 0;
   scroll: SettingsScroll<number> = new SettingsScroll<number>();
@@ -125,6 +133,7 @@ export struct HostViewPage {
   @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
   @State confirmRemoveHost: boolean = false;
+  private removal?: ComputerRemoval;
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
@@ -142,6 +151,8 @@ export struct HostViewPage {
   }
 
   private probeFiles(): void {
+    this.cancelAction?.();
+    this.cancelAction = undefined;
     const probe = ++this.filesProbe;
     this.showFiles = true;
     void this.store.probeHostFiles(this.hostId).then((supported: boolean): void => {
@@ -156,9 +167,37 @@ export struct HostViewPage {
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
     }
+    this.openInitialAction();
+  }
+
+  private openInitialAction(): void {
+    const action = this.initialAction;
+    if (!action) return;
+    this.initialAction = '';
+    const id = this.hostId;
+    const pairedAt = this.host()?.pairedAt;
+    const current = this.store.pageEntryGuard();
+    this.onInitialConsumed?.();
+    if (!current() || id !== this.hostId) return;
+    const missing = (): void => this.store.showToast(sessionCardText(this.strings.language === 'zh-CN').unavailable);
+    const available = (): boolean => {
+      const host = this.host();
+      return host !== undefined && host.pairedAt === pairedAt && host.connectionReason !== 'other_account' &&
+        host.connectionReason !== 'removed' && host.connectionReason !== 'rejected';
+    };
+    // Only the connection section has a corresponding destination on this page.
+    if (action !== 'network' || !available()) {
+      missing();
+      return;
+    }
+    this.cancelAction = revealComputerSection(this.getUIContext(), this.scroller, 'host-detail:' + id,
+      'host-network:' + id, (): boolean => current() && id === this.hostId, available, missing);
   }
 
   aboutToDisappear(): void {
+    this.removal = undefined;
+    this.cancelAction?.();
+    this.cancelAction = undefined;
     this.showRenameSheet = false;
     this.roleProbe++;
     this.filesProbe++;
@@ -442,6 +481,28 @@ export struct HostViewPage {
       .onClick((): void => this.store.setHostRelayPreference(this.hostId, pref));
   }
 
+  private askRemove(): void {
+    if (IOS_PARITY_UI) {
+      this.removal = computerRemoval(this.store, this.hostId);
+      if (!this.removal) return;
+    }
+    this.confirmRemoveHost = true;
+  }
+
+  private removeConfirmedHost(): void {
+    if (IOS_PARITY_UI) {
+      if (!this.confirmRemoveHost) return;
+      this.confirmRemoveHost = false;
+      const target = this.removal;
+      this.removal = undefined;
+      if (!target || target.id !== this.hostId || !target.current()) return;
+      void this.store.removeHost(target.id, target.samePairing);
+    } else {
+      void this.store.removeHost(this.hostId);
+    }
+    this.onBack();
+  }
+
   private openRename(): void {
     this.renameEdit++;
     this.showRenameSheet = true;
@@ -570,7 +631,7 @@ export struct HostViewPage {
                 icon: $r('sys.symbol.trash'),
                 label: hostAdminStrings(this.strings.language).hostRemoveComputer,
                 action: () => {
-                  this.confirmRemoveHost = true;
+                  this.askRemove();
                 },
               },
             },
@@ -1137,10 +1198,7 @@ export struct HostViewPage {
                     Button(hostAdminStrings(this.strings.language).remove)
                       .height(36).borderRadius(10).layoutWeight(1)
                       .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
-                      .onClick((): void => {
-                        this.store.removeHost(this.hostId);
-                        this.onBack();
-                      });
+                      .onClick((): void => this.removeConfirmedHost());
                   }
                 }
                 .padding(14)
@@ -1158,15 +1216,17 @@ export struct HostViewPage {
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.dangerBorder })
                   .borderRadius(14)
-                  .onClick((): void => { this.confirmRemoveHost = true; });
+                  .onClick((): void => this.askRemove());
               }
             }
+            .id('host-network:' + this.hostId)
             .width('100%');
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .id('host-detail:' + this.hostId)
       .align(Alignment.Top)
       .layoutWeight(1)
       .scrollBar(BarState.Off)

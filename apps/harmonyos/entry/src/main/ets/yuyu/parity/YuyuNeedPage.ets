@@ -1,4 +1,6 @@
-import type { HostSummary, OverviewDoneDayGroup, OverviewTab, TeamDeskState } from '@yuyu/kit';
+import { answerNamesOf, AnswerPause, askedRequestOf } from '@yuyu/kit';
+import type { AskedRequest, HostSummary, OverviewDoneDayGroup, OverviewTab, TeamDeskState } from '@yuyu/kit';
+import { ownAnswers } from '../../state/HostSessions';
 import { GlassButton } from '../../components/GlassParts';
 import {
   buildOverviewResolvedEntries, buildPanoramaLiveJobs, buildUnifiedReviewItems,
@@ -14,6 +16,7 @@ import type { AppStore } from '../../state/AppStore';
 import type { NeedItem } from '../../state/RequestStore';
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { BarSize, DrawerSize, TypeSize } from '../../theme/Metrics';
+import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { fmtOverviewDayHeading, overviewStrings } from '../../theme/OverviewStrings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -26,7 +29,7 @@ import { partsWords } from '../YuyuParityText';
 import { teamHandledRows, teamOverviewRows, yuyuTeamCopy } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { batchIdentity, needKey, needView, sameBatch } from './YuyuNeedModel';
+import { batchIdentity, needCardIdentity, needKey, needView, sameBatch } from './YuyuNeedModel';
 import type {
   NeedDone, NeedHost, NeedJob, NeedLine, NeedNotice, NeedRead, NeedReview, NeedView,
 } from './YuyuNeedModel';
@@ -42,7 +45,7 @@ export struct YuyuNeedPage {
   @Prop @Watch('dismissMenu') actionGeneration: number = 0;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
-  @Prop isWide: boolean = false;
+  @Prop @Watch('update') isWide: boolean = false;
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop topInset: number = 0;
@@ -55,7 +58,7 @@ export struct YuyuNeedPage {
   onRetry: (hostId: string) => void = () => {};
   onOpenTeam: (teamId: string, requestId: string) => void = () => {};
   // RequestSheet.initialItemId takes the complete NeedItem id, including the session.
-  onOpenRequest: (hostId: string, requestId: string) => void = () => {};
+  onOpenRequest: (hostId: string, requestId: string, group?: NeedItem[]) => void = () => {};
   onBatch: (items: NeedItem[], allow: boolean) => void = () => {};
   onMarkAllRead: (hostIds: string[]) => void = () => {};
   onOpenMessage: (hostId: string, messageId: string) => void = () => {};
@@ -68,10 +71,19 @@ export struct YuyuNeedPage {
     hosts: [], hostsUnread: true, readings: [], teams: [], reviews: [], jobs: [], done: [], pending: {},
   }, 0);
   @State private menuOpen: boolean = false;
+  @State private heldHeight: number = 0;
+  @State private cardsWait: boolean = false;
+  private scroll: Scroller = new Scroller();
+  private viewport: number = 0;
+  private cards: AnswerPause = new AnswerPause(ownAnswers, (wait: boolean): void => { this.cardsWait = wait; });
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
 
   aboutToAppear(): void {
     this.update();
+  }
+
+  aboutToDisappear(): void {
+    this.cards.dispose();
   }
 
   private hostsUnread(): boolean {
@@ -81,10 +93,17 @@ export struct YuyuNeedPage {
   private review(item: UnifiedReviewItem): NeedReview {
     const subtitle = reviewItemSubtitle(item, true);
     const tag = reviewItemTagLabel(item, this.language);
+    const age = item.kind === 'message' ? formatRelativeTimestamp(item.askedAt, this.language) : '';
+    let revision = reviewItemRevision(item, this.language);
+    if (this.isWide && item.needItem) {
+      const home = item.needItem.botHomeHostId;
+      revision = JSON.stringify([revision, this.readings.find(read => read.hostId === item.hostId)?.cardVersion,
+        home ? this.readings.find(read => read.hostId === home)?.cardVersion : undefined]);
+    }
     return {
       hostId: item.hostId, key: item.key, kind: item.kind, title: reviewItemTitle(item, this.language),
-      detail: subtitle ? tag + ' · ' + subtitle : tag, at: item.askedAt, need: item.needItem,
-      revision: reviewItemRevision(item, this.language),
+      detail: [tag, subtitle, age].filter(part => !!part).join(' · '), at: item.askedAt, need: item.needItem,
+      revision,
       batchEligible: item.batchEligible, unread: item.unread, messageId: item.inboxItem?.id,
     };
   }
@@ -97,10 +116,13 @@ export struct YuyuNeedPage {
   }
 
   private done(item: OverviewResolvedEntry): NeedDone {
+    const at = new Date(item.at);
+    const clock = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+    const detail = item.teamRow?.detail ?? [item.hostName, item.projectName, item.outcomeLabel]
+      .filter((s: string): boolean => !!s).join(' · ');
     return {
       hostId: item.hostId, key: item.key, kind: item.kind, at: item.at, title: item.title,
-      detail: item.teamRow?.detail ?? [item.hostName, item.projectName, item.outcomeLabel]
-        .filter((s: string): boolean => !!s).join(' · '),
+      detail: detail ? detail + ' · ' + clock : clock,
     };
   }
 
@@ -127,6 +149,28 @@ export struct YuyuNeedPage {
 
   private update(): void {
     const next = this.read();
+    if (this.isWide && this.requestCard) {
+      const rows: AskedRequest[] = [];
+      for (const row of next.waiting) {
+        const item = row.need;
+        if (!item) continue;
+        const card: AskedRequest = item.request ? askedRequestOf(item.sessionId ?? item.id, item.request) :
+          { key: needKey(row), answers: [] };
+        card.key = JSON.stringify([row.hostId, card.key]);
+        rows.push(card);
+      }
+      this.cards.showCards(rows);
+      const answered = this.view.waiting.some(row => row.need !== undefined &&
+        !next.waiting.some(now => needKey(now) === needKey(row)) && (row.need.task !== undefined ||
+        (row.need.request !== undefined && ownAnswers.has(answerNamesOf(row.need.sessionId ?? row.need.id, row.need.request)))));
+      // Keep enough content below the last card so Scroll cannot clamp the old offset when a card goes.
+      if (answered && rows.length && this.viewport > 0) {
+        this.heldHeight = this.viewport + Math.max(0, this.scroll.currentOffset().yOffset);
+      } else if (!rows.length) this.heldHeight = 0;
+    } else {
+      this.heldHeight = 0;
+      this.cards.leave();
+    }
     if (JSON.stringify(next) !== JSON.stringify(this.view)) this.view = next;
   }
 
@@ -163,6 +207,7 @@ export struct YuyuNeedPage {
       entries.push(PopEntry.row(w.deny.replace('{n}', count), 'close', (): void => this.requestBatch(keys, false, generation)));
     }
     if (this.view.unreadHosts.length) {
+      if (entries.length) entries.push(PopEntry.line());
       const shown = this.view.unreadHosts.slice();
       entries.push(PopEntry.row(projectStrings(this.language).markAllAsRead, 'check-double', (): void => {
         if (generation !== this.actionGeneration) return;
@@ -198,7 +243,17 @@ export struct YuyuNeedPage {
   private openReview(row: NeedReview): void {
     if (row.kind === 'message' && row.messageId) this.onOpenMessage(row.hostId, row.messageId);
     else if (row.kind === 'bot_delivery') this.onOpenDelivery(row.hostId, row.key);
-    else if (row.need) this.onOpenRequest(row.hostId, row.need.id);
+    else if (row.need) {
+      const group: NeedItem[] = [];
+      if (!this.isWide) {
+        for (const review of this.view.waiting) {
+          if (review.need) group.push(review.need);
+        }
+      }
+      if (group.length > 1) {
+        this.onOpenRequest(row.hostId, row.need.id, group);
+      } else this.onOpenRequest(row.hostId, row.need.id);
+    }
   }
 
   private note(row: NeedNotice): string {
@@ -219,7 +274,10 @@ export struct YuyuNeedPage {
     Row({ space: BarSize.gap }) {
       GlassButton({ icon: 'back', label: stringsFor(this.language).back, palette: this.palette,
         isDark: this.isDark, onTap: this.onLeave });
-      Text(this.title()).fontSize(scaledFont(TypeSize.tabTitle, this.textSizeIndex))
+      Text(this.title())
+        .maxFontSize(scaledFont(TypeSize.tabTitle, this.textSizeIndex)).minFontSize(Math.min(16, scaledFont(TypeSize.tabTitle, this.textSizeIndex)))
+        .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD)
         .fontWeight(FontWeight.Bold).fontColor(this.palette.ink).layoutWeight(1);
       GlassButton({ icon: 'refresh', label: overviewStrings(this.language).menuRefresh, palette: this.palette,
         isDark: this.isDark, onTap: this.onRefresh });
@@ -236,9 +294,11 @@ export struct YuyuNeedPage {
   }
 
   @Builder
-  private Line(icon: string, title: string, detail: string, unread: boolean, tap: () => void) {
+  private Line(icon: string, title: string, detail: string, unread: boolean, tap: () => void,
+    state: string = '') {
     Row({ space: 12 }) {
-      YuyuIcon({ icon: icon, iconSize: 20, tint: this.palette.ink2 });
+      YuyuIcon({ icon: icon, iconSize: 20, tint: this.palette.ink2 })
+        .accessibilityLevel('no-hide-descendants');
       Column({ space: 4 }) {
         Text(title).fontSize(scaledFont(TypeSize.row, this.textSizeIndex)).fontColor(this.palette.ink)
           .fontWeight(unread ? FontWeight.Bold : FontWeight.Medium);
@@ -252,12 +312,15 @@ export struct YuyuNeedPage {
         }
       }
       .alignItems(HorizontalAlign.Start).layoutWeight(1);
-      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint });
+      YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.faint })
+        .accessibilityLevel('no-hide-descendants');
     }
     .width('100%').padding(BarSize.edge).constraintSize({ minHeight: BarSize.button })
     .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .accessibilityText(title + ' ' + detail + (unread ? ' ' + needWords(this.language).unread : ''))
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityText([title, detail, unread ? needWords(this.language).unread : '',
+      detail === state || detail.endsWith(' · ' + state) ? '' : state]
+      .filter((part: string): boolean => !!part).join(' '))
     .onClick(tap);
   }
 
@@ -273,27 +336,46 @@ export struct YuyuNeedPage {
     .width('100%').padding(BarSize.edge).alignItems(HorizontalAlign.Start);
   }
 
+  private reviewRows(messages: boolean): NeedReview[] {
+    if (messages) return this.view.messages;
+    if (this.isWide) return this.view.waiting;
+    const requests = this.view.waiting.filter(row => !!row.need);
+    if (requests.length < 2) return this.view.waiting;
+    // Deliveries have their own destination and are not in the request pager.
+    const first = requests.find(row => row.need?.hostOnline) ?? requests[0];
+    return [first].concat(this.view.waiting.filter(row => !row.need));
+  }
+
+  private reviewTitle(row: NeedReview): string {
+    if (!row.need || this.isWide) return row.title;
+    const count = this.view.waiting.filter(item => !!item.need).length;
+    return count > 1 ? homeWaitingCount(this.language, count) + ' · ' + row.title : row.title;
+  }
+
   @Builder
   private Reviews(messages: boolean) {
-    ForEach(messages ? this.view.messages : this.view.waiting, (row: NeedReview) => {
+    ForEach(this.reviewRows(messages), (row: NeedReview) => {
       if (this.isWide && row.need) {
-        Column() {
-          if (this.requestCard) {
+        if (this.requestCard) {
+          Column() {
             this.requestCard(row.need);
-          } else {
+          }.width('100%').enabled(!this.cardsWait);
+        } else {
+          Column() {
             this.RequestPreview(row.need);
           }
+          .width('100%').constraintSize({ minHeight: BarSize.button })
+          .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
+          .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(row.title + ' ' + row.detail)
+          .onClick((): void => this.openReview(row));
         }
-        .width('100%').constraintSize({ minHeight: BarSize.button })
-        .backgroundColor(this.palette.card).borderRadius(DrawerSize.groupRadius)
-        .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(row.title + ' ' + row.detail)
-        .onClick((): void => this.openReview(row));
       } else {
-        this.Line(row.kind === 'message' ? 'chat' : 'bell', row.title, row.detail, row.unread,
+        this.Line(row.kind === 'message' ? 'chat' : 'bell', this.reviewTitle(row), row.detail, row.unread,
           (): void => this.openReview(row));
       }
     }, (row: NeedReview): string => JSON.stringify([
-      needKey(row), row.kind, row.revision, row.unread, row.messageId, row.need?.title,
+      needKey(row), this.reviewTitle(row), row.detail, this.isWide, row.kind, row.revision, row.unread, row.messageId, row.need?.title,
+      this.isWide && row.need ? needCardIdentity(row.need) : '',
     ]));
   }
 
@@ -301,7 +383,8 @@ export struct YuyuNeedPage {
   private Jobs(paused: boolean) {
     ForEach(paused ? this.view.paused : this.view.running, (row: NeedJob) => {
       this.Line(row.state === 'running' ? 'play' : 'pause', row.title, row.detail, false,
-        (): void => this.onOpenJob(row.hostId, row.key));
+        (): void => this.onOpenJob(row.hostId, row.key), row.state === 'running' ?
+          overviewStrings(this.language).liveStatusRunning : overviewStrings(this.language).liveStatusPaused);
     }, (row: NeedJob): string => this.lineKey(row, row.state));
   }
 
@@ -335,11 +418,17 @@ export struct YuyuNeedPage {
         this.Line('check', row.title, row.detail, false, (): void => this.onOpenDone(row.hostId, row.key));
       }, (row: NeedDone): string => this.lineKey(row));
     }, (day: OverviewDoneDayGroup<NeedDone>): string => day.key);
+    if (this.view.handled.length) {
+      this.Heading(yuyuTeamCopy(this.language).overviewGroup);
+      ForEach(this.view.handled, (row: NeedDone) => {
+        this.Line('users', row.title, row.detail, false, (): void => this.onOpenDone(row.hostId, row.key));
+      }, (row: NeedDone): string => this.lineKey(row));
+    }
   }
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Scroll() {
+      Scroll(this.scroll) {
         Column({ space: 10 }) {
           this.Top();
           if (this.hostsUnread()) {
@@ -349,11 +438,14 @@ export struct YuyuNeedPage {
           ForEach(this.view.notes, (note: NeedNotice) => {
             Text(this.note(note)).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
               .fontColor(this.palette.ink2).padding(10).backgroundColor(this.palette.controlTint).borderRadius(12)
+              .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
+              .accessibilityRole(note.state === 'failed' ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
               .enabled(note.state === 'failed').onClick((): void => this.onRetry(note.host.id));
           }, (note: NeedNotice): string => JSON.stringify([note.host.id, this.note(note)]));
           if (this.view.empty) {
             Column({ space: 10 }) {
-              YuyuIcon({ icon: 'check', iconSize: 32, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'check', iconSize: 32, tint: this.palette.ink2 })
+                .accessibilityLevel('no-hide-descendants');
               Text(needWords(this.language).empty).fontColor(this.palette.ink).textAlign(TextAlign.Center)
                 .fontWeight(FontWeight.Medium).fontSize(scaledFont(TypeSize.title, this.textSizeIndex));
               Text(needWords(this.language).explanation).fontColor(this.palette.ink3).textAlign(TextAlign.Center)
@@ -366,11 +458,16 @@ export struct YuyuNeedPage {
             }, (language: string): string => language);
           }
         }
-        .width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start)
+        .width('100%').constraintSize({ maxWidth: 640, minHeight: this.heldHeight }).alignItems(HorizontalAlign.Start)
         .padding({ top: this.topInset, bottom: this.bottomInset + 40, left: BarSize.edge, right: BarSize.edge });
       }
-      .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
-      PopMenu({
+      .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top)
+      .onSizeChange((_old: SizeOptions, size: SizeOptions): void => { this.viewport = Number(size.height); })
+      .onScrollStop((): void => {
+        if (this.heldHeight) this.heldHeight = Math.min(this.heldHeight, this.viewport + this.scroll.currentOffset().yOffset);
+      })
+      .accessibilityLevel(this.menuOpen ? 'no-hide-descendants' : 'auto');
+      PopMenu({ bottomInset: this.bottomInset,
         anchor: this.anchor, entries: (): PopEntry[] => this.menu(), palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu, reduceMotion: this.reduceMotion,
         open: this.menuOpen, onClose: (): void => { this.menuOpen = false; },

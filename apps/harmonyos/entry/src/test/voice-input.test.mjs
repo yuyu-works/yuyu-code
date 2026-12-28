@@ -558,6 +558,7 @@ test('back cancels recording before the page and releases the step even on norma
 
 function shell() {
   return {
+    useShellTabs: () => false,
     layoutMetrics: () => ({ isSplit: false, canDockSidebar: false }),
     store: { activeSessionId: 'session', newlyPairedHostId: '', pairing: {}, pairingReviews: [], frontPairingRequest: null },
     shareView: {}, editCard: null, teamStep: null, teamUnsupportedTarget: null,
@@ -778,7 +779,7 @@ test('both session layouts and Bot chats open the voice subpage directly', () =>
       navStack: [],
       store: { activeSessionId: 'mac/session' }, palette: () => ({}), strings: () => ({}),
       topRoute: () => route, activeBotId: '', currentTab: 0, showsSplitWorkbenchToggle: () => false,
-      isDark: () => false, isSwarmPanelOpen: () => false,
+      isDark: () => false, isSwarmPanelOpen: () => false, teamInFrontId: () => '',
       settingsScroll: { clear() {} }, nextRouteId: () => 1, pushRoute: item => routes.push(item.kind),
     });
     page = undefined;

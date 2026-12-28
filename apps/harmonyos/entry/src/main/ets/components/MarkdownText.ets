@@ -1,3 +1,4 @@
+import type { TranscriptHit } from './TranscriptSearch';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -68,6 +69,16 @@ const CODE_PREVIEW_LINES = 7;
 @Component
 struct MarkdownCode {
   @Prop code: string = '';
+  @Prop @Watch('revealLine') searchLine: number = -1;
+  @Prop searchAnchor: string = '';
+
+  aboutToAppear(): void {
+    this.revealLine();
+  }
+
+  revealLine(): void {
+    if (this.searchLine >= CODE_PREVIEW_LINES) this.expanded = true;
+  }
   @Prop codeLanguage: string = '';
   @Prop title: string = '';
   @Prop palette: ThemePalette;
@@ -170,6 +181,7 @@ struct MarkdownCode {
                   Span(token.text).fontColor(this.tokenColor(token.kind));
                 }, (token: SyntaxToken, tokenIndex: number): string => `${tokenIndex}:${token.kind}:${token.text}`);
               }
+              .id(this.searchLine === index ? this.searchAnchor : '')
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontFamily(themeCodeFontFamily())
               .copyOption(this.onSelectLine ? CopyOptions.LocalDevice : CopyOptions.None)
@@ -251,6 +263,8 @@ export struct MarkdownText {
   @Prop @Watch('syncInlineMath') isDark: boolean = false;
   @Prop streaming: boolean = false;
   @Prop scrollAnchorIndex: number = -1;
+  @Prop searchHit: TranscriptHit | null = null;
+  onSearchText?: (controller: TextController) => void;
   @StorageProp(INLINE_MATH_REVISION_KEY) @Watch('onInlineMathRevision') private inlineMathRev: number = 0;
   @StorageProp(SYSTEM_FONT_SCALE_KEY) @Watch('syncInlineMath') private systemFontScale: number = 1;
   @StorageProp(YUYU_READING_FONT_KEY) private readingFont: ReadingFontChoice = 'system';
@@ -352,6 +366,18 @@ export struct MarkdownText {
     if (!this.namesListedRef(spans)) return '';
     return this.placed(spans).map((span: MarkdownSpan): string =>
       span.threadRef?.role === 'mark' ? `${span.threadRef.view?.spoken ?? ''}, ` : span.text).join('');
+  }
+
+  private matchesSearch(key: string): boolean {
+    const hit = this.searchHit;
+    if (!hit || hit.line >= 0 || !this.blocks[hit.block]) return false;
+    return this.blockRenderKey(this.blocks[hit.block], hit.block) + hit.cell === key;
+  }
+
+  private inlineController(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): TextController {
+    const controller = this.refPress(key, spans, font, bold, muted).controller;
+    if (this.matchesSearch(key)) this.onSearchText?.(controller);
+    return controller;
   }
 
   private refPress(key: string, spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean): ThreadRefPress {
@@ -982,8 +1008,8 @@ export struct MarkdownText {
   @Builder
   private InlineText(spans: MarkdownSpan[], font: number, bold: boolean, muted: boolean,
     struck: boolean, maxMathWidthVp: number, textKey: string, blockIndex: number) {
-    Text(undefined, this.namesListedRef(spans)
-      ? { controller: this.refPress(textKey, spans, font, bold, muted).controller } : undefined) {
+    Text(undefined, this.namesListedRef(spans) || this.matchesSearch(textKey)
+      ? { controller: this.inlineController(textKey, spans, font, bold, muted) } : undefined) {
       ForEach(this.placed(spans), (span: MarkdownSpan) => {
         if (span.threadRef?.role === 'mark') {
           ImageSpan(span.threadRef.view?.mark === 'running' ? runningMarkPlaceholder() :
@@ -1113,6 +1139,7 @@ export struct MarkdownText {
     .fontSize(scaledFont(font, this.textSizeIndex))
     .lineHeight(scaledFont(this.user ? 21 : Math.round(font * 1.65), this.textSizeIndex))
     .copyOption(CopyOptions.LocalDevice)
+    .id(this.matchesSearch(textKey) ? this.searchHit!.anchor : '')
     .onTextSelectionChange((start: number, end: number): void => this.selectWords(blockIndex, spans, start, end))
     .accessibilityText(this.spokenText(spans))
     .gestureModifier(this.namesListedRef(spans)
@@ -1319,6 +1346,8 @@ export struct MarkdownText {
       Column() {
         MarkdownCode({
           code: block.code ?? '',
+          searchLine: this.searchHit?.block === blockIndex ? this.searchHit!.line : -1,
+          searchAnchor: this.searchHit?.anchor ?? '',
           codeLanguage: block.language ?? '',
           onSelectLine: this.onSelectWords ? (words: string): void => this.onSelectWords?.(block, words) : undefined,
           title: block.title ?? '',
@@ -1468,7 +1497,8 @@ export struct MarkdownText {
             }
           }
         });
-      }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index));
+      }, (block: MarkdownBlock, index: number): string => this.blockRenderKey(block, index) +
+        (this.searchHit?.block === index && this.searchHit!.line < 0 ? ':hit' + this.searchHit!.cell : ''));
       ForEach(this.githubRefs, (ref: GitHubReference) => {
         GitHubReferenceChip({
           reference: ref, references: this.threadRefs?.github, visible: this.githubVisible,

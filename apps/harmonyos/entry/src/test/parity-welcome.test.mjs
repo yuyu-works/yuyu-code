@@ -1,0 +1,430 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
+import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
+import * as welcome from '../main/ets/yuyu/parity/YuyuWelcomeSteps.ts';
+import { openApp } from './app-store.mjs';
+
+const account = ['welcome', 'choose', 'computers'];
+const local = ['welcome', 'choose', 'localNetwork'];
+
+test('only known step paths persist, with their way and back stack but no pending permission or pairing data', () => {
+  for (const path of [local, [...local, 'scan'], [...local, 'scan', 'install'], account,
+    [...account, 'scan', 'install'], ['welcome', 'choose', 'signIn', 'deviceLimit']]) {
+    const value = welcome.savedWelcomeSteps(path);
+    assert.equal(value, path.join(','));
+    const restored = welcome.restoreWelcomeSteps(value);
+    assert.deepEqual(restored, path);
+    assert.equal(welcome.welcomeWay(restored), path[2] === 'localNetwork' ? 'local' : 'account');
+  }
+  assert.equal(welcome.savedWelcomeSteps([...account, 'notifications']), account.join(','));
+  assert.equal(welcome.savedWelcomeSteps([...local, 'scan', 'private input']), '');
+  for (const invalid of ['', 'scan', 'welcome,choose,deviceLimit', 'welcome,choose,localNetwork,scan,private input']) {
+    assert.deepEqual(welcome.restoreWelcomeSteps(invalid), ['welcome']);
+  }
+});
+
+test('a restored sign-in waits for the account, never retries it or keeps a signed-out account on Computers', () => {
+  const signIn = ['welcome', 'choose', 'signIn'];
+  assert.deepEqual(welcome.accountWelcomeSteps(account, { status: 'loading' }), account);
+  assert.deepEqual(welcome.accountWelcomeSteps(account, { status: 'signedOut' }), signIn);
+  assert.deepEqual(welcome.accountWelcomeSteps([...signIn, 'deviceLimit'], { status: 'signedIn' }), account);
+  assert.deepEqual(welcome.accountWelcomeSteps(local, { status: 'signedIn' }), local);
+});
+
+test('the notification offer needs a paired computer with push support', () => {
+  for (const host of [[], [{}], [{ pushSupported: false }], [{ pushSupported: true, connectionReason: 'removed' }],
+    [{ pushSupported: true, connectionReason: 'other_account' }]]) {
+    assert.equal(welcome.welcomeOffersNotifications(host), false);
+  }
+  assert.equal(welcome.welcomeOffersNotifications([{ pushSupported: false }, { pushSupported: true }]), true);
+});
+
+function welcomeStore(disk = new Map(), enabled = true) {
+  const { store } = openApp(disk, {
+    ...welcome, IOS_PARITY_UI: enabled, writeAppearancePref: (key, value) => disk.set(key, value),
+    loadStoredStringPref: (key, fallback) => disk.get(key) ?? fallback,
+    loadAppearancePrefs: () => ({ textSizeFollowsSystem: true }),
+    themeStore: { refreshLanguage() {} }, setTextSizePinned() {}, TEXT_SCALE_STEPS: ui.TEXT_SCALE_STEPS,
+    loadHomeFolds: () => ({}), loadStoredStringListPref: () => [], loadStoredOptionalBooleanPref: () => undefined,
+    loadStoredBooleanPref: (_, fallback) => fallback, loadPersistedDeviceName: () => '', resolvePlanLimitDisplayMode: () => '',
+    APPEARANCE_KEY_HOST_FILTER: 'host', APPEARANCE_KEY_HOME_BOT_ORDER: 'order',
+    APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: 'unsent', APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS: 'finished',
+  });
+  store.hosts = [];
+  store.hostsUnread = false;
+  store.unreadableHostIds = [];
+  store.effectiveAppLanguage = () => 'en';
+  store.defaultDeviceName = () => 'phone';
+  store.restoreCacheNotices = () => {};
+  store.loadStarRecord = () => {};
+  store.loadAppearance();
+  return store;
+}
+
+test('a paired computer stays in the account flow until Continue, while local and legacy pairing finish', () => {
+  for (const path of [account, [...account, 'scan'], [...local, 'scan'], []]) {
+    const disk = new Map();
+    const store = welcomeStore(disk);
+    if (path.length) store.rememberWelcomeSteps(path);
+    assert.equal(store.showsOnboarding, true);
+    store.hosts = [{ id: 'h', pushSupported: true }];
+    store.finishPairingOnboarding();
+    const stays = path[2] === 'computers';
+    assert.equal(store.showsOnboarding, stays);
+    if (stays) {
+      assert.equal(disk.get(welcome.WELCOME_PATH_KEY), path.join(','));
+      store.finishOnboarding();
+    }
+    assert.equal(store.showsOnboarding, false);
+    assert.ok(!disk.has(welcome.WELCOME_PATH_KEY));
+  }
+});
+
+const { stringsFor } = load('theme/Strings.ets');
+const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
+const ui = {
+  ...kit, ...welcome, ...choiceMenu, yuyuInstanceCopy,
+  ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+  ...load('theme/Typography.ets'), ...load('theme/SystemTabletStrings.ets', kit),
+  ...load('components/ChoiceMenu.ets', choiceMenu),
+  TransitionEffect: { OPACITY: { animation() {} } },
+  $r: key => key,
+};
+const signedIn = { status: 'signedIn', error: '', reading: { account: { email: 'user@example.org' } } };
+const signedOut = { status: 'signedOut', error: '' };
+
+function show({ disk = new Map(), enabled = true, teams = false, lang = 'en', state = signedOut,
+  initialStep = '', dark = false, scan, permission } = {}) {
+  const store = welcomeStore(disk, enabled);
+  const backSteps = new BackSteps();
+  const events = [];
+  const session = { state, sessionGeneration: 1, signOut: () => events.push('out'), cancel: () => events.push('cancel') };
+  const lock = { isLocked: false, lockCount: 0 };
+  const server = { scope: 'official' };
+  Object.assign(store, {
+    refreshDevices: () => {}, refreshOwnRelayDevices: () => {},
+    openPairingSheet: () => events.push('pair sheet'), submitPairingLink: raw => events.push(raw),
+    setLanguagePreference: key => events.push(key),
+  });
+  const parts = {
+    ...ui, ...load('components/GlassParts.ets', ui), ...load('components/YuyuControls.ets', ui),
+    ...load('components/BackStep.ets', { backSteps }),
+    IOS_PARITY_UI: enabled, TEAM_INSTANCES: teams, accountMessage: () => '',
+    emptyNotificationSnapshot: () => ({ enabled: false, permissionRequested: false, prefs: {} }),
+    notificationController: { refreshPermission() {}, requestPermission: permission ?? (async () => events.push('permission')),
+      setRequestsEnabled: value => events.push(['requests', value]) },
+    instanceStore: { activePolicy: () => ({}), markServerChosen() {}, activeScopeKey: () => server.scope },
+    accountSession: session, securityLock: lock,
+    signInAccount: () => events.push('sign in'), openAccountDevices: async () => events.push('devices'),
+    confirmAccountSignOut: async () => events.push('confirm sign out'),
+    isValidPairingInput: text => text.startsWith('pair:'), scanPairingQrDetailed: scan ??
+      (async () => ({ status: 'ok', rawValue: 'pair:scanned' })),
+  };
+  const { YuyuWelcomePage } = load('yuyu/parity/YuyuWelcomePage.ets', parts);
+  const { WelcomeView } = load('pages/WelcomeView.ets', { ...parts, YuyuWelcomePage });
+  const page = open(WelcomeView, {
+    store, initialStep, strings: stringsFor(lang), palette: dark ? DARK_PALETTE : LIGHT_PALETTE,
+    isDark: dark, account: state, getUIContext: () => ({ getHostContext: () => ({}) }),
+    onOpenAddCompanyServer: () => events.push('server'), onTeamInvite: () => events.push('team'),
+  });
+  const find = label => controls(page).find(c => c.label === label || c.label.includes(label));
+  const tap = label => {
+    const button = find(label);
+    assert.ok(button, 'Missing ' + label + ' in ' + textOn(page));
+    button.press();
+    textOn(page);
+  };
+  textOn(page);
+  return { store, disk, page, backSteps, events, find, tap, s: ui.systemTabletStrings(lang), session, lock, server };
+}
+
+test('the switch leaves the original welcome, language and choice controls untouched', () => {
+  const disk = new Map([[welcome.WELCOME_PATH_KEY, account.join(',')]]);
+  const { page, tap, s, events } = show({ disk, enabled: false });
+  assert.equal(all(page, 'YuyuWelcomePage').length, 0);
+  assert.equal(all(page, 'GlassButton').length, 0);
+  tap('English');
+  tap(s.onbGetStarted);
+  tap(s.onbWayLocalTitle);
+  tap(s.onbContinue);
+  assert.deepEqual(page.stepStack, local);
+  assert.deepEqual(events, ['en']);
+  assert.equal(disk.get(welcome.WELCOME_PATH_KEY), account.join(','));
+});
+
+test('the choice page gates the company and team links and the system back step goes home', () => {
+  for (const teams of [false, true]) {
+    const { page, find, tap, events, backSteps, s, disk } = show({ lang: 'zh-CN', dark: true, teams });
+    tap(s.onbGetStarted);
+    assert.equal(find(s.onbContinue), undefined);
+    const server = yuyuInstanceCopy('zh-CN').welcomeCompanyServerTitle;
+    assert.equal(!!find(server), teams);
+    assert.equal(!!find('查看团队邀请'), teams);
+    if (teams) {
+      tap(server);
+      tap('查看团队邀请');
+      assert.deepEqual(events, ['server', 'team']);
+    }
+    assert.equal(backSteps.back(), true);
+    assert.ok(textOn(page).includes(page.strings.onbWelcomeTitle));
+    assert.equal(backSteps.back(), false);
+    assert.equal(disk.size, 0);
+  }
+});
+
+test('local scan and install keep the original manual and camera actions, only the steps survive a restart', async () => {
+  const { page, tap, s, disk, events } = show();
+  tap(s.onbGetStarted);
+  tap(s.onbWayLocalTitle);
+  tap(s.onbContinue);
+  assert.ok(textOn(page).includes(s.onbLocalNetTitle));
+  tap(s.onbContinue);
+  assert.equal(all(page, 'OwnRelayDiscoveryCard').length, 1);
+  all(page, 'TextArea')[0].onChange[0](' pair:typed ');
+  tap(page.strings.onbPairComputer);
+  assert.deepEqual(events, ['pair sheet', 'pair:typed']);
+  tap(s.onbNoKettuYet);
+  assert.ok(textOn(page).includes(s.onbInstallLeadLocal));
+  assert.deepEqual([...disk.values()], [[...local, 'scan', 'install'].join(',')]);
+  const next = show({ disk });
+  assert.ok(textOn(next.page).includes(s.onbInstallTitle));
+  next.tap(s.onbIveInstalledIt);
+  assert.deepEqual(next.page.stepStack, [...local, 'scan']);
+  assert.equal(next.page.pairingInput, '');
+  assert.deepEqual(next.events, []);
+  next.tap(s.onbScanCodeAction);
+  await Promise.resolve();
+  assert.deepEqual(next.events, ['pair sheet', 'pair:scanned']);
+  next.store.hosts = [{ id: 'h', pushSupported: true }];
+  next.store.finishPairingOnboarding();
+  assert.equal(next.store.showsOnboarding, false);
+  assert.equal(disk.size, 0);
+});
+
+test('a local scan cannot write input or pair after Back and a change of account', async () => {
+  const camera = Promise.withResolvers();
+  const { page, tap, s, backSteps, events, session } = show({ scan: () => camera.promise });
+  tap(s.onbGetStarted);
+  tap(s.onbWayLocalTitle);
+  tap(s.onbContinue);
+  tap(s.onbContinue);
+  all(page, 'TextArea')[0].onChange[0]('pair:typed');
+  tap(s.onbScanCodeAction);
+  assert.equal(backSteps.back(), true);
+  page.account = session.state = signedIn;
+  session.sessionGeneration++;
+  textOn(page);
+  assert.deepEqual(page.stepStack, local);
+  camera.resolve({ status: 'ok', rawValue: 'pair:late' });
+  await Promise.resolve();
+  assert.deepEqual(events, []);
+  assert.equal(page.pairingInput, 'pair:typed');
+});
+
+test('a scanner result belongs only to the original visit, account, server and lock interval', async () => {
+  for (const change of ['visit', 'server', 'account', 'generation', 'lock', 'page']) {
+    const disk = new Map([[welcome.WELCOME_PATH_KEY, [...local, 'scan'].join(',')]]);
+    const camera = Promise.withResolvers();
+    const { page, events, session, server, lock } = show({ disk, scan: () => camera.promise });
+    const pending = page.scan();
+    if (change === 'visit') {
+      page.goBack();
+      page.pushStep('scan');
+    }
+    if (change === 'server') server.scope = 'other';
+    if (change === 'account') session.state = signedIn;
+    if (change === 'generation') session.sessionGeneration++;
+    if (change === 'lock') lock.lockCount++;
+    if (change === 'page') page.aboutToDisappear();
+    camera.resolve({ status: 'ok', rawValue: 'pair:old' });
+    await pending;
+    assert.deepEqual(events, [], change);
+    assert.equal(page.pairingInput, '', change);
+  }
+});
+
+test('a later pairing attempt invalidates the camera even after the sheet closes on the same step', async () => {
+  for (const cancel of [false, true]) {
+    const disk = new Map([[welcome.WELCOME_PATH_KEY, [...local, 'scan'].join(',')]]);
+    const camera = Promise.withResolvers();
+    const { page, store, events } = show({ disk, scan: () => camera.promise });
+    page.pairingInput = 'pair:current';
+    const pending = page.scan();
+    // A link opened outside the welcome page goes through the store without changing steps.
+    delete store.openPairingSheet;
+    store.openPairingSheet();
+    const discarded = [];
+    store.pendingPair = { discardPairing: async () => discarded.push('new') };
+    if (cancel) store.closePairingSheet();
+    camera.resolve({ status: 'ok', rawValue: 'pair:old' });
+    await pending;
+    assert.deepEqual(discarded, cancel ? ['new'] : []);
+    assert.equal(store.pairing.active, !cancel);
+    assert.equal(page.pairingInput, 'pair:current');
+    assert.deepEqual(events, []);
+  }
+});
+
+test('a superseded camera response cannot replace a newer scan or show an old error', async () => {
+  const disk = new Map([[welcome.WELCOME_PATH_KEY, [...local, 'scan'].join(',')]]);
+  const camera = Promise.withResolvers();
+  let first = true;
+  const { page, events } = show({ disk, scan: () => first ? camera.promise :
+    Promise.resolve({ status: 'ok', rawValue: 'pair:new' }) });
+  const pending = page.scan();
+  first = false;
+  await page.scan();
+  camera.resolve({ status: 'permission_denied' });
+  await pending;
+  assert.equal(page.scanBannerError, '');
+  assert.deepEqual(events, ['pair sheet', 'pair:new']);
+  assert.equal(page.pairingInput, 'pair:new');
+});
+
+test('a late permission result cannot finish onboarding after leaving Notifications or changing owner', async () => {
+  for (const change of ['back', 'server', 'lock', 'account', 'page']) {
+    const disk = new Map([[welcome.WELCOME_PATH_KEY, account.join(',')]]);
+    const permission = Promise.withResolvers();
+    const { page, store, tap, s, backSteps, server, lock, session } =
+      show({ disk, state: signedIn, permission: () => permission.promise });
+    store.hosts = [{ id: 'h', pushSupported: true }];
+    tap(s.onbContinue);
+    assert.equal(page.currentStep(), 'notifications');
+    tap(s.onbNotifTurnOn);
+    if (change === 'back') assert.equal(backSteps.back(), true);
+    if (change === 'server') server.scope = 'other';
+    if (change === 'lock') lock.lockCount++;
+    if (change === 'account') session.sessionGeneration++;
+    if (change === 'page') page.aboutToDisappear();
+    permission.resolve();
+    await Promise.resolve();
+    assert.equal(store.showsOnboarding, true, change);
+    assert.equal(disk.get(welcome.WELCOME_PATH_KEY), account.join(','), change);
+  }
+});
+
+test('sign-in, cancellation and device limit use the original actions, and a retry can reach Computers', () => {
+  const { page, tap, s, events, disk } = show();
+  tap(s.onbGetStarted);
+  tap(s.onbWayAccountTitle);
+  tap(s.onbContinue);
+  tap(s.onbContinueWithKettu);
+  page.account = { ...signedOut, status: 'signingIn' };
+  tap(s.onbCancel);
+  page.account = { ...signedOut, error: 'device_limit' };
+  tap(s.onbManageDevices);
+  tap(s.onbTryAgain);
+  assert.deepEqual(events, ['sign in', 'cancel', 'devices', 'sign in']);
+  const limit = show({ disk: new Map(disk) });
+  assert.ok(textOn(limit.page).includes(s.onbDeviceLimitTitle));
+  limit.tap(s.onbUseLocalInstead);
+  assert.deepEqual(limit.page.stepStack, local);
+  assert.deepEqual(limit.events, []);
+  page.account = signedIn;
+  assert.ok(textOn(page).includes('user@example.org'));
+  assert.deepEqual(page.stepStack, account);
+  assert.equal(all(page, 'AccountComputersSection').length, 1);
+  tap('Sign out');
+  assert.equal(events.at(-1), 'confirm sign out');
+  tap(s.onbInstallRowTitle);
+  assert.ok(textOn(page).includes(s.onbInstallLeadAccount));
+  tap('back');
+  tap(s.onbScanCodeRowTitle);
+  assert.deepEqual(page.stepStack, [...account, 'scan']);
+});
+
+test('a restored account path waits for sign-in state and never replays a pending action', () => {
+  const path = [...account, 'scan', 'install'];
+  const disk = new Map([[welcome.WELCOME_PATH_KEY, path.join(',')]]);
+  const { page, s, events, tap } = show({ disk, state: kit.initialAccountState() });
+  assert.deepEqual(page.stepStack, path);
+  page.account = signedOut;
+  textOn(page);
+  assert.ok(textOn(page).includes(s.onbSignInTitle));
+  assert.equal(disk.get(welcome.WELCOME_PATH_KEY), 'welcome,choose,signIn');
+  assert.deepEqual(events, []);
+  page.account = { ...signedOut, error: 'storage' };
+  tap('Clear saved sign-in');
+  assert.deepEqual(events, ['out']);
+  const resumed = show({ disk, state: signedIn });
+  assert.deepEqual(resumed.page.stepStack, account);
+  assert.deepEqual(resumed.events, []);
+});
+
+test('the account scanner returns to the same scan after install, then offers only a supported notification', () => {
+  for (const granted of [false, true]) {
+    const disk = new Map([[welcome.WELCOME_PATH_KEY, account.join(',')]]);
+    const { page, store, events, s, tap, find, backSteps } = show({ disk, state: signedIn });
+    tap(s.onbScanCodeRowTitle);
+    all(page, 'TextArea')[0].onChange[0]('pair:pending');
+    tap(s.onbNoKettuYet);
+    assert.equal(backSteps.back(), true);
+    assert.ok(textOn(page).includes(s.onbScanStepsTitle));
+    assert.equal(page.pairingInput, 'pair:pending');
+    store.hosts = [{ id: 'h', pushSupported: true }];
+    store.finishPairingOnboarding();
+    page.notifState = { enabled: granted, permissionRequested: true, prefs: {} };
+    tap(s.onbContinue);
+    assert.deepEqual(page.stepStack, [...account, 'scan', 'notifications']);
+    assert.equal(find(s.onbNotifTurnOn), undefined);
+    assert.equal(textOn(page).includes(s.onbNotifDeniedNote), !granted);
+    assert.equal(disk.get(welcome.WELCOME_PATH_KEY), [...account, 'scan'].join(','));
+    tap(s.onbDone);
+    assert.deepEqual(events, []);
+    assert.equal(disk.size, 0);
+    assert.equal(store.showsOnboarding, false);
+  }
+});
+
+test('an explicit preview never overwrites first-run progress', () => {
+  const disk = new Map([[welcome.WELCOME_PATH_KEY, local.join(',')]]);
+  const { page, tap, s } = show({ disk, state: signedIn, initialStep: 'choose' });
+  assert.deepEqual(page.stepStack, ['welcome', 'choose']);
+  tap(s.onbContinue);
+  assert.deepEqual(page.stepStack, account);
+  assert.equal(disk.get(welcome.WELCOME_PATH_KEY), local.join(','));
+});
+
+test('Continue consults current support, and a restart before permission checks the computers again', async () => {
+  for (const pushSupported of [false, true]) {
+    const { page, store, disk, tap, find, s, events } = show({ state: signedIn });
+    tap(s.onbGetStarted);
+    tap(s.onbContinue);
+    assert.equal(find(s.onbContinue), undefined);
+    store.hosts = [{ id: 'h', pushSupported }];
+    store.finishPairingOnboarding();
+    tap(s.onbContinue);
+    if (pushSupported) {
+      assert.ok(textOn(page).includes(s.onbNotifTitle));
+      assert.equal(disk.get(welcome.WELCOME_PATH_KEY), account.join(','));
+      const next = show({ disk: new Map(disk), state: signedIn });
+      assert.deepEqual(next.page.stepStack, account);
+      assert.deepEqual(next.events, []);
+      all(page, 'Toggle')[0].onChange[0](true);
+      tap(s.onbNotifTurnOn);
+      await Promise.resolve();
+      assert.deepEqual(events, [['requests', true], 'permission']);
+    } else {
+      assert.deepEqual(events, []);
+    }
+    assert.equal(store.showsOnboarding, false);
+    assert.equal(disk.size, 0);
+  }
+});
+
+test('a late account read cannot change the restored local install instructions', () => {
+  const path = [...local, 'scan', 'install'];
+  const disk = new Map([[welcome.WELCOME_PATH_KEY, path.join(',')]]);
+  const { page, s, tap, events } = show({ disk, state: kit.initialAccountState() });
+  page.account = signedIn;
+  textOn(page);
+  assert.ok(textOn(page).includes(s.onbInstallLeadLocal));
+  tap(s.onbIveInstalledIt);
+  assert.deepEqual(page.stepStack, [...local, 'scan']);
+  assert.deepEqual(events, []);
+});

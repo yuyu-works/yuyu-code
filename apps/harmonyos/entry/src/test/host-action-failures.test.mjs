@@ -1,3 +1,4 @@
+import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
 import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 // The buttons of the plugin, sharing and update pages (#1089), pressed on a computer that refuses them. Its
 // answers go through the app's own reader and store, so a refusal is read here as it is on a phone.
@@ -32,7 +33,7 @@ afterEach(async () => {
 const parts = {
   yuyuAppText,
   formatAppActionFailure,
-  friendlyErrorWords, friendlyToastErrorWords, ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
+  computersWords, friendlyErrorWords, friendlyToastErrorWords, ...kit, ...serverCopy, ...marketText, ...batchUpdates, yuyuUiCopy, scaledFont: (size) => size, setTimeout: () => 0, clearTimeout() {},
   AppStorage: { setOrCreate: (_, toast) => told.push(toast.message), get: () => undefined },
   pasteboard: { getSystemPasteboard: () => ({ setData: async () => {} }), createData: () => ({}) },
 };
@@ -1084,6 +1085,18 @@ async function computerSettings(light) {
   mac.page = await show(HostGeneralSettingsPage, mac);
   return mac;
 }
+
+test('computer shortcuts isolate permission and developer controls without changing settings', async () => {
+  const { page, sent } = await computerSettings();
+  page.section = 'permissions';
+  assert.match(textOn(page), /Strict permissions/);
+  assert.doesNotMatch(textOn(page), /Fetch Git updates/);
+  page.section = 'developerTools';
+  assert.match(textOn(page), /Fetch Git updates/);
+  assert.doesNotMatch(textOn(page), /Strict permissions/);
+  assert.deepEqual(sent, []);
+  page.aboutToDisappear();
+});
 
 test('general settings read shows loading, a failed first read and a working retry', async t => {
   const mac = await computerSettings();

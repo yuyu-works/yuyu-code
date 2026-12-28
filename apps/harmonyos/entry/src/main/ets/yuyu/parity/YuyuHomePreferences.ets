@@ -1,0 +1,97 @@
+import type { AppStore } from '../../state/AppStore';
+import { hostOf, readModes, saveModes, validMode } from './YuyuHomeModeStore';
+import { loadStoredNumberPref } from '../../state/AppearancePrefs';
+import { HOME_LIST_MAX_KEY, HOME_LIST_SHORT_KEY } from './YuyuHomeCountRows';
+import { homeSelection, homeView } from './YuyuHomeModel';
+import type { HomeInput, HomeMode } from './YuyuHomeModel';
+
+export class HomeModes {
+  private owner: string = '';
+  private hosts: Set<string> = new Set();
+  private modes: Record<string, HomeMode> = {};
+  private demo: boolean = false;
+
+  private save(): void {
+    if (!this.demo) saveModes(this.owner, this.modes);
+  }
+
+  sync(store: AppStore): boolean {
+    const owner = store.workflowOwner();
+    const ids = new Set<string>(store.hosts.map(h => h.id));
+    const changed = this.owner !== owner || store.demoOnly !== this.demo;
+    let reset = changed;
+    this.demo = store.demoOnly;
+    this.hosts = ids;
+    if (changed) {
+      this.owner = owner;
+      this.modes = this.demo ? {} : readModes(owner);
+    }
+    if (store.sessionCardHostsReady) {
+      const kept: Record<string, HomeMode> = {};
+      let removed = false;
+      for (const key of Object.keys(this.modes)) {
+        if (ids.has(hostOf(key))) kept[key] = this.modes[key];
+        else removed = true;
+      }
+      if (removed) {
+        this.modes = kept;
+        this.save();
+        reset = true;
+      }
+    }
+    return reset;
+  }
+
+  read(key: string): HomeMode | undefined {
+    return this.hosts.has(hostOf(key)) ? this.modes[key] : undefined;
+  }
+
+  // Compute the available action only when the menu opens, not on each render.
+  disclosure(input: HomeInput, max: number, short: number, apply: boolean): string {
+    const keys: string[] = [];
+    let open = false;
+    for (const section of homeView(input).sections) {
+      for (const block of section.blocks) {
+        if (block.kind === 'pinned' || block.drilldown || !block.lines.length) continue;
+        keys.push(block.key);
+        const mode = homeSelection(block, this.read(block.key), max, short).mode;
+        if (mode === 'full' || mode === 'short') open = true;
+      }
+    }
+    if (!keys.length) return '';
+    if (apply) {
+      for (const key of keys) {
+        const saved = this.read(key);
+        const small = saved === 'short' || saved === 'closedShort';
+        this.modes[key] = open ? (small ? 'closedShort' : 'closed') : (small ? 'short' : 'full');
+      }
+      this.save();
+    }
+    return open ? 'collapse' : 'expand';
+  }
+
+  write(key: string, mode: HomeMode): void {
+    if (!this.hosts.has(hostOf(key)) || !validMode(mode) || mode === this.modes[key]) return;
+    this.modes[key] = mode;
+    this.save();
+  }
+}
+
+export function homeCount(short: boolean): number {
+  const fallback = short ? 1 : 5;
+  const value = loadStoredNumberPref(short ? HOME_LIST_SHORT_KEY : HOME_LIST_MAX_KEY, fallback);
+  return (short ? [1, 2, 3] : [1, 2, 3, 5, 8, 10]).includes(value) ? value : fallback;
+}
+
+// Restore a remounted list in the same shell scope, without persisting scroll events.
+let previousScope = '';
+let position = 0;
+
+export function homeOffset(scope: string, offset?: number): number {
+  if (scope !== previousScope) {
+    previousScope = scope;
+    position = 0;
+  }
+  if (offset !== undefined && Number.isFinite(offset)) position = Math.max(0, offset);
+  return position;
+}

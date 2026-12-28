@@ -1,6 +1,7 @@
+import { image } from '@kit.ImageKit';
 import { formatTerminalNameList, workflowStepAt } from '@yuyu/kit';
 import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
-import { ArtifactPreview } from '../../components/ArtifactPreview';
+import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { YuyuIcon } from '../../components/YuyuIcon';
@@ -154,10 +155,14 @@ export struct YuyuLibraryPage {
       if (!projects.length) continue;
       items.push(PopEntry.line());
       if (several) items.push(PopEntry.head(h.name));
-      for (const project of projects) {
-        items.push(PopEntry.row(project.name, 'folder',
-          (): void => this.select({ hostId: h.id, project: project.path }))
+      const rows = projects.map((project: LibraryProject): PopEntry =>
+        PopEntry.row(project.name, 'folder', (): void => this.select({ hostId: h.id, project: project.path }))
           .checked(scope.hostId === h.id && scope.project === project.path));
+      for (const item of rows.slice(0, 12)) items.push(item);
+      if (rows.length > 12) {
+        const rest = rows.slice(12);
+        items.push(PopEntry.further(this.strings.ovMore, 'more', String(rest.length), rest)
+          .checked(rest.some(item => item.on)));
       }
     }
     return items;
@@ -311,7 +316,8 @@ export struct YuyuLibraryPage {
   @Builder
   private Link(label: string, tap: () => void) {
     Text(label).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.control)
-      .constraintSize({ minHeight: BarSize.button }).padding({ left: 6, right: 6 })
+      .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button, maxWidth: '48%' })
+      .wordBreak(WordBreak.BREAK_WORD).padding({ left: 6, right: 6, top: 5, bottom: 5 })
       .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(label).onClick(tap);
   }
 
@@ -334,10 +340,11 @@ export struct YuyuLibraryPage {
     Row({ space: 8 }) {
       Row({ space: 10 }) {
         YuyuIcon({ icon: row.stand !== 'finished' ? 'branch' : row.task.status === 'done' ? 'check-circle' : 'close',
-          iconSize: HomeSize.endMark, tint: this.palette.ink2 });
+          iconSize: HomeSize.endMark, tint: this.palette.ink2 })
+          .accessibilityLevel('no-hide-descendants');
         Column({ space: 4 }) {
           Text(row.task.title).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
-          Text(this.taskNote(row) + (this.allTasks && this.store.hosts.length > 1 ? ' · ' + row.host : ''))
+          Text(this.taskNote(row) + (this.allTasks && row.stand !== 'finished' && this.store.hosts.length > 1 ? ' · ' + row.host : ''))
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
           if (row.stand === 'finished') {
             Text(formatRelativeTimestamp(row.task.endedAt ?? row.task.updatedAt, this.strings.language, this.now))
@@ -351,7 +358,8 @@ export struct YuyuLibraryPage {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
         if (row.stand !== 'stopped') {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
       }.layoutWeight(1).constraintSize({ minHeight: HomeSize.row })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -412,24 +420,48 @@ export struct YuyuLibraryPage {
     }, (group: LibraryGroup) => JSON.stringify(group));
   }
 
+  // Opening a dock tab must not start a Web renderer for each visible artifact.
+  @Builder
+  private Thumbnail(art: ArtifactSummary, picture: image.PixelMap | undefined) {
+    Stack() {
+      if (picture) {
+        Image(picture).objectFit(ImageFit.Contain).width('100%').height('100%')
+          .accessibilityLevel('no');
+      } else {
+        Column({ space: 7 }) {
+          YuyuIcon({ icon: art.kind === 'page' ? 'globe' : art.kind === 'slides' ? 'layers' :
+            art.kind === 'sheet' ? 'chart' : art.kind === 'canvas' ? 'panel' : 'file',
+            iconSize: 28, tint: this.palette.control }).accessibilityLevel('no-hide-descendants');
+          Text(this.words().kinds[art.kind] ?? this.strings.tabArtifacts)
+            .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2);
+        }
+      }
+    }.width('100%').height(112).backgroundColor(this.palette.subtle).clip(true).borderRadius(10)
+    .focusable(false).onKeyEventDispatch((): boolean => false)
+    .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS);
+  }
+
   @Builder
   private Preview(art: ArtifactSummary) {
     Column({ space: 6 }) {
-      Stack() {
-        ArtifactPreview({ store: this.store, art, palette: this.palette, dark: this.isDark,
-          offline: !this.store.hostOnline(art.hostId), zh: this.strings.language === 'zh-CN' })
-          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS);
-      }.width('100%').height(112).clip(true).borderRadius(10);
+      this.Thumbnail(art, cachedArtifactPreview(art, this.isDark));
       Text(art.title).fontSize(this.font(TypeSize.detail)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-      Text(art.hostName + ' · ' + formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now))
-        .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
+      Column({ space: 2 }) {
+        Text(art.hostName).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3)
+          .wordBreak(WordBreak.BREAK_WORD);
+        Text(formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now))
+          .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
+      }.alignItems(HorizontalAlign.Start);
       if (art.writing) {
         Text(artifactCopy(this.strings.language).writing).fontSize(this.font(TypeSize.facts))
           .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(10).padding(4);
       }
-    }.alignItems(HorizontalAlign.Start).width(164).padding(10).backgroundColor(this.palette.card)
+    }.alignItems(HorizontalAlign.Start).width(this.store.textSizeIndex > 2 ? 210 : 164)
+    .constraintSize({ minHeight: HomeSize.row }).padding(10).backgroundColor(this.palette.card)
     .borderRadius(HomeSize.selectedRadius).opacity(this.store.hostOnline(art.hostId) ? 1 : HomeSize.dimmed)
-    .accessibilityGroup(true).accessibilityText(art.title + ' ' + art.hostName).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityText([art.title, art.hostName, formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now),
+      art.writing ? artifactCopy(this.strings.language).writing : ''].join(' ').trim())
     .onClick((): void => this.onOpenArtifact(art));
   }
 
@@ -505,7 +537,7 @@ export struct YuyuLibraryPage {
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
         }.layoutWeight(1).alignItems(HorizontalAlign.Start);
         if (!row.item.isProblem) {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 }).accessibilityLevel('no');
         }
       }.layoutWeight(1).constraintSize({ minHeight: BarSize.button })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -524,7 +556,7 @@ export struct YuyuLibraryPage {
         Text(group.host).fontSize(this.font(TypeSize.detail)).fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink).layoutWeight(1);
         Text(String(group.rows.length)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
-        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 }).accessibilityLevel('no');
       }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.openInstalled(group.hostId));
       ForEach(this.installedRows(group.hostId), (row: LibraryItem) => {
@@ -556,7 +588,8 @@ export struct YuyuLibraryPage {
         }
         if (this.page.updates.length > 0) {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'download', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'download', iconSize: HomeSize.mark, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
             Column({ space: 4 }) {
               Text(this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedUpdatesCountOne :
                 marketplaceStrings(this.strings.language).installedUpdatesCountMany.replace('{n}', String(this.page.updates.length)))
@@ -568,18 +601,21 @@ export struct YuyuLibraryPage {
               this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedActionUpdate :
               marketplaceStrings(this.strings.language).installedUpdateAll)
               .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.control)
-              .constraintSize({ minHeight: BarSize.button }).enabled(!this.page.updating)
+              .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button, maxWidth: '44%' })
+              .wordBreak(WordBreak.BREAK_WORD).enabled(!this.page.updating)
               .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.updateAction());
           }.width('100%');
         }
         if (this.page.market.total > 0) {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: 'marketplace', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'marketplace', iconSize: HomeSize.mark, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
             Text(marketplaceStrings(this.strings.language).spaceInstalled).fontSize(this.font(TypeSize.row))
               .fontColor(this.palette.ink).layoutWeight(1);
             Text(String(this.page.market.total)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
             YuyuIcon({ icon: this.page.installed.length === 1 ? 'chevron-right' :
-              this.installedExpanded ? 'chevron-up' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 });
+              this.installedExpanded ? 'chevron-up' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 })
+                .accessibilityLevel('no');
           }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.showInstalled());
           if (this.showingGroups()) {
@@ -603,7 +639,10 @@ export struct YuyuLibraryPage {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
           buttonSize: BarSize.button, onTap: this.onBack });
         Column({ space: 3 }) {
-          Text(this.words().tasks).fontSize(this.font(TypeSize.navTitle)).fontWeight(FontWeight.Medium)
+          Text(this.words().tasks)
+            .maxFontSize(this.font(TypeSize.navTitle)).minFontSize(Math.min(13, this.font(TypeSize.navTitle)))
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
           Text(this.store.hosts.length === 1 ? this.store.hosts[0].name : this.strings.allComputers)
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
@@ -615,7 +654,10 @@ export struct YuyuLibraryPage {
       }.width('100%').constraintSize({ minHeight: BarSize.top });
     } else {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
-        Text(this.words().title).fontSize(this.font(TypeSize.tabTitle)).fontWeight(FontWeight.Bold)
+        Text(this.words().title)
+          .maxFontSize(this.font(TypeSize.tabTitle)).minFontSize(Math.min(16, this.font(TypeSize.tabTitle)))
+          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink);
         if (this.store.hosts.length) {
           TitlePill({ title: this.longFilter() ? usageFilterStrings(this.strings.language).filters : this.filterName(),
@@ -625,6 +667,7 @@ export struct YuyuLibraryPage {
             .id('library-filter').constraintSize({ minHeight: BarSize.button, maxWidth: '100%' })
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilityText(usageFilterStrings(this.strings.language).filters + ' ' + this.filterName())
+            .accessibilityDescription(this.menu ? (this.strings.language === 'zh-CN' ? '已展开' : 'Expanded') : '')
             .onClick((): void => this.showMenu());
         }
       }.width('100%').constraintSize({ minHeight: BarSize.top });
@@ -651,7 +694,8 @@ export struct YuyuLibraryPage {
     } else if (this.page.state !== 'failed') {
       if (this.page.state === 'empty') {
         Column({ space: 10 }) {
-          YuyuIcon({ icon: 'library', iconSize: HomeSize.face, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'library', iconSize: HomeSize.face, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
           Text(this.strings.addComputer).fontSize(this.font(TypeSize.title)).fontColor(this.palette.ink);
           Text(this.words().addBody).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
@@ -687,7 +731,7 @@ export struct YuyuLibraryPage {
       .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset })
       .accessibilityLevel(this.menu ? 'no-hide-descendants' : 'auto');
       if (!this.allTasks) {
-        PopMenu({ open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),
+        PopMenu({ bottomInset: this.bottomInset, open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),
           palette: this.palette, isDark: this.isDark, textSizeIndex: this.store.textSizeIndex,
           reduceMotion: this.reduceMotion, closeLabel: partsWords(this.strings.language).closeMenu,
           onClose: (): void => { this.menu = false; } });

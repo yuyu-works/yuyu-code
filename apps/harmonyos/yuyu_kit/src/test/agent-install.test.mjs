@@ -791,6 +791,7 @@ test('only a sheet that leaves room for it has the close button of the system', 
   const roomy = [
     'pages/GlobalSearchPage.ets Detail',
     'pages/HostsView.ets HostDetailSheet',
+    'yuyu/parity/YuyuThemeAdjustment.ets Options', // Heading reserves 40 vp on its right.
   ];
   assert.deepEqual(sheets.filter(({ options }) => !/showClose: false\b/.test(options))
     .map(({ file, content }) => `${file} ${content}`).sort(), roomy);

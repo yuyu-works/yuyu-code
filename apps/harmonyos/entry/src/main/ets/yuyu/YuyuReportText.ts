@@ -47,6 +47,11 @@ export function formatReportSubmitError(err: unknown, language: string, fallback
   return fallback;
 }
 export interface PhoneReportWords {
+  phoneRange: string;
+  computerRange: string;
+  computerClock: string;
+  draftComputer: string;
+  previewAgain: string;
   phoneOnly: string;
   phone: string;
   computer: string;
@@ -81,11 +86,19 @@ export interface PhoneReportWords {
   feedbackChecked: string;
   receipt: string;
   partial: string;
+  previousPairing: string;
+  keepReference: string;
+  removeReference: string;
   changed: string;
   destination: string;
 }
 
 const EN_REPORT: PhoneReportWords = {
+  phoneRange: 'Phone log time range',
+  computerRange: 'Computer log time range',
+  computerClock: 'The computer uses its own clock when preparing the preview.',
+  draftComputer: 'Choose a computer to draft with',
+  previewAgain: 'The connection or lock state changed. Preview the report again before sending.',
   phoneOnly: 'Phone only',
   phone: 'Phone ZIP',
   computer: 'Computer bundle (not in the phone ZIP)',
@@ -120,11 +133,19 @@ const EN_REPORT: PhoneReportWords = {
   feedbackChecked: 'I checked my feedback list',
   receipt: 'Computer reference',
   partial: 'Computer report received. Resending will upload only the phone ZIP.',
+  previousPairing: 'These logs came from the previous pairing with {host}.',
+  keepReference: 'Keep reference',
+  removeReference: 'Remove reference',
   changed: 'The account or server changed. Reopen the report to start again.',
   destination: 'Send to the Yuyu Code account service',
 };
 
 const ZH_REPORT: PhoneReportWords = {
+  phoneRange: '手机日志时段',
+  computerRange: '电脑日志时段',
+  computerClock: '预览时按电脑当地时间取日志。',
+  draftComputer: '选择帮你起草的电脑',
+  previewAgain: '连接或锁定状态有变，请重新预览后再发送。',
   phoneOnly: '仅手机',
   phone: '手机压缩包',
   computer: '电脑包（不在手机压缩包内）',
@@ -159,6 +180,9 @@ const ZH_REPORT: PhoneReportWords = {
   feedbackChecked: '已核对反馈列表',
   receipt: '电脑报告编号',
   partial: '电脑包已收到。再次发送时只会上传手机包。',
+  previousPairing: '这份日志来自上一次配对的 {host}。',
+  keepReference: '保留关联',
+  removeReference: '取消关联',
   changed: '账号或服务器已更换，请重新打开报告。',
   destination: '发送到鱼鱼 Code 账号服务',
 };

@@ -15,6 +15,7 @@ export struct DeviceNameDialog {
   onClose: () => void = () => {};
   onSaved: () => void = () => {};
   @State private deviceNameDraft: string = '';
+  @State private expired: boolean = false;
   private lastSave: number = 0;
 
   aboutToAppear(): void {
@@ -22,7 +23,11 @@ export struct DeviceNameDialog {
   }
 
   private save(): void {
-    if ((this.current && !this.current()) || Date.now() - this.lastSave < 400) return;
+    if (this.current && !this.current()) {
+      this.expired = true;
+      return;
+    }
+    if (Date.now() - this.lastSave < 400) return;
     this.lastSave = Date.now();
     try {
       this.store.setChosenDeviceName(this.deviceNameDraft);
@@ -65,6 +70,12 @@ export struct DeviceNameDialog {
           .onChange((val: string) => {
             this.deviceNameDraft = val;
           });
+        if (this.expired) {
+          Text(this.strings.language === 'zh-CN' ? '本次改名已失效，请取消后重新打开。' :
+            'This edit expired. Cancel and reopen the name dialog.')
+            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong)
+            .width('100%');
+        }
         Row() {
           Blank();
           Text(this.strings.actionCancel)

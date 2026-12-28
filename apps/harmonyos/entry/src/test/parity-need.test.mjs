@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
@@ -89,12 +89,13 @@ test('messages, live jobs and local calendar days stay separate across computers
 });
 
 const scope = {
+  ownAnswers: new kit.OwnAnswers(),
   ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount,
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
 for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
-  'theme/SessionStrings', 'theme/BotStrings', 'theme/BotV2Strings', 'theme/RoutineStrings',
+  'theme/SessionStrings', 'theme/BotStrings', 'theme/BotV2Strings', 'theme/RoutineStrings', 'theme/WorkflowStrings',
   'components/RequestCopy', 'components/OverviewReviewTypes']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
@@ -160,6 +161,17 @@ test('empty pages in both languages never claim success when a read failed, is p
   }
 });
 
+test('a live job announces the state once when it is already in the visible detail', () => {
+  for (const language of ['zh-CN', 'en']) {
+    const { page } = fixture({ language }, { sessions: [session] });
+    const spoken = all(page, 'Row').map(attrs => attrs.accessibilityText?.[0])
+      .find(text => text?.startsWith(session.title));
+    const row = page.view.running[0];
+    assert.ok(row.detail.includes(scope.overviewStrings(language).liveStatusRunning));
+    assert.equal(spoken, row.title + ' ' + row.detail);
+  }
+});
+
 test('a full overview opens the right requests, team, message, live job and history without writing', () => {
   const asks = hosts.map(h => request(h.id));
   const { calls, page, store } = fixture({ teamState }, {
@@ -172,14 +184,16 @@ test('a full overview opens the right requests, team, message, live job and hist
   assert.doesNotMatch(full, /Allow once|Deny|All caught up/);
   press(page, 'Navigation');
   const requests = controls(page).filter(c => c.label.includes('git status'));
-  assert.equal(requests.length, 2);
-  requests.find(c => c.label.includes('Computer b')).press();
+  assert.equal(requests.length, 1);
+  const first = page.view.waiting[0].need;
+  assert.match(requests[0].label, /2 need you/);
+  requests[0].press();
   press(page, 'Review notes');
   press(page, 'Build docs');
   press(page, 'Earlier decision');
   page.menu().find(e => e.name === scope.projectStrings('en').markAllAsRead).action();
   assert.deepEqual(calls, [
-    ['team', 'team', 'device'], ['request', 'b', asks[1].id], ['message', 'b', 'msg'],
+    ['team', 'team', 'device'], ['request', first.hostId, first.id, page.view.waiting.map(row => row.need)], ['message', 'b', 'msg'],
     ['job', 'b', 'session:b/session'], ['done', 'b', 'blk:finished'], ['read', ['b']],
   ]);
   for (const entry of page.menu().slice(-5)) entry.action();
@@ -190,7 +204,8 @@ test('a full overview opens the right requests, team, message, live job and hist
   page.isDark = true;
   page.palette = DARK_PALETTE;
   assert.match(textOn(page), /团队 .*等你处理 .*可以看看 .*正在工作 .*已暂停 .*今天/);
-  assert.ok(textNodes(page).every(node => !node.set.maxLines));
+  const capped = textNodes(page).filter(node => node.set.maxLines);
+  assert.deepEqual(capped.map(node => [node.text, node.set.maxLines[0]]), [[page.title(), 2]]);
   store.globalNeedItems = () => [asks[1]];
   assert.equal(controls(page).filter(c => c.label.includes('git status')).length, 1);
   store.pendingAsksBySession = { 'b/s': { answeredRequestIds: [kit.permissionAnswerKey('b/s', asks[1].request)] } };
@@ -238,8 +253,9 @@ test('the drawer receives the session-scoped item id and older computers cannot 
     { globalNeedItems: () => [first, second], openAgentInboxItems: () => [message] });
   const read = scope.projectStrings('en').markAllAsRead;
   assert.ok(!page.menu().some(item => item.name === read));
+  assert.match(textOn(page), /2 need you/);
   store.pendingAsksBySession = { 'b/s': { answeredHere: true, requests: [] } };
-  textOn(page);
+  assert.doesNotMatch(textOn(page), /2 need you/);
   press(page, 'git status');
   assert.deepEqual(calls, [['request', 'b', 'b/other::entry']]);
   page.readings = [{ hostId: 'b', missing: ['agentInbox.list'] }];
@@ -287,4 +303,31 @@ test('identical updates keep the same overview and only a changed detail replace
   assert.notEqual(after.get('blk:finished'), before.get('blk:finished'));
   assert.equal(after.get('blk:other'), before.get('blk:other'));
   assert.match(textOn(page), /Revised outcome/);
+});
+
+test('team history follows dated decisions and still counts on its own', () => {
+  const handled = { kind: 'team', key: 'device', hostId: '', title: 'Team update', at: now };
+  const view = model.needView(source({ done: [handled] }), now);
+  assert.equal(view.empty, false);
+  assert.deepEqual(view.days, []);
+  assert.deepEqual(view.handled, [handled]);
+  const teams = structuredClone(teamState);
+  teams.servers[0].teams[0].content.handled.push({
+    ...teams.servers[0].teams[0].content.waiting.pop(), by: 'me', isApproved: true, at: Date.now(),
+  });
+  const { page } = fixture({ teamState: teams }, { overviewResolvedRecords: [finished] });
+  assert.match(textOn(page), /Earlier decision .*Teams .*Alex/);
+});
+
+test('inbox messages show age and decisions show local time', () => {
+  const at = new Date().setHours(8, 7, 0, 0);
+  const { page } = fixture({}, { overviewResolvedRecords: [{ ...finished, at }],
+    openAgentInboxItems: () => [{ ...message, item: { ...message.item, createdAt: Date.now() } }] });
+  assert.match(textOn(page), /Review notes .*just now .*Earlier decision .*08:07/);
+});
+
+test('marking messages read is a separate group from batch decisions', () => {
+  const { page } = fixture({}, { globalNeedItems: () => hosts.map(h => request(h.id)),
+    openAgentInboxItems: () => [message] });
+  assert.deepEqual(page.menu().slice(0, 4).map(row => row.kind), ['row', 'row', 'line', 'row']);
 });

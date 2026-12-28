@@ -479,6 +479,40 @@ test('a project with only Bot work still opens, counting running sessions inside
   assert.equal(all(page, 'BotAvatarView').length, 2);
 });
 
+test('large waiting actions get the full line before tappable sub-session and member counts', () => {
+  const children = Array.from({ length: 12 }, (_, i) => session('a', 'part' + i, {
+    parentId: 'parent', phase: i === 0 ? 'needs_you' : 'idle', pendingRequestCount: i === 0 ? 1 : 0,
+  }));
+  const members = Array.from({ length: 8 }, (_, i) => ({
+    name: 'Analyst' + i, colorKey: 'purple', sessionId: null, summary: null, working: false, needsYou: i < 2,
+  }));
+  for (const [subtitle, tag, child, data] of [
+    ['1 sub-session needs you', '12 sub-sessions', 'part0', {
+      sessions: [session('a', 'parent', { pinnedAt: 5 }), ...children],
+    }],
+    ['2 members need you', '8 members', 'Analyst0', {
+      sessions: [session('a', 'lead', { pinnedAt: 6 })], swarmBySession: { 'a/lead': members },
+    }],
+  ]) {
+    const page = makePage({ language: 'en', textSizeIndex: 6, input: input(data) });
+    const disclosure = () => all(page, 'Row').find(row => row.accessibilityText?.[0] === tag);
+    const label = textNodes(page).find(node => node.text === subtitle);
+    assert.ok(label, subtitle);
+    assert.equal(label.set.width[0], '100%');
+    assert.equal(label.set.maxLines, undefined);
+    assert.equal(label.set.textOverflow, undefined);
+    assert.equal(disclosure().constraintSize[0].maxWidth, '100%');
+    assert.ok(!textOn(page).includes(child));
+    disclosure().onClick[0]();
+    assert.ok(textOn(page).includes(child), textOn(page));
+    disclosure().onClick[0]();
+    assert.ok(!textOn(page).includes(child));
+    page.textSizeIndex = 2;
+    assert.equal(disclosure().constraintSize[0].maxWidth, '65%');
+    assert.ok(textOn(page).includes(subtitle));
+  }
+});
+
 test('nested sessions, swarm members and subagents stay inside their parent', () => {
   const chosen = [];
   const page = makePage({ input: input({
