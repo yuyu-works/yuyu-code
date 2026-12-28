@@ -589,21 +589,33 @@ struct ArtifactViewer: View {
     self.opening = opening
   }
 
-  private var targetAssistantBot: BotView? {
-    guard host.supportsPersonalAgent else { return nil }
-    if let explicitId = model.deliverable?.assistantBotId, let bot = host.bot(explicitId) {
-      return bot
+  private var revisionTarget: ArtifactRevision? {
+    guard showsPersonalAgentBar, model.summary?.deletedAt == nil, let shown = model.shown, shown.version > 0,
+      shown.kind != .unknownType, shown.kind != .unreadable
+    else { return nil }
+
+    let sessionId: String
+    if let result = model.deliverable {
+      guard let parent = result.sessionId, result.assistantBotId != nil else { return nil }
+      sessionId = parent
+    } else {
+      guard let summary = model.summary else { return nil }
+      sessionId = summary.sessionId
     }
-    if let personal = host.personalBot {
-      return personal
+
+    let hosts = app.hosts.filter { $0.isPairedBotHomeHost }.map {
+      ArtifactRevision.Host(
+        id: $0.id, connected: $0.state.isConnected, personalBotId: $0.personalBotId,
+        bots: $0.bots, requests: $0.botRequests, summaries: $0.summaries)
     }
-    return host.bots.first
+    return ArtifactRevision.resolve(
+      hostId: host.id, sessionId: sessionId, assistantBotId: model.deliverable?.assistantBotId, hosts: hosts,
+      thread: { app.host($0)?.loadedThread($1)?.session },
+      homeHost: { app.resolveBotHomeHost(for: $0, on: host.id) })
   }
 
   private var showsPersonalAgentBar: Bool {
-    host.supportsPersonalAgent
-      && (model.deliverable != nil || targetAssistantBot != nil)
-      && showsPage && model.shown != nil && !model.inTrash && !chromeHidden && !offline
+    host.supportsPersonalAgent && showsPage && model.shown != nil && !model.inTrash && !chromeHidden && !offline
   }
 
   private var host: HostModel { model.host }
@@ -1189,8 +1201,8 @@ struct ArtifactViewer: View {
 
   private var personalAgentBottomBar: some View {
     AnswerPairLayout {
-      if let bot = targetAssistantBot {
-        reviseArtifactButton(bot: bot)
+      if let target = revisionTarget {
+        reviseArtifactButton(target)
       }
       forwardArtifactButton
     }
@@ -1274,20 +1286,20 @@ struct ArtifactViewer: View {
     }
   }
 
-  private func reviseArtifactButton(bot: BotView) -> some View {
+  private func reviseArtifactButton(_ target: ArtifactRevision) -> some View {
     Button {
+      guard host.state.isConnected, revisionTarget == target else { return }
       let quote = PersonalAgentHelpers.artifactRevisionQuote(title: model.title, version: model.shown?.version)
-      let chatId = bot.defaultChat?.id ?? "main"
-      app.open(
-        .botChat(
-          BotChatRoute(
-            hostId: host.id,
-            botId: bot.id,
-            chatId: chatId,
-            draftQuote: quote
-          )
-        )
-      )
+      switch target {
+      case .chat(let hostId, let botId, let chatId):
+        app.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId, draftQuote: quote)))
+      case .session(let hostId, let sessionId):
+        guard let destination = app.host(hostId) else { return }
+        let session = destination.session(sessionId)
+        session.draft = ArtifactRevision.prepending(quote, to: session.draft)
+        session.focusComposer = true
+        app.open(SessionRef(hostId: hostId, sessionId: sessionId))
+      }
     } label: {
       HStack(spacing: 6) {
         Image(icon: .edit).font(Typography.icon(13.5, .semibold))
