@@ -111,8 +111,8 @@ struct HomeFamilyCard: View {
     if let task = node.task {
       // Once it ended, or while nobody knows how far it is, its steps are on its own page.
       guard task.status == .running, !host.isCutOff, !task.steps.isEmpty else { return nil }
-      title = Text(verbatim: "\(task.at ?? 1)/\(task.steps.count)")
-      spoken = Text("Step \(task.at ?? 1) of \(task.steps.count)")
+      title = Text(verbatim: "\(task.workflowStepAt)/\(task.steps.count)")
+      spoken = Text("Step \(task.workflowStepAt) of \(task.steps.count)")
     } else if members > 0 {
       title = Text("\(members) members")
     } else if !node.children.isEmpty {

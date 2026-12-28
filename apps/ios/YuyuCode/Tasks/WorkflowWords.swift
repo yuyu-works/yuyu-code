@@ -13,8 +13,7 @@ enum StepLook: Hashable {
   init(_ step: TaskStepSummary, of task: TaskSummary, away: Bool) {
     switch (step.state, task.status) {
     case (.done, _): self = .done
-    case (_, .dropped), (_, .cancelled):
-      self = step.startedAt != nil && task.currentWorkflowStep?.id == step.id ? .cut : .ahead
+    case (_, .dropped), (_, .cancelled): self = step.wasCut ? .cut : .ahead
     case (_, .done), (.waiting, _), (.notReached, _), (.unknown, _): self = .ahead
     case (.running, _): self = away ? .unseen : .now
     case (.needsYou, _): self = away ? .unseen : .waits
@@ -122,7 +121,7 @@ enum WorkflowWords {
     switch task.status {
     case .done: String(localized: "All done", table: "Yuyu")
     case .dropped: String(localized: "Ended early", table: "Yuyu")
-    default: String(localized: "Stopped at step \(task.at ?? 1)", table: "Yuyu")
+    default: String(localized: "Stopped at step \(task.workflowStepAt)", table: "Yuyu")
     }
   }
 

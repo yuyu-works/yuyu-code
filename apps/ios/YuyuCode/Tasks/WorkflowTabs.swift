@@ -92,7 +92,7 @@ struct WorkflowTabs: View {
     switch task.status {
     case .done: Text("Workflow", tableName: "Yuyu")
     case .cancelled, .dropped: Text("Workflow tab, stopped", tableName: "Yuyu")
-    case .running, .unknown: Text("Workflow \(task.at ?? 1)/\(task.steps.count)", tableName: "Yuyu")
+    case .running, .unknown: Text("Workflow \(task.workflowStepAt)/\(task.steps.count)", tableName: "Yuyu")
     }
   }
 

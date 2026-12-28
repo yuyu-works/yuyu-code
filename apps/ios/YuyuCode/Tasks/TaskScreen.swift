@@ -540,7 +540,8 @@ struct TaskScreen: View {
   private func subtitle(_ summary: TaskSummary) -> String {
     let progress: String? =
       summary.status == .running
-      ? summary.at.map { String(localized: "\($0) of \(summary.steps.count)") } : TaskWords.ended(summary.status)
+      ? summary.at.map { _ in String(localized: "\(summary.workflowStepAt) of \(summary.steps.count)") }
+      : TaskWords.ended(summary.status)
     return [TaskWords.workflow(model.view, summary), progress].compactMap(\.self).joined(separator: " · ")
   }
 

@@ -32,7 +32,7 @@ enum TaskWords {
   /// "2/6" while it runs, else how it ended.
   static func progress(_ task: TaskSummary) -> String? {
     guard task.status == .running else { return ended(task.status) }
-    return task.at.map { "\($0)/\(task.steps.count)" }
+    return task.at == nil ? nil : "\(task.workflowStepAt)/\(task.steps.count)"
   }
 
   static func ended(_ status: TaskStatus) -> String {

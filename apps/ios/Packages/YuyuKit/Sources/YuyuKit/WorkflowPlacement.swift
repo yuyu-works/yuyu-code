@@ -20,10 +20,31 @@ extension TaskSummary {
     status != .running && source.updatedAt <= (endedAt ?? updatedAt) + 5_000
   }
 
-  /// The step at work, or the one it stopped at.
+  /// The step at work or waiting for someone, else the one about to start. For a workflow that
+  /// stopped, the step cut last: a review may have sent it back to an earlier one than it reached.
   public var currentWorkflowStep: TaskStepSummary? {
-    steps.first { [.running, .needsYou, .error].contains($0.state) } ?? steps.dropFirst(max(0, (at ?? 1) - 1)).first
+    if let now = steps.first(where: { [.running, .needsYou, .error].contains($0.state) }) { return now }
+    if status == .running, let next = steps.first(where: { $0.state == .waiting }) { return next }
+    if status == .cancelled || status == .dropped,
+      let cut = steps.filter(\.wasCut).max(by: { ($0.endedAt ?? 0) < ($1.endedAt ?? 0) })
+    {
+      return cut
+    }
+    return steps.dropFirst(max(0, (at ?? 1) - 1)).first
   }
+
+  /// The place of that step, from 1.
+  public var workflowStepAt: Int {
+    guard let step = currentWorkflowStep, let place = steps.firstIndex(where: { $0.id == step.id }) else {
+      return at ?? 1
+    }
+    return place + 1
+  }
+}
+
+extension TaskStepSummary {
+  /// It began and never finished: its workflow, or an earlier step begun again, cut it.
+  public var wasCut: Bool { state != .done && startedAt != nil }
 }
 
 extension TaskView {

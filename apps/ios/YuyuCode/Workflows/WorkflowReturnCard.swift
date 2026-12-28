@@ -25,6 +25,8 @@ struct WorkflowReturn {
   var states: [StepState] = []
   /// The step it is at or stopped at, by number and name.
   var at = 1
+  /// The furthest step that started.
+  var reached = 1
   var total: Int
   var step: String?
   var waits = false
@@ -49,7 +51,8 @@ struct WorkflowReturn {
       }
     title = task.title
     states = task.ringStates(away: away)
-    at = task.at ?? 1
+    at = task.workflowStepAt
+    reached = task.at ?? 1
     total = task.steps.count
     step = task.currentWorkflowStep.map { WorkflowWords.step($0, of: view) }
     waits = task.needsYou
@@ -74,6 +77,7 @@ struct WorkflowReturn {
       }
     title = delivery.title
     at = delivery.steps
+    reached = delivery.steps
     total = delivery.steps
     states = Array(repeating: standing == .done ? .done : .notReached, count: max(delivery.steps, 1))
     took = delivery.durationMs
@@ -83,8 +87,11 @@ struct WorkflowReturn {
     delivered = true
   }
 
-  /// It was stopped before anything came of it.
-  var left: Bool { !(standing == .stopped && at <= 1 && outputs?.isEmpty == true) }
+  /// It was stopped before anything came of it. One that ran for longer may have changed files
+  /// without handing anything in.
+  var left: Bool {
+    !(standing == .stopped && reached <= 1 && outputs?.isEmpty == true && (took ?? 0) < 120_000)
+  }
 }
 
 /// What a tap on that card asks for.
@@ -390,7 +397,11 @@ struct WorkflowReturnCard: View {
       for case .document(let id, _, _) in made { return app.open(.artifact(hostId: host.id, id: id, sheet: nil)) }
       openTask()
     case .chat:
-      if model.draft.isEmpty { model.prefill(String(localized: "What should I check next?", table: "Yuyu")) }
+      if model.draft.isEmpty {
+        model.prefill(String(localized: "What should I check next?", table: "Yuyu"))
+      } else {
+        model.focusComposer = true
+      }
     case .output(.document(let id, _)): app.open(.artifact(hostId: host.id, id: id, sheet: nil))
     case .output(.link(let url)): openURL(url)
     }

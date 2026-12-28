@@ -19,7 +19,7 @@ struct WorkflowStand {
   init(_ task: TaskSummary, view: TaskView?, source: WorkflowSource, away: Bool) {
     let ended = task.endedAt ?? view?.rounds.compactMap(\.endedAt).max()
     let step = WorkflowWords.current(task, of: view)
-    let at = String(localized: "Step \(task.at ?? 1) of \(task.steps.count)")
+    let at = String(localized: "Step \(task.workflowStepAt) of \(task.steps.count)")
     switch task.status {
     case .running, .unknown:
       (big, place) = (step, at)
