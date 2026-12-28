@@ -9108,6 +9108,32 @@ private fun HostSettingsSwitchSheet(
 }
 
 @Composable
+private fun UsageReimportDialog(agent: String, computer: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val colors = Palette.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = { Text(YuyuStrings.tf("Re-import %@’s logs?", agent), style = YuyuType.navTitle, color = colors.ink) },
+        text = {
+            Text(
+                YuyuStrings.tf(
+                    "This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.",
+                    computer,
+                ),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(YuyuStrings.t("Re-import"), color = colors.dangerStrong) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
+        },
+    )
+}
+
+@Composable
 private fun HostSettingsHostContent(
     app: AppModel,
     host: HostModel,
@@ -9155,6 +9181,7 @@ private fun HostSettingsHostContent(
     var pinnedModelDraft by remember(host.id) { mutableStateOf("") }
 
     // Confirmation and picker dialogs scoped strictly to this computer.
+    var reimport by remember(host, hostUi.onlineEpoch, usageCfg) { mutableStateOf<UsageReimport?>(null) }
     var confirmClearUsage by remember(host.id) { mutableStateOf(false) }
     var confirmRemoveAllSessions by remember(host.id) { mutableStateOf(false) }
     var showDefaultAgentDialog by remember(host, hostUi.connectionEpoch, hostUi.linkVisual) { mutableStateOf(false) }
@@ -9977,26 +10004,13 @@ private fun HostSettingsHostContent(
                                                 color = colors.ink3,
                                             )
                                         }
+                                        val request = hostUi.onlineEpoch?.let { UsageReimport(requestGuard.beginSave(), it, log) }
                                         YuyuButton(
-                                            text = YuyuStrings.t("Reimport"),
+                                            text = YuyuStrings.t("Re-import…"),
                                             style = YuyuButtonStyle.Ghost,
                                             compact = true,
-                                            enabled = isOnline,
-                                            onClick = {
-                                                if (!isOnline) return@YuyuButton
-                                                val targetHost = host
-                                                val ticket = requestGuard.beginSave()
-                                                scope.launch {
-                                                    runCatchingActive {
-                                                        targetHost.client.reimportUsage(log.agentId)
-                                                        if (requestGuard.isCurrentHost(ticket)) {
-                                                            app.showToast(YuyuStrings.t("Reimporting logs…"))
-                                                        }
-                                                    }.onFailure { err ->
-                                                        if (requestGuard.isCurrentHost(ticket)) error = err.message
-                                                    }
-                                                }
-                                            },
+                                            enabled = isOnline && request?.matches(requestGuard, hostUi.onlineEpoch, st) == true,
+                                            onClick = { reimport = request },
                                         )
                                     }
                                 }
@@ -10313,6 +10327,38 @@ private fun HostSettingsHostContent(
             confirmButton = {
                 TextButton(onClick = { showDefaultAgentDialog = false }) {
                     Text(YuyuStrings.t("Close"), color = colors.ink2)
+                }
+            },
+        )
+    }
+
+    reimport?.let { request ->
+        fun current(): Boolean = app.state.value.hosts.any { it === host } &&
+            request.matches(requestGuard, host.state.value.onlineEpoch, usageCfg)
+
+        UsageReimportDialog(
+            agent = request.log.agentId,
+            computer = hostUi.name,
+            onDismiss = { reimport = null },
+            onConfirm = {
+                if (reimport === request && current()) {
+                    reimport = null
+                    scope.launch {
+                        runCatchingActive {
+                            if (!current()) return@runCatchingActive
+                            val latest = host.client.usageStatus()
+                            if (!current()) return@runCatchingActive
+                            if (!request.matches(requestGuard, host.state.value.onlineEpoch, latest)) {
+                                usageCfg = latest
+                                app.showToast(YuyuStrings.t("The logs changed. Review them before re-importing."))
+                                return@runCatchingActive
+                            }
+                            host.client.reimportUsage(request.log.agentId)
+                            if (current()) app.showToast(YuyuStrings.t("Reimporting logs…"))
+                        }.onFailure { err ->
+                            if (current()) error = err.message
+                        }
+                    }
                 }
             },
         )

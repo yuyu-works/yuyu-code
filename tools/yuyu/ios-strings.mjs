@@ -184,7 +184,7 @@ const STALE_APP_KEYS = [
 // for the desktop. A phone does not say which version a computer runs, so it gives every name.
 export const MAC_CONTROL = {
   en: 'Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)',
-  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
 }
 export const MAC_SCREEN = { en: 'Screen & System Audio Recording', zh: '录屏与系统录音' }
 

@@ -217,6 +217,8 @@ class LocalCacheStorageTest {
         assertEquals(250L + 95L, after[CACHE_BUCKET_DOWNLOADS])
         assertEquals(110L + 170L + 190L + 210L + 220L + 230L, after[CACHE_BUCKET_TEMP])
         assertEquals(4096L, after[CACHE_BUCKET_UPDATES])
+        sessionDrafts.stopWriting()
+        newSessionDrafts.stopWriting()
     }
 
     @Test
