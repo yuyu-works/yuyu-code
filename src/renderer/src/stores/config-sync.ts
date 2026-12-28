@@ -2,10 +2,13 @@
 
 import { create } from 'zustand'
 import {
+  isSyncDialogActionError,
   isSyncMasterKeyExistsError,
   isReceivingSyncKey,
   needsSyncKey,
   syncErrorCodeOf,
+  syncErrorText,
+  resolveSyncActionErrorTarget,
 } from '@shared/config-sync'
 import type {
   ConfigSyncBotTakeoverFallback,
@@ -29,6 +32,8 @@ import { formatStorageBytes } from './remote-data-services'
 export {
   buildSyncBackendOptions,
   isOwnRelaySyncBackendId,
+  isSyncDialogActionError,
+  isSyncMasterKeyExistsError,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
   listInstalledPluginBackends,
@@ -37,12 +42,15 @@ export {
   OWN_RELAY_SYNC_BACKEND_ID,
   parseOwnRelaySyncBackendId,
   resolveFreePluginBackendRowState,
+  resolveSyncActionErrorTarget,
   resolveSyncPageMode,
   shouldShowOnboardingBackendRow,
   shouldShowSyncRelayPushRow,
   SYNC_MASTER_KEY_EXISTS_CODE,
   SYNC_MASTER_KEY_EXISTS_MESSAGE,
+  syncActionErrorForTarget,
   type FreePluginBackendRowState,
+  type SyncActionErrorTarget,
   type SyncBackendSelectOption,
   type SyncBackendUnavailableReason,
   type SyncPageMode,
@@ -225,6 +233,7 @@ export interface ConfigSyncStore {
   resolveGateItems: (input: ConfigSyncResolveGateInput) => Promise<void>
   resolveConflict: (id: string, strategy: ConfigSyncConflictStrategy) => Promise<void>
   restoreSnapshot: (snapshotId: string) => Promise<void>
+  retrySnapshot: (snapshotId: string, token: string) => Promise<void>
   leavePendingReset: (id: string) => Promise<void>
   resetCloudVault: () => Promise<void>
 }
@@ -240,22 +249,7 @@ function retainMatchingRecovery(
   return prevRecovery
 }
 
-function isDialogActionError(action: string | null): boolean {
-  if (!action) return false
-  return (
-    action === 'restore-code' ||
-    action === 'request-handoff' ||
-    action === 'approve-handoff' ||
-    action === 'reject-handoff' ||
-    action === 'get-recovery' ||
-    action === 'resolve-gate' ||
-    action === 'reset-vault' ||
-    action.startsWith('conflict:') ||
-    action.startsWith('snapshot:')
-  )
-}
-
-export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
+export const useConfigSyncStore = create<ConfigSyncStore>()((set, get) => {
   const runAction = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
     set({ busy: name, actionError: null, actionErrorFor: null })
     try {
@@ -267,6 +261,17 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
       set({ busy: null })
     }
   }
+
+  const runSnapshot = (name: string, apply: () => Promise<ConfigSyncState>) =>
+    runAction(`snapshot:${name}`, async () => {
+      try {
+        set({ state: await apply(), loaded: true })
+      } catch (error) {
+        // A partial restore can replace the attempt even when its action rejects.
+        await get().refresh()
+        throw error
+      }
+    })
 
   return {
     state: null,
@@ -412,10 +417,14 @@ export const useConfigSyncStore = create<ConfigSyncStore>()((set) => {
         const state = await window.kettu.configSync.resolveConflict({ id, strategy })
         set({ state, loaded: true })
       }),
-    restoreSnapshot: (snapshotId) =>
-      runAction(`snapshot:${snapshotId}`, async () => {
-        const state = await window.kettu.configSync.restoreSnapshot(snapshotId)
-        set({ state, loaded: true })
+    restoreSnapshot: (id) => runSnapshot(id, () => window.kettu.configSync.restoreSnapshot(id)),
+    retrySnapshot: (id, token) =>
+      runSnapshot(`retry:${id}`, () => {
+        const api = window.kettu.configSync
+        if (!api.retrySnapshot || !token) {
+          throw new Error(syncErrorText('sync_retry_unavailable', 'Snapshot retry is unavailable'))
+        }
+        return api.retrySnapshot(id, token)
       }),
     leavePendingReset: (id) =>
       runAction('leave-reset', async () => {
@@ -534,22 +543,32 @@ interface SyncDialogStore {
 export const useSyncDialogStore = create<SyncDialogStore>()((set) => ({
   dialog: null,
   openGate: () => set({ dialog: { kind: 'gate' } }),
-  openKey: (mode, vaultHasKey = false) =>
+  openKey: (mode, vaultHasKey = false) => {
+    const store = useConfigSyncStore.getState()
+    if (resolveSyncActionErrorTarget(store.actionErrorFor) === 'dialog-key') {
+      store.setActionError(null)
+    }
     set(({ dialog }) => {
-      const { state } = useConfigSyncStore.getState()
-      const receiving = (dialog?.kind === 'key' && dialog.receiving) || isReceivingSyncKey(state)
+      const receiving =
+        (dialog?.kind === 'key' && dialog.receiving) || isReceivingSyncKey(store.state)
       return { dialog: { kind: 'key', mode, vaultHasKey, receiving } }
-    }),
+    })
+  },
   openAccount: (resume) => set({ dialog: { kind: 'account', resume } }),
   openIssues: () => set({ dialog: { kind: 'issues' } }),
   openConflict: () => set({ dialog: { kind: 'conflict' } }),
   openReset: () => {
-    useConfigSyncStore.getState().setActionError(null)
+    const store = useConfigSyncStore.getState()
+    if (store.actionErrorFor === 'reset-vault') {
+      store.setActionError(null)
+    }
     set({ dialog: { kind: 'reset' } })
   },
   close: () => {
     const store = useConfigSyncStore.getState()
-    if (isDialogActionError(store.actionErrorFor)) store.setActionError(null)
+    if (isSyncDialogActionError(store.actionErrorFor)) {
+      store.setActionError(null)
+    }
     set({ dialog: null })
   },
 }))

@@ -1,6 +1,7 @@
 // Small checks of a Bot's sessions.
 
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
+import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { restrictedSession } from './notices'
@@ -42,6 +43,84 @@ export async function confirmBotRetry(
 
 export function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
   return kind === 'channel' || kind === 'routine' || kind === 'webhook'
+}
+
+/**
+ * Strips Bot-owned metadata from a copied `bot_work` session record and marks copies from an
+ * unregistered Bot workspace as no-project (`scratch: true`) while keeping their working folder.
+ */
+export function clearCopiedBotWorkKeys(
+  record: SessionRecord,
+  carried: boolean,
+  copiedAsScratch: boolean,
+): void {
+  for (const key of [
+    'bot',
+    'botWorkScope',
+    'ownerDelegatedFullAccess',
+    'ownerDelegatedTraeEdits',
+    'turnCeiling',
+    'workOrigin',
+    'ownSince',
+    'received',
+    'botFullAccessTurn',
+    'formerParentId',
+    'pendingIdleReports',
+    'pendingInterSession',
+    'side',
+    'botDelivery',
+    'botResumedAt',
+    'startedBy',
+    'remoteStartedBy',
+    'turnOrigin',
+    'turnLevel',
+    'turnRole',
+    'botTurnRestore',
+    'continued',
+    'queue',
+    'workflowReturns',
+    'rewound',
+    'noRewind',
+    'noForkRewind',
+    'carried',
+    'pinnedAt',
+    'pinScope',
+    'archivedAt',
+    'unarchivedAt',
+    'draftedOn',
+    'leftSubSessions',
+    'routine',
+    'task',
+    'stepAllowedPaths',
+    'stepPathBase',
+    'interrupted',
+    'sessionAlwaysAllow',
+    'botOutsideOnly',
+    'botDroppedCalls',
+    'waitingDecisions',
+    'memorySentAt',
+    'promptPrefixRef',
+    'promptPrefixSnapshot',
+  ] as const) {
+    delete record[key]
+  }
+  if (copiedAsScratch) {
+    record.scratch = true
+    delete record.projectOwner
+  }
+  if (!carried) return
+  for (const key of [
+    'configDir',
+    'cache',
+    'model',
+    'providerWantedEffort',
+    'config',
+    'suggestRoute',
+    'memorySentTo',
+    'systemPromptSentTo',
+  ] as const) {
+    delete record[key]
+  }
 }
 
 /**

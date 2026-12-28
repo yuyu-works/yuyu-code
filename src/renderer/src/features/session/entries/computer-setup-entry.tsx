@@ -17,7 +17,7 @@ import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { BrandIcon } from '@renderer/components/brand'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, hostOfSessionKey, sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -184,6 +184,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
   }, [waiting])
 
   if (!entry) return null
+  const workSessionId = sessionKeyForHost(entry.workSessionId, hostOfSessionKey(sessionId))
 
   if (!waiting || !step) {
     const ready = entry.outcome === 'ready'
@@ -195,13 +196,13 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
             <span className="ks-answered__title">
               {t(`computerSetup.outcome.${entry.outcome ?? 'timeout'}`)}
             </span>
-            {entry.workSessionId && entry.workSessionTitle && (
+            {workSessionId && entry.workSessionTitle && (
               <button
                 type="button"
                 className="ks-answered__device underline decoration-current/40 underline-offset-2 hover:text-primary"
                 onClick={() => {
-                  const work = useSessionsStore.getState().byId[entry.workSessionId!]
-                  openSession(entry.workSessionId!, work?.projectPath ?? '')
+                  const work = useSessionsStore.getState().byId[workSessionId]
+                  openSession(workSessionId, work?.projectPath ?? '')
                 }}
               >
                 · {t('computerSetup.fromWorkSession', { title: entry.workSessionTitle })}
@@ -299,15 +300,15 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
                   ? `${t(`computerSetup.${step}.body`, { agent: agentName })}${note ? ` ${note}` : ''}`
                   : t('computerSetup.elsewhereBody', { agent: agentName })}
                 {guide && <> {guide.description}</>}
-                {entry.workSessionId && entry.workSessionTitle && (
+                {workSessionId && entry.workSessionTitle && (
                   <>
                     {' '}
                     <button
                       type="button"
                       className="underline decoration-current/40 underline-offset-2 hover:text-primary"
                       onClick={() => {
-                        const work = useSessionsStore.getState().byId[entry.workSessionId!]
-                        openSession(entry.workSessionId!, work?.projectPath ?? '')
+                        const work = useSessionsStore.getState().byId[workSessionId]
+                        openSession(workSessionId, work?.projectPath ?? '')
                       }}
                     >
                       {t('computerSetup.fromWorkSession', {

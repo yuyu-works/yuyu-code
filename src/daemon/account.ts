@@ -159,6 +159,15 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
   }
 }
 
+/** Flush pending output before exiting: an aborted fetch can leave a TLS handshake running. */
+export async function exitInterruptedAccountCommand(code: number): Promise<never> {
+  const written = [process.stdout, process.stderr]
+    .filter((stream) => stream.writableLength > 0)
+    .map((stream) => new Promise<void>((resolve) => void stream.write('', () => resolve())))
+  await Promise.race([Promise.all(written), sleep(1000)])
+  process.exit(code)
+}
+
 /**
  * Signs out at the service and forgets the sign-in here, even when the service is away. One that
  * failed or could not be reached is asked once more, after the sign-in is gone from the disk.

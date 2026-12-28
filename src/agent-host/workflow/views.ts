@@ -106,6 +106,10 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
       stepId: focusStepId,
       reason: tripped.kind,
       rounds: tripped.rounds,
+      ...(tripped.effectiveRounds !== undefined
+        ? { effectiveRounds: tripped.effectiveRounds }
+        : {}),
+      ...(tripped.stoppedRounds !== undefined ? { stoppedRounds: tripped.stoppedRounds } : {}),
       elapsedMs: tripped.elapsedMs,
       limit: tripped.limit,
       maxRounds: task.circuitBreaker.maxRounds,
@@ -242,6 +246,14 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     worktreePath: main?.worktree?.path ?? null,
     agents,
     pinnedAt: task.pinnedAt,
+    ...(task.pinnedAt !== null
+      ? {
+          pinScope:
+            task.pinScope === 'project' || task.pinScope === 'sidebar'
+              ? task.pinScope
+              : ('global' as const),
+        }
+      : {}),
     archivedAt: task.archivedAt,
     unread: task.unread,
     ...(task.manualUnread ? { manualUnread: true as const } : {}),
@@ -285,6 +297,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
     ...(round.generatedTitle !== undefined ? { generatedTitle: round.generatedTitle } : {}),
     ...(round.titleLocked ? { titleLocked: true } : {}),
+    ...(round.missingTools?.length ? { missingTools: [...round.missingTools] } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
@@ -420,6 +433,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       : {}),
     deliverables: deliverablesOf(task, pullRequests),
     ...(kept.length > 0 ? { keptWorktrees: kept } : {}),
+    ...(task.pendingRemoteStops?.length
+      ? { pendingRemoteStops: task.pendingRemoteStops.map((s) => ({ ...s })) }
+      : {}),
   }
 }
 

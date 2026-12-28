@@ -16,17 +16,18 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
-import { SetButton } from './controls'
+import { ControlError, SetButton } from './controls'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
-import { syncWaitsFor } from './sync-text'
+import { syncWaitsFor, useSyncActionError } from './sync-text'
 
 export function SyncWaitingRow() {
   const { t } = useTranslation('yuyu')
+  const actionError = useSyncActionError('waiting')
   const waiting = useConfigSyncStore((s) => syncWaitsFor(s.state))
   const busy = useConfigSyncStore((s) => s.busy)
   const confirmSync = useConfigSyncStore((s) => s.confirmSync)
@@ -41,6 +42,7 @@ export function SyncWaitingRow() {
         <small>{t(`sync.waiting.${waiting}.body`)}</small>
       </span>
       <span className="ui-sg-control">
+        <ControlError error={actionError} />
         <span className="ks-inline-actions ks-inline-actions--wrap">
           {waiting === 'key' ? (
             <>

@@ -198,6 +198,15 @@ describe('web exportFiles with canvas index.html page (#6556)', () => {
     })
     expect(seen).toEqual([
       {
+        method: 'artifacts.embeddedDiagrams',
+        params: {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X2',
+          version: 3,
+          hostId: 'host-peer-7',
+          sessionId: 'sess-main-7',
+        },
+      },
+      {
         method: 'artifacts.export',
         params: {
           id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2X2',

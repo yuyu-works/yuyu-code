@@ -114,13 +114,47 @@ export function canStop(
  */
 export type BotReach = 'own' | 'user' | 'none'
 
+/**
+ * Whether `target` is a workflow step session belonging to a task initiated by `botId`.
+ * Both the coordinator's live step index and the session's origin must agree. An old remote
+ * summary identifying a user conversation must not give a Bot workflow privileges.
+ */
+export function isBotOwnedWorkflowStep(
+  target: Pick<ToolSession, 'id' | 'origin' | 'botId'>,
+  botId: string,
+  initiatorSessionId: string | null | undefined,
+  lookupBotId: (sessionId: string) => string | null,
+  lookupSession?: (
+    sessionId: string,
+  ) => (Pick<ToolSession, 'botId'> & Partial<SessionLinks>) | null,
+): boolean {
+  if (target.botId || target.origin !== 'task' || !initiatorSessionId) return false
+  const seen = new Set<string>()
+  const queue: (string | null | undefined)[] = [initiatorSessionId]
+  let owned = false
+  while (queue.length > 0) {
+    const id = queue.shift()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const owner = lookupBotId(id)
+    const ancestor = lookupSession?.(id)
+    if ((owner && owner !== botId) || (ancestor?.botId && ancestor.botId !== botId)) return false
+    if (owner === botId || ancestor?.botId === botId) owned = true
+    if (ancestor) queue.push(...linksOf(ancestor))
+  }
+  return owned
+}
+
 export function botReach(
   target: Pick<ToolSession, 'id' | 'origin' | 'archived' | 'botId' | 'scratch'> &
     Partial<SessionLinks>,
   botId: string,
   lookup?: (sessionId: string) => (Pick<ToolSession, 'botId'> & SessionLinks) | null,
-  options?: { allowArchivedUser?: boolean },
+  options?: { allowArchivedUser?: boolean; isOwnWorkflowStep?: boolean },
 ): BotReach {
+  if (target.origin === 'task' || options?.isOwnWorkflowStep !== undefined) {
+    return target.origin === 'task' && !target.botId && options?.isOwnWorkflowStep ? 'own' : 'none'
+  }
   if (target.botId === botId) return 'own'
   if (target.botId) return 'none'
   // A sub-session one of the Bot's sessions started is the Bot's too.

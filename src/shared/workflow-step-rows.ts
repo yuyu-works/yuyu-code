@@ -1,3 +1,4 @@
+import { isProjectPinned, type PinnableSession } from './session-pin'
 import type { AgentId } from './thread'
 import type { StepRoundSessionRef, TaskDeliverable, TaskStepSummary, TaskSummary } from './workflow'
 
@@ -177,10 +178,13 @@ export function quickStop(task: TaskSummary, outputs: readonly TaskDeliverable[]
 }
 
 /** Preserve the base order of conversations. Runs without a visible source stay where sorted. */
-export function placeWorkflows<T extends { id: string }>(
-  rows: T[],
-  tasks: readonly TaskSummary[],
-): T[] {
+export function placeWorkflows<
+  T extends {
+    id: string
+    projectPinned?: boolean
+    node?: { summary: PinnableSession }
+  },
+>(rows: T[], tasks: readonly TaskSummary[]): T[] {
   if (!tasks.length) return rows
   const byId = new Map(rows.map((row) => [row.id, row]))
   const after = new Map<string, T[]>()
@@ -189,6 +193,13 @@ export function placeWorkflows<T extends { id: string }>(
     const id = task.from?.sessionId
     const row = byId.get(task.id)
     if (!id || id === task.id || !row || !byId.has(id) || task.status !== 'running') continue
+    // Reveal uses sortable rows, while the sidebar has the session itself.
+    const source = byId.get(id)!
+    if (
+      isProjectPinned(task) &&
+      !(source.projectPinned ?? (source.node && isProjectPinned(source.node.summary)))
+    )
+      continue
     const group = after.get(id) ?? []
     group.push(row)
     after.set(id, group)

@@ -30,6 +30,7 @@ import type { LogReader } from '../usage/model'
 import type { UsageWorkerFactory } from '../usage/store'
 import type { TeamAdapterLaunchOverride } from '../team-isolation/executor'
 import type { AgentHost } from '../host'
+import type { StartupHooks } from './startup'
 
 export interface HostOptions {
   userDataPath: string
@@ -48,6 +49,8 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /** The macOS addon that tells whether the system suspended the desktop app's main process. */
+  processControlPath?: string | null
   /**
    * The installed protocol converter's binary, downloaded first when missing; without it main or
    * the daemon is asked through host:protocol-bridge.
@@ -149,6 +152,8 @@ export interface HostOptions {
   pluginRecalls?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
+  /** Optional startup timings and cleanup overrides for deterministic tests. */
+  startup?: StartupHooks
 }
 
 /** What the desktop app gives the host for computer use. */

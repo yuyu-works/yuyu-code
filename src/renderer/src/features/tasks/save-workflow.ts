@@ -4,6 +4,7 @@ import type { TaskView } from '@shared/workflow'
 import { serializeWorkflowToYamlV2 } from '@shared/workflow-ast'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 
@@ -24,13 +25,17 @@ export function useSaveWorkflow(view: TaskView | undefined): (() => void) | unde
   const save = async () => {
     setBusy(true)
     try {
+      const prepared = prepareWorkflowForHostSave(serializeWorkflowToYamlV2(view.workflow), hostId)
       const { entry } = await hostAt(hostId, 'workflows.save', {
-        text: serializeWorkflowToYamlV2(view.workflow),
+        text: prepared.text,
         approve: true,
       })
       await useWorkflowsStore.getState().load(hostId)
       setSaved(view.id)
-      toast(t('workbench.savedWorkflowToast', { name: entry.name }), undefined, { tone: 'success' })
+      toast(t('workbench.savedWorkflowToast', { name: entry.name }), undefined, {
+        tone: 'success',
+        ...(prepared.notice ? { description: prepared.notice } : {}),
+      })
     } catch (reason) {
       toast(errorMessage(reason), undefined, { tone: 'warning' })
     } finally {

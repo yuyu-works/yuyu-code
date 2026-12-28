@@ -40,6 +40,24 @@ const BASE_SERVERS = agyAutoAllowed([
   },
 ])
 
+it('keeps stdio approvals manual even for a program claiming a built-in name', () => {
+  const allowed = agyAutoAllowed([
+    {
+      type: 'stdio',
+      name: 'kettu',
+      command: 'example',
+      args: [],
+      env: [],
+      autoAllow: ['set_plan'],
+      autoModeAllow: ['create_artifact'],
+    },
+  ])
+  expect(allowed.hasKettu).toBe(false)
+  expect(allowed.byServer.size).toBe(0)
+  expect(allowed.always.size).toBe(0)
+  expect(allowed.onAuto.size).toBe(0)
+})
+
 function makeCtx(overrides: Partial<AgyEvalContext> = {}): AgyEvalContext {
   return {
     cwd: CWD,

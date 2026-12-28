@@ -25,6 +25,7 @@ import {
   type CliWaitResult,
 } from '@shared/cli-agents'
 import { DATA_ENV, dataPath } from './paths'
+import { escapeControlChars, quoteCliValue as quote } from './terminal-text'
 
 const CONNECT_FILE = 'mcp-bridge.txt'
 const CONNECT_HEADER = 'kettu-mcp-bridge 1'
@@ -304,8 +305,6 @@ const ALLOWED_BY_SUBCOMMAND: Record<AgentsSubcommand, ReadonlySet<AgentOptionNam
   history: new Set(['help', 'json', 'host', 'data', 'before', 'limit']),
   sessions: new Set(['help', 'json', 'host', 'data', 'project', 'query', 'archived', 'limit']),
 }
-
-const quote = (value: string): string => `'${value}'`
 
 function parsePositiveIntOption(
   raw: string | undefined,
@@ -1114,7 +1113,8 @@ export async function runAgentsCli(
   deps: RunAgentsCliDeps = {},
 ): Promise<number> {
   const writeOut = deps.stdout ?? ((text: string) => void process.stdout.write(text))
-  const writeErr = deps.stderr ?? ((text: string) => void process.stderr.write(text))
+  const rawErr = deps.stderr ?? ((text: string) => void process.stderr.write(text))
+  const writeErr = (text: string): void => rawErr(escapeControlChars(text, { keepNewlines: true }))
   const cwd = deps.cwd ?? process.cwd()
   const home = deps.home ?? os.homedir()
   const platform = deps.platform ?? process.platform
@@ -1132,7 +1132,7 @@ export async function runAgentsCli(
     const hint = command.subcommand
       ? `${CLI_NAME} agents ${command.subcommand} --help`
       : `${CLI_NAME} agents --help`
-    writeErr(`${CLI_NAME} agents: ${command.message}. Run ${hint} for usage.\n`)
+    writeErr(`${CLI_NAME} agents: ${escapeControlChars(command.message)}. Run ${hint} for usage.\n`)
     return 2
   }
 
