@@ -22,7 +22,7 @@ function makeSession(overrides: Partial<ToolSession> & { id: string }): ToolSess
   }
 }
 
-function makeSuite(outside = false) {
+function makeSuite(outside = false, remoteGrant = false) {
   const sessions: ToolSession[] = [
     makeSession({ id: 'botA-main', origin: 'bot_main', botId: 'botA', projectPath: '/bots/a' }),
     makeSession({
@@ -48,7 +48,8 @@ function makeSuite(outside = false) {
     makeSession({ id: 'step-botA-sub', origin: 'task', projectPath: '/repo' }),
     makeSession({ id: 'step-user-direct', origin: 'task', projectPath: '/repo' }),
     makeSession({ id: 'step-user-session', origin: 'task', projectPath: '/repo' }),
-    makeSession({ id: 'step-conflict', origin: 'task', startedBy: 'botA-main' }),
+    makeSession({ id: 'step-conflict', origin: 'task' }),
+    makeSession({ id: 'step-done', origin: 'task', status: 'ready', archived: true }),
     makeSession({ id: 'mixed', parentId: 'botA-main', formerParentId: 'botB-main' }),
     makeSession({ id: 'step-botB', origin: 'task', projectPath: '/repo' }),
   ]
@@ -60,7 +61,7 @@ function makeSuite(outside = false) {
     ['local:step-user-direct', null],
     ['local:step-user-session', 'user-sess'],
     ['local:step-conflict', 'mixed'],
-    ['host-2:remote-reused', 'botA-main'],
+    ['local:step-done', 'botA-main'],
     ['local:step-botB', 'botB-main'],
     ['host-2:remote-step-botA', 'botA-main'],
     ['host-2:remote-step-user', 'user-sess'],
@@ -106,7 +107,7 @@ function makeSuite(outside = false) {
       parentId: null,
       archivedAt: null,
       projectPath: '/remote/repo',
-      origin: id === 'remote-reused' ? 'user' : 'task',
+      origin: 'user',
     }) as SessionSummary
 
   const dispatcher = {
@@ -197,7 +198,10 @@ function makeSuite(outside = false) {
     botIdOfSession: (id) => sessions.find((s) => s.id === id)?.botId ?? null,
     turnOrigin: () => (outside ? 'outside' : 'owner'),
     isOwnerDirectBot: (id) => id === 'botA-main' || id === 'botB-main',
-    botUserSessionLevel: (_callerId, target) => (target.projectPath === '/repo' ? 'full' : null),
+    botUserSessionLevel: (_callerId, target) =>
+      target.projectPath === '/repo' || (remoteGrant && target.projectPath === '/remote/repo')
+        ? 'full'
+        : null,
     workflowStepInitiator: (sessionId: string, hostId?: string | null) =>
       stepInitiators.get(`${hostId ?? 'local'}:${sessionId}`) ?? null,
   }
@@ -278,18 +282,37 @@ describe('Bot workflow step session access (#11664)', () => {
     expect(stopRemoteSession).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects conflicting ownership, reused remote sessions and outside turns', async () => {
+  it('lets a Bot work session inspect and stop a running remote step', async () => {
+    const { tools, stopRemoteSession } = makeSuite()
+    const caller = { sessionId: 'botA-work', project: '/repo' }
+    const step = { host: 'host-2', id: 'remote-step-botA' }
+    expect((await tools.call(caller, 'get_session', step)).isError).toBeUndefined()
+    expect((await tools.call(caller, 'stop_session', step)).isError).toBeUndefined()
+    expect(stopRemoteSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the initiating Bot read a completed local step after archival', async () => {
+    const { tools } = makeSuite()
+    const result = await tools.call(botACaller, 'get_session', { id: 'step-done' })
+    expect(result.isError).toBeUndefined()
+  })
+
+  it('uses the project grant for a remote user session on an outside turn', async () => {
+    const step = { host: 'host-2', id: 'remote-step-botA' }
+    const denied = await makeSuite(true).tools.call(botACaller, 'get_session', step)
+    expect(denied.isError).toBe(true)
+    const allowed = await makeSuite(true, true).tools.call(botACaller, 'get_session', step)
+    expect(allowed.isError).toBeUndefined()
+  })
+
+  it('rejects conflicting ownership and outside turns for local steps', async () => {
     const local = makeSuite()
     const outside = makeSuite(true)
     const conflict = await local.tools.call(botACaller, 'stop_session', { id: 'step-conflict' })
-    const reused = await local.tools.call(botACaller, 'stop_session', {
-      host: 'host-2',
-      id: 'remote-reused',
-    })
     const restricted = await outside.tools.call(botACaller, 'stop_session', {
       id: 'step-botA-main',
     })
-    for (const result of [conflict, reused, restricted]) expect(result.isError).toBe(true)
+    for (const result of [conflict, restricted]) expect(result.isError).toBe(true)
     expect(local.stop).not.toHaveBeenCalled()
     expect(local.stopRemoteSession).not.toHaveBeenCalled()
     expect(outside.stop).not.toHaveBeenCalled()

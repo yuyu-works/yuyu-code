@@ -2966,7 +2966,6 @@ export class PluginsService {
       packageDir: (record) => this.packageDir(record),
       now: this.now,
       touch: (record) => this.touch(record),
-      disable: (record) => this.setEnabledLocked(record, false),
       log: this.deps.log,
     })
     for (const record of records) {

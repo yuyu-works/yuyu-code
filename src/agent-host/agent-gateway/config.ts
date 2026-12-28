@@ -5,18 +5,17 @@
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { isLoopbackUrl, type ProviderAuthKind, type ProviderProtocol } from '@shared/providers'
+import type { ProviderAuthKind, ProviderProtocol } from '@shared/providers'
 import {
   configuredClaudeAccount,
   effectiveClaudeEnv,
-  hasClaudeOAuthToken,
   hasCustomClaudeBaseUrl,
   mergeClaudeSettings,
 } from '../claude/reports'
 import { configuredCodexAccount } from '../codex/account'
 import { isKettuCatalog } from '../codex/model-catalog'
 import { isOfficialOpenAIEndpoint, readCodexConfig } from '../codex/originator'
-import type { Env } from '../find-command'
+import { getEnv, type Env } from '../find-command'
 import { hostLabelOf, parseAnthropicCustomHeaders } from '../providers/backup'
 import { isObject } from '../settings-file'
 
@@ -58,7 +57,7 @@ function webAddress(value: string | null): string | null {
   try {
     const url = new URL(value)
     if (url.username || url.password || url.search || url.hash) return null
-    if (url.protocol !== 'https:' && !isLoopbackUrl(value)) return null
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
     return url.href.replace(/\/+$/, '')
   } catch {
     return null
@@ -76,7 +75,7 @@ function pickerModels(settings: Record<string, unknown>): string[] {
 
 /**
  * The gateway Claude Code uses, or null when it talks to Anthropic, to a cloud provider or with a
- * subscription. Keep the sources separate until the address and credentials agree.
+ * subscription. Use the same effective environment as Claude Code.
  */
 export function configuredClaudeGateway(
   env: Readonly<Env>,
@@ -87,7 +86,6 @@ export function configuredClaudeGateway(
   localFile = file,
 ): ConfiguredGateway | null {
   const settings = mergeClaudeSettings(base, local)
-  if (hasClaudeOAuthToken(env, settings, platform) || text(settings.apiKeyHelper)) return null
   if (!hasCustomClaudeBaseUrl(env, settings, platform)) return null
   const kind = configuredClaudeAccount(env, settings, platform)?.kind
   // Without a key of its own, the address may only relay the requests of a subscription.
@@ -97,14 +95,9 @@ export function configuredClaudeGateway(
   if (!baseUrl) return null
   const token = value('ANTHROPIC_AUTH_TOKEN')
   const apiKey = value('ANTHROPIC_API_KEY')
-  // A settings override must never redirect an inherited key or custom header.
   const addressIn = (source: Record<string, unknown>) =>
     effectiveClaudeEnv({}, source, 'ANTHROPIC_BASE_URL', platform)
   const source = addressIn(local) ? local : addressIn(base) ? base : null
-  for (const name of ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS']) {
-    const own = effectiveClaudeEnv(source ? {} : env, source ?? {}, name, platform)
-    if (value(name) !== own) return null
-  }
   const menu = pickerModels(settings)
   return {
     baseUrl,
@@ -122,42 +115,78 @@ export function configuredClaudeGateway(
   }
 }
 
+/** The headers of a Codex model provider, with those it takes from the environment. */
+function codexHeaders(
+  entry: Record<string, unknown>,
+  env: Readonly<Env>,
+  platform: Platform,
+): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const add = (source: unknown, read: (value: string) => string | null) => {
+    if (!isObject(source)) return
+    for (const [name, raw] of Object.entries(source)) {
+      const value = text(raw) && read(text(raw)!)
+      if (value) headers[name] = value
+    }
+  }
+  add(entry.http_headers, (value) => value)
+  add(entry.env_http_headers, (variable) => text(getEnv(env, variable, platform)))
+  return headers
+}
+
 /**
- * Only credentials written in the selected provider entry can accompany a discovery request.
- * Resolving arbitrary environment names and account sign-ins stays with Codex itself.
+ * The gateway of Codex's active model provider, or null when that is OpenAI's own or one signed in
+ * to with ChatGPT. `signInKey` is the API key Codex itself is signed in with, which it sends to a
+ * provider with `requires_openai_auth`. Yuyu Code lists its managed providers separately.
  */
 export function configuredCodexGateway(
   config: Record<string, unknown>,
+  env: Readonly<Env>,
+  platform: Platform,
   file: string,
+  signInKey: string | null,
 ): ConfiguredGateway | null {
   const profiles = isObject(config.profiles) ? config.profiles : {}
   const chosen = profiles[text(config.profile) ?? '']
   const profile = isObject(chosen) ? chosen : {}
   const id = text(profile.model_provider) ?? text(config.model_provider)
   const providers = isObject(config.model_providers) ? config.model_providers : {}
-  const entry = id === null || id.startsWith('kettu_') ? null : providers[id]
+  if (id === null || id.startsWith('kettu_')) return null
+  const entry = providers[id]
   if (!isObject(entry)) return null
   const baseUrl = webAddress(text(entry.base_url))
   if (!baseUrl || isOfficialOpenAIEndpoint(baseUrl)) return null
-  if (id === null || configuredCodexAccount(config)?.kind !== 'gateway') return null
-  if (entry.requires_openai_auth || entry.env_key || entry.env_http_headers) return null
-  const headers: Record<string, string> = {}
-  if (isObject(entry.http_headers)) {
-    for (const [name, value] of Object.entries(entry.http_headers)) {
-      if (typeof value === 'string' && value.trim()) headers[name] = value.trim()
-    }
-  }
-  const key = text(entry.experimental_bearer_token)
+  const signsIn = entry.requires_openai_auth === true
+  if (signsIn ? signInKey === null : configuredCodexAccount(config)?.kind !== 'gateway') return null
+  const variable = text(entry.env_key)
+  const key =
+    text(entry.experimental_bearer_token) ??
+    (variable ? text(getEnv(env, variable, platform)) : null) ??
+    (signsIn ? signInKey : null)
   return {
     baseUrl,
     protocol: text(entry.wire_api) === 'chat' ? 'chat' : 'responses',
     authKind: key ? 'bearer' : 'none',
     key,
     providerId: id,
-    headers,
+    headers: codexHeaders(entry, env, platform),
     file,
     named: new Set([text(profile.model) ?? text(config.model)].filter((id) => id !== null)),
     menu: [],
+  }
+}
+
+/** The API key in Codex's `auth.json`, or null when it is signed in with ChatGPT. */
+export function codexSignInKey(authJson: string): string | null {
+  try {
+    const auth: unknown = JSON.parse(authJson)
+    if (!isObject(auth)) return null
+    // Versions before `auth_mode` tell a ChatGPT sign-in by its tokens alone.
+    const mode =
+      text(auth.auth_mode)?.toLowerCase() ?? (isObject(auth.tokens) ? 'chatgpt' : 'apikey')
+    return mode === 'apikey' ? text(auth.OPENAI_API_KEY) : null
+  } catch {
+    return null
   }
 }
 
@@ -194,12 +223,14 @@ async function readCatalog(file: string): Promise<string[]> {
 /** The gateway Codex uses with the configuration folder `home`. */
 export async function readCodexGateway(
   home: string,
+  env: Readonly<Env>,
   platform: Platform,
 ): Promise<ConfiguredGateway | null> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const file = p.join(home, 'config.toml')
+  const auth = await readFile(p.join(home, 'auth.json'), 'utf8').catch(() => '')
   const config = await readCodexConfig(file)
-  const gateway = configuredCodexGateway(config, file)
+  const gateway = configuredCodexGateway(config, env, platform, file, codexSignInKey(auth))
   const catalog = text(config.model_catalog_json)
   if (!gateway || !catalog || isKettuCatalog(catalog)) return gateway
   const menu = await readCatalog(p.resolve(home, catalog))

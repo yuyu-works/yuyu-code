@@ -3160,7 +3160,7 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
-  it('marks optional.modelProviders unavailable when providers.json is unread or incomplete', async () => {
+  it('syncs a backed-up provider list and skips an unreadable file', async () => {
     const stubDeps = {
       plugins: {
         listForSync: async () => [],
@@ -3204,7 +3204,6 @@ describe('AgentHostSyncBridge', () => {
       'optional.modelProviders',
     )
 
-    // Even a successful backup cannot turn a broken file into an empty provider list.
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-corrupt-prov-'))
     try {
       await mkdir(path.join(dir, 'state'), { recursive: true })
@@ -3216,21 +3215,36 @@ describe('AgentHostSyncBridge', () => {
         readRetryMs: [],
       })
       await library.load()
-      expect(library.isUnread).toBe(true)
+      expect(library.isUnread).toBe(false)
       expect(library.listComplete).toBe(false)
+      const notice = library.unreadable.notices()[0]!
+      expect(await readFile(notice.copy, 'utf8')).toBe('{"version":1,"providers":[')
 
-      const incompleteBridge = new AgentHostSyncBridge({
-        ...stubDeps,
-        providers: library,
-      })
-      expect((await incompleteBridge.readSnapshot()).unavailableScopes).toContain(
-        'optional.modelProviders',
-      )
+      const bridge = new AgentHostSyncBridge({ ...stubDeps, providers: library })
+      const snapshot = await bridge.readSnapshot()
+      expect(snapshot.unavailableScopes).not.toContain('optional.modelProviders')
+      expect(snapshot.modelProviders).toEqual([])
+      const item: HostSyncModelProviderItem = {
+        kind: 'model_provider',
+        id: 'synced',
+        name: 'Synced',
+        icon: 'custom',
+        providerKind: 'custom',
+        presetId: null,
+        followPresetUpdates: false,
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        budget: null,
+        models: [],
+        needsCredentials: true,
+      }
+      await bridge.applyChanges({ providerUpserts: [item] })
+      expect((await bridge.readSnapshot()).modelProviders.map(({ id }) => id)).toEqual([item.id])
       library.stop()
       await library.flush()
-      expect(await readFile(path.join(dir, 'state', 'providers.json'), 'utf8')).toBe(
-        '{"version":1,"providers":[',
-      )
+      expect(await readFile(path.join(dir, 'state', 'providers.json'), 'utf8')).toContain(item.id)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
