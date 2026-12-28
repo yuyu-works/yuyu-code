@@ -104,6 +104,7 @@ export interface DriverLike {
     args: Record<string, unknown>,
     options?: DriverCallOptions,
   ): Promise<CallToolResult>
+  refreshPermissions?(): Promise<void>
   stop(): Promise<void>
 }
 
@@ -1014,7 +1015,7 @@ export class ComputerUse {
       )
     }
     if (this.stopped.has(remoteKey)) throw stoppedError()
-    const missingPermissions = (await this.missing()).filter((step) => step !== 'enable')
+    const missingPermissions = (await this.missing()).steps.filter((step) => step !== 'enable')
     if (missingPermissions.length > 0) {
       const names = missingPermissions
         .map((step) => (step === 'accessibility' ? macControlPermission('en') : 'Screen Recording'))
@@ -1230,7 +1231,7 @@ export class ComputerUse {
     if (before) throw notSetUpError(before)
     let setup = this.setups.get(sessionId)
     if (!setup) {
-      const steps = await this.missing()
+      const { steps } = await this.missing()
       if (steps.length === 0) return
       // Another call of the session may have asked while this one checked.
       setup = this.setups.get(sessionId) ?? this.askSetup(sessionId, steps)
@@ -1240,11 +1241,11 @@ export class ComputerUse {
   }
 
   /** What computer use lacks on this computer, in the order a card explains it. */
-  private async missing(): Promise<ComputerSetupStep[]> {
+  private async missing(): Promise<{ steps: ComputerSetupStep[]; known: boolean }> {
     const steps: ComputerSetupStep[] = []
     if (!this.deps.settings().enabled) steps.push('enable')
     if (this.deps.platform !== 'darwin' || this.permissionsSeen || !this.deps.permissions) {
-      return steps
+      return { steps, known: true }
     }
     let granted: ComputerPermissions | null = null
     try {
@@ -1252,12 +1253,12 @@ export class ComputerUse {
     } catch (error) {
       this.deps.log('warn', `Computer use could not check permissions: ${String(error)}`)
     }
-    // Unknown goes on: the driver's own error then says what is wrong.
-    if (!granted) return steps
+    // An initial call can rely on the driver's own error. A waiting card needs a real answer.
+    if (!granted) return { steps, known: false }
     if (!granted.accessibility) steps.push('accessibility')
     if (!granted.screenRecording) steps.push('screen-recording')
     if (granted.accessibility && granted.screenRecording) this.permissionsSeen = true
-    return steps
+    return { steps, known: true }
   }
 
   private askSetup(sessionId: string, steps: ComputerSetupStep[]): Setup {
@@ -1306,7 +1307,13 @@ export class ComputerUse {
     if (this.polling || this.setups.size === 0) return
     this.polling = true
     try {
-      const missing = new Set(await this.missing())
+      const { steps, known } = await this.missing()
+      if (!known || !this.setups.size) return
+      const missing = new Set(steps)
+      if (missing.size === 0 && this.deps.platform === 'darwin') {
+        await this.deps.driver?.refreshPermissions?.()
+        this.resetDriverCaches()
+      }
       for (const setup of [...this.setups.values()]) {
         const done = setup.steps.filter((step) => !missing.has(step))
         if (done.length !== setup.done.length) {
