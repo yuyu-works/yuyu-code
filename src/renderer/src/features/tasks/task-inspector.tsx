@@ -862,7 +862,7 @@ function StepDetailBody({
           </div>
         )}
         {round?.missingTools && round.missingTools.length > 0 && (
-          <div className="rounded-lg bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-2.5 py-2 text-small text-(--attention)">
+          <div className="rounded-lg bg-warning-tint px-2.5 py-2 text-small text-warning">
             {t('inspector.toolsNotCarried', {
               host: round.hostName ?? remoteHost ?? round.hostId ?? '',
               names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(

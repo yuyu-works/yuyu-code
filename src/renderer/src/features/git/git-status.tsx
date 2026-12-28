@@ -377,7 +377,7 @@ function ChipPr({ pr }: { pr: PullRequest }) {
         <Spinner
           role="img"
           aria-label={t('pr.checks.pending')}
-          className="size-3.25 shrink-0 text-warning"
+          className="size-3.25 shrink-0 text-tertiary"
         />
       )}
     </span>

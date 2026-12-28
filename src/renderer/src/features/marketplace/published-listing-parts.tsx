@@ -116,7 +116,7 @@ function VersionLine({
         <span className="mkt-vers">
           {version.version}
           {current && <StandingTag tone="green">{t('published.listing.current')}</StandingTag>}
-          {refused && <StandingTag tone="red">{t('market.publish.refused')}</StandingTag>}
+          {refused && <StandingTag tone="amber">{t('market.publish.refused')}</StandingTag>}
           {held && <StandingTag tone="gray">{t('market.publish.inReview')}</StandingTag>}
           {version.status === 'withdrawn' && (
             <StandingTag tone="gray">{t('published.listing.withdrawn')}</StandingTag>

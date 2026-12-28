@@ -10,7 +10,7 @@ import { GitRowMain } from '../parts/list'
 
 const VERDICT_TONE = {
   approved: 'text-success',
-  changes_requested: 'text-danger',
+  changes_requested: 'text-warning',
   pending: 'text-tertiary',
 } as const
 

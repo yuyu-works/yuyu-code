@@ -105,7 +105,7 @@ export function RoundCard({ view, round }: { view: TaskView; round: RoundView })
         </p>
       )}
       {round.missingTools && round.missingTools.length > 0 && (
-        <p className="text-small text-(--attention)" data-selectable="">
+        <p className="text-small text-warning" data-selectable="">
           {t('inspector.toolsNotCarried', {
             host: round.hostName ?? round.hostId ?? '',
             names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(

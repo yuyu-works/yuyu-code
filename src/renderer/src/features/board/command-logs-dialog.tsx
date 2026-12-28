@@ -702,7 +702,7 @@ export function CommandLogsDialog({
                           onClick={stopAction.onRestart}
                         >
                           {stopAction.restarting ? (
-                            <TurnDots phase="working" className="kl-inline-dots" />
+                            <WaitDots className="kl-inline-dots" />
                           ) : (
                             <PaneIcon icon={RefreshIcon} size={12} />
                           )}
@@ -1032,7 +1032,7 @@ export function CommandLogsDialog({
                               onClick={stopAction.onRestart}
                             >
                               {stopAction.restarting ? (
-                                <TurnDots phase="working" className="kl-inline-dots" />
+                                <WaitDots className="kl-inline-dots" />
                               ) : (
                                 <PaneIcon icon={RefreshIcon} size={13} />
                               )}

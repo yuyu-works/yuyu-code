@@ -270,7 +270,7 @@ export function TaskDetail({
           {canRestartAction && (
             <Button variant="outline" size="xs" disabled={restarting} onClick={onRestart}>
               {restarting ? (
-                <TurnDots phase="working" className="kb-stop-dots" />
+                <WaitDots className="kb-stop-dots" />
               ) : (
                 <PaneIcon icon={RefreshIcon} size={12} />
               )}

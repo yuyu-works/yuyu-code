@@ -278,7 +278,7 @@ button.mkt-by:hover > span:last-child {
   grid-template-columns: auto minmax(0, 1fr) 124px;
 }
 .mkt .mkt-status[data-tone='seen'] {
-  color: color-mix(in srgb, var(--control-on) 78%, var(--ink));
+  color: var(--text-secondary);
 }
 .mkt-empty {
   padding: 26px 0;
@@ -296,7 +296,7 @@ button.mkt-by:hover > span:last-child {
   color: var(--text-tertiary) !important;
 }
 .mkt-known:hover {
-  background: color-mix(in srgb, var(--attention) 11%, transparent);
+  background: color-mix(in srgb, var(--warning) 11%, transparent);
 }
 .mkt-talk h1 {
   font-size: calc(21px * var(--ui-scale));
@@ -582,7 +582,7 @@ button.mkt-file:hover {
   background: var(--text-disabled);
 }
 .mkt-state[data-st='seen'] {
-  background: var(--control-on);
+  background: var(--text-secondary);
 }
 .mkt-state[data-st='fix'] {
   background: var(--success);
