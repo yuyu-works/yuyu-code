@@ -288,6 +288,43 @@ class ServerTeamsTest {
     }
 
     @Test
+    fun `a team preview cannot follow another account or a new login to the same directory`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        line.account.signInAs(tang)
+        val shown = teams.directory.value!!
+        val question = shown.checkLeave(team.id) as TeamLeave.Confirmation
+        line.account.signOut()
+        line.account.signInAs(lin)
+        assertTrue(teams.directory.value!!.confirmLeave(question) is TeamLeave.Blocked)
+        line.account.signOut()
+        line.account.signInAs(tang)
+        assertSame(shown, teams.directory.value)
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), shown.confirmLeave(question))
+        assertFalse(world.asked.any { it.endsWith("/leave/confirm") })
+        assertNotNull(store.keys(tang.account, team.id))
+        following.cancelAndJoin()
+    }
+
+    @Test
+    fun `signing back into the same account without changing directories still ends the preview`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        line.account.signInAs(tang)
+        val shown = teams.directory.value!!
+        val question = shown.checkLeave(team.id) as TeamLeave.Confirmation
+        line.account.signOut()
+        line.account.signInAs(tang)
+        assertSame(shown, teams.directory.value)
+        assertEquals(TeamLeave.Blocked(TeamTrouble.CHANGED), shown.confirmLeave(question))
+        assertFalse(world.asked.any { it.endsWith("/leave/confirm") })
+        assertNotNull(store.keys(tang.account, team.id))
+        following.cancelAndJoin()
+    }
+
+    @Test
     fun `a server is only asked while it is in use`() = runTest {
         settle()
         val first = Server()
