@@ -19,6 +19,8 @@ final class FakeAccountService: Sendable {
     var revoked: [Int: String] = [:]
     var families = 0
     var refreshes = 0
+    /// One retry after a lost reply while the successor is still unused.
+    var retryable: String?
     var revokes: [String] = []
     /// What the next requests to revoke get in place of an answer: a status, or 0 when none gets through.
     var revokeFaults: [Int] = []
@@ -189,6 +191,10 @@ final class FakeAccountService: Sendable {
       let token = form["refresh_token"] ?? ""
       guard let kept = state.refreshTokens[token] else { return grant("Not valid.") }
       if let reason = state.revoked[kept.family] { return grant("Signed out.", reason: reason) }
+      if kept.used, state.retryable == token {
+        state.retryable = nil
+        return issue(kept.family)
+      }
       if kept.used {
         state.revoked[kept.family] = "refresh_token_reused"
         return grant("Used twice.", reason: "refresh_token_reused")
@@ -316,9 +322,7 @@ private final class LockedSecrets: SecretStore {
 
   func add(_ secret: Data, account: String) throws -> Data { try kept.add(secret, account: account) }
   func write(_ secret: Data, account: String) throws {
-    if refuseRotation.withLock({ $0 }), let record = try? JSONDecoder().decode(AccountStore.Stored.self, from: secret),
-      record.rotationPending == nil
-    {
+    if refuseRotation.withLock({ $0 }) {
       throw KeychainError(status: errSecInteractionNotAllowed)
     }
     try kept.write(secret, account: account)
@@ -335,30 +339,111 @@ private final class LockedSecrets: SecretStore {
     YuyuAccount(service: service.service, store: AccountStore(store: secrets), client: client, language: { "en" })
   }
 
-  @Test func waitsForDurableRotationAndNeverRetriesTheSpentToken() async throws {
+  @Test func keepsAccessOnWriteFailureAndRepairsTheRecordBeforeTheNextRefresh() async throws {
     _ = try await keepASignIn()
     secrets.unlock()
+    let store = AccountStore(store: secrets)
+    let original = try #require(try store.read()?.refreshToken)
     let first = account()
     let second = account()
     secrets.refuseRotation.withLock { $0 = true }
     async let foreground = first.accessToken()
     async let background = second.accessToken()
     let results = await [foreground, background]
-    #expect(results.allSatisfy { $0 == nil })
-    #expect(await account().accessToken() == nil)
+    let access = try #require(results[0])
+    #expect(results[1] == access)
+    #expect(await first.accessToken() == access)
     #expect(service.state.withLock { $0.refreshes } == 1)
-    let copy = LockedSecrets()
-    copy.unlock()
-    try copy.write(try #require(try secrets.read(account: "kettu-account")), account: "kettu-account")
-    let restarted = YuyuAccount(
-      service: service.service, store: AccountStore(store: copy), client: client, language: { "en" })
-    #expect(await restarted.accessToken() == nil)
+    #expect(try store.read()?.refreshToken == original)
+
+    let next = try #require(
+      service.state.withLock { state in
+        state.refreshTokens.first(where: { !$0.value.used })?.key
+      })
     secrets.refuseRotation.withLock { $0 = false }
-    let recovered = try #require(await second.accessToken())
-    #expect(service.state.withLock { $0.refreshes } == 1)
-    let next = try #require(await first.accessToken(refused: recovered))
-    #expect(next != recovered)
+    let checking = AccountService(
+      base: service.base,
+      fetch: { [service] request in
+        #expect(try store.read()?.refreshToken == next)
+        return try service.answer(request)
+      })
+    let another = YuyuAccount(service: checking, store: store, client: client, language: { "en" })
+    let fresh = try #require(await another.accessToken())
+    #expect(fresh != access)
+    #expect(service.state.withLock { $0.lastForm["refresh_token"] } == next)
     #expect(service.state.withLock { $0.refreshes } == 2)
+    #expect(try store.read()?.refreshToken != next)
+  }
+
+  @Test func continuesRotatingInMemoryWhileWritesFail() async throws {
+    _ = try await keepASignIn()
+    secrets.unlock()
+    secrets.refuseRotation.withLock { $0 = true }
+    let first = try #require(await account().accessToken())
+    let second = try #require(await account().accessToken())
+    #expect(first != second)
+    secrets.refuseRotation.withLock { $0 = false }
+    #expect(await account().accessToken() != nil)
+    #expect(service.state.withLock { $0.refreshes } == 3)
+    #expect(service.state.withLock { $0.revoked.isEmpty })
+  }
+
+  @Test(arguments: [0, 60, 121])
+  func restartsFromTheSavedSignInAfterAnInterruptedRefresh(seconds: Int) async throws {
+    let signedIn = try await keepASignIn()
+    secrets.unlock()
+    let original = try #require(try secrets.read(account: "kettu-account"))
+    let snapshot = MemorySecrets()
+    let interrupted = AccountService(
+      base: service.base,
+      fetch: { [service, secrets] request in
+        // Capture only the bytes on disk during the request. The restarted process
+        // has a different secret store and shares no in-memory refresh state.
+        try snapshot.write(try #require(try secrets.read(account: "kettu-account")), account: "kettu-account")
+        if seconds > 0 {
+          _ = try service.answer(request)
+          if seconds <= 120 {
+            service.state.withLock { $0.retryable = $0.lastForm["refresh_token"] }
+          }
+        }
+        throw URLError(.networkConnectionLost)
+      })
+    let previous = YuyuAccount(
+      service: interrupted, store: AccountStore(store: secrets), client: client, language: { "en" })
+    #expect(await previous.accessToken() == nil)
+    #expect(try snapshot.read(account: "kettu-account") == original)
+    let restarted = YuyuAccount(
+      service: service.service, store: AccountStore(store: snapshot), client: client, language: { "en" })
+    #expect(restarted.launchStatus == .signedIn(signedIn))
+    let before = service.state.withLock { $0.refreshes }
+    let token = await restarted.accessToken()
+    #expect(service.state.withLock { $0.refreshes } == before + 1)
+    if seconds > 120 {
+      #expect(token == nil)
+      #expect(await restarted.status == .signedOut(reason: .reused, failure: nil))
+      #expect(try snapshot.read(account: "kettu-account") == nil)
+    } else {
+      #expect(token != nil)
+      #expect(await restarted.status == .signedIn(signedIn))
+    }
+  }
+
+  @Test func readsAnExistingOfficialSignInWithoutAdditionalFields() async throws {
+    struct ExistingSignIn: Codable {
+      let account: SignedInAccount
+      let refreshToken: String
+    }
+    let signedIn = try await keepASignIn()
+    secrets.unlock()
+    let token = try #require(try AccountStore(store: secrets).read()?.refreshToken)
+    let bytes = try JSONEncoder().encode(ExistingSignIn(account: signedIn, refreshToken: token))
+    try secrets.write(bytes, account: "kettu-account")
+    let restored = account()
+    #expect(restored.launchStatus == .signedIn(signedIn))
+    #expect(await restored.accessToken() != nil)
+    let saved = try #require(try secrets.read(account: "kettu-account"))
+    let fields = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    #expect(Set(fields.keys) == ["account", "refreshToken"])
   }
 
   @Test func unreadableSignInIsNeverRotatedOrOverwritten() async throws {
@@ -1096,16 +1181,25 @@ private final class LockedSecrets: SecretStore {
       AccountStore.Stored.self, from: try #require(try setup.secrets.read(account: "kettu-account"))
     ).refreshToken
 
-    let background = setup.account()
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let delayed = AccountService(
+      base: setup.service.base,
+      fetch: { request in
+        await gate.pass()
+        return try setup.service.answer(request)
+      })
+    let background = YuyuAccount(
+      service: delayed, store: AccountStore(store: setup.secrets), client: client, language: { "en" })
     let foreground = setup.account()
+    let owner = foreground.pairingAccount
     let refreshing = Task { await background.accessToken() }
-    try await waitFor {
-      guard let data = try? setup.secrets.read(account: "kettu-account"),
-        let record = try? JSONDecoder().decode(AccountStore.Stored.self, from: data)
-      else { return false }
-      return record.rotationPending == true || record.refreshToken != initialRefresh
-    }
-    await foreground.signOut()
+    try await waitFor { gate.held == 1 }
+    let leaving = Task { await foreground.signOut() }
+    try await waitFor { !owner.isCurrent }
+    gate.open()
+    await leaving.value
     _ = await refreshing.value
 
     let revokes = setup.service.state.withLock { $0.revokes }

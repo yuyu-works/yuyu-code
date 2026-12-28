@@ -10,7 +10,6 @@ import os
 public final class AccountStore: Sendable {
   struct Stored: Codable, Hashable, Sendable, CustomStringConvertible {
     var refreshToken: String?
-    var rotationPending: Bool?
     var accessToken: String?
     var accessExpiresAt: Date?
     var instanceId: String?
@@ -1032,8 +1031,7 @@ public actor YuyuAccount {
     if !service.instance.isOfficial || stored?.refreshToken == nil {
       throw AccountServiceError(code: "invalid_grant", message: "Access token expired.", status: 401, reason: "expired")
     }
-    // One refresh at a time: each use of the refresh token replaces it, and a second use of the
-    // old one makes the service sign this device out.
+    // Join this account's refresh. Other instances join through the shared store.
     if let refreshing { return try await refreshing.value }
     let task = Task { try await refresh() }
     refreshing = task
@@ -1044,15 +1042,14 @@ public actor YuyuAccount {
   private func refresh() async throws -> String {
     guard let id = stored?.account.profile.id else { throw SignedOut() }
     let refreshing = generation
-    let result = try await store.rotation.rotate(
+    let tokens = try await store.rotation.rotate(
       store: store, service: service, generation: storedGeneration, account: id)
     guard refreshing == generation, storedGeneration == store.rotation.generation, stored != nil else {
       throw SignedOut()
     }
-    stored?.refreshToken = result.tokens.refreshToken
-    stored?.rotationPending = nil
-    access = (result.tokens.accessToken, result.tokens.accessExpiresAt)
-    return result.tokens.accessToken
+    stored?.refreshToken = tokens.refreshToken
+    access = (tokens.accessToken, tokens.accessExpiresAt)
+    return tokens.accessToken
   }
 
   private func keep(_ tokens: TokenSet, _ account: SignedInAccount, renewable: CompanySession.Given?) throws {
@@ -1330,15 +1327,26 @@ private final class AccountRefresh: Sendable {
     }
   }
 
-  struct Result: Sendable {
-    let tokens: TokenSet
-    let used: String
-  }
-
   private struct State {
     var generation = UUID()
-    var flight: Task<Result, any Error>?
-    var pending: Result?
+    var flight: Task<TokenSet, any Error>?
+    // Keep an unsaved replacement only in this process. After a restart the service
+    // decides whether the saved token can still be exchanged.
+    var pending: (saved: String, latest: String)?
+
+    mutating func persist(
+      _ latest: String, replacing saved: String, in record: AccountStore.Stored, store: AccountStore
+    ) {
+      var updated = record
+      updated.refreshToken = latest
+      do {
+        try store.write(updated)
+        pending = nil
+      } catch {
+        pending = (saved, latest)
+        Logger.account.error("Could not save the refreshed sign-in")
+      }
+    }
   }
 
   private let state = Mutex(State())
@@ -1370,65 +1378,56 @@ private final class AccountRefresh: Sendable {
   func remove(_ store: AccountStore, generation: UUID?) throws -> String? {
     try state.withLock { state in
       guard generation == nil || generation == state.generation else { return nil }
-      let token = state.pending?.tokens.refreshToken ?? (try? store.read())?.refreshToken
+      let token = state.pending?.latest ?? (try? store.read())?.refreshToken
       try store.deleteItem()
       state = State()
       return token
     }
   }
 
-  func rotate(store: AccountStore, service: AccountService, generation: UUID, account: String) async throws -> Result {
-    let task = try state.withLock { state -> Task<Result, any Error> in
+  func rotate(store: AccountStore, service: AccountService, generation: UUID, account: String) async throws -> TokenSet
+  {
+    let task = try state.withLock { state -> Task<TokenSet, any Error> in
       guard generation == state.generation else { throw CancellationError() }
       if let flight = state.flight { return flight }
-      guard var record = try store.read(), record.account.profile.id == account,
-        let token = record.refreshToken
+      guard let record = try store.read(), record.account.profile.id == account,
+        let saved = record.refreshToken
       else { throw CancellationError() }
-      if record.rotationPending == true {
-        // After a failed write only retry persistence. A new process cannot know whether
-        // the request finished, so it must never present this token again.
-        guard let pending = state.pending, pending.used == token,
-          let next = pending.tokens.refreshToken, next != token
-        else { throw CancellationError() }
-        record.refreshToken = next
-        record.rotationPending = nil
-        try store.write(record)
-        state.pending = nil
-        return Task { pending }
+      let token = state.pending?.latest ?? saved
+      if let pending = state.pending {
+        guard pending.saved == saved else { throw CancellationError() }
+        state.persist(token, replacing: saved, in: record, store: store)
       }
-      record.rotationPending = true
-      try store.write(record)
+      let expected = state.pending?.saved ?? token
       let flight = Task { [self] in
         let tokens: TokenSet
         do {
           tokens = try await service.refresh(token)
         } catch {
           self.state.withLock { state in
-            guard generation == state.generation else { return }
-            state.flight = nil
-            if var current = try? store.read(), current.refreshToken == token {
-              current.rotationPending = nil
-              try? store.write(current)
-            }
+            if generation == state.generation { state.flight = nil }
           }
           throw error
         }
-        let result = Result(tokens: tokens, used: token)
         return try self.state.withLock { state in
           guard generation == state.generation else {
             if let token = tokens.refreshToken { Task { try? await service.revoke(token) } }
             throw CancellationError()
           }
           defer { state.flight = nil }
-          state.pending = result
-          guard var current = try store.read(), current.rotationPending == true, current.refreshToken == token,
-            let next = tokens.refreshToken, next != token
+          guard let next = tokens.refreshToken else { throw CancellationError() }
+          // Preserve profile edits made while the request was in flight.
+          let current: AccountStore.Stored?
+          do {
+            current = try store.read()
+          } catch {
+            state.pending = (expected, next)
+            return tokens
+          }
+          guard let current, current.account.profile.id == account, current.refreshToken == expected
           else { throw CancellationError() }
-          current.refreshToken = next
-          current.rotationPending = nil
-          try store.write(current)
-          state.pending = nil
-          return result
+          state.persist(next, replacing: expected, in: current, store: store)
+          return tokens
         }
       }
       state.flight = flight
