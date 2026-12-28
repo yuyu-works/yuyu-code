@@ -464,6 +464,51 @@ it('forces a stuck release only after three attempts', async () => {
   expect(channel.terminate).toHaveBeenCalledOnce()
 })
 
+it('stops the helper after eight seconds without a removal reply following screen lock', async () => {
+  const { a, cover, set, channel, leave, settings, lock, commands } = setup()
+  settings.autoLockOnDisconnect = true
+  await cover.open(a)
+  set.mockReturnValue(new Promise(() => {}))
+  leave()
+  await tick()
+  expect(lock).toHaveBeenCalledOnce()
+  await tick(7999)
+  expect(channel.terminate).not.toHaveBeenCalled()
+  await tick(1)
+  expect(channel.terminate).toHaveBeenCalledOnce()
+  expect(commands()).toEqual([true, false])
+  expect(lock).toHaveBeenCalledOnce()
+})
+
+it('allows six seconds for removal during the lock animation', async () => {
+  const { a, cover, set, channel, leave, settings, commands } = setup()
+  settings.autoLockOnDisconnect = true
+  await cover.open(a)
+  const slow = Promise.withResolvers<CoverResult>()
+  set.mockReturnValueOnce(slow.promise)
+  leave()
+  await tick(6000)
+  expect(cover.busy).toBe(true)
+  slow.resolve(off)
+  await tick()
+  expect(cover.busy).toBe(false)
+  await tick(2000)
+  expect(channel.terminate).not.toHaveBeenCalled()
+  expect(commands()).toEqual([true, false])
+})
+
+it('keeps the helper if a new cover supersedes a stalled removal', async () => {
+  const { a, cover, set, channel, commands } = setup()
+  await cover.open(a)
+  set.mockReturnValueOnce(new Promise(() => {}))
+  cover.request(a, false)
+  await tick(7999)
+  cover.request(a, true)
+  await tick(1)
+  expect(channel.terminate).not.toHaveBeenCalled()
+  expect(commands()).toEqual([true, false, true])
+})
+
 it.each([true, false])(
   'terminates a withdrawn channel after lock or ten seconds (%s)',
   async (locked) => {

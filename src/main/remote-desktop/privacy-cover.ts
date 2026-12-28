@@ -580,8 +580,16 @@ export class PrivacyCover<V extends PrivacyViewer> {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000))
       if (cancelled()) return
-      const state = await channel.set({ on: false }).catch(() => null)
+      // The helper can wait up to five seconds for the macOS lock animation.
+      const timeout = Promise.withResolvers<'timeout'>()
+      const timer = setTimeout(timeout.resolve, 8_000, 'timeout')
+      const state = await Promise.race([
+        channel.set({ on: false }).catch(() => null),
+        timeout.promise,
+      ])
+      clearTimeout(timer)
       if (cancelled()) return
+      if (state === 'timeout') break
       if (state && released(state)) {
         if (attempt) this.warn('Privacy screen release needed a retry')
         return

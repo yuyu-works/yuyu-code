@@ -89,7 +89,7 @@ it('redacts only echoed image paths across stderr chunks', async () => {
   expect(JSON.stringify(warn.mock.calls)).not.toContain('/private')
 })
 
-it('stops the same helper when malformed release replies keep timing out', async () => {
+it('stops the same helper when a malformed release reply times out', async () => {
   const { bridge, send, written, kill } = await setup()
   vi.useFakeTimers()
   try {
@@ -108,12 +108,10 @@ it('stops the same helper when malformed release replies keep timing out', async
     send({ ...result, id: written[0]!.id })
     await vi.advanceTimersByTimeAsync(5000)
     send({ ...result, id: written[1]!.id, inputBlocked: 'false' })
-    await vi.advanceTimersByTimeAsync(10999)
-    expect(written).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(kill).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
-    expect(written).toHaveLength(3)
-    await vi.advanceTimersByTimeAsync(21000)
-    expect(written).toHaveLength(4)
+    expect(written).toHaveLength(2)
     expect(kill).toHaveBeenCalledWith('SIGKILL')
     expect(await done).toBeUndefined()
     vi.useRealTimers()
@@ -121,10 +119,10 @@ it('stops the same helper when malformed release replies keep timing out', async
     vi.useFakeTimers()
     const again = screen.preview()
     await vi.advanceTimersByTimeAsync(0)
-    send({ ...result, id: written[4]!.id })
+    send({ ...result, id: written[2]!.id })
     send({ type: 'rd.localInput', kind: 'press' })
     await vi.advanceTimersByTimeAsync(0)
-    send({ ...result, id: written[5]!.id, displays: [], inputBlocked: false })
+    send({ ...result, id: written[3]!.id, displays: [], inputBlocked: false })
     await again
     expect(kill).toHaveBeenCalledOnce()
   } finally {
