@@ -561,6 +561,7 @@ interface BotsStore {
   ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void>
+  keepHere(botId: string, moveId: string, confirmOffline: boolean): Promise<boolean>
   archiveDone(botId: string): Promise<number>
   /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
   archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
@@ -1841,6 +1842,19 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const req = scopeBotRequest(home, await hostAt(home, 'bots.moveRequest', { requestId, hostId }))
     get().receiveRequest(req, home)
     return req
+  },
+
+  async keepHere(botId, moveId, confirmOffline) {
+    const move = get().byId[botId]?.pendingMove
+    if (move?.moveId !== moveId || (get().homes[botId] ?? botHost(botId)) !== null) return false
+    const result = await hostAt(null, 'bots.moveHome', {
+      botId,
+      hostId: move.hostId,
+      keepHere: moveId,
+      confirmOffline,
+    })
+    if (!result) await get().load(null)
+    return result?.confirmOffline === true
   },
 
   async moveHome(botId, hostId, skipUnread) {

@@ -40407,6 +40407,8 @@ export class SessionManager {
             permission: {
               requestId,
               options,
+              // Permission details are sent whole. The raw input has its own size limit.
+              clippedDetails: [],
               ...(preview !== undefined ? { commandPreview: preview } : {}),
               ...(request.questions ? { questions: request.questions } : {}),
               ...(request.questionsTogether ? { questionsTogether: true as const } : {}),

@@ -13,6 +13,7 @@ export const REMOTE_BOT_CALLS = [
   'detach_session',
   'dispatch_session',
   'find_request_session',
+  'has_bot',
   'list_targets',
   'move_bot',
   'read_artifact',
