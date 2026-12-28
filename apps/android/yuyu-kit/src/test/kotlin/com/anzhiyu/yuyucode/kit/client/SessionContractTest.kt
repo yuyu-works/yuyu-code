@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
@@ -39,6 +40,16 @@ class SessionContractTest {
 
     private fun sample(method: String, part: String = "result"): JsonElement =
         samples.getValue(method).jsonObject.getValue(part)
+
+    @Test
+    fun applicationPathIsOptional() {
+        val json = sample("sessions.open", "computerAppEntry").jsonObject
+        val entry = checkNotNull(HostRequestEntry.fromJson("computer_app", json))
+        assertEquals("C:\\Program Files\\Editor\\editor.exe", entry.appPath)
+        val legacy = checkNotNull(HostRequestEntry.fromJson("computer_app", JsonObject(json - "appPath")))
+        assertNull(legacy.appPath)
+        assertEquals(entry.subject, legacy.subject)
+    }
 
     /** Sent by the host and missing from the app's types. Take one out once a type has it. */
     private val summaryGaps =

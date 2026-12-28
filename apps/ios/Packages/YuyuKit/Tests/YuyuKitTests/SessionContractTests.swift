@@ -25,6 +25,19 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     samples = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))
   }
 
+  @Test func applicationPathIsOptional() throws {
+    guard case .object(var json)? = samples["sessions.open"]?["computerAppEntry"] else {
+      Issue.record("Missing application request")
+      return
+    }
+    let entry = try #require(HostRequestEntry(kind: "computer_app", json: json))
+    #expect(entry.appPath == #"C:\Program Files\Editor\editor.exe"#)
+    json.removeValue(forKey: "appPath")
+    let legacy = try #require(HostRequestEntry(kind: "computer_app", json: json))
+    #expect(legacy.appPath == nil)
+    #expect(legacy.subject == entry.subject)
+  }
+
   /// Makes a request answered with its sample, a newer host's or an older one's, and checks its params.
   @discardableResult private func ask<T>(
     _ method: String, older: Bool = false, _ request: (HostClient) async throws -> T
