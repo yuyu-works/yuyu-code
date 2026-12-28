@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.ui.board.rememberBoardWork
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
@@ -131,6 +132,7 @@ data class WorkbenchLiveSummary(
     val deviceAgentUsing: Boolean = false,
     val computerActiveApp: String? = null,
     val boardRunningCount: Int = 0,
+    val boardUnnamed: Boolean = false,
     val subSessionCount: Int = 0,
     val requestCount: Int = 0,
     val artifactCount: Int = 0,
@@ -259,16 +261,16 @@ fun SessionWorkbenchContent(
         ?.let { rememberChangedFilesCount(host = host, projectPath = it) }
 
     // Derive live summary from host & session models when caller omits explicit WorkbenchLiveSummary
-    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles) {
+    val board = if (sessionRef != null && sessionUi != null) {
+        rememberBoardWork(sessionRef, host, hostUi, sessionUi)
+    } else null
+    val effectiveSummary = remember(summary, hostUi, sessionUi, sessionRef, changedFiles, board) {
         if (summary != null) {
             summary
         } else {
             val sid = sessionRef?.sessionId
             val browserTabs = sid?.let { hostUi.browserTabsBySession[it] }.orEmpty()
             val computer = sessionUi?.thread?.session?.computer
-            val bgRunning = sessionUi?.thread?.session?.background?.count {
-                it.status.rawValue == "running"
-            } ?: 0
             val subs = if (sid != null) hostUi.sessions.count { it.parentId == sid } else 0
             val usage = sessionUi?.thread?.session?.usage
             val ctxFrac = if (usage != null && usage.size > 0) {
@@ -282,7 +284,8 @@ fun SessionWorkbenchContent(
                 browserTabCount = browserTabs.size,
                 browserAgentUsing = browserTabs.any { it.control?.rawValue == "agent" },
                 computerActiveApp = computer?.app,
-                boardRunningCount = bgRunning,
+                boardRunningCount = board?.runningCount ?: 0,
+                boardUnnamed = board?.live == true && board.unnamed,
                 subSessionCount = subs,
                 turnCount = turns,
                 contextFraction = ctxFrac,
@@ -402,12 +405,12 @@ fun SessionWorkbenchContent(
                         panel = WorkbenchPanel.Board,
                         icon = YuyuIcon.TaskDaily,
                         label = YuyuStrings.t("Board"),
-                        subtitle = if (effectiveSummary.boardRunningCount > 0) {
-                            YuyuStrings.tf("%lld running", effectiveSummary.boardRunningCount)
-                        } else {
-                            YuyuStrings.t("Tasks")
+                        subtitle = when {
+                            effectiveSummary.boardUnnamed -> YuyuStrings.t("running")
+                            effectiveSummary.boardRunningCount > 0 -> YuyuStrings.tf("%lld running", effectiveSummary.boardRunningCount)
+                            else -> YuyuStrings.t("Tasks")
                         },
-                        dimmed = effectiveSummary.boardRunningCount == 0,
+                        dimmed = effectiveSummary.boardRunningCount == 0 && !effectiveSummary.boardUnnamed,
                     ),
                 )
                 add(

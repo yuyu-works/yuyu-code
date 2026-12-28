@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -115,7 +116,6 @@ import com.anzhiyu.yuyucode.kit.model.deriveSwarmSidebarMembers
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.startValues
-import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -157,25 +157,24 @@ fun BoardPanelScreen(
     val sessionUi by sessionModel.state.collectAsState()
 
     var artifacts by remember(host.id, sessionRef.sessionId) { mutableStateOf<List<ArtifactSummary>>(emptyList()) }
-    var expandedTaskId by remember { mutableStateOf<String?>(null) }
-    val taskOutputs = remember { mutableStateMapOf<String, BackgroundTaskOutput>() }
-    val loadingOutputs = remember { mutableStateMapOf<String, Boolean>() }
-    var stoppingTaskId by remember { mutableStateOf<String?>(null) }
+    var expandedTaskId by remember(sessionRef) { mutableStateOf<String?>(null) }
+    val taskOutputs = remember(sessionRef) { mutableStateMapOf<String, BackgroundTaskOutput>() }
+    val loadingOutputs = remember(sessionRef) { mutableStateMapOf<String, Boolean>() }
+    var stoppingTaskId by remember(sessionRef) { mutableStateOf<String?>(null) }
 
-    // 首次载入确保会话视图与 Artifacts 数据齐全
+    DisposableEffect(sessionModel) { onDispose(sessionModel.retainScreen()) }
     LaunchedEffect(host.id, sessionRef.sessionId) {
-        if (sessionUi.sessionView == null) {
-            sessionModel.reloadSnapshot()
-        }
         runCatching {
             artifacts = host.client.artifacts().filter { it.sessionId == sessionRef.sessionId && it.deletedAt == null }
         }
     }
 
     // 展开某后台命令时拉取实时日志；若命令正在运行则每 3 秒自动轮询更新
-    val bgTasks = sessionUi.sessionView?.background.orEmpty()
+    val work = rememberBoardWork(sessionRef, host, hostUi, sessionUi)
+    val bgTasks = if (work.live) work.boardTasks + work.finishedTasks else work.finishedTasks
     val expandedTask = remember(bgTasks, expandedTaskId) { bgTasks.firstOrNull { it.id == expandedTaskId } }
-    LaunchedEffect(expandedTaskId, expandedTask?.status) {
+    LaunchedEffect(sessionRef, expandedTaskId, expandedTask?.status, work.live) {
+        if (!work.live) return@LaunchedEffect
         val tid = expandedTaskId ?: return@LaunchedEffect
         suspend fun fetchOnce() {
             loadingOutputs[tid] = taskOutputs[tid] == null
@@ -190,32 +189,14 @@ fun BoardPanelScreen(
         }
     }
 
-    // 归类本会话的子 Agent 与后台命令
-    val subAgents = remember(hostUi.sessions, sessionRef.sessionId) {
-        hostUi.sessions.filter {
-            it.parentId == sessionRef.sessionId &&
-                it.origin == SessionOrigin.SUBAGENT &&
-                it.prepared == null &&
-                !hostUi.isSessionArchived(it.id)
-        }
-    }
-    val waitingAgents = remember(subAgents) { subAgents.filter { it.permissionCount > 0 } }
-    val runningAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && (it.isWorking || it.waitsForTasks) }
-    }
-    val endedAgents = remember(subAgents) {
-        subAgents.filter { it.permissionCount == 0 && !it.isWorking && !it.waitsForTasks }
-            .sortedByDescending { it.updatedAt }
-    }
-    val runningTasks = remember(bgTasks) {
-        bgTasks.filter { it.status == BackgroundTask.Status.RUNNING }.sortedByDescending { it.startedAt }
-    }
-    val finishedTasks = remember(bgTasks) {
-        bgTasks.filter { it.status != BackgroundTask.Status.RUNNING }.sortedByDescending { it.endedAt ?: it.startedAt }
-    }
-
-    val runningTotal = runningAgents.size + runningTasks.size
+    val waitingAgents = if (work.live) work.waitingAgents else emptyList()
+    val runningAgents = if (work.live) work.runningAgents else emptyList()
+    val endedAgents = work.endedAgents
+    val runningTasks = if (work.live) work.boardTasks else emptyList()
+    val finishedTasks = work.finishedTasks
+    val runningTotal = work.runningCount
     val subtitle = buildList {
+        if (work.live && work.unnamed) add(YuyuStrings.t("running"))
         if (runningTotal > 0) add(YuyuStrings.tf("%lld running", runningTotal))
         if (waitingAgents.isNotEmpty()) add(YuyuStrings.tf("%lld needs you", waitingAgents.size))
     }.joinToString(" · ").ifEmpty { null }
@@ -272,7 +253,10 @@ fun BoardPanelScreen(
             )
         }
 
-        val isEmpty = subAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
+        val stale = !work.live && work.hasWork
+        val unlisted = if (work.live) work.unlistedLabel() else null
+        val isEmpty = !work.hasWork && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
+            endedAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
         if (isEmpty) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(
@@ -294,12 +278,20 @@ fun BoardPanelScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (stale) {
+                    item {
+                        val notice = if (YuyuStrings.isChinese()) "重新连接后会自动刷新看板" else "Reconnect to update the board"
+                        Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)
+                    }
+                } else if (unlisted != null) {
+                    item { Text(unlisted, color = colors.ink2, style = YuyuType.facts) }
+                }
                 // Now 分区
                 if (waitingAgents.isNotEmpty() || runningAgents.isNotEmpty() || runningTasks.isNotEmpty()) {
                     item(key = "now_head") {
                         YuyuSectionHeader(
-                            title = YuyuStrings.t("Now (board section)"),
-                            count = waitingAgents.size + runningAgents.size + runningTasks.size,
+                            title = if (runningTotal > 0 || runningTasks.isNotEmpty()) YuyuStrings.t("Now (board section)")
+                            else YuyuStrings.t("Waiting for you (board)"),
                             modifier = Modifier.padding(horizontal = 0.dp),
                         )
                     }
@@ -393,7 +385,7 @@ fun BoardPanelScreen(
                                             runCatching {
                                                 host.client.stopTask(sessionRef.sessionId, task.id)
                                                 sessionModel.reloadSnapshot()
-                                                app.showToast(YuyuStrings.t("Stopped"))
+                                                app.showToast(YuyuStrings.t("Stop requested"))
                                             }.onFailure { err ->
                                                 app.showToast(err.message ?: YuyuStrings.t("Could not stop task"))
                                             }

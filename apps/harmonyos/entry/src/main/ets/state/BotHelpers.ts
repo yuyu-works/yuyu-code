@@ -129,7 +129,7 @@ export interface PendingBotAsk {
 
 /** What approves it beside its headline; a request for more access is approved in its session, which lists it. */
 function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
-  if (asksForAccess(perm) ||
+  if (perm.commandInput !== undefined || asksForAccess(perm) ||
     isDestructivePermission(perm) ||
     permissionDiffs(perm).length > 0 ||
     permissionEditContentMissing(perm) ||
@@ -142,7 +142,7 @@ function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
 }
 
 function botMcpApproval(perm: PermissionRequest): PermissionOption | undefined {
-  if (asksForAccess(perm) ||
+  if (perm.commandInput !== undefined || asksForAccess(perm) ||
     isDestructivePermission(perm) ||
     permissionDiffs(perm).length > 0 ||
     permissionEditContentMissing(perm) ||

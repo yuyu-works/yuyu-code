@@ -2276,6 +2276,26 @@ describe('createValidators', () => {
     rejects(() => switchAgent({ agentId: 'codex', content }))
   })
 
+  it('keeps the failure identity on sessions.retry for both desktop paths', () => {
+    const failure = { noticeId: 'n:2', turnId: 'turn-2-100' }
+    for (const retry of [posix['sessions.retry'], windows['sessions.retry']]) {
+      const plain = { sessionId: 's', failure }
+      const switched = { ...plain, switchAgent: { agentId: 'codex' } }
+      expect(retry(plain)).toEqual(plain)
+      expect(retry(switched)).toEqual(switched)
+      rejects(() => retry({ ...plain, startOver: true }))
+      for (const invalid of [
+        null,
+        {},
+        { noticeId: 'n' },
+        { ...failure, turnId: '' },
+        { ...failure, noticeId: 1 },
+      ]) {
+        rejects(() => retry({ ...switched, failure: invalid }))
+      }
+    }
+  })
+
   it('checks sessions.retry with and without optional switchAgent', () => {
     const retry = posix['sessions.retry']
     expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })

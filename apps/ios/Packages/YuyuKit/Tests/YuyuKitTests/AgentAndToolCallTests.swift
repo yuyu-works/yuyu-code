@@ -406,11 +406,12 @@ private let deepseek: JSONValue = [
   }
 
   @Test func cancelsARunAndPrintsSlides() async throws {
-    let channel = CallRecorder(["artifacts.printPdf": .string(Data("%PDF-1.7".utf8).base64EncodedString())])
+    let sample = try artifactSample("tiny")
+    let channel = CallRecorder(["artifacts.printPdf": .string(sample.base64EncodedString())])
     let client = HostClient(channel: channel)
     try await client.cancelRun("run_1")
     #expect(channel.last?.params == ["runId": "run_1"])
-    #expect(try await client.printArtifactPdf("art_1", version: 3) == Data("%PDF-1.7".utf8))
+    #expect(try await client.printArtifactPdf("art_1", version: 3) == sample)
     #expect(channel.last?.params == ["id": "art_1", "version": 3])
   }
 

@@ -21,10 +21,11 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { EmptyNote } from '@renderer/components/ui/empty'
+import { toast } from '@renderer/components/ui/toast'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { offers } from '@renderer/features/theme-components/placed'
-import { useHasEnglish } from '@renderer/lib/i18n'
+import { i18n, useHasEnglish } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -45,6 +46,7 @@ import { arrange } from '@shared/theme-components/layout'
 import { queryWords } from '@shared/word-match'
 import {
   closeSettings,
+  openAgentSettings,
   openProviderSettings,
   openSettings,
   openSettingsRow,
@@ -55,7 +57,7 @@ import {
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import { SetButton, Skel } from './controls'
 import { HostPicker } from './host-picker'
-import { HOST_SECTIONS } from './host-sections'
+import { HOST_SECTIONS, openComputerSettings } from './host-sections'
 import {
   excerpt,
   FlashContext,
@@ -111,7 +113,8 @@ function SettingsStyles() {
 export function SettingsContent({ titleId }: { titleId?: string }) {
   const client = useClientParts()
   const hostId = useShownHost()
-  const scope = useMemo(() => (hostId === null ? LOCAL_SCOPE : hostScope(hostId)), [hostId])
+  const scope = useMemo(() => (hostId == null ? LOCAL_SCOPE : hostScope(hostId)), [hostId])
+  if (hostId === undefined) return null
   return (
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
@@ -143,20 +146,35 @@ function SettingsSectionsHost({
  * The host the picker chose while it can be shown: known here, and not away. One that goes away
  * leaves the picker at this computer, so it does not come back by itself later.
  */
-function useShownHost(): string | null {
+function useShownHost(): string | null | undefined {
   const chosen = useSettingsHostStore((s) => s.hostId)
   const host = useOtherHost(chosen)
   const shown = host && !isAway(host.connection) ? host.id : null
+  const target = useViewStore((s) => s.settings.subscriptionHostId)
+  const blocked =
+    target !== undefined &&
+    (chosen !== target || (target !== null && host?.connection.state !== 'online'))
   useEffect(() => {
+    const { settings } = useViewStore.getState()
+    if (blocked) {
+      if (!settings.open || settings.subscriptionHostId !== target) return
+      if (chosen !== target || target == null) {
+        openAgentSettings(null)
+      } else {
+        openComputerSettings(target)
+        toast(i18n.t('sidebar:subscription.reconnect'))
+      }
+      return
+    }
     if (chosen !== null && shown === null) {
       useSettingsHostStore.setState({ hostId: null })
-      const { settings } = useViewStore.getState()
       if (settings.open && settings.section === 'providers' && settings.item !== null) {
         openProviderSettings(null)
       }
     }
-  }, [chosen, shown])
-  return shown
+  }, [chosen, shown, target, blocked])
+  // Never mount a remote reminder's detail page in the local scope, even for one render.
+  return blocked ? undefined : shown
 }
 
 function SettingsLayout({

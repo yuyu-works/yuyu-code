@@ -9,6 +9,21 @@
     "starting": "正在启动…",
     "failed": "失败"
   },
+  "pickerSubscription": {
+    "title": "这个订阅停了",
+    "seenToday": "今天 {{time}}",
+    "seenYesterday": "昨天 {{time}}",
+    "reason": "没续费，或者扣款没成。{{when}} 开会话时发现的，现在开不了新会话。",
+    "renew": "去续费",
+    "recheck": "重新检查",
+    "checking": "正在检查…",
+    "failed": "没能检查订阅，请重试。",
+    "alternatives": "先用别的账号",
+    "none": "这个智能体没有其他可用账号。",
+    "used": "{{window}}已用 {{percent}}%",
+    "left": "{{window}}剩余 {{percent}}%",
+    "use": "用它"
+  },
   "problem": {
     "notInstalled": "未安装",
     "needsNode": "需要 Node.js",
@@ -34,6 +49,14 @@
       "choose": "选择可执行文件…",
       "useFound": "改用 PATH 中的"
     }
+  },
+  "subscriptionState": {
+    "stopped": "已停",
+    "since": "{{date}}停的",
+    "ends_zero": "今天到期",
+    "ends_other": "{{count}} 天后到期",
+    "estimated_zero": "约在今天到期",
+    "estimated_other": "约 {{count}} 天后到期"
   },
   "copy": {
     "chosen": "你选的程序",

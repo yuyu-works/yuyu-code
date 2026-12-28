@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// How asking a host's relays to join it ended.
 public enum RelayDialResult: Sendable {
@@ -70,7 +71,11 @@ struct RelayTokenWait {
 
 /// All official attempts in a dial share one lookup, including a negative answer. The
 /// attempts are cancelled together, so the first cancellation can end the shared wait.
-private actor DialToken {
+actor DialToken {
+  /// Scoped to this lookup so simultaneous dials can share a renewal independently.
+  @TaskLocal static var onRenewal: (@Sendable () -> Void)?
+  private var waitedForRenewal = false
+
   let timeout: Duration?
   private let start = ContinuousClock.now
   private let waiting: (@Sendable (Bool) async -> Void)?
@@ -99,6 +104,7 @@ private actor DialToken {
       pending = nil
       receivedAt = nil
       waitedTogether = false
+      waitedForRenewal = false
     } else if pending != nil, receivedAt == nil {
       waitedTogether = true
     }
@@ -111,12 +117,14 @@ private actor DialToken {
     }
   }
 
-  /// A missing node grant or concurrent waiters tell us the lookup held up the dial.
+  /// Even a plan with a node grant may have had to wait for renewal.
   /// Otherwise even an immediate answer arrives after the first attempt was scheduled.
   func sponsorStart(
-    scheduled: ContinuousClock.Instant, mixed: Bool, needsGrant: Bool
+    for endpoint: RelayEndpoint, scheduled: ContinuousClock.Instant, mixed: Bool, hasRegions: Bool
   ) -> ContinuousClock.Instant? {
-    if let receivedAt, receivedAt > scheduled, needsGrant || waitedTogether {
+    guard endpoint.isSponsor, endpoint.proPool != .premium else { return nil }
+    let needsGrant = hasRegions && endpoint.token == nil
+    if let receivedAt, receivedAt > scheduled, waitedForRenewal || needsGrant || waitedTogether {
       return receivedAt + Relay.sponsorStartDelay
     }
     return mixed ? scheduled + Relay.sponsorStartDelay : nil
@@ -127,9 +135,11 @@ private actor DialToken {
     guard !Task.isCancelled else { return nil }
     waits.update(true, at: .now)
     await waiting?(true)
+    let renewed = Mutex(false)
     let (answers, answer) = AsyncStream<String?>.makeStream()
     Task {
-      answer.yield(await fetch())
+      let token = await Self.$onRenewal.withValue({ renewed.withLock { $0 = true } }) { await fetch() }
+      answer.yield(token)
       answer.finish()
     }
     var iterator = answers.makeAsyncIterator()
@@ -138,6 +148,7 @@ private actor DialToken {
     if let token {
       given = token
       receivedAt = now
+      waitedForRenewal = renewed.withLock { $0 }
     }
     waits.update(false, at: now)
     await waiting?(false)
@@ -152,6 +163,7 @@ extension RemoteChannel.RelayAccess {
     id: String, timeout: Duration?, stagger: Duration,
     plan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode),
     waiting: (@Sendable (Bool) async -> Void)? = nil,
+    comparing: Bool = false,
     attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
   ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
     @Sendable func credential() async -> String? {
@@ -167,7 +179,7 @@ extension RemoteChannel.RelayAccess {
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, open: open,
+        allowed: { canUseOfficial }, regions: regions, comparing: comparing, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
       if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
@@ -175,9 +187,9 @@ extension RemoteChannel.RelayAccess {
         refreshed = true
         continue
       }
-      // The official-only switch may have barred a sponsor while its socket was opening.
+      // The policy or drain state may have changed while joining.
       if case .joined(let socket, let origin) = result, official.contains(origin),
-        let regions, await regions.isBarred(origin)
+        let regions, await regions.excludes(origin, comparing: comparing)
       {
         socket.close()
         continue
@@ -221,7 +233,7 @@ extension Relay {
   fileprivate static func dial(
     relays: [RelayEndpoint], id: String, token: @escaping @Sendable () async -> String?,
     shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
-    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
+    allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?, comparing: Bool = false,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
@@ -249,9 +261,8 @@ extension Relay {
         guard allowed(), let token = await shared.value(token) else {
           return .settled(nil, tierIndex: tierIndex)
         }
-        if endpoint.isSponsor, endpoint.proPool != .premium,
-          let start = await shared.sponsorStart(
-            scheduled: scheduled, mixed: mixed, needsGrant: regions != nil && endpoint.token == nil)
+        if let start = await shared.sponsorStart(
+          for: endpoint, scheduled: scheduled, mixed: mixed, hasRegions: regions != nil)
         {
           do {
             try await Task.sleep(until: start)
@@ -284,6 +295,11 @@ extension Relay {
         if !Task.isCancelled { attempted(relay, .unreachable) }
         return .settled(nil, tierIndex: tierIndex)
       }
+      // Policy can change while the socket is opening, before the connect frame carries a grant.
+      if endpoint.sendsToken, let regions, await regions.excludes(relay, comparing: comparing) {
+        socket.close()
+        return .settled(nil, tierIndex: tierIndex)
+      }
       guard !Task.isCancelled, !endpoint.sendsToken || allowed() else {
         socket.close()
         return .settled(nil, tierIndex: tierIndex)
@@ -291,7 +307,13 @@ extension Relay {
       socket.send(.text(connectMessage(token: credential)))
       do {
         while true {
-          if case .text(let text) = try await socket.receive(), isJoined(text) {
+          guard case .text(let text) = try await socket.receive() else { continue }
+          if comparing, isDrain(text) {
+            socket.close()
+            if endpoint.sendsToken { await regions?.drained(relay) }
+            return .settled(nil, tierIndex: tierIndex)
+          }
+          if isJoined(text) {
             attempted(relay, .joined)
             return .joined(socket, relay)
           }
@@ -436,11 +458,18 @@ extension Relay {
 /// the region is being emptied.
 public final class RelayTransport: Transport {
   private let socket: any RelaySocket
-  private let drained: @Sendable () -> Void
+  private let drained: @Sendable (RelayTransport) -> Void
+  private let draining = Mutex(false)
+  var isDraining: Bool { draining.withLock { $0 } }
 
   public init(_ socket: any RelaySocket, drained: @escaping @Sendable () -> Void = {}) {
     self.socket = socket
-    self.drained = drained
+    self.drained = { _ in drained() }
+  }
+
+  init(_ socket: any RelaySocket, reportingDrain: @escaping @Sendable (RelayTransport) -> Void) {
+    self.socket = socket
+    self.drained = reportingDrain
   }
 
   public func send(_ message: Data) throws {
@@ -457,7 +486,11 @@ public final class RelayTransport: Transport {
         throw TransportError.closed
       }
       guard case .data(let data) = message else {
-        if case .text(let text) = message, Relay.isDrain(text) { drained() }
+        if case .text(let text) = message, Relay.isDrain(text) {
+          // Publish synchronously, before the channel actor gets the notification.
+          draining.withLock { $0 = true }
+          drained(self)
+        }
         continue
       }
       // The channel carries binary messages only, none longer than a Noise message.

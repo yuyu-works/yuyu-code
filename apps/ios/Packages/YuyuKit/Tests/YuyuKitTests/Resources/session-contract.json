@@ -12,6 +12,7 @@
           "prs": [], "cache": {"lastRequestAt": 5500, "ttl": null}, "model": "balanced", "effort": "medium",
           "provider": null, "pinnedAt": null, "archivedAt": null, "acpSessionId": "acp-1",
           "plan": null, "turnStartedAt": null, "activity": null, "phase": null, "modelWait": null,
+          "supportsTargetedRetry": true,
           "lastTurn": {"reason": "cancelled", "endedAt": 6000, "workedMs": 700}, "userTurnAt": 5200,
           "stillRunning": null
         }
@@ -42,7 +43,8 @@
       "missing": false, "branch": null, "pr": null, "prs": [], "cache": null, "model": "balanced",
       "effort": "medium", "provider": null, "pinnedAt": null, "archivedAt": null,
       "acpSessionId": "acp-2", "plan": null, "turnStartedAt": null, "activity": null, "phase": null,
-      "modelWait": null, "lastTurn": null, "userTurnAt": null, "stillRunning": null
+      "modelWait": null, "supportsTargetedRetry": true,
+      "lastTurn": null, "userTurnAt": null, "stillRunning": null
     },
     "olderResult": {
       "id": "session-2", "agentId": "fake-agent", "projectPath": "/work/app", "scratch": false, "title": null,

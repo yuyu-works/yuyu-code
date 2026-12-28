@@ -119,6 +119,20 @@ import Testing
     #expect(answerer.contains("currentKey(for: .permission(tool)) == tool.permissionReviewKey"))
   }
 
+  @Test func changedPermissionsExplainWhyTheAnswerStopped() throws {
+    let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    let start = try #require(source.range(of: "private func send("))
+    let prompt = try #require(source.range(of: "guard await AppLock.mayAuthorize("))
+    let sent = try #require(source[prompt.upperBound...].range(of: "sent()"))
+    let retry = try #require(source[sent.upperBound...].range(of: "try await call(fallbackHost.client"))
+    let message = "This request changed. Review it and confirm again."
+    #expect(source.contains("failed(String(localized: \"\(message)\", table: \"Yuyu\"))"))
+    #expect(source[start.upperBound..<prompt.lowerBound].contains("!isStillOpen(check) { return requestChanged() }"))
+    #expect(
+      source[prompt.upperBound..<sent.lowerBound].contains("guard isStillOpen(check) else { return requestChanged() }"))
+    #expect(source[sent.upperBound..<retry.lowerBound].contains("!isStillOpen(check) { return requestChanged() }"))
+  }
+
   @Test func allFiveSubjectDrawerCallSitesBindRequestKeyDismissOnChangeAndGuardAnswers() throws {
     let dock = try read("YuyuCode/Requests/RequestDock.swift")
     #expect(dock.contains("@State private var shown: OpenedSubject?"))

@@ -20,6 +20,7 @@ import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { FailedTurnRetry } from '@shared/continue-turn'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import {
@@ -54,6 +55,7 @@ import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
 import { CodexConnection } from './codex/connection'
+import { configBackupsLedgerFile, SealedConfigBackups } from './config-backup'
 import { DshConnection } from './dsh/connection'
 import { ZCodeTurnMapper } from './zcode/mapper'
 import { evaluateZCodePreToolUse } from './zcode/permission-bridge'
@@ -84,6 +86,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings, type FolderSettings } from './project-settings'
+import { AgentProviderManager } from './providers/manager'
 import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
@@ -17153,7 +17156,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     expect(prompt).not.toHaveBeenCalled()
   })
 
-  it('retries a failed turn after release even when the latest stored page cuts off the user prompt', async () => {
+  it('retries after a plan update when the latest stored page cuts off the user prompt', async () => {
     const repo = path.join(dir, 'repo-paged-retry')
     await mkdir(repo, { recursive: true })
 
@@ -17200,6 +17203,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       description: 'API Error: HTTP 503 service temporarily unavailable',
       cause: 'turn_failed',
     }
+    const plan: ThreadEntry = { kind: 'plan', id: 'p:503', items: [] }
     const stored: StoredThread = {
       head: { agentId: 'claude-code', acpSessionId: 'acp-long-1' },
       session: EMPTY_SESSION,
@@ -17207,6 +17211,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         { pos: 0, entry: userEntry },
         { pos: 501, entry: middleWork },
         { pos: 502, entry: failedNotice },
+        { pos: 503, entry: plan },
       ],
       setAside: [],
     }
@@ -17215,7 +17220,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
         head: stored.head,
         session: stored.session,
         // Simulates a PAGE_LIMIT cut that omits the turn's opening user prompt at pos 0.
-        entries: [middleWork, failedNotice],
+        entries: [middleWork, failedNotice, plan],
         from: 501,
         older: 501,
         plan: null,
@@ -17235,6 +17240,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
           acpSessionId: 'acp-long-1',
           projectPath: repo,
           title: 'Long failed turn',
+          lastTurn: { reason: 'failed', endedAt: now },
           createdAt: now,
           updatedAt: now,
           lastViewedAt: now,
@@ -17268,11 +17274,20 @@ describe('sessions.retry error recovery and subagent guard', () => {
     )
     await sessions.load()
 
-    await sessions.retry('sess-paged-retry')
+    const retry = (endedAt: number) =>
+      sessions.retry('sess-paged-retry', 'client', undefined, {
+        noticeId: failedNotice.id,
+        turnId: `legacy-${endedAt}`,
+      })
+    expect(await retry(now - 1)).toBe('skipped')
+    expect(await retry(now)).toBe('resent')
     await vi.waitFor(() => {
       expect(promptCalls).toHaveLength(1)
     })
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
+    await vi.waitFor(() => expect(sessions.summary('sess-paged-retry').status).toBe('ready'))
+    await sessions.retry('sess-paged-retry')
+    expect(promptCalls).toHaveLength(1)
   })
 
   it('continues in place instead of resending a stale user prompt when retrying a failure after an earlier turn_end', async () => {
@@ -37544,6 +37559,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
             ? { timings: { concurrencyRetryBackoffMs: opts.concurrencyRetryBackoffMs } }
             : {}),
           settings: {
+            startedSessions: { reports: null },
             continueAfterLimit: opts.continueAfterLimit ?? true,
           },
           agents: {
@@ -37584,6 +37600,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     return {
       makeManager,
       getRuntime,
+      targets,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -37608,6 +37625,476 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       },
     }
   }
+
+  describe('failed notice retry', () => {
+    const reportFrom = (sessionId: string) => ({
+      sessionId,
+      title: sessionId,
+      ended: { agent: 'Worker', stopReason: 'end_turn' as const },
+    })
+    const plan = [{ content: 'Review', priority: 'medium', status: 'completed' }] as const
+    const backup = { agentId: 'antigravity~2' as const }
+
+    async function setup() {
+      const repo = path.join(dir, 'repo-failure')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'First question' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      const failure = async () => {
+        await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+        const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')!
+        expect(notice.cause).toBe('turn_failed')
+        return { noticeId: notice.id, turnId: notice.retryTurnId! }
+      }
+      const target = h.targets.get((await sessions.snapshot(id)).session.acpSessionId!)!
+      const append = (entry: ThreadEntry) =>
+        target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
+      return { sessions, id, h, failure, agents, append, target }
+    }
+
+    it('allows another click on the same card after a quota change skips the first', async () => {
+      const { sessions, id, h } = await setup()
+      const now = 1_800_000_000_000
+      h.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt: now + 3_600_000,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      h.setPromptHandler(async () => {
+        throw new AgentRequestError('agent_error', LIMIT_ERR)
+      })
+      await sessions.prompt(id, [{ type: 'text', text: 'Retry me' }])
+      await vi.waitFor(() =>
+        expect(sessions.summary(id).lastTurn?.continuesAt).toBe(now + 3_600_000),
+      )
+      const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')!
+      const target = { noticeId: notice.id, turnId: notice.retryTurnId! }
+      const attempt = new FailedTurnRetry()
+      const busy = vi.fn()
+      const send = vi.fn(() => sessions.retry(id, 'client', undefined, target))
+      const first = attempt.run(send, busy)
+      void attempt.run(send, busy)
+      await sessions.cancelContinue(id)
+      await first
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(sessions.summary(id).lastTurn?.endedAt).toBe(now)
+      expect(h.promptCalls).toHaveLength(2)
+      expect(busy).toHaveBeenLastCalledWith(false)
+      await attempt.run(send, busy)
+      expect(send).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(busy).toHaveBeenLastCalledWith(true)
+    })
+
+    it.each([false, true])(
+      'rejects a stale client after another question fails (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        sessions.watch(id, 'slow-client')
+        sessions.watch(id, 'current-client')
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        const stale = await failure()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
+        const current = await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(current.noticeId).not.toBe(stale.noticeId)
+        const target = switching ? backup : undefined
+        expect(await sessions.retry(id, 'slow-client', target, stale)).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(3)
+        expect(await sessions.retry(id, 'current-client', target, current)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(4))
+        expect(JSON.stringify(h.promptCalls[3]?.blocks).match(/Question B/g)).toHaveLength(1)
+      },
+    )
+
+    const git: ThreadEntry = { kind: 'git', id: 'branch', event: 'branch', branch: 'topic' }
+    const updates: ThreadEntry[] = [
+      git,
+      {
+        kind: 'notice',
+        id: 'dismissed',
+        severity: 'error',
+        title: 'Dismissed',
+        cause: 'turn_failed',
+        dismissed: true,
+      },
+      { kind: 'notice', id: 'info', severity: 'info', title: 'Kept worktree' },
+    ]
+
+    for (const update of updates) {
+      it.each([false, true])(
+        `keeps legacy retries after ${update.id} (switch %s)`,
+        async (switching) => {
+          const { sessions, id, h, failure, append } = await setup()
+          await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+          await failure()
+          append(update)
+          expect((await sessions.snapshot(id)).entries.at(-1)?.id).toBe(update.id)
+          expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('resent')
+          await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+          expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+          expect(h.promptCalls[2]?.agentId).toBe(switching ? backup.agentId : 'antigravity')
+        },
+      )
+    }
+
+    it.each([false, true])(
+      'rechecks legacy retries when a plan arrives before sending (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+        await failure()
+        const retry = sessions.retry(id, 'legacy', switching ? backup : undefined)
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await retry).toBe('skipped')
+        expect(h.promptCalls).toHaveLength(2)
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+      },
+    )
+
+    it('keeps legacy retries when git arrives as handoff completes', async () => {
+      const { sessions, id, h, failure, agents, append } = await setup()
+      await sessions.prompt(id, [{ type: 'text', text: 'Try again' }])
+      await failure()
+      agents.sessionsChanged = (agentId) => {
+        if (agentId === backup.agentId) queueMicrotask(() => append(git))
+      }
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('resent')
+      expect((await sessions.snapshot(id)).entries).toContainEqual(expect.objectContaining(git))
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(backup.agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Try again')
+    })
+
+    it('continues a background wakeup after a limit without a retryable notice', async () => {
+      const { sessions, id, h, target } = await setup()
+      const now = 1_800_000_000_000
+      h.agentLimits.antigravity = [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt: now + 7_200_000,
+          state: 'reached',
+          observedAt: now,
+        },
+      ]
+      target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+      target.apply({
+        patches: [],
+        effects: [
+          {
+            kind: 'agentTurn',
+            phase: 'failed',
+            error: new AgentRequestError('agent_error', LIMIT_ERR),
+          },
+        ],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('limit'))
+      const notice = (await sessions.snapshot(id)).entries.findLast((e) => e.kind === 'notice')
+      expect(notice).toBeDefined()
+      expect(notice?.cause).toBeUndefined()
+      h.setPromptHandler(async () => ({ stopReason: 'end_turn', tokens: null }))
+      expect(await sessions.retry(id, 'legacy', backup)).toBe('started')
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(h.promptCalls).toHaveLength(2)
+      expect(h.promptCalls[1]?.agentId).toBe(backup.agentId)
+    })
+
+    it.each([false, true])(
+      'retries a terminal failure for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        const target = switching ? backup : undefined
+        expect(await sessions.retry(id, 'legacy', target)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('Question A')
+        await failure()
+      },
+    )
+
+    it.each([false, true])(
+      'does not retry past a late plan for legacy clients (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question A' }])
+        await failure()
+        await sessions.prompt(id, [{ type: 'text', text: 'Question B' }])
+        await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        expect(await sessions.retry(id, 'legacy', switching ? backup : undefined)).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(3)
+      },
+    )
+
+    it.each([false, true])(
+      'drops a retry when a later failure arrives for the same prompt (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        let target: SessionTarget | undefined
+        h.setPromptHandler(async (_, _acp, _blocks, current) => {
+          target = current
+          throw new AgentRequestError('agent_error', 'Temporary failure')
+        })
+        await sessions.prompt(id, [{ type: 'text', text: 'Check once' }])
+        const clicked = await failure()
+        const retry = sessions.retry(id, 'client', switching ? backup : undefined, clicked)
+        target!.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'notice',
+                id: 'later-failure',
+                severity: 'error',
+                cause: 'turn_failed',
+                title: 'Later failure',
+              },
+            },
+          ],
+          effects: [],
+        })
+        expect(await retry).toBe('skipped')
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(2)
+      },
+    )
+
+    it('rejects a delayed second click when a new failure reuses the same card and clock tick', async () => {
+      const { sessions, id, h, failure } = await setup()
+      await sessions.prompt(id, [{ type: 'text', text: 'Try once' }])
+      const first = await failure()
+      expect(await sessions.retry(id, 'current-client', undefined, first)).toBe('resent')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const next = await failure()
+      expect(next.noticeId).toBe(first.noticeId)
+      expect(await sessions.retry(id, 'slow-client', undefined, first)).toBe('skipped')
+      expect(next.turnId).not.toBe(first.turnId)
+      expect(h.promptCalls).toHaveLength(3)
+    })
+
+    it('resends the original image once on handoff after a late plan', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.getRuntime('antigravity').init.capabilities.prompt.image = true
+      const image = { kind: 'image' as const, mimeType: 'image/png', data: 'AAAA' }
+      await sessions.prompt(id, [
+        { type: 'text', text: 'Check this picture' },
+        { type: 'ref', ref: image },
+      ])
+      const failed = await failure()
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      const result = await sessions.retry(id, 'client', backup, failed)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const call = h.promptCalls[2]!
+      expect(call.agentId).toBe(backup.agentId)
+      expect(call.blocks).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('First question') }),
+        { type: 'text', text: 'Check this picture' },
+        { type: 'image', mimeType: image.mimeType, data: image.data },
+      ])
+      expect(JSON.stringify(call.blocks).match(/Check this picture/g)).toHaveLength(1)
+      expect(result).toBe('resent')
+    })
+
+    it('never resends a display-only report in place of the original question', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.setPromptHandler(async () => {
+        if (h.promptCalls.length === 2)
+          await sessions.showBotReport(id, 'Only for display', reportFrom('child'))
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      const prompt = [{ type: 'text' as const, text: 'Actual question' }]
+      await sessions.prompt(id, prompt)
+      const failed = await failure()
+      expect((await sessions.snapshot(id)).entries.at(-2)).toMatchObject({ shown: true })
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      await sessions.retry(id, 'client', undefined, failed)
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.blocks).toEqual(prompt)
+    })
+
+    it('keeps display-only reports out of handoff history after real progress', async () => {
+      const { sessions, id, h, failure } = await setup()
+      h.setPromptHandler(async (_, _acp, _blocks, target) => {
+        if (h.promptCalls.length === 2) {
+          h.emitReply(target, 'Partial answer')
+          await sessions.showBotReport(id, 'Display only', reportFrom('child'))
+        }
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      await sessions.prompt(id, [{ type: 'text', text: 'Original question' }])
+      const failed = await failure()
+      expect(sessions.planSet(id, [...plan])).toBe(true)
+      expect(await sessions.retry(id, 'client', backup, failed)).toBe('started')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      const sent = JSON.stringify(h.promptCalls[2]!.blocks)
+      expect(sent).toContain('Partial answer')
+      expect(sent).not.toContain('Display only')
+    })
+
+    it.each(['incomplete', 'legacy'])(
+      'skips an ambiguous %s report batch before handoff',
+      async (kind) => {
+        const { sessions, id, h, failure } = await setup()
+        h.setPromptHandler(async (_, _acp, _blocks, target) => {
+          target!.apply({
+            effects: [],
+            patches: ['alpha', 'beta'].map((sender, index) => ({
+              op: 'entry.add' as const,
+              entry: {
+                kind: 'user' as const,
+                id: sender,
+                from: reportFrom(sender),
+                ...(kind === 'incomplete' ? { reportBatch: { id: sender, index, size: 2 } } : {}),
+                content: [{ type: 'text' as const, text: sender }],
+              },
+            })),
+          })
+          throw new AgentRequestError('agent_error', 'Temporary failure')
+        })
+        await sessions.prompt(id, [{ type: 'text', text: 'Start work' }])
+        const failed = await failure()
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        for (const target of [undefined, backup]) {
+          expect(await sessions.retry(id, 'client', target, failed)).toBe('skipped')
+        }
+        expect(sessions.summary(id).agentId).toBe('antigravity')
+        expect(h.promptCalls).toHaveLength(2)
+      },
+    )
+
+    it.each([false, true])(
+      'replays the complete report batch once after reopen (switch %s)',
+      async (switching) => {
+        const { sessions, id, h, failure } = await setup()
+        await Promise.all([
+          sessions.deliverWorkflowReport(id, 'Alpha finished', reportFrom('alpha')),
+          sessions.deliverWorkflowReport(id, 'Beta finished', reportFrom('beta')),
+        ])
+        const failed = await failure()
+        const original = h.promptCalls[1]!.blocks as PromptBlock[]
+        expect(original).toHaveLength(1)
+        expect(JSON.stringify(original)).toMatch(/Alpha finished.*Beta finished/)
+        expect(sessions.planSet(id, [...plan])).toBe(true)
+        await sessions.flush()
+        sessions.shutdown()
+        const reopened = h.makeManager().sessions
+        await reopened.load()
+        const result = await reopened.retry(id, 'client', switching ? backup : undefined, failed)
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        const blocks = h.promptCalls[2]!.blocks as PromptBlock[]
+        expect(blocks.at(-1)).toEqual(original[0])
+        expect(JSON.stringify(blocks).match(/Alpha finished/g)).toHaveLength(1)
+        expect(JSON.stringify(blocks).match(/Beta finished/g)).toHaveLength(1)
+        expect(result).toBe('resent')
+      },
+    )
+  })
+
+  it.each(['sign-in', 'retry', 'switch'])(
+    'recovers after %s without replaying a dispatched card answer',
+    async (recovery) => {
+      const repo = path.join(dir, 'repo-card-auth')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      await sessions.load()
+      const agentId = 'antigravity'
+      const { id } = await sessions.create({
+        agentId,
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Start' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      h.setPromptHandler(async () => {
+        if (h.promptCalls.length === 2) {
+          throw new AgentRequestError('auth_required', 'Sign in required')
+        }
+        return { stopReason: 'end_turn', tokens: null }
+      })
+      await sessions.sendCardAnswer(id, 'Card answer')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('auth_required'))
+      expect(h.promptCalls[1]?.blocks).toEqual([{ type: 'text', text: 'Card answer' }])
+
+      if (recovery === 'sign-in') agents.hooks.signedIn(agentId)
+      else if (recovery === 'switch')
+        await sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      else await sessions.retry(id)
+
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      expect(h.promptCalls).toHaveLength(2)
+      await sessions.prompt(id, [{ type: 'text', text: 'New request' }])
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.agentId).toBe(recovery === 'switch' ? 'antigravity~2' : agentId)
+      expect(JSON.stringify(h.promptCalls[2]?.blocks)).toContain('New request')
+    },
+  )
+
+  it.each(['role resolution', 'handoff', 'handoff completion'])(
+    'drops a staged retry superseded by output during %s',
+    async (phase) => {
+      const repo = path.join(dir, 'repo-stale-switch')
+      await mkdir(repo, { recursive: true })
+      const h = createMultiAccountHarness(1_800_000_000_000)
+      const { sessions, agents } = h.makeManager()
+      let target: SessionTarget | undefined
+      h.setPromptHandler(async (_agentId, _acpId, _blocks, current) => {
+        target = current
+        if (phase === 'handoff') h.emitReply(current, 'Partial progress')
+        throw new AgentRequestError('agent_error', 'Temporary failure')
+      })
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'antigravity',
+        projectPath: repo,
+        prompt: [{ type: 'text', text: 'Failed request' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      const connection = h.getRuntime('antigravity').connection
+      const unregister = connection.unregister
+      if (phase === 'handoff') {
+        connection.unregister = (key) => {
+          h.emitReply(target, 'Late result')
+          unregister(key)
+        }
+      } else if (phase === 'handoff completion') {
+        agents.sessionsChanged = (agentId) => {
+          if (agentId === 'antigravity~2') queueMicrotask(() => h.emitReply(target, 'Late result'))
+        }
+      }
+      const retry = sessions.retry(id, undefined, { agentId: 'antigravity~2' })
+      if (phase === 'role resolution') h.emitReply(target, 'Late result')
+      const result = await retry
+      const snapshot = await sessions.snapshot(id)
+      expect(snapshot.entries).toContainEqual(expect.objectContaining({ markdown: 'Late result' }))
+      if (phase !== 'handoff completion') {
+        expect(snapshot.session.agentId).toBe('antigravity')
+        expect(snapshot.entries.some((entry) => entry.kind === 'takeover')).toBe(false)
+      }
+      expect(h.promptCalls).toHaveLength(1)
+      expect(snapshot.session.status).not.toBe('running')
+      expect(result).toBe('skipped')
+    },
+  )
 
   it('sessions.retry 携带 switchAgent 时先交接上下文到新账号并重跑失败回合，且不把失败消息重复塞进 earlier_conversation', async () => {
     const repo = path.join(dir, 'repo-retry-switch-account')
@@ -41699,6 +42186,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     let nextError = 'temporary upstream 503'
     let emitBeforeFail = false
     const batches: PatchBatch[] = []
+    const attempts: unknown[] = []
+    const returnedCleared = vi.fn()
 
     const connection = {
       isClosed: false,
@@ -41709,7 +42198,8 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       reopen: () => {},
       newSession: async () => ({ sessionId: 'acp-5152', config: [] }),
       resumeSession: async () => ({ config: [] }),
-      prompt: async () => {
+      prompt: async (_id: string, blocks: unknown) => {
+        attempts.push(blocks)
         if (emitBeforeFail && registeredTarget) {
           const id = registeredTarget.context().nextId()
           registeredTarget.apply({
@@ -41738,7 +42228,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
         capabilities: {
           resumeSession: true,
           loadSession: false,
-          prompt: { image: false, audio: false, embeddedContext: false },
+          prompt: { image: true, audio: false, embeddedContext: false },
         },
       },
       connection,
@@ -41747,7 +42237,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const { sessions } = manager(
       {},
       {
-        events: { patches: (batch) => batches.push(batch) },
+        events: { returnedCleared, patches: (batch) => batches.push(batch) },
         agents: {
           name: () => 'Claude Code',
           has: () => true,
@@ -41768,7 +42258,10 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const created = await sessions.create({
       agentId: 'claude-code',
       projectPath: repo,
-      prompt: [{ type: 'text', text: 'do the task' }],
+      prompt: [
+        { type: 'text', text: 'do the task' },
+        { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'AAAA' } },
+      ],
     })
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.reason).toBe('failed')
@@ -41786,11 +42279,31 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       description: 'temporary upstream 503',
     })
 
-    // 1. Manual retry failing with the same error and no output reuses the exact notice without stacking.
-    await sessions.retry(created.id)
+    // A late plan can arrive while idle. Two clicks must start only one new attempt.
+    returnedCleared.mockClear()
+    expect(
+      sessions.planSet(created.id, [
+        { content: 'Check result', priority: 'medium', status: 'completed' },
+      ]),
+    ).toBe(true)
+    expect((await sessions.snapshot(created.id)).entries.at(-1)?.kind).toBe('plan')
+    const retryCard = (notice: (typeof initialNotices)[number]) =>
+      sessions.retry(created.id, 'paired-phone', undefined, {
+        noticeId: notice.id,
+        turnId: notice.retryTurnId!,
+      })
+    const first = initialNotices[0]!
+    const retries = await Promise.all([retryCard(first), retryCard(first)])
+    expect(retries.sort()).toEqual(['resent', 'skipped'])
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).status).toBe('ready')
     })
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual([
+      { type: 'text', text: 'do the task' },
+      { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ])
+    expect.soft(returnedCleared).toHaveBeenCalledTimes(1)
     const afterSameRetry = (await sessions.snapshot(created.id)).entries.filter(
       (e) => e.kind === 'notice',
     )
@@ -41813,7 +42326,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     sessions.watch(created.id, 'paired-phone')
     batches.length = 0
     nextError = 'gateway timeout 504'
-    await sessions.retry(created.id)
+    await retryCard(afterSameRetry[0]!)
     await vi.waitFor(() => {
       const notices = sessions.summary(created.id).lastTurn?.error
       expect(notices).toBe('gateway timeout 504')
@@ -41852,7 +42365,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.
     emitBeforeFail = true
     nextError = 'stream interrupted mid-reply'
-    await sessions.retry(created.id)
+    await retryCard(afterChangedRetry[0]!)
     await vi.waitFor(() => {
       expect(sessions.summary(created.id).lastTurn?.error).toBe('stream interrupted mid-reply')
     })
@@ -41867,6 +42380,41 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       cause: 'turn_failed',
       description: 'stream interrupted mid-reply',
     })
+
+    // The host may receive output while Retry is recovering launch options.
+    returnedCleared.mockClear()
+    const retry = sessions.retry(created.id)
+    registeredTarget!.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            id: registeredTarget!.context().nextId(),
+            kind: 'agent',
+            markdown: 'Late reply',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(await retry).toBe('skipped')
+    expect(returnedCleared).not.toHaveBeenCalled()
+    expect(sessions.summary(created.id).status).toBe('ready')
+
+    // A card answer goes to the agent once, even if that turn also fails.
+    emitBeforeFail = false
+    await sessions.sendCardAnswer(created.id, 'Approved on the card')
+    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    expect(attempts.at(-1)).toEqual([{ type: 'text', text: 'Approved on the card' }])
+    expect((await sessions.snapshot(created.id)).entries.at(-2)).toMatchObject({
+      kind: 'user',
+      approval: true,
+    })
+    await sessions.retry(created.id)
+    expect(sessions.summary(created.id).status).toBe('ready')
+    expect(attempts).toHaveLength(5)
   })
 })
 
@@ -57315,5 +57863,247 @@ describe('creating new top-level sessions on an existing worktree (#5763)', () =
       sessions.create({ agentId: 'claude-code', projectPath: repo, worktree: { path: wtPath } }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await sessions.flush()
+  })
+})
+
+describe('role start options', () => {
+  function providerManager() {
+    const providers = new AgentProviderManager({
+      platform: 'darwin',
+      home: dir,
+      agents: {
+        harnessOf,
+        nameOf: () => 'Codex',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['codex'],
+      },
+      persistence: {
+        read: () => ({ bindings: [] }),
+        readAll: () => ({}),
+        write: async () => {},
+      },
+      port: {
+        listProviders: async () => [],
+        getProvider: async () => null,
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => {
+          throw new Error('Unexpected provider import')
+        },
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(dir, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(dir, 'backups.json'), log),
+        log,
+        key: () => Buffer.alloc(32),
+      }),
+    })
+    vi.spyOn(providers, 'prepareSessionLaunch').mockImplementation(
+      async ({ providerId, model }) => ({
+        providerId,
+        model,
+        protocol: 'responses',
+        converted: false,
+        launch: { env: {}, codexThreadConfig: { modelProvider: providerId, model, config: {} } },
+      }),
+    )
+    return providers
+  }
+
+  const both = { model: 'B', effort: 'HIGH' }
+  const values = (engine: string, depth: string) => ({ engine, depth })
+  const defaults = values('a', 'low')
+  const suggested = values('b', 'high')
+
+  it.each([
+    ['fresh', both, suggested, defaults],
+    ['prepared', both, suggested, defaults],
+    ['model override', both, values('c', 'high'), values('c', 'low')],
+    ['effort override', both, values('b', 'medium'), values('a', 'medium')],
+    ['already active', both, suggested, defaults],
+    ['effort only', { effort: 'high' }, values('c', 'high'), values('c', 'low')],
+    ['manual', null, suggested, suggested],
+    ['names', { model: 'model B', effort: 'DEEP' }, suggested, defaults],
+    ['new levels', both, suggested, defaults],
+    ['missing', { model: 'other', effort: 'extreme' }, suggested, suggested],
+    ['another agent', { ...both, agent: 'pi' }, suggested, suggested],
+    ['disabled default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['hidden default', { ...both, agent: 'codex' }, suggested, defaults],
+    ['preferred instance', { ...both, agent: 'codex' }, suggested, defaults],
+    ['second instance', { ...both, agent: 'codex' }, suggested, suggested],
+    ['prepared only value', both, suggested, defaults],
+    ['model only', { model: 'b' }, suggested, defaults],
+    ['switch role', { model: 'c' }, values('c', 'low'), defaults],
+    ['reload role', { model: 'a', effort: 'low' }, defaults, defaults],
+    ['removed role with request id', null, values('a', 'medium'), values('a', 'medium')],
+    ['target only effort', both, values('b', 'medium'), values('a', 'medium')],
+    ['empty cache', both, suggested, {}],
+    ['provider', { effort: 'high' }, suggested, defaults],
+  ] as const)('%s', async (scenario, suggests, picks, expected) => {
+    type State = typeof defaults & { extra?: boolean }
+    const config = ({ engine, depth, extra }: State): ConfigOption[] => [
+      {
+        id: 'engine',
+        category: 'model',
+        name: 'Model',
+        type: 'select',
+        value: engine,
+        choices: ['a', 'b', 'c'].map((value) => ({ value, name: `Model ${value}` })),
+      },
+      {
+        id: 'depth',
+        category: 'thought_level',
+        name: 'Reasoning',
+        type: 'select',
+        value: depth,
+        choices: [
+          ...(scenario === 'model only' && engine === 'b' ? [] : [{ value: 'low', name: 'Low' }]),
+          ...(scenario === 'target only effort' && engine === 'a'
+            ? []
+            : [{ value: 'medium', name: 'Medium' }]),
+          ...(scenario === 'new levels' && engine === 'a' ? [] : [{ value: 'high', name: 'Deep' }]),
+        ],
+      },
+      { id: 'extra', category: 'other', name: 'Extra', type: 'boolean', value: extra ?? false },
+    ]
+    const instance = scenario === 'preferred instance' || scenario === 'second instance'
+    const fallbackAgent = scenario === 'disabled default' || scenario === 'hidden default'
+    const agentId = instance || fallbackAgent ? 'codex~work' : 'codex'
+    const provider = scenario === 'provider' ? { providerId: 'custom', model: 'b' } : undefined
+    const base = { agentId, projectPath: dir } as const
+    const options = new AgentOptionsStore({ file: agentOptionsFile(dir, log), changed: () => {} })
+    const initial = scenario === 'already active' ? suggested : defaults
+    const own = config(initial)
+    if (scenario !== 'empty cache') {
+      options.started(agentId, own, dir)
+      options.chose(agentId, own[0]!, 'a', own)
+      options.chose(agentId, own[1]!, 'low', own)
+    }
+    const states = new Map<string, State>()
+    const runtime = {
+      agentId,
+      init: { capabilities: { prompt: {}, closeSession: true } },
+      connection: {
+        isClosed: false,
+        closed: new Promise<void>(() => {}),
+        register: () => {},
+        unregister: () => {},
+        closeSession: async () => {},
+        newSession: async (_cwd: string, opts?: SessionOptions) => {
+          const sessionId = `role-${states.size}`
+          const engine = opts?.providerLaunch?.codexThreadConfig?.model ?? initial.engine
+          const state = { ...initial, engine }
+          states.set(sessionId, state)
+          return { sessionId, config: config(state) }
+        },
+        setConfigOption: async (id: string, key: string, value: string | boolean) => {
+          const next = { ...states.get(id)!, [key]: value }
+          if (scenario === 'model only' && key === 'engine' && value === 'b') next.depth = 'high'
+          states.set(id, next)
+          return config(next)
+        },
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        options,
+        settings: { agentOrder: scenario === 'preferred instance' ? [agentId] : [] },
+        ...(provider && { agentProviders: providerManager() }),
+        agents: {
+          ids: () => {
+            if (instance) return ['codex~alpha', agentId]
+            return fallbackAgent ? ['codex', agentId] : [agentId]
+          },
+          name: () => 'Codex',
+          signedIn: () => {},
+          status: (id: AgentId) => ({
+            id,
+            disabled: scenario === 'disabled default' && id === 'codex',
+            hidden: scenario === 'hidden default' && id === 'codex',
+            state: 'ready',
+            capabilities: runtime.init.capabilities,
+            limits: [],
+          }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        roles: {
+          resolve: async (ref) => ({
+            ref,
+            title: 'Writer',
+            instructions: 'Write.',
+            needs: { skills: [], mcp: [] },
+            suggests: suggests ?? {},
+          }),
+          find: async () => null,
+        },
+      },
+    )
+    await sessions.load()
+    const borrow = scenario === 'prepared only value'
+    const identified = scenario === 'removed role with request id'
+    const prepared =
+      scenario === 'prepared' ||
+      identified ||
+      borrow ||
+      scenario === 'target only effort' ||
+      provider ||
+      scenario === 'model only' ||
+      scenario === 'switch role' ||
+      scenario === 'reload role'
+        ? await sessions.prepare({ ...base, ...(borrow && { options: { extra: true } }) }, 'win')
+        : null
+    if (prepared && scenario === 'target only effort') {
+      await expect(sessions.setConfigOption(prepared.id, 'depth', 'medium')).rejects.toThrow()
+    }
+    // An unpicked level on a role model is left to the live agent.
+    const submitted = scenario === 'model only' ? { engine: 'b' } : picks
+    const first = await sessions.create(
+      {
+        ...base,
+        ...(prepared && { preparedId: prepared.id }),
+        ...(identified && { requestId: 'manual-after-role' }),
+        ...(suggests && { role: 'writer' }),
+        ...(provider && { provider }),
+        options: provider ? { ...picks, engine: 'c' } : submitted,
+      },
+      'win',
+    )
+    const actual = async (id: string) =>
+      Object.fromEntries((await sessions.snapshot(id)).session.config.map((o) => [o.id, o.value]))
+    expect(await actual(first.id)).toMatchObject(picks)
+    if (identified) {
+      expect(first.id).not.toBe(prepared?.id)
+      expect(await actual(prepared!.id)).toMatchObject(defaults)
+    }
+    if (borrow) expect(await actual(first.id)).toMatchObject({ extra: true })
+    if (provider) expect(first.provider).toMatchObject(provider)
+    expect(options.rememberedOf(agentId)).toEqual(expected)
+    if (prepared) await sessions.discard(prepared.id)
+    const next = await sessions.create(base, 'win')
+    const fallback = scenario === 'empty cache' || scenario === 'target only effort'
+    expect(await actual(next.id)).toMatchObject(fallback ? defaults : expected)
+    if (scenario === 'fresh') {
+      await sessions.setConfigOption(first.id, 'depth', 'medium')
+      expect(options.rememberedOf(agentId)).toEqual(values('a', 'medium'))
+    }
+    if (scenario === 'prepared') {
+      // Removing the role restores explicit adoption. Only the manual effort goes to the host.
+      const warm = await sessions.prepare(base, 'win')
+      const manual = values('a', 'medium')
+      expect(await actual(warm.id)).toMatchObject(defaults)
+      await sessions.setConfigOption(warm.id, 'depth', 'medium')
+      const adopted = await sessions.create(
+        { ...base, preparedId: warm.id, options: manual },
+        'win',
+      )
+      expect(adopted.id).toBe(warm.id)
+      expect(await actual(adopted.id)).toMatchObject(manual)
+      expect(options.rememberedOf(agentId)).toEqual(manual)
+      expect(await actual((await sessions.create(base, 'win')).id)).toMatchObject(manual)
+    }
+    await options.flush()
   })
 })

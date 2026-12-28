@@ -2065,7 +2065,9 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     const { optionsSeen } = h.agents.hooks
     h.agents.hooks = {
       ...h.agents.hooks,
-      optionsKnown: () => true,
+      // A version probe can refresh known lists during detection. Publish the fixture's
+      // snapshot only once noteOptionsObserved has associated it with the program.
+      optionsKnown: () => program !== null,
       optionsMeta: () => ({ observedAt, configFingerprint: null, config, program }),
       optionsProgramSeen: (_id, mark) => {
         program = mark
@@ -2080,6 +2082,7 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     }
     try {
       await h.agents.detectAll()
+      expect(await h.agents.hasStaleConfigOptions('cursor')).toBe(false)
       await h.agents.noteOptionsObserved('cursor')
       expect(program).not.toBeNull()
       await h.agents.readOptions('cursor')
