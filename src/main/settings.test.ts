@@ -4197,6 +4197,23 @@ describe('host computerUse setting exposure to paired devices', () => {
     }
   })
 
+  it('retains installation bindings when an older controller removes another app', async () => {
+    const store = await SettingsStore.load(dir)
+    const editor = { id: 'Editor.exe', name: 'Editor' }
+    const bindings = [
+      { ...editor, installRoot: 'C:/Editor', publisher: 'Example' },
+      { ...editor, installRoot: 'D:/Editor', publisher: 'Example' },
+    ]
+    store.update({ computerUse: { allowedApps: [...bindings, { id: 'Mail.exe', name: 'Mail' }] } })
+    store.update({ computerUse: { allowedApps: [editor] } })
+    await store.flush()
+    const restored = await SettingsStore.load(dir)
+    expect(restored.get().computerUse.allowedApps).toEqual(bindings)
+    restored.update({ computerUse: { allowedApps: [] } })
+    expect(restored.get().computerUse.allowedApps).toEqual([])
+    await restored.flush()
+  })
+
   it('normalizes new allowComputerApp ids while matching existing mixed-case allowedApps and blockedApps', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-allowed-case-'))
     try {
@@ -7637,6 +7654,30 @@ describe('withAgentBinary restoring uninstalled harnesses (#6538)', () => {
 })
 
 describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
+  it('recovers preferences from the last completed write without restoring access', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { theme: 'light' } })
+    await store.flush()
+    store.update({
+      general: { language: 'en' },
+      appearance: { theme: 'dark' },
+      computerUse: { enabled: true },
+    })
+    await store.flush()
+    const path = join(dir, 'settings.preferences.json')
+    const backup = JSON.parse(await readFile(path, 'utf8'))
+    expect(backup.preferences).not.toHaveProperty('computerUse')
+    backup.preferences.computerUse = { enabled: true }
+    await writeFile(path, JSON.stringify(backup))
+    await save('{"version":1,')
+    const restored = await SettingsStore.load(dir)
+    expect(restored.get().computerUse.enabled).toBe(false)
+    expect(restored.get().general.language).toBe('en')
+    expect(restored.get().appearance.theme).toBe('dark')
+    await restored.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.theme).toBe('dark')
+  })
+
   it('rejects flush() when writing settings.json fails and persists once storage recovers', async () => {
     const store = await SettingsStore.load(dir)
     store.update({ appearance: { theme: 'light' } })

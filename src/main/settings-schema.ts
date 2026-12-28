@@ -170,6 +170,7 @@ import {
   normalizeComputerApp,
   normalizeComputerAppId,
   sameComputerAppGrant,
+  retainAppBindings,
   sameComputerAppId,
   readComputerApps,
 } from '@shared/computer-use'
@@ -2984,6 +2985,9 @@ export function mergeSettings(
   }
   if (patch.computerUse !== undefined) {
     const cu = edit('computerUse')
+    if (patch.computerUse.allowedApps) {
+      cu.allowedApps = retainAppBindings(current.computerUse.allowedApps, cu.allowedApps)
+    }
     if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
       cu.allowedApps = cu.allowedApps.filter(
         (app) => !cu.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),

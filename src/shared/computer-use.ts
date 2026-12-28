@@ -236,6 +236,32 @@ export function isComputerApp(value: unknown): value is ComputerApp {
   )
 }
 
+/**
+ * An older controller returns the whole list when removing one app, with just ids and names.
+ * Retain the bindings of the entries it kept. Removing an id still removes all its grants.
+ */
+export function retainAppBindings(current: ComputerApp[], edited: ComputerApp[]): ComputerApp[] {
+  const grants = new Map<string, ComputerApp[]>()
+  for (const app of current) {
+    const id = normalizeComputerAppId(app.id)
+    const entries = grants.get(id) ?? []
+    entries.push(app)
+    grants.set(id, entries)
+  }
+  const scoped = new Set(
+    edited
+      .filter((app) => app.installRoot || app.publisher)
+      .map((app) => normalizeComputerAppId(app.id)),
+  )
+  return edited.flatMap((app) => {
+    if (app.installRoot || app.publisher) return [app]
+    const id = normalizeComputerAppId(app.id)
+    const known = grants.get(id)
+    if (!known || known.some((grant) => !grant.installRoot && !grant.publisher)) return [app]
+    return scoped.has(id) ? [] : structuredClone(known)
+  })
+}
+
 /** What the user answered a session's first use of an app. */
 export type ComputerAppDecision = 'session' | 'always' | 'deny'
 

@@ -96,6 +96,7 @@ interface SettingsDiskFingerprint {
   mtimeMs: number
   size: number
   hash: string
+  identity?: string
 }
 
 const MISSING_DISK_FINGERPRINT: SettingsDiskFingerprint = {
@@ -123,11 +124,13 @@ function nonRetryableSettingsError(message: string): SettingsError {
 
 async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead> {
   let text: string
+  let identity: string
   let mtimeMs: number
   let size: number
   for (let attempt = 0; ; attempt++) {
     try {
       const [info, content] = await Promise.all([stat(filePath), readFile(filePath, 'utf8')])
+      identity = fileIdentity(info)
       text = content
       mtimeMs = info.mtimeMs
       size = info.size
@@ -146,6 +149,7 @@ async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead
     mtimeMs,
     size,
     hash: hashSettingsText(text),
+    identity,
   }
   try {
     const value = JSON.parse(text) as unknown
@@ -160,14 +164,52 @@ async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead
   }
 }
 
-async function fingerprintAfterWrite(
+function fileIdentity(info: { dev: number; ino: number; birthtimeMs: number }): string {
+  return [info.dev, info.ino, info.birthtimeMs].join('/')
+}
+
+// Only the user's portable preferences, never credentials, permissions, commands or relay keys.
+// Filter again on read so a recovery file cannot supply arbitrary sections or executable paths.
+function preferenceCopy(raw: unknown): Record<string, unknown> {
+  const copy: Record<string, unknown> = { version: SETTINGS_VERSION }
+  if (!isRecord(raw)) return copy
+  for (const key of CHOICES) {
+    const [section, field, extra] = key.split('.')
+    if (!section || !field || extra) continue
+    if (!['general', 'appearance', 'thread', 'terminal', 'notifications', 'usage'].includes(section))
+      continue
+    const source = raw[section]
+    if (!isRecord(source) || !Object.hasOwn(source, field)) continue
+    const target = (copy[section] ??= {}) as Record<string, unknown>
+    target[field] = source[field]
+  }
+  return copy
+}
+
+async function readPreferenceCopy(path: string, identity?: string): Promise<unknown> {
+  if (!identity) return null
+  const backup = await readJsonFile(join(dirname(path), 'settings.preferences.json'))
+  if (backup.kind !== 'ok' || !isRecord(backup.value) || backup.value.identity !== identity)
+    return null
+  const copy = preferenceCopy(backup.value.preferences)
+  return parseSettingsFile(copy).problems.length === 0 ? copy : null
+}
+
+async function recordSettingsWrite(
   filePath: string,
   payload: string,
 ): Promise<SettingsDiskFingerprint> {
   const hash = hashSettingsText(payload)
   try {
     const info = await stat(filePath)
-    return { exists: true, mtimeMs: info.mtimeMs, size: info.size, hash }
+    const identity = fileIdentity(info)
+    const preferences = preferenceCopy(JSON.parse(payload))
+    await writeFileAtomic(
+      join(dirname(filePath), 'settings.preferences.json'),
+      JSON.stringify({ identity, preferences }) + '\n',
+      0o600,
+    ).catch((error) => log.warn('Could not save the local preference copy', error))
+    return { exists: true, mtimeMs: info.mtimeMs, size: info.size, hash, identity }
   } catch {
     return { exists: true, mtimeMs: 0, size: Buffer.byteLength(payload, 'utf8'), hash }
   }
@@ -549,10 +591,13 @@ export class SettingsStore {
         locked,
       )
     }
-    const loaded =
-      read.kind === 'ok'
-        ? parseSettingsFile(read.value)
-        : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    const backup =
+      read.kind === 'unreadable' || (read.kind === 'ok' && !isRecord(read.value))
+        ? await readPreferenceCopy(path, read.fingerprint.identity)
+        : null
+    const loaded = parseSettingsFile(backup ?? (read.kind === 'ok' ? read.value : null))
+    if (read.kind !== 'ok') loaded.problems = [read.reason]
+    else if (backup) loaded.problems = ['Invalid settings object']
     const preMigrationSnapshot = structuredClone(loaded.settings)
     if (read.kind === 'failed') loaded.settings.unread = true
     if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
@@ -708,7 +753,8 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const raw =
+      read.kind === 'ok' && isRecord(read.value) ? read.value : isRecord(backup) ? backup : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
     // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
     const rawAppearance =
@@ -741,9 +787,21 @@ export class SettingsStore {
     }
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
-      await noteSetAside(userDataPath, 'settings.json')
-      try {
+      const setAside = async (): Promise<void> => {
+        const latest = await readSettingsDiskState(path)
+        if (
+          latest.kind === 'failed' ||
+          latest.fingerprint.hash !== read.fingerprint.hash ||
+          latest.fingerprint.identity !== read.fingerprint.identity
+        ) {
+          throw new Error('Settings changed while loading')
+        }
+        await noteSetAside(userDataPath, 'settings.json')
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
+      }
+      try {
+        if (locked) await setAside()
+        else await withFileLock(path, setAside)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
         return new SettingsStore(path, settings, false, unset, userDataPath, savedListen)
@@ -1298,7 +1356,7 @@ export class SettingsStore {
     const read = await readSettingsDiskState(filePath)
     if (isDiskUnchanged(read, this.diskFingerprint)) {
       await writeFileAtomic(filePath, serializedLocal, 0o600)
-      this.diskFingerprint = await fingerprintAfterWrite(filePath, serializedLocal)
+      this.diskFingerprint = await recordSettingsWrite(filePath, serializedLocal)
       this.diskSnapshot = local
       return
     }
@@ -1316,7 +1374,7 @@ export class SettingsStore {
     const file = stamped(filePath, without(merged, unset))
     const payload = JSON.stringify(file, null, 2) + '\n'
     await writeFileAtomic(filePath, payload, 0o600)
-    this.diskFingerprint = await fingerprintAfterWrite(filePath, payload)
+    this.diskFingerprint = await recordSettingsWrite(filePath, payload)
     this.diskSnapshot = merged
     this.mergedWrite = { savedAt: stampOf(file), choices: this.syncChoices(merged, unset) }
 
