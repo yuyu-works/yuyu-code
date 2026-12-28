@@ -1426,6 +1426,7 @@ async function start(): Promise<void> {
   let remoteDesktopRef: RemoteDesktopHostService | null = null
   const computerOverlay = new ComputerOverlay({
     control: (sessionId, action) => agentHost.computerControl(sessionId, action),
+    privacyPass: (pass) => remoteDesktopRef?.privacyPass(pass),
     remoteDesktopControl: (action) => {
       if (action === 'rd-read-only') {
         void remoteDesktopRef?.demoteActiveControllerToReadOnly()
@@ -1647,6 +1648,8 @@ async function start(): Promise<void> {
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => agentHost.computerControl(sessionId, 'take-over'),
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    onPrivacyInput: () => computerOverlay.revealPrivacy(),
+    onPrivacyApplied: () => computerOverlay.raisePrivacy(),
     onPointerInput: (event, onPrimaryDisplay) =>
       computerOverlay.remotePointerInput(event, onPrimaryDisplay),
     ...hostSystem,
@@ -4196,6 +4199,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
   })
   const resumeConnections = (jumpMs?: number): void => {
+    remoteDesktop.resumePrivacy()
     betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()

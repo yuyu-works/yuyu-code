@@ -87,7 +87,7 @@ function RemoteDesktopFloatingLabel({
   const { t } = useTranslation(['control'])
   const box = useRef<HTMLDivElement>(null)
 
-  const triggerKey = `${rd.mode}|${rd.deviceId ?? ''}|${rd.deviceName}`
+  const triggerKey = `${rd.mode}|${rd.deviceId ?? ''}|${rd.deviceName}|${rd.covered ?? false}|${rd.reveal ?? 0}`
   const [prevTriggerKey, setPrevTriggerKey] = useState(triggerKey)
   const [tucked, setTucked] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -339,13 +339,15 @@ function RemoteDesktopFloatingLabel({
             </span>
             {isControl ? (
               <>
-                <button
-                  type="button"
-                  className="kco-float__btn"
-                  onClick={() => api.act('rd-read-only')}
-                >
-                  {t('actions.readOnly')}
-                </button>
+                {!rd.covered && (
+                  <button
+                    type="button"
+                    className="kco-float__btn"
+                    onClick={() => api.act('rd-read-only')}
+                  >
+                    {t('actions.readOnly')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="kco-float__btn kco-float__btn--quiet"
