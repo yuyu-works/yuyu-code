@@ -1250,6 +1250,33 @@ test('#399: UsageLimitsFeed decodes extraUsage and lastTurn fallback clears on f
   );
 });
 
+test("a workflow's result that comes after a failure leaves its Retry", () => {
+  const wire = makeWire();
+  const actions = (cause, summary, status = summary.status) => {
+    const opened = openSessionFromWire(wire, {
+      summary: { id: 's-result', agentId: 'codex', projectPath: '/repo', updatedAt: NOW, ...summary },
+      entries: [
+        { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Run' }] },
+        { id: 'n-failed', kind: 'notice', createdAt: NOW - 5_000, severity: 'error', cause, title: 'Failed' },
+        { id: 'result', kind: 'task_delivery', createdAt: NOW, taskId: 't', title: 'Export', status: 'done', steps: 1,
+          durationMs: 1, deliverables: [] },
+      ],
+    });
+    assert.equal(opened.thread.entries[2].kind, 'task_delivery');
+    const { origin } = summary;
+    return [
+      resolveNoticeCardActionsMap({ entries: opened.thread.entries, hasOlder: false, status, origin, online: true,
+        summary: opened.summary, activeAgentId: 'codex' })['n-failed']?.primaryAction,
+      resolveBotWorkFailure(opened.thread.entries, status, origin, opened.summary, 'codex', false, true)?.entryId,
+    ];
+  };
+  assert.deepEqual(actions('turn_failed', { origin: 'user', status: 'ready' }), ['retry', undefined]);
+  const work = { origin: 'bot_work', canRetryBotWorkWithAgent: true, lastTurn: { reason: 'failed', endedAt: NOW } };
+  assert.deepEqual(actions('turn_failed', { ...work, status: 'ready' }), ['retry', 'n-failed']);
+  // It could not start, which has a rule of its own.
+  assert.deepEqual(actions('start_failed', { ...work, status: 'failed' }), ['retry', 'n-failed']);
+});
+
 test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-session WorktreeGoneBar, and bot_work startup failures', () => {
   const wire = makeWire();
 

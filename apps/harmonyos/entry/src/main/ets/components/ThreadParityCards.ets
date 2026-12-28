@@ -5,7 +5,6 @@
 // - StepCheckCard (report_step / pick_step_agents check card, NO colored left stripe)
 // - ComputerUseLiveBanner ("Watch it live and take over · Open ›")
 // - AlsoOpenOnCapsule & BotWorkHeaderPill (Liquid Glass pills below session header)
-// - AwayBar (offline banner with timestamp + "Continue on another computer…")
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -1191,65 +1190,5 @@ export struct BotWorkHeaderPill {
     .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
     .clip(true)
     .onClick((): void => { if (this.canTap) this.onTap(); });
-  }
-}
-
-// ============================================================================
-// 8. AwayBar: Offline bar with offline timestamp & Continue on another computer
-// ============================================================================
-
-@Component
-export struct AwayBar {
-  @Prop hostName: string = '';
-  @Prop offlineSince: number = 0;
-  @Prop hasOtherHost: boolean = false;
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  onContinueElsewhere: () => void = () => {};
-
-  build() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.palette.warning });
-        Column({ space: 2 }) {
-          Text(sessionStrings(this.lang).away.replace('{host}', this.hostName))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2);
-          if (this.offlineSince > 0) {
-            Text(sessionStrings(this.lang).awaySince.replace('{time}', formatShortClock(this.offlineSince)))
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top);
-
-      if (this.hasOtherHost) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.control });
-            Text(sessionStrings(this.lang).awayContinueOnAnother)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control);
-          }
-        }
-        .height(34)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(10)
-        .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.onContinueElsewhere());
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .borderRadius(14)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.75, color: this.palette.line })
-    .alignItems(HorizontalAlign.Start);
   }
 }
