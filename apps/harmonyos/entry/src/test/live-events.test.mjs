@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
 import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
@@ -171,7 +172,7 @@ function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
