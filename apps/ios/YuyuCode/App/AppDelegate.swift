@@ -19,6 +19,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     LiveAnswers.dismiss = { dismissKey in
       await NotificationsModel.shared.dismissLiveActivity(dismissKey: dismissKey)
     }
+    if #unavailable(iOS 26.0) {
+      // The bar's material alone marks its edge, with no line across the page.
+      let bar = UINavigationBarAppearance()
+      bar.configureWithDefaultBackground()
+      bar.shadowColor = .clear
+      UINavigationBar.appearance().standardAppearance = bar
+      UINavigationBar.appearance().compactAppearance = bar
+    }
     #if DEBUG
       SystemGallery.start()
     #endif
@@ -60,6 +68,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return []
       }
     }
+    // Put back after it was opened, with the text it keeps: it is no news.
+    if content.sound == nil, PushNotice(userInfo: content.userInfo)?.typed != nil { return [.list] }
     if content.interruptionLevel == .passive && content.sound == nil {
       return [.banner, .list]
     }
@@ -132,16 +142,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
       return
     }
     if let optionId = notice.questionOptionId(for: action) {
-      await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: true, allows: false)
+      await NotificationsModel.shared.answerOption(
+        notice, optionId: optionId, isQuestion: true, allows: false, fromNotification: true)
       return
     }
     switch action {
-    case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true)
-    case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false)
+    case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true, fromNotification: true)
+    case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false, fromNotification: true)
     case PushNotice.quietAction: NotificationsModel.shared.quietBot(notice)
     case PushNotice.muteAction: await NotificationsModel.shared.muteFromNotification(notice)
     case PushNotice.viewArtifactAction: await NotificationsModel.shared.openDeliverableArtifact(notice)
-    case UNNotificationDefaultActionIdentifier, PushNotice.openAction: await NotificationsModel.shared.open(notice)
+    case UNNotificationDefaultActionIdentifier, PushNotice.openAction:
+      await NotificationsModel.shared.open(notice, from: response.notification.request)
     default: break
     }
   }

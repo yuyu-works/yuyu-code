@@ -8,6 +8,7 @@ enum HomeSize {
   static let edge: CGFloat = 16
   /// A project's or a computer's mark, 24 wide.
   static let mark: CGFloat = 24
+  static let session: CGFloat = 50
 }
 
 /// The one mark at a row's end.
@@ -39,7 +40,7 @@ enum HomeRowEnd: Equatable {
     }
     if let pull = node.session?.pr { return .pull(pull, unread: node.unseen) }
     if node.unseen { return .unread }
-    return node.updatedAt > 0 ? .time(RelativeTime.brief(node.updatedAt)) : .none
+    return node.updatedAt > 0 ? .time(RelativeTime.brief(node.host.clock.local(node.updatedAt))) : .none
   }
 }
 
@@ -48,11 +49,18 @@ struct HomeRowEndView: View {
 
   init(_ end: HomeRowEnd) { self.end = end }
 
+  private var wraps: Bool {
+    switch end {
+    case .waits, .counts(waiting: true, running: _, live: _): true
+    default: false
+    }
+  }
+
   var body: some View {
     Group {
       switch end {
       case .none: EmptyView()
-      case .waits: WaitDot(size: 9, still: true).frame(width: 18).accessibilityLabel("Needs you")
+      case .waits: Pill("Needs you", tone: .fox, lineLimit: 2, fixed: false)
       case .runs(let live, let step):
         HStack(spacing: 6) {
           if let step { Text(verbatim: step).foregroundStyle(Palette.ink3) }
@@ -89,7 +97,7 @@ struct HomeRowEndView: View {
     .font(Typography.scaled(15, relativeTo: .subheadline))
     .monospacedDigit()
     .lineLimit(1)
-    .fixedSize()
+    .fixedSize(horizontal: !wraps, vertical: true)
   }
 
   private var unread: some View {
@@ -109,8 +117,10 @@ struct HomeRowEndView: View {
 extension RelativeTime {
   /// The shortest a row can say it: "Now", "4m", "3h", "2d", then the day.
   static func brief(_ ms: Double, now: Date = .now) -> String {
+    guard ms.isFinite else { return "" }
     let date = Date(timeIntervalSince1970: ms / 1000)
     let seconds = now.timeIntervalSince(date)
+    guard seconds.isFinite else { return "" }
     if seconds < 60 { return String(localized: "Now") }
     if seconds < 3600 { return String(localized: "\(Int(seconds / 60))m") }
     if seconds < 86_400 { return String(localized: "\(Int(seconds / 3600))h") }
@@ -168,6 +178,8 @@ struct HomeComputerHeader: View {
   let running: Int
   /// Its state stands in a row of its own under the heading, which then folds nothing.
   var stateBelow = false
+  /// True when the enclosing section header attaches a native `UIContextMenuInteraction`.
+  var hasHeaderContextMenu = false
   let toggle: () -> Void
   @Environment(AppModel.self) private var app
 
@@ -220,6 +232,59 @@ struct HomeComputerHeader: View {
     }
     return Text(verbatim: host.compactHeaderConnection())
       .foregroundStyle(host.state == .reconnecting ? Palette.warning : Palette.ink3)
+  }
+}
+
+/// Home's Pinned section heading: matches `HomeComputerHeader` in by-computer mode and
+/// `HomePartHeader` in flat / single-computer mode, with item count and fold state.
+struct HomePinnedHeader: View {
+  let count: Int
+  let folded: Bool
+  let byComputer: Bool
+  let waiting: Int
+  let running: Int
+  let toggle: () -> Void
+
+  var body: some View {
+    Button(action: toggle) {
+      HStack(spacing: byComputer ? 10 : 8) {
+        if byComputer {
+          Image(icon: .pin).font(Typography.icon(18)).frame(width: HomeSize.mark)
+          Text("Pinned").font(Typography.scaled(16, .semibold, relativeTo: .callout))
+        } else {
+          Text("Pinned").font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+        }
+        Text(count, format: .number)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .monospacedDigit()
+          .foregroundStyle(Palette.faint)
+        Spacer(minLength: 8)
+        if folded {
+          HStack(spacing: 5) {
+            if waiting > 0 {
+              Text("Needs you")
+              Text(waiting, format: .number)
+            }
+            if running > 0 {
+              Text("Running")
+                .padding(.leading, waiting > 0 ? 6 : 0)
+              Text(running, format: .number)
+            }
+          }
+          .font(Typography.scaled(15, relativeTo: .subheadline)).monospacedDigit().foregroundStyle(Palette.ink2)
+          .padding(.trailing, 6)
+          Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
+        }
+      }
+      .foregroundStyle(byComputer ? Palette.ink : Palette.ink3)
+      .frame(minHeight: byComputer ? HomeSize.row : HomeSize.part)
+      .padding(.horizontal, HomeSize.edge)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+    .accessibilityHint(folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
   }
 }
 

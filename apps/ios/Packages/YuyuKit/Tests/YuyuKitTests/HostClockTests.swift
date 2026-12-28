@@ -79,6 +79,73 @@ private let nowMs = 1_800_000_000_000.0
   }
 }
 
+/// This device five minutes ahead of the host, five behind, and right.
+private let differences = [300_000.0, -300_000, 0]
+
+/// What says how long ago a time of the host's was.
+@MainActor
+@Suite struct HostClockAges {
+  @Test(arguments: differences) func countsFromTheHostsOwnClock(ahead: Double) {
+    let clock = HostClock()
+    clock.read(hostNow: nowMs - ahead, at: now)
+    let stamped = nowMs - ahead - 20_000
+    #expect(nowMs - clock.local(stamped) == 20_000)
+  }
+}
+
+/// What counts down to a time the host set.
+@MainActor
+@Suite struct HostCountdowns {
+  /// The clock of a host this device is `ahead` milliseconds before.
+  private func hostClock(ahead: Double) -> HostClock {
+    let clock = HostClock()
+    clock.read(hostNow: nowMs - ahead, at: now)
+    return clock
+  }
+
+  private func request(ahead: Double, remainingMs: JSONValue?) throws -> DiscoveryConfirm {
+    let hostNow = nowMs - ahead
+    var asked: JSONObject = [
+      "state": "confirm",
+      "device": [
+        "name": "Sam's iPad", "model": "iPad Pro", "kind": "ios", "platform": "iPadOS 26.1", "known": false,
+      ],
+      "code": "482915", "startedAt": .double(hostNow), "expiresAt": .double(hostNow + 300_000),
+      "deviceConfirmed": false,
+    ]
+    if let remainingMs { asked["remainingMs"] = remainingMs }
+    let event = try #require(DiscoveryRequest(json: ["requestId": 1, "request": .object(asked)]))
+    return try #require(event.confirm)
+  }
+
+  @Test(arguments: differences) func aRequestInASessionHasTheTimeTheHostGaveIt(ahead: Double) {
+    let clock = hostClock(ahead: ahead)
+    let expiresAt = nowMs - ahead + 120_000
+    #expect(clock.secondsLeft(until: expiresAt, at: now) == 120)
+    #expect(clock.secondsLeft(until: expiresAt, at: now.addingTimeInterval(119)) == 1)
+    #expect(clock.secondsLeft(until: expiresAt, at: now.addingTimeInterval(121)) == 0)
+    #expect(clock.hostMs(now) == nowMs - ahead)
+  }
+
+  @Test(arguments: differences) func aDeviceToConfirmEndsWhenTheHostEndsIt(ahead: Double) throws {
+    // Just asked, then heard again with a minute left.
+    #expect(try request(ahead: ahead, remainingMs: 300_000).endsAt(arrived: now) == nowMs + 300_000)
+    #expect(try request(ahead: ahead, remainingMs: 60_000).endsAt(arrived: now) == nowMs + 60_000)
+    #expect(try request(ahead: ahead, remainingMs: 0).endsAt(arrived: now) == nowMs)
+    // Never longer than a request lasts.
+    #expect(try request(ahead: ahead, remainingMs: 900_000).endsAt(arrived: now) == nowMs + 300_000)
+  }
+
+  @Test(arguments: differences) func anOlderHostsRequestEndsByTheHostsTime(ahead: Double) throws {
+    let unsaid: [JSONValue?] = [nil, .null, "300000", -1]
+    for remainingMs in unsaid {
+      let confirm = try request(ahead: ahead, remainingMs: remainingMs)
+      #expect(confirm.remainingMs == nil)
+      #expect(confirm.endsAt(arrived: now) == nowMs - ahead + 300_000)
+    }
+  }
+}
+
 @MainActor
 @Suite struct HostClockRequests {
   private func near(_ clock: HostClock, _ offset: Double) -> Bool { abs(clock.offset - offset) < 1_500 }

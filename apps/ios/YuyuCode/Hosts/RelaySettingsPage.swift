@@ -167,7 +167,9 @@ struct RelaySettingsPage: View {
     switch entry.lockedReason {
     case .localMode: return String(localized: "Cloud services are off on \(host.displayName)")
     case .signedOut: return String(localized: "\(host.displayName) is signed out of Kettu")
-    case .proRequired: return String(localized: "Needs Kettu Pro")
+    case .proRequired:
+      let plan = YuyuBrand.shownName + " Pro"
+      return String(localized: "Needs \(plan)")
     case nil: break
     }
     if entry.state == .failed {

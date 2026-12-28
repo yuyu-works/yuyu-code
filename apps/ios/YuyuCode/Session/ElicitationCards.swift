@@ -514,6 +514,7 @@ struct ElicitationLine: View {
   let tool: ToolEntry
   let asked: AskedElicitation
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
   @Environment(\.openURL) private var openURL
 
@@ -525,7 +526,7 @@ struct ElicitationLine: View {
           LineButton(title: Text("Open again"), icon: .external) { openURL(page) }
         } else if !fields.isEmpty {
           Button {
-            withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            openInPlace { open.toggle() }
           } label: {
             DoneLineToggle(title: Text(open ? "Hide values" : "Show values"), open: open)
           }

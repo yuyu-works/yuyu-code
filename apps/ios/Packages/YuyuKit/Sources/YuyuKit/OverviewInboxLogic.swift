@@ -744,14 +744,20 @@ public enum OverviewRunningNowLogic {
   /// Projects and deduplicates Bot dispatches, workflow tasks, and sessions across paired hosts.
   public static func collect(hosts: [OverviewRunningNowHostSnapshot]) -> [OverviewRunningNowRecord] {
     var sessionLookup: [RunningNowSessionKey: SessionSummary] = [:]
+    var seenSessions: Set<RunningNowSessionKey> = []
     for host in hosts {
+      // An escalation wins even if another computer still reports the dispatch as running.
+      for request in host.botRequests where request.isAwaitingApproval {
+        if let key = botDispatchSessionKey(request: request, homeHostId: host.hostId) {
+          seenSessions.insert(key)
+        }
+      }
       for summary in host.sessions {
         sessionLookup[RunningNowSessionKey(hostId: host.hostId, sessionId: summary.id)] = summary
       }
     }
 
     var out: [OverviewRunningNowRecord] = []
-    var seenSessions: Set<RunningNowSessionKey> = []
 
     // 1. Active Bot dispatches deduplicated by (targetHostId ?? homeHostId, sessionId).
     for host in hosts {

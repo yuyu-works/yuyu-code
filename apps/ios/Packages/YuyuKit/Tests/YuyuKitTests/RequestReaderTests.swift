@@ -236,3 +236,84 @@ import Testing
     #expect(phone.shown["s"] == ["status"])
   }
 }
+
+@Suite struct AskSourcePickerTests {
+  private func candidate(
+    _ hostId: String, _ sessionId: String, changedAt: Double, sortAt: Double? = nil, connected: Bool = true
+  ) -> AskSourcePicker.Candidate<String> {
+    AskSourcePicker.Candidate(
+      ref: "\(hostId)/\(sessionId)", hostId: hostId, sessionId: sessionId,
+      changedAt: changedAt, sortAt: sortAt ?? changedAt, connected: connected)
+  }
+
+  @Test func skipsOfflineHostEvenWithManyNewerRequests() {
+    let offline = (1...31).map { i in
+      candidate("offline", "s-\(i)", changedAt: 10_000 + Double(i), connected: false)
+    }
+    let online = candidate("online", "new", changedAt: 500, connected: true)
+
+    let picked = AskSourcePicker.pick(focused: nil, waiting: offline + [online])
+    #expect(picked.map(\.ref) == ["online/new"])
+  }
+
+  @Test func ordersNewestFirstAcrossConnectedHostsUsingClockAdjustedTime() {
+    // Host A's clock is 10 minutes behind device time; host B's is unshifted.
+    let olderRawButNewerLocal = candidate("a", "s1", changedAt: 1_000, sortAt: 601_000)
+    let newerRawButOlderLocal = (1...12).map { i in
+      candidate("b", "s\(i)", changedAt: 500_000 + Double(i), sortAt: 500_000 + Double(i))
+    }
+
+    let picked = AskSourcePicker.pick(focused: nil, waiting: newerRawButOlderLocal + [olderRawButNewerLocal])
+    #expect(picked.count == 12)
+    #expect(picked.first?.ref == "a/s1")
+    // Preserves the raw host timestamp as changedAt for RequestReader keys.
+    #expect(picked.first?.changedAt == 1_000)
+    #expect(picked.dropFirst().map(\.ref) == (2...12).reversed().map { "b/s\($0)" })
+  }
+
+  @Test func keepsFocusedSessionFirstOnlyWhenConnected() {
+    let waiting = (1...12).map { i in candidate("b", "s\(i)", changedAt: 1_000 + Double(i)) }
+    let focusedOnline = candidate("a", "focus", changedAt: 10, connected: true)
+
+    let pickedOnline = AskSourcePicker.pick(focused: focusedOnline, waiting: waiting)
+    #expect(pickedOnline.count == 12)
+    #expect(pickedOnline.first?.ref == "a/focus")
+    #expect(!pickedOnline.contains { $0.ref == "b/s1" })
+
+    let focusedOffline = candidate("a", "focus", changedAt: 99_999, connected: false)
+    let pickedOffline = AskSourcePicker.pick(focused: focusedOffline, waiting: waiting)
+    #expect(pickedOffline.count == 12)
+    #expect(!pickedOffline.contains { $0.ref == "a/focus" })
+    #expect(pickedOffline.last?.ref == "b/s1")
+  }
+
+  @Test func fillsRemainingSlotsFromConnectedFallbackWithoutExceedingLimit() {
+    let waiting = (1...11).map { i in candidate("a", "w\(i)", changedAt: 100 + Double(i)) }
+    let fallback = [
+      candidate("offline", "f0", changedAt: 999, connected: false),
+      candidate("a", "w11", changedAt: 111, connected: true),
+      candidate("b", "f1", changedAt: 50, connected: true),
+      candidate("b", "f2", changedAt: 49, connected: true),
+    ]
+
+    let picked = AskSourcePicker.pick(focused: nil, waiting: waiting, fallback: fallback, limit: 12)
+    #expect(picked.count == 12)
+    #expect(picked.last?.ref == "b/f1")
+    #expect(!picked.contains { $0.ref == "offline/f0" })
+  }
+
+  @Test func breaksEqualTimestampTiesDeterministically() {
+    let waiting = [
+      candidate("b", "s2", changedAt: 500),
+      candidate("a", "s2", changedAt: 500),
+      candidate("a", "s1", changedAt: 500),
+    ]
+    let picked = AskSourcePicker.pick(focused: nil, waiting: waiting)
+    #expect(picked.map(\.ref) == ["a/s1", "a/s2", "b/s2"])
+  }
+
+  @Test func returnsEmptyWhenLimitIsNonPositive() {
+    let waiting = [candidate("a", "s1", changedAt: 100)]
+    #expect(AskSourcePicker.pick(focused: nil, waiting: waiting, limit: 0).isEmpty)
+  }
+}

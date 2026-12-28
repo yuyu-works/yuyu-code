@@ -14,6 +14,7 @@ final class SessionFinder {
     set { engine.index = newValue }
   }
   var capped: Bool { engine.capped }
+  var loadedOnly: Bool { engine.loadedOnly }
 
   func position(of entryId: String) -> Int? { engine.position(of: entryId) }
 
@@ -52,6 +53,22 @@ struct FindBar: View {
   @FocusState private var focused: Bool
 
   var body: some View {
+    VStack(spacing: 6) {
+      bar
+      if finder.loadedOnly, finder.query.trimmingCharacters(in: .whitespaces).count >= 2 {
+        Text("Only loaded messages were searched.")
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink2)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .yuyuGlass(in: Capsule())
+          .padding(.horizontal, 16)
+      }
+    }
+    .onAppear { focused = true }
+  }
+
+  private var bar: some View {
     HStack(spacing: 8) {
       Image(icon: .search).font(Typography.icon(16)).foregroundStyle(Palette.ink3)
       TextField("Find in session", text: $finder.query)
@@ -77,9 +94,10 @@ struct FindBar: View {
     .padding(.leading, 12)
     .padding(.trailing, 6)
     .frame(height: 40)
+    // Glass alone lets the thread's words show through between those typed here.
+    .background(Palette.card.opacity(0.84), in: Capsule())
     .yuyuGlass(in: Capsule())
     .padding(.horizontal, 16)
-    .onAppear { focused = true }
   }
 
   private func step(_ by: Int) {

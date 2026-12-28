@@ -436,7 +436,11 @@ enum UsageWords {
   static func value(_ value: Double, _ kind: UsageMetric.Kind, currency: String = "USD", symbols: UsageCurrencySymbols)
     -> String
   {
-    kind == .cost ? UsageFormat.cost(value, currency, symbols: symbols) : UsageFormat.figure(value)
+    switch kind {
+    case .tokens: UsageFormat.tokenFigure(value)
+    case .requests, .turns: UsageFormat.figure(value)
+    case .cost: UsageFormat.cost(value, currency, symbols: symbols)
+    }
   }
 
   /// Formats one or more per-currency totals without adding distinct currencies together.

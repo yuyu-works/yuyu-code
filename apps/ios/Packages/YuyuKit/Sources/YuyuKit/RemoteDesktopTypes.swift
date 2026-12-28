@@ -804,6 +804,26 @@ public enum RemoteDesktopMetricsLine {
   }
 }
 
+/// Decides whether a remote desktop stream should open again when the host connection recovers.
+public enum RemoteDesktopReconnectPolicy {
+  /// Returns `true` only for a started stream that has not ended (`closed`, `restricted`, or
+  /// `failed`), keeping ended screens stopped until the user reconnects explicitly.
+  public static func shouldOpenOnConnect(
+    started: Bool,
+    ended: Bool,
+    hasBinarySession: Bool,
+    hasViewerId: Bool,
+    hasRenderedFrame: Bool,
+    usingLegacyRpc: Bool
+  ) -> Bool {
+    guard started, !ended else { return false }
+    if !hasBinarySession && (!hasViewerId || !hasRenderedFrame) {
+      return true
+    }
+    return usingLegacyRpc
+  }
+}
+
 /// Reasons a host closed an active remote desktop viewer session.
 public enum RemoteDesktopCloseReason: String, CaseIterable, Codable, Hashable, Sendable {
   case hostDisconnected = "host_disconnected"

@@ -21,6 +21,66 @@ public struct RequestRounds: Equatable, Sendable {
   }
 }
 
+/// Selects the waiting sessions whose request details are read for widgets and the Live Activity.
+/// Keeps the focused session first, then orders waiting sessions newest-first across connected
+/// hosts by clock-adjusted time, and finally fills remaining slots from fallback candidates.
+/// Disconnected hosts take no slots.
+public enum AskSourcePicker {
+  public struct Candidate<Ref: Hashable & Sendable>: Sendable {
+    public let ref: Ref
+    public let hostId: String
+    public let sessionId: String
+    /// Raw host timestamp used as the cache key in `RequestReader`.
+    public let changedAt: Double
+    /// Clock-adjusted timestamp used only for cross-host ordering.
+    public let sortAt: Double
+    public let connected: Bool
+
+    public init(
+      ref: Ref, hostId: String, sessionId: String, changedAt: Double, sortAt: Double, connected: Bool
+    ) {
+      self.ref = ref
+      self.hostId = hostId
+      self.sessionId = sessionId
+      self.changedAt = changedAt
+      self.sortAt = sortAt
+      self.connected = connected
+    }
+  }
+
+  public static func pick<Ref: Hashable & Sendable>(
+    focused: Candidate<Ref>?,
+    waiting: [Candidate<Ref>],
+    fallback: [Candidate<Ref>] = [],
+    limit: Int = 12
+  ) -> [Candidate<Ref>] {
+    guard limit > 0 else { return [] }
+    var picked: [Candidate<Ref>] = []
+    var seen: Set<Ref> = []
+
+    func append(_ candidate: Candidate<Ref>) {
+      guard candidate.connected, picked.count < limit, seen.insert(candidate.ref).inserted else { return }
+      picked.append(candidate)
+    }
+
+    if let focused { append(focused) }
+    let sortedWaiting = waiting.filter(\.connected).sorted { lhs, rhs in
+      if lhs.sortAt != rhs.sortAt { return lhs.sortAt > rhs.sortAt }
+      if lhs.hostId != rhs.hostId { return lhs.hostId < rhs.hostId }
+      return lhs.sessionId < rhs.sessionId
+    }
+    for candidate in sortedWaiting {
+      append(candidate)
+      if picked.count >= limit { return picked }
+    }
+    for candidate in fallback {
+      append(candidate)
+      if picked.count >= limit { break }
+    }
+    return picked
+  }
+}
+
 /// Reads the requests of the sessions that wait, each again only once its key is another, and
 /// keeps an answer given meanwhile from being undone by a read that began before it.
 @MainActor @Observable

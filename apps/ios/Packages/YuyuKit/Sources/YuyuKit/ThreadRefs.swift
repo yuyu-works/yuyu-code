@@ -223,7 +223,7 @@ public enum ThreadRefMark: String, Hashable, Sendable, CaseIterable {
     case .queued, .waitingHost: self = .queued
     case .received, .running: self = .running
     case .failed: self = .failed
-    case .delivered: self = request.delivery?.waitsForUser == true ? .waiting : .done
+    case .delivered: self = request.delivery?.waits == true ? .waiting : .done
     case .cancelled, .expired, .other: self = .idle
     }
   }

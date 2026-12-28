@@ -85,6 +85,37 @@ struct TreeMark: View {
   }
 }
 
+extension HostClient {
+  /// Only an explicit unknown method on the first call identifies a legacy computer.
+  /// A refusal or a later failure must never widen access by switching to another reader.
+  nonisolated func downloadUnlessLegacy(
+    path: String, projectPath: String?, limit: Int = .max,
+    onProgress: (@Sendable (Int, Int) -> Void)? = nil
+  ) async throws -> URL? {
+    try Task.checkCancellation()
+    let first: RawFileRead
+    do {
+      first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: 1)
+    } catch let error as HostRequestError where error.unknownMethod {
+      try Task.checkCancellation()
+      return nil
+    }
+    try Task.checkCancellation()
+    switch first {
+    case .granted(_, let size, _, _, _) where size >= 0 && size <= limit:
+      return try await downloadFileToTemp(path: path, projectPath: projectPath, onProgress: onProgress).url
+    case .forbidden:
+      throw HostRequestError(
+        code: "forbidden",
+        message: String(localized: "The computer didn't allow this device to read it. Open it on the computer instead."))
+    case .notFound:
+      throw HostRequestError(code: "not_found", message: String(localized: "File is missing or unreadable", table: "Yuyu"))
+    case .isDirectory, .unsupported, .granted:
+      throw HostRequestError(code: "unsupported", message: String(localized: "This file can't be shared from the phone."))
+    }
+  }
+}
+
 /// A project or host file read from the host only when the share sheet asks for it.
 /// Prefers `file.read` (works for arbitrary binary, PDF, Office, media and large files), falling
 /// back to `files.read` / `media.read` for older hosts.
@@ -97,12 +128,14 @@ struct HostFileExport: Transferable {
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .data) { file in
-      if let url = try await file.client.downloadFileIfAvailable(
+      if let url = try await file.client.downloadUnlessLegacy(
         path: file.path, projectPath: file.projectPath)
       {
         return SentTransferredFile(url)
       }
+      try Task.checkCancellation()
       let data = try await file.readLegacy()
+      try Task.checkCancellation()
       let folder = FileManager.default.temporaryDirectory.appending(
         path: UUID().uuidString, directoryHint: .isDirectory)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -120,7 +153,7 @@ struct HostFileExport: Transferable {
     switch try await client.readFile(projectPath, path: path) {
     case .text(_, _, let text, _, _):
       return Data(text.utf8)
-    case .media(_, let media) where media.size <= Self.legacyMediaLimit:
+    case .media(_, let media) where (0...Self.legacyMediaLimit).contains(media.size):
       let reader = MediaRangeReader(client: client, projectPath: projectPath, path: path)
       return try await reader.readContents(size: media.size, chunkSize: 4 * 1024 * 1024)
     default:

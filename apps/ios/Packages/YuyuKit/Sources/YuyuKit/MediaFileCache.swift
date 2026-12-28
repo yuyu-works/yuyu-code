@@ -289,10 +289,23 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
   }
 }
 
+/// What a `MediaResourceCache` keeps its values in: an `NSCache`, which the system empties when memory
+/// is short, whatever its limit. A test that needs its values to stay, or to go, hands in its own.
+class MediaCacheStore<Value: AnyObject> {
+  private let cache = NSCache<NSString, Value>()
+
+  init(costLimit: Int) { cache.totalCostLimit = costLimit }
+
+  func object(forKey key: NSString) -> Value? { cache.object(forKey: key) }
+  func setObject(_ value: Value, forKey key: NSString, cost: Int) { cache.setObject(value, forKey: key, cost: cost) }
+  func removeObject(forKey key: NSString) { cache.removeObject(forKey: key) }
+  func removeAllObjects() { cache.removeAllObjects() }
+}
+
 /// Fingerprint-aware in-memory byte and thumbnail cache with lightweight `length: 0` revalidation,
 /// scoped invalidation epochs, freshness throttling, legacy-host fallback, and in-flight dedup.
 public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @unchecked Sendable {
-  private final class KeptBytes {
+  final class KeptBytes {
     let data: Data
     let media: MediaFile?
     let revision: UInt64
@@ -304,7 +317,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     }
   }
 
-  private final class KeptThumbnail {
+  final class KeptThumbnail {
     let thumbnail: Thumbnail
     let revision: UInt64
 
@@ -423,26 +436,35 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     }
   }
 
-  private let byteCache: NSCache<NSString, KeptBytes>
-  private let thumbnailCache: NSCache<NSString, KeptThumbnail>
+  private let byteCache: MediaCacheStore<KeptBytes>
+  private let thumbnailCache: MediaCacheStore<KeptThumbnail>
   private let maxMetadataEntries: Int
   private let revalidationInterval: Duration
   private let clock: @Sendable () -> ContinuousClock.Instant
   private let state = Mutex(State())
 
-  public init(
+  public convenience init(
     bytesCostLimit: Int = 96 * 1024 * 1024,
     thumbnailsCostLimit: Int = 16 * 1024 * 1024,
     maxMetadataEntries: Int = 2_000,
     revalidationInterval: Duration = .seconds(5),
     now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
   ) {
-    let bytes = NSCache<NSString, KeptBytes>()
-    bytes.totalCostLimit = bytesCostLimit
-    let thumbs = NSCache<NSString, KeptThumbnail>()
-    thumbs.totalCostLimit = thumbnailsCostLimit
+    self.init(
+      bytes: MediaCacheStore(costLimit: bytesCostLimit), thumbnails: MediaCacheStore(costLimit: thumbnailsCostLimit),
+      maxMetadataEntries: maxMetadataEntries, revalidationInterval: revalidationInterval, now: now)
+  }
+
+  /// Keeps what it reads in the stores given, for tests.
+  init(
+    bytes: MediaCacheStore<KeptBytes>,
+    thumbnails: MediaCacheStore<KeptThumbnail>,
+    maxMetadataEntries: Int = 2_000,
+    revalidationInterval: Duration,
+    now: @escaping @Sendable () -> ContinuousClock.Instant
+  ) {
     self.byteCache = bytes
-    self.thumbnailCache = thumbs
+    self.thumbnailCache = thumbnails
     self.maxMetadataEntries = max(1, maxMetadataEntries)
     self.revalidationInterval = revalidationInterval
     self.clock = now

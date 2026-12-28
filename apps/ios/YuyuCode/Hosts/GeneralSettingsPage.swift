@@ -132,14 +132,12 @@ struct GeneralSettingsPage: View {
         Text("Model").foregroundStyle(Palette.ink)
         Spacer()
         PopButton(items: {
-          models(pinned.agentId).map { choice in
-            .row(choice.name, on: choice.value == pinned.model) {
-              set(.pinned(agentId: pinned.agentId, model: choice.value))
-            }
+          host.modelItems(of: pinned.agentId, on: pinned.model) {
+            set(.pinned(agentId: pinned.agentId, model: $0))
           }
         }) {
-          MenuValue(
-            text: Text(verbatim: host.formatModelChoiceLabel(agentId: pinned.agentId, model: pinned.model) ?? pinned.model))
+          MenuValue(text: Text(verbatim: host.modelTitle(pinned.model, agentId: pinned.agentId).words))
+            .truncationMode(.head)
         }
       }
       .frame(minHeight: 42)

@@ -50,7 +50,7 @@ enum WorkflowFiles {
   }
 
   /// The largest workflow file the host reads.
-  static let maxBytes = 256 * 1024
+  nonisolated static let maxBytes = PickedFileLimits.workflowBytes
 
   /// "~/code/app/workflows/release.yaml" for a file in the home folder.
   static func shortPath(_ path: String) -> String { NewSessionView.shortPath(path) }
@@ -67,7 +67,7 @@ extension View {
       guard case .success(let url) = result else { return }
       Task { @MainActor in
         do {
-          let text = try WorkflowFiles.read(url)
+          let text = try await Task.detached(priority: .userInitiated) { try WorkflowFiles.read(url) }.value
           let entry = try await library.host.client.addWorkflow(fileName: url.lastPathComponent, text: text)
           library.keep(entry)
           done(MarketToast(text: String(localized: "Added \(entry.shownName). Approve it to use it."), ok: true))
@@ -81,24 +81,23 @@ extension View {
 }
 
 extension WorkflowFiles {
-  struct FileError: LocalizedError {
+  nonisolated struct FileError: LocalizedError {
     let errorDescription: String?
   }
 
   /// A picked file's text, within the size the host takes.
-  static func read(_ url: URL) throws -> String {
+  nonisolated static func read(_ url: URL) throws -> String {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     guard ["yaml", "yml"].contains(url.pathExtension.lowercased()) else {
       throw FileError(errorDescription: String(localized: "Choose a .yaml or .yml file."))
     }
-    let data = try Data(contentsOf: url)
-    guard data.count <= maxBytes else {
-      throw FileError(errorDescription: String(localized: "The file is larger than \(maxBytes / 1024) KB."))
-    }
-    guard let text = String(data: data, encoding: .utf8) else {
+    do {
+      return try PickedFileReader.readUTF8Text(at: url, maxBytes: maxBytes)
+    } catch PickedTextFailure.tooLarge(let limit) {
+      throw FileError(errorDescription: String(localized: "The file is larger than \(limit / 1024) KB."))
+    } catch PickedTextFailure.notUTF8 {
       throw FileError(errorDescription: String(localized: "The file isn't text."))
     }
-    return text
   }
 }

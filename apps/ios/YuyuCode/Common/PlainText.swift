@@ -45,6 +45,8 @@ struct PlainTextEditor: View {
   var canSubmit = true
   /// Invoked when the user submits via Return (when `returnToSend` is on) or Cmd+Return.
   var onSubmit: (() -> Void)?
+  /// Invoked for Cmd+Return instead of `onSubmit`, where the two differ.
+  var onCommandSubmit: (() -> Void)?
   /// Optional next-message suggestion shown in place of `placeholder` while the field is empty.
   var suggestion: String? = nil
   /// Invoked when the user taps the trailing `→|` pill or swipes right on the empty field.
@@ -72,6 +74,7 @@ struct PlainTextEditor: View {
       returnToSend: returnToSend,
       canSubmit: canSubmit,
       onSubmit: onSubmit,
+      onCommandSubmit: onCommandSubmit,
       suggestionPreview: suggestionPreview,
       onAcceptSuggestion: onAcceptSuggestion
     )
@@ -119,6 +122,7 @@ private struct PlainTextView: UIViewRepresentable {
   let returnToSend: Bool
   let canSubmit: Bool
   let onSubmit: (() -> Void)?
+  let onCommandSubmit: (() -> Void)?
   let suggestionPreview: String?
   let onAcceptSuggestion: (() -> Void)?
 
@@ -206,6 +210,7 @@ private struct PlainTextView: UIViewRepresentable {
     view.returnToSend = returnToSend
     view.canSubmit = canSubmit
     view.onSubmit = onSubmit
+    view.onCommandSubmit = onCommandSubmit
     view.hasSuggestion = suggestionPreview != nil
     view.onAcceptSuggestion = onAcceptSuggestion
     let desiredReturnKey: UIReturnKeyType = (returnToSend && onSubmit != nil) ? .send : .default
@@ -1071,6 +1076,7 @@ private final class KeyTextView: UITextView {
   var returnToSend = false
   var canSubmit = true
   var onSubmit: (() -> Void)?
+  var onCommandSubmit: (() -> Void)?
   var hasSuggestion = false
   var onAcceptSuggestion: (() -> Void)?
   private lazy var suggestionSwipe: UISwipeGestureRecognizer = {
@@ -1317,7 +1323,7 @@ private final class KeyTextView: UITextView {
           switch action {
           case .submit:
             handled.insert(key)
-            if canSubmit { onSubmit?() }
+            if canSubmit { (modifiers == .command ? onCommandSubmit ?? onSubmit : onSubmit)?() }
             continue
           case .insertNewline:
             handled.insert(key)

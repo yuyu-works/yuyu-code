@@ -7,6 +7,8 @@ public struct CodeFence: Equatable, Hashable, Sendable {
   public let language: String?
   /// The fence's title or file name, when present and non-empty.
   public let title: String?
+  /// The card a `ui` fence holds, as `ui chart` does; nil for every other fence.
+  public let card: String?
 
   /// The label shown in the code block's header: its title when present, otherwise its language.
   public var header: String? { title ?? language }
@@ -14,6 +16,7 @@ public struct CodeFence: Equatable, Hashable, Sendable {
   public init(language: String?, title: String? = nil) {
     self.language = Self.nonEmpty(language)
     self.title = Self.nonEmpty(title)
+    self.card = nil
   }
 
   /// Parses a Markdown fence info string such as `ts title="src/clock.ts"`, `python title='app.py'`,
@@ -22,6 +25,7 @@ public struct CodeFence: Equatable, Hashable, Sendable {
     guard let raw = info?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
       self.language = nil
       self.title = nil
+      self.card = nil
       return
     }
 
@@ -52,6 +56,7 @@ public struct CodeFence: Equatable, Hashable, Sendable {
     let metaTitle = Self.parseTitle(in: meta)
     self.language = parsedLanguage
     self.title = metaTitle ?? colonTitle
+    self.card = firstWord.lowercased() == ReplyCard.language ? ReplyCard.name(meta: String(tail)) : nil
   }
 
   private static func nonEmpty(_ value: String?) -> String? {

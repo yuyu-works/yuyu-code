@@ -301,7 +301,8 @@ extension SessionModel {
     let at = Date(timeIntervalSince1970: summary.updatedAt / 1000)
     let time =
       Calendar.current.isDateInToday(at)
-      ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.relative(presentation: .named))
+      ? at.formatted(date: .omitted, time: .shortened)
+      : at.addingTimeInterval(host.clock.offset / 1000).formatted(.relative(presentation: .named))
     return "\(place) \u{00B7} \(time)"
   }
 }

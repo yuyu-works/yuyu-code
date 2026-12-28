@@ -161,7 +161,7 @@ public struct RoutineRun: Codable, Hashable, Sendable, Identifiable {
   /// Scheduled times it stands for: more than 1 for a catch-up or merged skips.
   public var count: Int
   public var status: RunStatus
-  /// Why it was skipped: "overlap" or "plan_limit".
+  /// Why it was skipped: "overlap", "plan_limit", "bot_limit" or "bot_unavailable".
   public var reason: String?
   /// For "plan_limit", the routine's `pausePercent` then; nil from older hosts.
   public var pausePercent: Double?
@@ -270,6 +270,31 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// Why a one-time routine's run could not start at its time; it runs once when the reason is gone.
+  public enum Wait: Hashable, Sendable, Codable {
+    case planLimit, overlap, botSlots, botDaily
+    /// A reason this version does not know.
+    case other
+
+    private struct Stored: Codable {
+      var `for`: String
+    }
+
+    private static let names: [(Wait, String)] = [
+      (.planLimit, "plan_limit"), (.overlap, "overlap"), (.botSlots, "bot_slots"), (.botDaily, "bot_daily"),
+    ]
+
+    public init(from decoder: any Decoder) throws {
+      // Never throws: a value of another shape must not fail the whole list.
+      let value = (try? Stored(from: decoder))?.for
+      self = Self.names.first { $0.1 == value }?.0 ?? .other
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      try Stored(for: Self.names.first { $0.0 == self }?.1 ?? "").encode(to: encoder)
+    }
+  }
+
   /// Runs not seen since they ended.
   public struct Unseen: Codable, Hashable, Sendable {
     public var failed: Int
@@ -305,6 +330,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   /// The use of a plan limit, in percent, that pauses its host's routines; nil from older hosts,
   /// where it is 90.
   public var pausePercent: Double?
+  /// nil unless a one-time run is owed, and on computers before 0.1.100.
+  public var waiting: Wait?
   public var activeRun: RoutineRun?
   public var lastRun: RoutineRun?
   public var unseen: Unseen
@@ -361,6 +388,23 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     agents.menuAgents.first?.id ?? agents.listedAgents.first?.id ?? "claude-code"
   }
 
+  /// Keeps the chosen computer while it is still listed (even offline); otherwise picks the first
+  /// connected one.
+  public static func selectedHostId(
+    chosenId: String?,
+    hosts: [(id: String, isConnected: Bool)]
+  ) -> String? {
+    if let chosenId, hosts.contains(where: { $0.id == chosenId }) {
+      return chosenId
+    }
+    return hosts.first(where: \.isConnected)?.id
+  }
+
+  /// Whether syncing a host should fill in default project and agent values for `hostId`.
+  public static func shouldResetPlace(hostId: String, isConnected: Bool, placedHostId: String?) -> Bool {
+    isConnected && placedHostId != hostId
+  }
+
   public var schedule: Schedule { trigger.schedule }
 
   public static let botFullAccessFeature = "bot-routine-full-access"
@@ -384,6 +428,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
       default: break
       }
     }
+    // Ahead of the state: a wait for plan limits also reads as paused.
+    if enabled, let waiting, waiting != .other { return .owed(waiting, pause) }
     switch state {
     case .off: return .off
     case .done: return .done
@@ -399,6 +445,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     case running(since: Double?)
     case queued, off, done, on
     case paused(Pause?)
+    /// A one-time run that could not start at its time, and the plan limit's window if one holds it.
+    case owed(Wait, Pause?)
     case next(Double)
   }
 
