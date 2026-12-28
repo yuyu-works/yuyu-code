@@ -46,6 +46,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useShallow } from 'zustand/react/shallow'
+import { stepAt } from './current-step'
 
 const t = i18n.getFixedT(null, 'tasks')
 
@@ -158,10 +159,10 @@ export function workflowTitle(task: TaskSummary, view: TaskView | undefined): st
   return view?.workflow.locales[i18n.language]?.name ?? task.workflowName
 }
 
-/** Which step it is on, for step/total: the furthest that started, while the task runs. */
+/** Which step it is on, for step/total, while the task runs. */
 export function progressText(task: TaskSummary): string | null {
   if (task.status !== 'running' || task.at === null) return null
-  return t('progress', { at: task.at, total: task.steps.length })
+  return t('progress', { at: stepAt(task), total: task.steps.length })
 }
 
 /** A model's or an effort's name as its agent lists it, else the value itself. */
