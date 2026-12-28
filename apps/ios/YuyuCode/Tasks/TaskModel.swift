@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// A task as its page shows it: the full view read from the host, kept current by `task.changed`
 /// and read again after a reconnect or a return to the foreground; its step sessions read into
@@ -9,7 +9,9 @@ import SwiftUI
 final class TaskPageModel {
   let host: HostModel
   let taskId: String
-  private(set) var view: TaskView?
+  private(set) var view: TaskView? {
+    didSet { host.workflowSnapshots[taskId] = view }
+  }
   /// Why the view could not be read, until a later read works.
   private(set) var failure: String?
   /// The host removed the task while the page showed it.
@@ -21,6 +23,7 @@ final class TaskPageModel {
   init(host: HostModel, taskId: String) {
     self.host = host
     self.taskId = taskId
+    view = host.workflowSnapshots[taskId]
   }
 
   /// The task's row, which the list keeps current, else the view's.
@@ -80,6 +83,7 @@ final class TaskPageModel {
   /// with why in `actionError`.
   @discardableResult
   func run(_ request: @escaping (HostClient) async throws -> TaskView) async -> Bool {
+    guard host.state.isConnected else { return false }
     busy = true
     defer { busy = false }
     do {

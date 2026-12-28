@@ -757,7 +757,11 @@ public struct TaskNote: Decodable, Hashable, Sendable {
 public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
+  /// The name its latest round's agent gave it; nil before one and from an older host.
+  public var generatedTitle: String?
   public var state: StepState
+  /// What it asked the person and waits for; nil otherwise and from an older host.
+  public var question: String?
   public var rounds: Int
   /// The agent of its latest round; nil before one, or on a person's step.
   public var agentId: String?
@@ -812,6 +816,10 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   public var workflow: Workflow
   public var workflowHash: String
   public var pins: [String: StepPick]
+  /// Who does a step of this task, set while it ran; empty from an older host.
+  public var stepOverrides: [String: StepPick]
+  /// The one agent chosen for every step; nil when each step's is picked as it starts.
+  public var lockedPick: StepPick?
   public var notes: [TaskNote]
   public var rounds: [RoundView]
   public var waiting: [WaitingView]
@@ -821,6 +829,7 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   public let unreadableRecordCount: Int
   /// The session whose agent suggested it, when it came from a suggestion card.
   public var from: From?
+  public var hasSourceRecord: Bool
   /// What it delivered so far: its pull requests, each step's latest document, then the files and
   /// links the steps reported; nil from an older host.
   public var deliverables: [TaskDeliveryEntry.Deliverable]?
@@ -829,13 +838,14 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
   public var keptWorktrees: [TaskKeptWorktree]?
 
   private enum Keys: String, CodingKey {
-    case text, pace, paceReason, workflow, workflowHash, pins, notes, rounds, waiting, arrows, needs, from,
-      deliverables, keptWorktrees
+    case text, pace, paceReason, workflow, workflowHash, pins, stepOverrides, stepModel, notes, rounds, waiting, arrows,
+      needs, from, deliverables, keptWorktrees
   }
 
   public init(from decoder: any Decoder) throws {
     summary = try TaskSummary(from: decoder)
     let c = try decoder.container(keyedBy: Keys.self)
+    hasSourceRecord = c.contains(.from)
     text = try c.decode(String.self, forKey: .text)
     pace = try c.decodeIfPresent(Pace.self, forKey: .pace)
     paceReason = try c.decodeIfPresent(String.self, forKey: .paceReason)
@@ -860,6 +870,12 @@ public struct TaskView: Decodable, Hashable, Sendable, Identifiable {
       try c.decodeIfPresent([String: JSONValue].self, forKey: .pins)?.compactMapValues {
         record($0, as: StepPick.self)
       } ?? [:]
+    stepOverrides =
+      try c.decodeIfPresent([String: JSONValue].self, forKey: .stepOverrides)?.compactMapValues {
+        record($0, as: StepPick.self)
+      } ?? [:]
+    let model = try c.decodeIfPresent(JSONValue.self, forKey: .stepModel)
+    lockedPick = model?["mode"]?.stringValue == "locked" ? model?["pick"].flatMap { try? $0.decode() } : nil
     notes = try readable(TaskNote.self, .notes) ?? []
     waiting = try readable(WaitingView.self, .waiting) ?? []
     arrows = try readable(ArrowView.self, .arrows) ?? []

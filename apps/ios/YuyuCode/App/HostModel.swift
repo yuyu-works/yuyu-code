@@ -17,7 +17,11 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var clockReading: Task<Void, Never>?
   /// The connection to a real host, which follows the app into the background and back.
   let remote: RemoteChannel?
-  private(set) var state: ConnectionState = .connecting
+  private(set) var state: ConnectionState = .connecting {
+    didSet { if state.isConnected { triedAgain = false } }
+  }
+  /// The user had an offline host tried again, and it has not answered since.
+  private var triedAgain = false
   /// An answer the user waits for is long in coming because of the connection.
   private var answersSlowly = false
   var isSlow: Bool { answersSlowly && state.isConnected }
@@ -115,6 +119,10 @@ final class HostModel: Identifiable {
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
   @ObservationIgnored var homeIndex = HomeTreeIndex()
+  @ObservationIgnored var workflowSnapshots: [String: TaskView] = [:]
+  var workflowDrafts: [String: String] = [:]
+  /// What the computer said of conversations workflows started from that the lists do not hold.
+  var askedSessions: [String: AskedSession] = [:]
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
@@ -393,6 +401,7 @@ final class HostModel: Identifiable {
     }
     if tasks != cache.tasks {
       tasks = cache.tasks
+      workflowSnapshots = workflowSnapshots.filter { tasks[$0.key] != nil }
       moved = true
     }
     if publishedBotsById != cache.bots {
@@ -994,9 +1003,14 @@ final class HostModel: Identifiable {
     return try await client.artifacts(deleted: true).contains { $0.id == id }
   }
 
+  /// Offline, also while the user has it tried again: what is shown of it stays this device's copy
+  /// instead of flashing by.
+  var isCutOff: Bool { isOffline || triedAgain && signal.isBusy }
+
   /// Tries to connect at once instead of at the end of the wait.
   func retry() {
     nextTry = nil
+    if isOffline { triedAgain = true }
     switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
     case .none:
       return
