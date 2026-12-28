@@ -461,20 +461,21 @@ public enum HomeTreeBuilder {
     index.endedWorkflows = latest.filter { $0.value.inWorkflowHistory(summaries) }
 
     let liveTasks = tasks.values.filter { $0.archivedAt == nil && !$0.inWorkflowHistory(summaries) }
-    let steps = Set(tasks.values.flatMap { $0.steps.compactMap(\.sessionId) })
-    let listedSteps = Set(liveTasks.flatMap { $0.steps.compactMap(\.sessionId) })
+    let listedSteps = Set(liveTasks.flatMap { $0.startedSteps.flatMap(\.sessionIds) })
 
     // It shows below the session that started it, or, started by a step's agent, below that step's
-    // workflow for as long as that has a row.
+    // workflow for as long as that has a row and knows the session: an older host names only the
+    // one of a step's last round.
     func hasParentRow(_ summary: SessionSummary) -> Bool {
       var seen: Set<String> = [summary.id]
       var parent = summary.parentId
       while let id = parent, seen.insert(id).inserted {
-        if steps.contains(id) { return listedSteps.contains(id) }
-        guard let above = summaries[id], above.origin == .subagent else { break }
+        if listedSteps.contains(id) { return true }
+        guard let above = summaries[id], above.origin != .task else { return false }
+        guard above.origin == .subagent else { return true }
         parent = above.parentId
       }
-      return summary.parentId.map { summaries[$0] != nil } ?? false
+      return false
     }
 
     var nodes: [HomeTreeNode] = []
@@ -529,12 +530,13 @@ public enum HomeTreeBuilder {
   ) -> HomeTreeNode {
     var seen: Set<String> = []
     var children: [HomeChild] = []
-    children += task.startedSteps.flatMap { step -> [HomeChild] in
+    for step in task.startedSteps {
       let session = step.sessionId.flatMap { summaries[$0] }
       let stepSubagents = step.sessionId.map { subagents($0, summaries: summaries, index: index) } ?? []
-      let row = HomeChild(kind: .step(step, session: session), level: 1, subagents: stepSubagents)
-      guard let sessionId = step.sessionId, seen.insert(sessionId).inserted else { return [row] }
-      return [row] + homeRows(under: sessionId, level: 2, summaries: summaries, seen: &seen, index: index)
+      children.append(HomeChild(kind: .step(step, session: session), level: 1, subagents: stepSubagents))
+      for id in step.sessionIds where seen.insert(id).inserted {
+        children += homeRows(under: id, level: 2, summaries: summaries, seen: &seen, index: index)
+      }
     }
     let scratch = isScratchTask(
       task,

@@ -768,6 +768,18 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var sessionId: String?
   public var startedAt: Double?
   public var endedAt: Double?
+  /// A session for each round that had one of its own, oldest first; nil from an older host.
+  public var roundSessions: [RoundSession]?
+
+  public struct RoundSession: Codable, Hashable, Sendable {
+    public var sessionId: String
+  }
+
+  /// The sessions of all its rounds, oldest first: doing a step again leaves the earlier ones be.
+  public var sessionIds: [String] {
+    let rounds = roundSessions?.map(\.sessionId) ?? []
+    return sessionId.map { rounds.contains($0) ? rounds : rounds + [$0] } ?? rounds
+  }
 }
 
 /// A task as a list row shows it.
