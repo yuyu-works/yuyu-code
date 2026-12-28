@@ -1650,6 +1650,9 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
+      ...(typeof value.botTurnId === 'string' && value.botTurnId
+        ? { botTurnId: value.botTurnId }
+        : {}),
       endedAt: value.endedAt,
       ...(typeof value.workedMs === 'number' &&
       Number.isFinite(value.workedMs) &&

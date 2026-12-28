@@ -12,6 +12,7 @@ import {
 import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
+import { completedAfterWait } from './request-times'
 import { setWorkErrorTemplate } from './manager-state'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
 import { cutByRestart, hasCard, plannedLimitContinueAt } from './work-state'
@@ -113,9 +114,9 @@ export interface RemoteWorkReconcilerHost {
   isLocalWaiting(sessionId: string): boolean
   hasHandlingWorkPermission(request: BotRequest): boolean
   completedAfterReworkOrWake(
-    requestId: string,
+    request: BotRequest,
     activeInState: boolean,
-    lastTurnEndedAt: number | null | undefined,
+    state: BotWorkSessionState,
   ): 'none' | 'apply' | 'wait'
   hasOpenChildWork(request: BotRequest): boolean
   isStoppingSession(hostId: string | null, sessionId: string): boolean
@@ -351,11 +352,7 @@ export class RemoteWorkReconciler {
         state.permissionCount > 0 ||
         (!stateFailed && state.workPending === true)
 
-      const boundary = this.host.completedAfterReworkOrWake(
-        request.id,
-        activeInState,
-        state.lastTurnEndedAt,
-      )
+      const boundary = this.host.completedAfterReworkOrWake(request, activeInState, state)
       if (boundary === 'apply') {
         await this.host.applySessionState(request, state)
         return
@@ -370,7 +367,7 @@ export class RemoteWorkReconciler {
           state.interrupted == null &&
           (state.lastTurnReason === 'cancelled' ||
             (state.lastTurnEndedAt !== null &&
-              (!isLeftToUser(request) || state.lastTurnEndedAt > request.updatedAt)))
+              (!isLeftToUser(request) || completedAfterWait(request, state))))
         if (
           state.status === 'running' ||
           state.status === 'starting' ||

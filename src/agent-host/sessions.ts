@@ -35073,6 +35073,8 @@ export class SessionManager {
     // skip adding a second `end_turn` if the prompt later resolves without new wakeup output.
     if (turn.settledByWait && stopReason === 'end_turn') return null
     const id = this.nextId(live)
+    if (live.record.bot?.role === 'work' && live.record.lastTurn)
+      live.record.lastTurn.botTurnId = id
     const currentUsage = live.thread.session.usage
     const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
     const durationMs = turn.settledByWait ? 0 : Math.max(0, this.now() - turn.segmentStartedAt)

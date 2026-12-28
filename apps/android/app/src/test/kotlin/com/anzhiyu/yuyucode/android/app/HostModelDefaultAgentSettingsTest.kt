@@ -1,6 +1,13 @@
 package com.anzhiyu.yuyucode.android.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonPrimitive
+import com.anzhiyu.yuyucode.android.ui.newsession.SessionAccountChoice
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionStartAgent
+import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
@@ -18,6 +25,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Project
@@ -30,7 +38,7 @@ class HostModelDefaultAgentSettingsTest {
 
     private class SettingsHostChannel(
         var settingsJson: String,
-        private val agents: List<AgentStatus> = emptyList(),
+        var agents: List<AgentStatus> = emptyList(),
         private val projects: List<Project> = emptyList(),
     ) : HostChannel {
         private val _events = MutableSharedFlow<HostEvent>(replay = 0, extraBufferCapacity = 32)
@@ -43,11 +51,48 @@ class HostModelDefaultAgentSettingsTest {
             _events.emit(HostEvent(name = "settings.changed", payload = payload))
         }
 
+        val writes = mutableListOf<Pair<String, JsonObject>>()
+        var onWrite: () -> Unit = {}
+        var afterList: () -> Unit = {}
+        var readError: String? = null
+        var pending: CompletableDeferred<Unit>? = null
+        var pendingAgents: CompletableDeferred<Unit>? = null
+
+        suspend fun emitAgentStatus(status: AgentStatus) {
+            val payload = YuyuJson.parseToJsonElement(
+                """{"type":"agent.status","status":${YuyuJson.encodeToJsonElement(status)}}""",
+            ) as JsonObject
+            _events.emit(HostEvent(name = "agent.status", payload = payload))
+        }
+
         override suspend fun request(method: String, params: JsonObject): JsonElement? = when (method) {
-            "settings.get" -> YuyuJson.parseToJsonElement(settingsJson)
+            "settings.get" -> {
+                readError?.let { throw com.anzhiyu.yuyucode.kit.core.HostRpcException(it, "read") }
+                val reply = YuyuJson.parseToJsonElement(settingsJson)
+                pending?.await()
+                reply
+            }
+            "settings.update", "settings.removeAgent" -> {
+                writes += method to params
+                onWrite()
+                if (method == "settings.removeAgent") JsonNull else YuyuJson.parseToJsonElement(settingsJson)
+            }
+            "sessions.prepare", "sessions.create" -> {
+                writes += method to params
+                val id = params.getValue("agentId").jsonPrimitive.content
+                if (method == "sessions.prepare") {
+                    emitAgentStatus(agents.single { it.id == id }.copy(state = "starting"))
+                }
+                YuyuJson.parseToJsonElement("""{"id":"held-$id","agentId":"$id","projectPath":"/test","status":"ready"}""")
+            }
             "sessions.list" -> YuyuJson.encodeToJsonElement(emptyList<SessionSummary>())
             "projects.list" -> YuyuJson.encodeToJsonElement(projects)
-            "agents.list" -> YuyuJson.encodeToJsonElement(agents)
+            "agents.list" -> {
+                val reply = YuyuJson.encodeToJsonElement(agents)
+                pendingAgents?.await()
+                afterList()
+                reply
+            }
             "agents.options" -> YuyuJson.encodeToJsonElement(emptyList<AgentOptions>())
             "tasks.list" -> YuyuJson.encodeToJsonElement(emptyList<TaskSummary>())
             else -> null
@@ -238,6 +283,179 @@ class HostModelDefaultAgentSettingsTest {
         } finally {
             hostA.stop()
             hostB.stop()
+        }
+    }
+
+    @Test
+    fun accountChangeReachesPrepareAndCreate() = runBlocking {
+        val a = readyAgent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "first"))
+        val b = readyAgent("codex~b", "Work", false)
+        val c = readyAgent("codex~c", "Work", false)
+        val channel = SettingsHostChannel(
+            """{"general":{"defaultAgent":"codex"},"disabledAgents":["other"],"agentOrder":["codex","codex~b"]}""",
+            listOf(a, b, c),
+        )
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            assertEquals(a.id, sessionStartAgent(host.state.value, null))
+            assertTrue(channel.writes.isEmpty())
+            channel.onWrite = { channel.settingsJson = channel.settingsJson.replace("\"codex\"}", "\"codex~b\"}") }
+            host.changeAccount(AccountAction.Default, b) { true }
+            assertEquals("""{"patch":{"general":{"defaultAgent":"codex~b"}}}""", channel.writes.single().second.toString())
+            val selected = requireNotNull(sessionStartAgent(host.state.value, null))
+            val prepared = host.client.prepareSession(selected, null)
+            assertEquals("starting", host.state.value.agents.single { it.id == b.id }.state)
+            val sending = requireNotNull(sessionStartAgent(host.state.value, null))
+            assertEquals(b.id, sending)
+            host.client.createSession(sending, null, prompt = emptyList(), preparedId = prepared.id)
+            assertEquals(listOf("settings.update", "sessions.prepare", "sessions.create"), channel.writes.map { it.first })
+            assertTrue(channel.writes.takeLast(2).all { it.second.getValue("agentId").jsonPrimitive.content == b.id })
+            assertEquals("held-codex~b", channel.writes.last().second.getValue("preparedId").jsonPrimitive.content)
+            assertEquals(a.id, sessionStartAgent(host.state.value, a.id, SessionAccountChoice(a)))
+            val draft = NewSessionPlace(host.id, agentId = a.id, accountId = a.account?.id)
+            assertEquals(a.id, sessionStartAgent(host.state.value, draft.agentId, SessionAccountChoice(draft.accountId)))
+            assertEquals(listOf(a.id, b.id), host.state.value.agentOrder)
+            channel.onWrite = {
+                channel.settingsJson = channel.settingsJson.replace("""["other"]""", """["other","codex~c"]""")
+                channel.agents = listOf(b, a, c.copy(disabled = true))
+            }
+            host.changeAccount(AccountAction.Disable, c) { true }
+            assertEquals("""{"patch":{"disabledAgents":["other","codex~c"]}}""", channel.writes.last().second.toString())
+            channel.onWrite = {
+                channel.settingsJson = channel.settingsJson.replace("""["other","codex~c"]""", """["other"]""")
+                channel.agents = listOf(b, a, c)
+            }
+            host.changeAccount(AccountAction.Enable, c.copy(disabled = true)) { true }
+            assertEquals(setOf("other"), host.state.value.disabledAgentIds)
+            channel.onWrite = { channel.agents = listOf(b, a) }
+            host.changeAccount(AccountAction.Remove, c) { true }
+            assertEquals("settings.removeAgent", channel.writes.last().first)
+            assertEquals("""{"agentId":"codex~c","trash":false}""", channel.writes.last().second.toString())
+            assertEquals(b.id, sessionStartAgent(host.state.value, null))
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun loginPushInvalidatesRemovalWhileOldAgentListIsPending() = runBlocking {
+        val original = readyAgent("codex~work", "Work", false).copy(account = AgentAccount("account", "Work", id = "a"))
+        val replacement = original.copy(account = original.account?.copy(id = "b"))
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":null},"disabledAgents":[]}""", listOf(original))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x23), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        val release = CompletableDeferred<Unit>()
+        try {
+            channel.pendingAgents = release
+            val removal = async(Dispatchers.Unconfined) {
+                runCatching { host.changeAccount(AccountAction.Remove, original) { true } }
+            }
+            assertFalse(removal.isCompleted)
+            channel.agents = listOf(replacement)
+            channel.emitAgentStatus(replacement)
+            assertEquals("b", host.state.value.agents.single().account?.id)
+            release.complete(Unit)
+            val result = removal.await()
+            assertTrue(channel.writes.isEmpty(), "The old confirmation must not remove the new login")
+            assertTrue(result.exceptionOrNull() is AccountConfirmationChanged)
+            assertFalse(host.state.value.changingAccount)
+            assertEquals("b", host.state.value.agents.single().account?.id)
+
+            channel.onWrite = { channel.agents = emptyList() }
+            host.changeAccount(AccountAction.Remove, replacement) { true }
+            assertEquals("settings.removeAgent", channel.writes.single().first)
+        } finally {
+            release.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun lateReadAndStaleConfirmationCannotChangeAccounts() = runBlocking {
+        val a = readyAgent("a", "Same").copy(account = AgentAccount("account", "Work", id = "one"))
+        val b = readyAgent("b", "Same")
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":"a"},"disabledAgents":[]}""", listOf(a, b))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x22), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            val release = CompletableDeferred<Unit>()
+            channel.pending = release
+            assertNull(sessionStartAgent(host.state.value.copy(settingsReadFinished = false), null))
+            val read = async(Dispatchers.Unconfined) { host.refreshHostSettings() }
+            channel.settingsJson = """{"general":{"defaultAgent":"b"},"disabledAgents":[]}"""
+            channel.emitSettingsChanged(channel.settingsJson)
+            release.complete(Unit)
+            read.await()
+            assertEquals("b", host.state.value.defaultAgentId)
+            assertTrue(runCatching { host.changeAccount(AccountAction.Remove, a) { false } }.isFailure)
+            channel.agents = listOf(a.copy(account = a.account?.copy(id = "two")), b)
+            assertTrue(runCatching { host.changeAccount(AccountAction.Remove, a) { true } }.isFailure)
+            channel.settingsJson = """{"general":{},"disabledAgents":[]}"""
+            assertTrue(runCatching { host.changeAccount(AccountAction.Default, b) { true } }.isFailure)
+            assertTrue(channel.writes.isEmpty())
+            channel.settingsJson = """{"general":{"defaultAgent":null},"disabledAgents":[]}"""
+            assertTrue(runCatching { host.changeAccount(AccountAction.Default, b) { true } }.isFailure)
+            assertEquals(1, channel.writes.size)
+            val blocked = CompletableDeferred<Unit>()
+            channel.pending = blocked
+            val first = async(Dispatchers.Unconfined) {
+                runCatching { host.changeAccount(AccountAction.Default, b) { true } }
+            }
+            assertTrue(runCatching { host.changeAccount(AccountAction.Default, b) { true } }.isFailure)
+            blocked.complete(Unit)
+            assertTrue(first.await().isFailure)
+            assertEquals(2, channel.writes.size)
+            for (bad in listOf(b.copy(signIn = "required"), b.copy(registered = false), b.copy(disabled = true),
+                b.copy(credentialExpired = true), b.copy(state = "failed"),
+                b.copy(subscription = AgentStatus.Subscription(stopped = AgentStatus.Subscription.Stopped(1.0))))) {
+                assertEquals(a.id, resolveNewSessionAgentId(listOf(a, bad), b.id))
+            }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun disabledListIsReadAfterRegistrationConfirmation() = runBlocking {
+        val target = readyAgent("codex", "Work")
+        val channel = SettingsHostChannel("""{"general":{},"disabledAgents":[]}""", listOf(target))
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            channel.afterList = { channel.readError = "timeout" }
+            assertTrue(runCatching { host.changeAccount(AccountAction.Disable, target) { true } }.isFailure)
+            assertTrue(channel.writes.isEmpty())
+            channel.readError = null
+            channel.afterList = { channel.settingsJson = """{"general":{},"disabledAgents":["other"]}""" }
+            channel.onWrite = {
+                channel.afterList = {}
+                channel.settingsJson = """{"general":{},"disabledAgents":["other","codex"]}"""
+                channel.agents = listOf(target.copy(disabled = true))
+            }
+            host.changeAccount(AccountAction.Disable, target) { true }
+            assertEquals("""{"patch":{"disabledAgents":["other","codex"]}}""", channel.writes.single().second.toString())
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun settingsTimeoutRequiresAPickButUnknownMethodDoesNot() = runBlocking {
+        val target = readyAgent("codex", "Work")
+        val channel = SettingsHostChannel("{}", listOf(target)).apply { readError = "timeout" }
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            host.refreshHostSettings()
+            val state = host.state.value
+            assertNull(sessionStartAgent(state, null))
+            assertEquals(target.id, sessionStartAgent(state, target.id, SessionAccountChoice(target)))
+            channel.readError = "unknown_method"
+            host.refreshHostSettings()
+            assertEquals(target.id, sessionStartAgent(host.state.value, null))
+        } finally {
+            host.stop()
         }
     }
 }

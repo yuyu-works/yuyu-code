@@ -1232,6 +1232,7 @@ test('lightweight models restore the pinned agent and distinguish a failed read 
 
 test('asking each time clears the default agent explicitly and other changes omit it', async () => {
   const { page, settings, sent, store } = await computerSettings();
+  settings.disabledAgents = [];
   settings.general.defaultAgent = 'codex';
   await page.load(false);
   await press(page, parts.providersThemesStrings('en').askEachTimeLabel);

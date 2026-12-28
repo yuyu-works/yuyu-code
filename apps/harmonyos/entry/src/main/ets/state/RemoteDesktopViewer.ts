@@ -1,5 +1,5 @@
 import {
-  sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
+  sameRdNode, ViewerTrace, RemoteDesktopPrivacy, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll,
@@ -88,6 +88,7 @@ export class DesktopViewState {
   dropped = 0;
   codec = '';
   notice = '';
+  privacy = new RemoteDesktopPrivacy();
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
@@ -102,6 +103,8 @@ interface DesktopNodeChange {
 
 /** What the user chose on a desktop, for the one that replaces it. */
 export class DesktopChoices {
+  privacy = new RemoteDesktopPrivacy();
+  privacyHost = '';
   quality: RemoteDesktopQuality = 'auto';
   jpeg = false;
   viewOnly = false;
@@ -117,6 +120,8 @@ export class DesktopChoices {
   reopen?: () => void;
 
   openedByUser(): void {
+    this.privacy = this.privacy.end();
+    this.privacyHost = '';
     this.lostId = '';
     this.replaces = undefined;
     this.lastRoute = undefined;
@@ -239,6 +244,7 @@ export class RemoteDesktopViewer {
   private earlyBytes = 0;
   private awaiting?: (accepted: boolean) => void;
   private timeout?: ReturnType<typeof setTimeout>;
+  private privacyTimer?: ReturnType<typeof setTimeout>;
   private startupRecovery?: ReturnType<typeof setTimeout>;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
@@ -316,6 +322,10 @@ export class RemoteDesktopViewer {
       this.trace = new ViewerTrace(retry, this.output.network ?? 'unknown', this.output.nowMs, this.output.log);
     }
     this.choices = choices;
+    if (retry && (!binding || binding.link.hostId === choices.privacyHost)) {
+      this.state.privacy = choices.privacy;
+    }
+    if (binding) choices.privacyHost = binding.link.hostId;
     this.change = choices.change;
     choices.change = undefined;
     if (!binding) { this.close('offline'); return; }
@@ -474,6 +484,8 @@ export class RemoteDesktopViewer {
       this.cancelPaste();
       this.resetClipboard();
       this.state.askingHost = true;
+      clearTimeout(this.privacyTimer);
+      this.state.privacy = this.state.privacy.reconnecting();
       this.state.control = false;
       clearInterval(this.ping);
       clearTimeout(this.timeout);
@@ -596,6 +608,9 @@ export class RemoteDesktopViewer {
         this.cancelPaste();
         this.resetClipboard();
         this.sharesClipboard = !this.legacy && e.clipboard === true;
+        clearTimeout(this.privacyTimer);
+        this.state.privacy = this.state.privacy.ready(!this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes('privacy.screen'));
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
@@ -646,7 +661,12 @@ export class RemoteDesktopViewer {
     } else if (type === 'session.pong' && typeof e.id === 'number') {
       this.latency.answered(e.id, this.output.nowMs());
       this.updateLatency();
+    } else if (type === 'privacy.changed') {
+      clearTimeout(this.privacyTimer);
+      const state = e.state === 'on' || e.state === 'failed' ? e.state : 'off';
+      this.state.privacy = this.state.privacy.changed(state, e.removable === true);
     } else if (type === 'notice') {
+      if (e.code === 'privacy_covered' || e.code === 'privacy_uncovered') return;
       this.state.notice = name(e.code);
       if (e.code === 'screen_locked' && !this.state.screenLocked) {
         this.state.screenLocked = true;
@@ -946,6 +966,20 @@ export class RemoteDesktopViewer {
     }
   }
 
+  togglePrivacy(): void {
+    if (this.closed || !this.binary) return;
+    const next = this.state.privacy.press();
+    if (!next) return;
+    this.state.privacy = next;
+    this.privacyTimer = setTimeout((): void => {
+      if (this.closed || this.state.privacy !== next) return;
+      this.state.privacy = next.timeout();
+      this.publish();
+    }, 5000);
+    this.send(this.binary.setPrivacy(next.selected));
+    this.publish();
+  }
+
   setMode(mode: RemoteDesktopMode, takeOver = false): void {
     if (this.closed || !this.ready) return;
     if (mode === 'view') {
@@ -1060,6 +1094,10 @@ export class RemoteDesktopViewer {
     this.trace?.finish(this.state.failure?.relay ?? reason, this.state.route);
     this.trace = undefined;
     this.state.issue = reason;
+    clearTimeout(this.privacyTimer);
+    this.state.privacy = reason === 'paused' || ending(this.state) !== 'over' ?
+      this.state.privacy.reconnecting() : this.state.privacy.end();
+    this.choices.privacy = this.state.privacy;
     this.binary?.close();
     if (this.id && this.legacy) void this.client?.close(this.id).catch(() => {});
     this.binding?.dispose();

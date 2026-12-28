@@ -18,7 +18,6 @@ import {
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
 import type { WorktreeInspection } from '@shared/git'
-import type { FromSession } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { HostError, isHostError, notFound } from '../errors'
 import { pathKey, samePath } from '../paths'
@@ -32,7 +31,11 @@ import {
 } from './delivery'
 import type { RequestLedger } from './request-ledger'
 import { HeldCleanups } from './held-cleanups'
-import type { WatchedMap, BotRequestReworkBoundary } from './manager-state'
+import type {
+  WatchedMap,
+  BotRequestReworkBoundary,
+  BotRequestReworkSnapshot,
+} from './manager-state'
 import type { BotManagerDeps } from './manager-deps'
 import {
   DELIVERY_SWEEP_EVERY_MS,
@@ -82,11 +85,11 @@ export interface DeliveryActionsHost {
   persistRequests(): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
   isStoppingSession(hostId: string | null, sessionId: string): boolean
-  sendToWorkSession(
+  sendDeliveryAction(
     requestId: string,
     text: string,
-    options?: { from?: FromSession; now?: boolean },
-  ): Promise<BotRequest>
+    undoDelivery: (snapshot?: BotRequestReworkSnapshot) => boolean,
+  ): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
   requestHasWorktree(request: BotRequest): boolean
   removeWorkWorktree(
@@ -210,7 +213,7 @@ export class DeliveryActions {
 
   /** Stores a delivery that changed and shows it everywhere. */
   private async settleDelivery(request: BotRequest): Promise<void> {
-    request.updatedAt = this.host.now()
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
     await this.host.persistRequests()
     await this.host.syncRemoteDelivery(request)
     const bot = this.host.bots.get(request.botId)
@@ -361,18 +364,26 @@ export class DeliveryActions {
       // The session there answers its next report with what the user chose here.
       await this.host.syncRemoteDelivery(request)
       if (text) {
+        // Undo the choice before a visible send rollback is saved and shown.
+        const undoDelivery = (snapshot?: BotRequestReworkSnapshot) => {
+          if (this.host.requests.get(request.id) !== request) return false
+          // Rearm may have marked this choice passed, making a copy that cancellation kept.
+          const copied =
+            snapshot?.delivery === next && request.delivery === snapshot.rearmedDelivery
+          if (request.delivery !== next && !copied) return false
+          request.delivery = delivery
+          return true
+        }
         try {
-          await this.host.sendToWorkSession(request.id, text)
+          await this.host.sendDeliveryAction(request.id, text, undoDelivery)
         } catch (error) {
-          if (this.host.requests.get(request.id) === request && request.delivery === next) {
-            request.delivery = delivery
-            await this.host.syncRemoteDelivery(request).catch(() => {})
-          }
+          // Cancellation can keep its result while still carrying this failed choice.
+          if (undoDelivery()) await this.settleDelivery(request)
           throw error
         }
       }
     }
-    request.updatedAt = this.host.now()
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
     await this.host.persistRequests()
     this.host.syncDeliveryCard(bot, request)
     this.host.emitRequest(request)
@@ -968,7 +979,7 @@ export class DeliveryActions {
     ) {
       const now = this.host.now()
       latest.archivedAt = now
-      latest.updatedAt = now
+      latest.updatedAt = Math.max(latest.updatedAt, now)
       await this.host.persistRequests()
       this.host.emitRequest(latest)
       const bot = this.host.bots.get(latest.botId)

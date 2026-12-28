@@ -2132,6 +2132,8 @@ export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | und
  * latter refused by a used-up plan limit window; the others are the agent's own stop reasons.
  */
 export interface LastTurn {
+  /** The turn_end entry of a Bot work session, when recorded. */
+  botTurnId?: string
   reason: StopReason | 'failed' | 'limit'
   /** When it ended, in ms since the epoch. */
   endedAt: number

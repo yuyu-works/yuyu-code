@@ -18,6 +18,7 @@ import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../i18n'
 import type { WorkSessionUpdate } from './manager-state'
 import { resumeArrived } from './remote-resume'
+import { runnerWasCut } from './request-times'
 import { hostOutdated } from './webhook-fields'
 import { plannedLimitContinueAt } from './work-state'
 
@@ -45,15 +46,7 @@ export function updateTurnFailureError(update: {
 /** Classifies a cut-work session probe into working, settled, or cut off. */
 export function evaluateCutProbe(
   request: BotRequest,
-  update: {
-    status: string
-    error?: string | null
-    workPending?: boolean
-    lastTurnEndedAt?: number | null
-    lastTurnReason?: StopReason | 'failed' | 'limit' | null
-    lastTurnContinuesAt?: number | null
-    interrupted?: SessionInterrupted | null
-  },
+  update: WorkSessionUpdate,
   hasOpenChildWork: boolean,
 ): 'working' | 'settle' | 'cut_off' {
   const plannedContinue = plannedLimitContinueAt(update) !== null
@@ -66,16 +59,7 @@ export function evaluateCutProbe(
   if (working) return 'working'
   if (plannedContinue || update.lastTurnReason === 'cancelled') return 'settle'
   if (!failed && hasOpenChildWork) return 'settle'
-  const ended = update.lastTurnEndedAt
-  const cutOff =
-    failed ||
-    (update.interrupted ?? null) !== null ||
-    ended === null ||
-    (ended !== undefined &&
-      request.cutAt !== undefined &&
-      ended < request.cutAt &&
-      (request.status === 'running' || isQueuedResume(request)))
-  return cutOff ? 'cut_off' : 'settle'
+  return turnWasCut(request, update, failed) ? 'cut_off' : 'settle'
 }
 
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
@@ -206,6 +190,25 @@ export function hasRetryResult(update: WorkSessionUpdate): boolean {
     update.interrupted == null &&
     update.permissionCount === 0 &&
     (failed || (update.workPending !== true && update.lastTurnEndedAt != null))
+  )
+}
+
+/** A home clock can locate a local interruption only. A remote runner must report its own. */
+export function turnWasCut(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  failed: boolean,
+): boolean {
+  if (request.targetHostId !== null) return runnerWasCut(request, update)
+  const ended = update.lastTurnEndedAt
+  return (
+    failed ||
+    update.interrupted != null ||
+    ended === null ||
+    (ended !== undefined &&
+      request.cutAt !== undefined &&
+      ended < request.cutAt &&
+      (request.status === 'running' || isQueuedResume(request)))
   )
 }
 

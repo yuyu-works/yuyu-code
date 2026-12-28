@@ -3744,6 +3744,7 @@ export type BotRemoteEvent =
       workPending?: boolean
       /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
       lastTurnEndedAt?: number | null
+      lastTurnId?: string
       /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
       /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
@@ -3781,6 +3782,8 @@ export interface BotWorkSessionState extends BotWorker {
   permissionCount: number
   error: string | null
   lastTurnEndedAt: number | null
+  lastTurnId?: string
+  resumedAt?: number
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   lastTurnContinuesAt?: number | null
   workPending: boolean

@@ -20,6 +20,8 @@ export function parseRemoteRequestMatch(
     error: typeof rawState?.error === 'string' ? rawState.error : null,
     lastTurnEndedAt:
       typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
+    ...(typeof rawState?.resumedAt === 'number' ? { resumedAt: rawState.resumedAt } : {}),
+    ...(typeof rawState?.lastTurnId === 'string' ? { lastTurnId: rawState.lastTurnId } : {}),
     ...(rawState?.lastTurnReason !== undefined ? { lastTurnReason: rawState.lastTurnReason } : {}),
     workPending: rawState?.workPending === true,
     ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),

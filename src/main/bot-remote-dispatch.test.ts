@@ -2112,7 +2112,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       branch: 'bot/fix-build',
       archivedAt: null,
       workPending: true,
-      lastTurn: { endedAt: 5000, reason: 'end_turn', error: null },
+      lastTurn: { endedAt: 5000, reason: 'end_turn', error: null, botTurnId: 'end-2' },
       interrupted: { reason: 'restart', at: 4500 },
       botDeliveryAt: 6000,
     } as unknown as SessionSummary
@@ -2132,10 +2132,26 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       archivedAt: null,
       workPending: true,
       lastTurnEndedAt: 5000,
+      lastTurnId: 'end-2',
       lastTurnReason: 'end_turn',
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('keeps the runner turn and resume marker on a reconnect probe', async () => {
+    const work = {
+      id: 'work-1',
+      status: 'ready',
+      permissionCount: 0,
+      botResumedAt: 100,
+      lastTurn: { endedAt: 100, reason: 'end_turn', botTurnId: 'end-2' },
+    }
+    const answer = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+      callHost: async () => [work],
+    })
+    expect(answer).toMatchObject({ ok: true, data: { resumedAt: 100, lastTurnId: 'end-2' } })
   })
 
   it('says a session runs each call at its own level only when its computer says so', async () => {
