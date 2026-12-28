@@ -6,7 +6,8 @@ import { all, controls, load, mountedComponent } from '../../../yuyu_kit/src/tes
 import { shownLanguage } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { buildArtifactConsentAnswerParams } from '../main/ets/state/ArtifactsProtocol.ts';
 import { buildPluginTokenParams } from '../main/ets/state/MarketplaceProtocol.ts';
-import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
+import * as requestFeedback from '../main/ets/state/RequestAnswerFeedback.ts';
+import { HostRequestNotStarted, ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { shouldLeaveOverviewDetail } from '../main/ets/state/OverviewDecisionNote.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
@@ -255,11 +256,14 @@ test('forwarding a verified form to the original Bot session does not prompt aga
 async function formSheet(redirected) {
   const app = await connected();
   const { store } = app;
-  const { RequestSheet } = load('components/RequestSheet.ets', kit);
+  const { RequestSheet } = load('components/RequestSheet.ets', { ...kit, ...requestFeedback, ownAnswers, HostRequestNotStarted });
   store.workflowOwner = () => 'owner';
   store.swarmCoordinatorIdFor = () => null;
   store.markBotWorkDirectRestricted('h1/s');
-  if (redirected) store.botWorkApprovalRouteFor = () => ({ kind: 'direct', targetHostId: 'h1', targetSessionId: 'review' });
+  // Exercise verification and receipts with a known recipient. An unresolved restriction is tested separately.
+  if (redirected !== undefined) store.botWorkApprovalRouteFor = () => ({
+    kind: 'direct', targetHostId: 'h1', targetSessionId: redirected ? 'review' : 's',
+  });
   const replace = requestId => {
     const entry = { id: 'e', kind: 'elicitation', permission: { sessionId: 's', requestId, elicitation: { kind: 'form' } } };
     store.threads['h1/s'] = { sessionId: 'h1/s', origin: 'bot_work', entries: [entry] };
@@ -269,7 +273,7 @@ async function formSheet(redirected) {
   };
   replace('form');
   store.globalNeedItems = () => store.pendingAsksBySession['h1/s'].requests.map(request =>
-    ({ id: 'one', sessionId: 'h1/s', request }));
+    ({ id: 'one', hostId: 'h1', hostOnline: true, sessionId: 'h1/s', request }));
   const item = store.globalNeedItems()[0];
   let closed = 0;
   const sheet = Object.assign(new RequestSheet.struct(), { store, onDismiss: () => closed++ });
@@ -279,6 +283,14 @@ async function formSheet(redirected) {
   const state = () => [store.globalNeedItems().map(row => row.request.entry.permission.requestId), closed];
   return { ...app, submit, replace, state };
 }
+
+test('a restricted form without a confirmed recipient never sends or dismisses', async () => {
+  const { store, sent, submit, state } = await formSheet();
+  await submit().catch(error => assert.ok(error instanceof HostRequestNotStarted));
+  assert.equal(sent.length, 0);
+  assert.deepEqual(state(), [['form'], 0]);
+  assert.ok(store.isBotWorkDirectRestricted('h1/s'));
+});
 
 for (const redirected of [false, true]) {
   test('a restricted form stays pending on cancellation, redirected ' + redirected, async () => {
@@ -313,7 +325,7 @@ test('overview stays on a replacement form when the previous answer arrives', as
   const { store, client, replace, state } = await formSheet(false);
   let card;
   const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
-    ...kit, ...load('components/OverviewReviewTypes.ets', kit), shouldLeaveOverviewDetail,
+    ...kit, ...requestFeedback, ownAnswers, ...load('components/OverviewReviewTypes.ets', kit), shouldLeaveOverviewDetail,
     resolveProtectedPalette: () => ({}), ElicitationCard: props => { card = props; },
   });
   const queueItems = () => store.globalNeedItems().map(needItem => ({
@@ -333,7 +345,7 @@ test('overview stays on a replacement form when the previous answer arrives', as
   assert.equal(page.desk.view.item.needItem.request.entry.permission.requestId, 'next');
 });
 
-const workflow = { ...kit, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
+const workflow = { ...kit, ownAnswers, scaledFont: n => n, ...load('theme/WorkflowStrings.ets', kit), resolveProtectedPalette: () => ({}) };
 const dock = load('components/TaskDock.ets', workflow);
 const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, ...dock });
 
@@ -347,6 +359,7 @@ async function taskAnswer(kind) {
   };
   const screen = Object.assign(new TaskScreen.struct(), { store, hostId: 'h1', taskId: 't', palette: {} });
   const page = mountedComponent(screen, dock.TaskDock);
+  if (page.answersWait) await new Promise(resolve => setTimeout(resolve, kit.OPEN_PAUSE_MS + 10));
   page.noteText = '  my note  ';
   const press = () => controls(page).find(c => c.label.includes(kind === 'review' ? 'Approve' : 'Continue')).press();
   return { ...app, screen, page, press };
@@ -373,7 +386,7 @@ for (const [kind, method] of [['review', 'tasks.review'], ['person', 'tasks.answ
 test('a late task receipt leaves the note on the next round alone', async () => {
   const { page, press, sent } = await taskAnswer('review');
   press();
-  page.turnPage(1);
+  page.stepByHand(1);
   assert.equal(page.noteText, '');
   page.noteText = '  my note  ';
   await settle();

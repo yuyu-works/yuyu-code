@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as copy from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 const parts = { ...kit, ...copy, ...load('theme/WorkflowStrings.ets', kit) };
@@ -229,7 +230,7 @@ test('workflow rows keep computer order and count only that computer’s uses', 
 });
 
 test('workflow file errors replace the spinner with a retry for that file', async () => {
-  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', { ...parts, friendlyErrorWords });
   const reads = [];
   const store = { workflowFor: () => undefined, isHostConnected: () => true,
     readWorkflowFile: async (...args) => { reads.push(args); throw new Error('Unreadable'); } };

@@ -22,7 +22,7 @@ const repo = {
 function changes(Page = ChangesPage) {
   const env = { issue: '', online: true, writes: 0, reads: 0 };
   const store = {
-    hostOnline: () => env.online, textSizeIndex: 2,
+    hostViewScope: 'original server', hostOnline: () => env.online, textSizeIndex: 2,
     hostWriteGuard: () => () => env.online, hostPairingKey: host => host, gitDraftOwner: host => host,
     gitFullStatus: async () => {
       env.reads++;
@@ -780,6 +780,16 @@ test('retry after a successful write only refreshes the unreadable file list', a
   await tick();
   assert.equal(env.writes, 1);
   assert.match(textOn(page), /No uncommitted changes/);
+});
+
+test('a Git action from a previous server stays on that server', async () => {
+  const { page, env } = changes();
+  await tick();
+  assert.match(textOn(page), /No uncommitted changes/);
+  page.store.hostViewScope = 'another server';
+  assert.match(textOn(page), /Computer offline/);
+  await page.runGitAction(async () => { env.writes++; return repo; }, 'Done');
+  assert.equal(env.writes, 0);
 });
 
 function branch(local, pushed) {

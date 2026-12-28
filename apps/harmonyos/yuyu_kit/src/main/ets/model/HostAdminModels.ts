@@ -64,6 +64,7 @@ export interface HostDebugStatus {
 }
 
 export interface HostDiagnosticsStatus {
+  canClearVerbose?: boolean;
   recording?: ReportRecording;
   verboseUntil?: number;
   logsPath?: string;
@@ -75,13 +76,15 @@ export interface DiagnosticsStopRecordingResult {
   status: HostDiagnosticsStatus;
 }
 
-export function isHostVerboseActive(status: HostDiagnosticsStatus, nowMs: number): boolean {
-  return status.verboseUntil !== undefined && status.verboseUntil > nowMs;
+export function isHostVerboseActive(status: HostDiagnosticsStatus | number | undefined, nowMs: number): boolean {
+  const until = typeof status === 'number' ? status : status?.verboseUntil;
+  return until !== undefined && until > nowMs;
 }
 
-export function hostVerboseHoursLeft(status: HostDiagnosticsStatus, nowMs: number): number {
-  if (status.verboseUntil === undefined || status.verboseUntil <= nowMs) return 0;
-  return Math.max(1, Math.ceil((status.verboseUntil - nowMs) / 3600000));
+export function hostVerboseHoursLeft(status: HostDiagnosticsStatus | number | undefined, nowMs: number): number {
+  const until = typeof status === 'number' ? status : status?.verboseUntil;
+  if (until === undefined || until <= nowMs) return 0;
+  return Math.max(1, Math.ceil((until - nowMs) / 3600000));
 }
 
 export function formatRecordingElapsed(startedAtMs: number, nowMs: number): string {
@@ -172,6 +175,7 @@ export interface HostLightModelConfig {
 }
 
 export interface HostSettingsGeneral {
+  defaultAgentUnset?: string;
   strictPermissions?: boolean;
   agentPasswords?: boolean;
   locale: string;
@@ -210,6 +214,8 @@ export interface HostAddedAgent {
 }
 
 export interface HostSettingsProxy {
+  noProxy: string;
+  applyToBrowser: boolean;
   mode: string;
   url: string;
 }
@@ -238,6 +244,7 @@ export interface HostSettingsMcp {
 }
 
 export interface HostSettingsUpdates {
+  automatic: string;
   autoDownload: boolean;
   channel: string;
 }
@@ -338,6 +345,7 @@ export interface HostSettingsRemote {
 }
 
 export interface HostSettingsIdleSessions {
+  release: string;
   enabled: boolean;
   minutes: number;
   maxLive?: number;
@@ -364,6 +372,7 @@ export interface HostSettingsDiagnostics {
 }
 
 export interface HostSettings {
+  startModes: Record<string, string>;
   general: HostSettingsGeneral;
   harness: HostSettingsHarness;
   addedAgents: HostAddedAgent[];
@@ -385,6 +394,7 @@ export interface HostSettings {
 }
 
 export interface HostSettingsGeneralPatch {
+  defaultAgentUnset?: string;
   strictPermissions?: boolean;
   agentPasswords?: boolean;
   locale?: string;
@@ -399,12 +409,10 @@ export interface HostSettingsGeneralPatch {
 }
 
 export interface HostSettingsProxyPatch {
+  noProxy?: string;
+  applyToBrowser?: boolean;
   mode?: string;
   url?: string;
-}
-
-export interface HostSettingsTerminalPatch {
-  shellPath?: null;
 }
 
 export interface HostSettingsGitPatch {
@@ -421,6 +429,7 @@ export interface HostSettingsMcpPatch {
 }
 
 export interface HostSettingsUpdatesPatch {
+  automatic?: string;
   autoDownload?: boolean;
   channel?: string;
 }
@@ -451,6 +460,7 @@ export interface HostSettingsRemotePatch {
 }
 
 export interface HostSettingsIdleSessionsPatch {
+  release?: string;
   enabled?: boolean;
   minutes?: number;
   maxLive?: number | null;
@@ -466,6 +476,7 @@ export interface HostSettingsCloudPatch {
 }
 
 export interface HostSettingsDiagnosticsPatch {
+  verboseUntil?: number | null;
   verbose?: boolean;
 }
 
@@ -474,13 +485,18 @@ export interface HostSettingsAgentPatch {
   uninstalled?: boolean;
 }
 
+export interface HostSettingsTerminalPatch {
+  shellPath: string | null;
+}
+
 export interface HostSettingsPatch {
+  startModes?: Record<string, string | null>;
+  terminal?: HostSettingsTerminalPatch;
   general?: HostSettingsGeneralPatch;
   agents?: Record<string, HostSettingsAgentPatch>;
   /** Replaces the host's whole list. */
   disabledAgents?: string[];
   proxy?: HostSettingsProxyPatch;
-  terminal?: HostSettingsTerminalPatch;
   git?: HostSettingsGitPatch;
   mcp?: HostSettingsMcpPatch;
   updates?: HostSettingsUpdatesPatch;
@@ -730,6 +746,9 @@ export function ownRelayDisplayName(url: string): string {
 
 /** One thing a paired device did on the host (`src/shared/remote/activity.ts`), never content or commands. */
 export interface DeviceActivityEntry {
+  deviceId?: string;
+  deviceName?: string;
+  from?: string;
   at: number;
   kind: string;
   /** The name a rename gave. */
@@ -754,6 +773,12 @@ export interface RelayRegionSample {
 // Idle Release (`sessions.idleRelease`)
 // ---------------------------------------------------------------------------
 
+export interface IdleReleasePolicy {
+  outOfView: number;
+  inView: number;
+  limit: number | null;
+}
+
 export interface IdleReleaseRule {
   id: string;
   label: string;
@@ -761,6 +786,7 @@ export interface IdleReleaseRule {
 }
 
 export interface IdleReleaseState {
+  rule?: IdleReleasePolicy;
   enabled: boolean;
   minutes: number;
   maxLive?: number;
@@ -836,6 +862,7 @@ export interface AgentProviderAccount {
 }
 
 export interface AgentProviderInfo {
+  takesKey: boolean;
   id: string;
   name: string;
   connected: boolean;
@@ -885,6 +912,11 @@ export interface AgentSubscriptionInfo {
 }
 
 export interface RichAgentStatus {
+  added: boolean;
+  program?: string;
+  takesProgram: boolean;
+  updateOnOwnPage: boolean;
+  updateRoute?: 'cli' | 'package';
   id: string;
   name: string;
   harnessId?: string;
@@ -1681,6 +1713,8 @@ export interface ProviderModel {
   name?: string;
   enabled: boolean;
   contextWindow?: number;
+  /** Codex runs the model with a context length of its own instead. */
+  codexKeepsWindow?: boolean;
   maxOutput?: number;
   pricing?: ProviderPricing;
   custom?: boolean;

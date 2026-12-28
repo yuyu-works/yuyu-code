@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 import {
   ACCOUNT_CLIENT_ID,
@@ -146,6 +147,15 @@ test('lower serials still verify; adoption order is the caller rule, refused vec
   }
   const tampered = parseSignedRegionList(vectors.regions.refused.tampered);
   assert.equal(await verifySignedRegionList(tampered, vectors.regions.main, TEST_KEYS), null);
+});
+
+test('parseSignedRegionList accepts payloads up to 64 KiB and rejects larger ones', () => {
+  const within64k = 'A'.repeat(32 * 1024);
+  const atLimit = 'A'.repeat(64 * 1024);
+  const overLimit = 'A'.repeat(64 * 1024 + 1);
+  assert.notEqual(parseSignedRegionList({ key: 'r1', payload: within64k, signature: 'AA' }), null);
+  assert.notEqual(parseSignedRegionList({ key: 'r1', payload: atLimit, signature: 'AA' }), null);
+  assert.equal(parseSignedRegionList({ key: 'r1', payload: overLimit, signature: 'AA' }), null);
 });
 
 test('region origin rules drop untrusted, unpinned, unported, plaintext and mistyped entries', async () => {
@@ -943,7 +953,7 @@ function transportPair() {
 
 const HOST_RELAY_ID = 'eh7ddx5bksrgcytl7bkai36se4';
 
-async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = false } = {}) {
+async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = false, compression = undefined } = {}) {
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const deviceKey = await crypto.generateX25519KeyPair();
@@ -1010,7 +1020,7 @@ async function discoveryHostFixture({ closeReason = null, bareCloseOnCommit = fa
           void respond(message.value);
         },
         end() {},
-      });
+      }, compression !== undefined ? { compression } : {});
       await pair.host.send(reply);
       return;
     }
@@ -1077,6 +1087,68 @@ test('account discovery pairing runs commit, reveal, compare and welcome end to 
   assert.deepEqual(steps.map((step) => step.kind), ['connecting', 'compare', 'compare', 'added']);
   assert.equal(steps[2].matched, true);
   assert.equal(fixture.received.at(-1).type, 'pair-confirm');
+  await running;
+});
+
+test('account discovery pairing inflates a compressed welcome over 1 KiB', async () => {
+  const compression = {
+    async deflate(body) {
+      return new Uint8Array(deflateRawSync(body));
+    },
+    async inflate(body, limit) {
+      const out = new Uint8Array(inflateRawSync(body));
+      return out.length > limit ? null : out;
+    },
+  };
+  const fixture = await discoveryHostFixture({ compression });
+  fixture.welcome = {
+    type: 'welcome',
+    protocol: 4,
+    host: { name: 'WorkStation', platform: 'win32', version: '0.1.107' },
+    device: { id: 'device-1', name: 'Tablet' },
+    role: 'owner',
+    terminal: true,
+    features: [
+      'bytes', 'load', 'tool-output-append', 'structured-diff', 'session-list-delta',
+      'archived-sessions-lazy', 'device-list-watch', 'session-scope', 'response-stream',
+      'data-lane', 'file-transfer', 'host-fs', 'push', 'web-push', 'relay-regions',
+      'standby', 'p2p', 'p2p-data', 'reverse-hosts',
+    ],
+    addresses: Array.from({ length: 16 }, (_, i) => ({ host: `192.168.${i + 1}.42`, port: 47821 })),
+    relay: {
+      id: HOST_RELAY_ID,
+      urls: [MAIN, 'https://cn.yuyu-code-relay.anzhiyu.com', 'https://sg.yuyu-code-relay.anzhiyu.com'],
+      groups: ['official', 'community'],
+      policy: { mode: 'priority', order: ['official', 'community'] },
+    },
+    resume: 'resume-token-0123456789abcdef0123456789abcdef',
+    account: 'acc-1',
+    clientId: 'client-workstation-0123456789abcdef',
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(fixture.welcome)) > 1024);
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost,
+    fixture.deviceKey,
+    () => ({
+      type: 'hello', protocol: { min: 1, max: 4 },
+      client: { kind: 'harmonyos', version: '0.1.25', platform: 'HarmonyOS' },
+      device: { name: 'Tablet', model: 'test' },
+    }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step),
+    undefined, compression,
+  );
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  await pairing.confirm(true);
+  await until(() => steps.some((step) => step.kind === 'added' || step.kind === 'failed'));
+  const added = steps.find((step) => step.kind === 'added');
+  assert.ok(added !== undefined, `Expected added step, got: ${JSON.stringify(steps)}`);
+  assert.equal(added.host.name, 'WorkStation');
+  assert.equal(added.host.platform, 'win32');
+  assert.equal(added.host.version, '0.1.107');
+  assert.equal(added.host.addresses.length, 16);
   await running;
 });
 
@@ -1623,6 +1695,91 @@ test('dialRelays verdict prefers forbidden > refusal > offline > unreachable and
   controller.abort();
   await assert.rejects(pending, error => error instanceof RelayDialCancelledError);
   assert.equal(cancelled, true);
+});
+
+test('dialRelays counts started silent endpoints as unreachable on timeout, once each, and reports nothing on outside cancel', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const a = { origin: 'https://a.yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true };
+  const b = { origin: 'https://b.yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true };
+  const c = { origin: 'https://c.yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true };
+
+  // 1. One silent endpoint with timeout shorter than stagger: only the started endpoint is reported once.
+  const singleAttempted = [];
+  const single = dialRelays({
+    endpoints: [a, b],
+    timeoutMs: 1000,
+    staggerMs: 2000,
+    open: () => new Promise(() => {}),
+    attempted: (origin, outcome) => singleAttempted.push([origin, outcome]),
+  });
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await single, { kind: 'unreachable' });
+  assert.deepEqual(singleAttempted, [[a.origin, 'unreachable']]);
+
+  // 2. Two started silent endpoints (third never started): both started endpoints reported once on timeout.
+  const twoAttempted = [];
+  const two = dialRelays({
+    endpoints: [a, b, c],
+    timeoutMs: 3000,
+    staggerMs: 2000,
+    open: () => new Promise(() => {}),
+    attempted: (origin, outcome) => twoAttempted.push([origin, outcome]),
+  });
+  t.mock.timers.tick(2000);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await two, { kind: 'unreachable' });
+  assert.deepEqual(twoAttempted, [[a.origin, 'unreachable'], [b.origin, 'unreachable']]);
+
+  // 3. External CancelController.abort() before timeout reports nothing.
+  const cancelAttempted = [];
+  const controller = new CancelController();
+  const cancelledDial = dialRelays({
+    endpoints: [a, b],
+    timeoutMs: 5000,
+    staggerMs: 2000,
+    signal: controller.signal,
+    open: () => new Promise(() => {}),
+    attempted: (origin, outcome) => cancelAttempted.push([origin, outcome]),
+  });
+  t.mock.timers.tick(2500);
+  controller.abort();
+  await assert.rejects(cancelledDial, error => error instanceof RelayDialCancelledError);
+  assert.deepEqual(cancelAttempted, []);
+
+  // 4. Endpoint failing right before or on the timeout tick is reported at most once.
+  const raceAttempted = [];
+  let rejectA;
+  const race = dialRelays({
+    endpoints: [a, b],
+    timeoutMs: 2500,
+    staggerMs: 2000,
+    open: ep => ep === a ? new Promise((_res, rej) => { rejectA = rej; }) : new Promise(() => {}),
+    attempted: (origin, outcome) => raceAttempted.push([origin, outcome]),
+  });
+  t.mock.timers.tick(2000);
+  rejectA(new Error('reset'));
+  await Promise.resolve();
+  t.mock.timers.tick(500);
+  assert.deepEqual(await race, { kind: 'unreachable' });
+  assert.deepEqual(raceAttempted, [[a.origin, 'unreachable'], [b.origin, 'unreachable']]);
+});
+
+test('rankedEndpoints rotates all-cooling regions by least recent failure sequence', () => {
+  const rA = { id: 'a', name: 'A', names: {}, origin: 'https://a.yuyu-code-relay.anzhiyu.com', pin: null, state: 'active' };
+  const rB = { id: 'b', name: 'B', names: {}, origin: 'https://b.yuyu-code-relay.anzhiyu.com', pin: null, state: 'active' };
+  const rC = { id: 'c', name: 'C', names: {}, origin: 'https://c.yuyu-code-relay.anzhiyu.com', pin: null, state: 'active' };
+  const seq = { [MAIN]: 4, [rA.origin]: 3, [rB.origin]: 1, [rC.origin]: 2 };
+  // rA has a measured host leg (fullScore known), while rB/rC do not; when all are cooling down,
+  // least-recently-failed (rB, then rC, then rA, then MAIN) still goes first so rB/rC are not starved.
+  const order = rankedEndpoints(rankedInput({
+    hostRegions: [{ region: rA, hostRtt: 10 }, { region: rB, hostRtt: null }, { region: rC, hostRtt: null }],
+    hostUrls: [rA.origin, rB.origin, rC.origin],
+    hasRelayToken: true,
+    deviceRtt: origin => origin === rA.origin ? 10 : 40,
+    isCoolingDown: () => true,
+    lastFailureSequence: origin => seq[origin] ?? 0,
+  }));
+  assert.deepEqual(order, [rB.origin, rC.origin, rA.origin, MAIN]);
 });
 
 test('rankedEndpoints prioritizes lastRelay, includes verified cold-start pinned lastRelayRegion, and honors excluding', () => {

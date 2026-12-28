@@ -35,6 +35,7 @@ export struct QuestionCard {
   @Prop isDark: boolean = false;
   /** Inside a card that says who asks and has the frame. */
   @Prop nested: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State answers: QuestionAnswer[] = [];
   @State currentIndex: number = 0;
   @State expandedSettled: boolean = false;
@@ -43,6 +44,12 @@ export struct QuestionCard {
     this.pendingRev++;
   });
   onSubmit: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private inputFieldId(): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:q-input` : '';
+  }
 
   aboutToDisappear(): void {
     this.pending.dispose();
@@ -354,10 +361,23 @@ export struct QuestionCard {
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
                   .enabled(this.online && !this.isBusy())
+                  .onFocus((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldFocus(id);
+                  })
+                  .onBlur((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
+                  .onDisAppear((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
                   .onChange((text: string): void => {
                     this.save(writeQuestionText(this.answer(this.safeIndex()), text, this.currentPrompt().multiSelect));
                   });
               }
+              .id(this.inputFieldId())
               .width('100%')
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(10)

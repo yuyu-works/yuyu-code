@@ -133,14 +133,17 @@ test('summary-only work follows the selected host and clears without inventing t
 
 test('the open board follows task, approval, failure and connection changes in place', async () => {
   const { controls, load, textOn } = await import('./ets-page.mjs');
-  const { boardAgentWaiting, boardAgentRunning } = await import('../main/ets/model/SessionMenuModel.ts');
+  const kit = await import('../main/ets/index.ts');
   const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
-    boardAgentWaiting, boardAgentRunning, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+    ...kit, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop', subagent: 'Worker', newSessionFallback: 'New', boardReview: 'Review', boardWaitingForYou: 'Needs you' }),
+    isLargeTextScale: () => false, formatSubagentTook: () => '', formatSubagentTools: () => '',
+    subagentStateWord: () => 'Needs you',
   });
   const store = {
     sessions: [agent('a', 'p', { title: 'Worker' })],
     background: [{ ...task, title: 'Build' }],
-    live: true,
+    live: true, artifacts: [], subSessionModelOf: () => null, agentDotColor: () => '', agentNameForHost: () => 'Agent',
+    subagentDetailOf: () => undefined, followSubagentDetail() {}, cancelPendingSubagentRead() {},
     swarmSidebarMembersFor: () => [],
     boardWork(id) {
       return sessionBoardWork(this.sessions, id, { sessionId: id, background: this.background }, this.live);

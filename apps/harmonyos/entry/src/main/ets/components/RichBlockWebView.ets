@@ -32,7 +32,7 @@ export struct RichBlockWebView {
   @Prop @Watch('scheduleRender') streaming: boolean = false;
   @Prop zh: boolean = false;
   @Prop interactive: boolean = false;
-  @Prop palette: ThemePalette;
+  @Prop @Watch('scheduleRender') palette: ThemePalette;
   @State private showSource: boolean = false;
   @State private useLightPaper: boolean = false;
   @State private renderedWidth: number = 260;
@@ -50,6 +50,8 @@ export struct RichBlockWebView {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: ArkWebRenderBridge = new ArkWebRenderBridge();
   private renderGen: number = 0;
+  private renderDebounceTimer: number = -1;
+  private lastRenderSig: string = '';
 
   aboutToAppear(): void {
     if (this.kind === 'svg' && this.isDark) {
@@ -58,8 +60,14 @@ export struct RichBlockWebView {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.renderDebounceTimer);
     this.renderGen += 1;
     this.bridge.dispose();
+  }
+
+  private renderSignature(): string {
+    const ink = this.palette !== undefined ? this.palette.ink : (this.isDark ? '#E9E9EA' : '#1F1F1F');
+    return `${this.kind}|${this.isDark ? '1' : '0'}|${ink}|${this.fontSize}|${this.source}`;
   }
 
   private scheduleRender(): void {
@@ -67,14 +75,29 @@ export struct RichBlockWebView {
       this.useLightPaper = this.isDark && svgNeedsLightPaperInDarkMode(this.source);
     }
     if (!this.pageLoaded || this.streaming) return;
-    void this.runRender();
+    // Coalesce simultaneous prop updates (e.g. `isDark` + `palette` during live theme switches)
+    // so `runRender` always reads the final palette ink color instead of the previous theme's ink.
+    clearTimeout(this.renderDebounceTimer);
+    this.renderDebounceTimer = setTimeout((): void => {
+      this.renderDebounceTimer = -1;
+      if (!this.pageLoaded || this.streaming) return;
+      if (this.renderSignature() === this.lastRenderSig && (this.ready || this.failedMessage.length > 0)) return;
+      void this.runRender();
+    }, 0);
   }
 
   private async runRender(): Promise<void> {
     const gen = ++this.renderGen;
+    const sig = this.renderSignature();
     this.failedMessage = '';
     this.failedStart = -1;
     this.ready = false;
+    if (this.kind === 'math' && this.source.trim().length === 0) {
+      this.lastRenderSig = sig;
+      this.failedMessage = this.zh ? '空公式' : 'Empty formula';
+      this.failedStart = 0;
+      return;
+    }
     try {
       let parsed: RenderBridgeOutcome;
       if (this.kind === 'math') {
@@ -89,6 +112,7 @@ export struct RichBlockWebView {
         parsed = await this.bridge.renderSvg(this.source);
       }
       if (gen !== this.renderGen) return;
+      this.lastRenderSig = sig;
       if (!parsed.ok) {
         this.failedMessage = parsed.message ?? (this.zh ? '渲染失败' : 'Could not render');
         this.failedStart = parsed.start ?? -1;
@@ -232,26 +256,35 @@ export struct RichBlockWebView {
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3)
-              .layoutWeight(1);
+              .maxLines(1)
+              .flexShrink(0);
             if (this.failedMessage.length > 0) {
               Text(this.failedMessage)
                 .fontSize(11)
                 .fontColor(this.palette.danger)
                 .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            } else {
+              Blank();
             }
             if (this.failedMessage.length === 0) {
               Text(this.zh ? '查看渲染' : 'Show rendered')
                 .fontSize(11.5)
                 .fontColor(this.palette.control)
+                .maxLines(1)
+                .flexShrink(0)
                 .onClick((): void => { this.showSource = false; });
             }
             Text(this.copied ? (this.zh ? '已复制' : 'Copied') : (this.zh ? '复制' : 'Copy'))
               .fontSize(11.5)
               .fontColor(this.palette.ink3)
+              .maxLines(1)
+              .flexShrink(0)
               .onClick((): void => this.copySource());
           }
-          .width('100%');
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
 
           if (this.kind === 'math' && this.failedMessage.length > 0 && this.failedStart >= 0 && this.failedStart < this.source.length) {
             Text() {
@@ -326,6 +359,7 @@ export struct RichBlockWebView {
                     scrollBackward: NestedScrollMode.SELF_FIRST,
                   })
                   .onPageEnd((): void => {
+                    this.lastRenderSig = '';
                     this.bridge.attach(this.controller);
                     this.pageLoaded = true;
                     if (!this.streaming) {

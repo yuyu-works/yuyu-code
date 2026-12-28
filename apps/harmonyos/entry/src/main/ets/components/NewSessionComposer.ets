@@ -17,6 +17,7 @@ import type {
   HostModelProvider,
   HostSummary,
   MentionQuery,
+  ModelWords,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -26,10 +27,11 @@ import {
   activeChoice,
   activeSpeed,
   filterSlashCommands,
-  insertMentionSign,
   isBooleanOption,
   mentionQueryAt,
   modeMenuPickAction,
+  modelLine,
+  modelNameOnly,
   replaceMentionQuery,
   shownEffortName,
   ultracodeOn,
@@ -50,7 +52,7 @@ import { ConnectionMark } from './ConnectionMark';
 import { MentionList } from './MentionList';
 import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList';
 import { TurnDots } from './TurnDots';
-import { DashedFolder, OnlineMark, TrayItem } from './ComposerParts';
+import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
@@ -121,8 +123,8 @@ export struct NewSessionComposer {
   @Prop agentId: string = '';
   @Prop config: SessionConfig[] = [];
   @Prop activeProvider: SessionProviderView | null = null;
-  @Prop activeProviderName: string = '';
-  @Prop activeProviderModelName: string = '';
+  /** The words for the chosen model; null while it is not known. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop starting: boolean = false;
@@ -226,10 +228,6 @@ export struct NewSessionComposer {
 
   private modeOption(): SessionConfig | undefined {
     return this.config.find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
-  }
-
-  private modelOption(): SessionConfig | undefined {
-    return this.config.find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
 
   private canStart(): boolean {
@@ -583,26 +581,13 @@ export struct NewSessionComposer {
           isDark: this.isDark,
           cardColor: this.palette.card,
         }).flexShrink(0);
-        if (this.activeProvider !== null && this.activeProviderName.length > 0) {
-          Text(this.activeProviderName)
-            .fontSize(11.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink3)
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-            .borderRadius(5)
-            .backgroundColor(this.palette.subtle)
-            .maxLines(1)
-            .constraintSize({ maxWidth: 82 })
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-        }
-        Text(this.modelChipName())
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider
-            ? this.palette.warning : this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1);
+        ModelNameLine({
+          words: this.modelChipWords(),
+          note: this.shownEffort(),
+          nameWeight: FontWeight.Medium,
+          nameColor: this.noModelSources() ? this.palette.warning : this.palette.ink,
+          originColor: this.palette.threadMuted,
+        }).flexShrink(1);
         if (this.speedBadge() !== null) {
           Row({ space: 2.5 }) {
             YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -615,13 +600,6 @@ export struct NewSessionComposer {
           .height(18)
           .borderRadius(5)
           .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
-        } else if (this.effortName().length > 0 && !ultracodeOn(this.config)) {
-          Text(this.effortName())
-            .fontSize(14)
-            .fontColor(this.palette.threadMuted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(1);
         }
         YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
       }
@@ -631,23 +609,33 @@ export struct NewSessionComposer {
       .clip(true)
       .backgroundColor(this.openCard === 'model' ? this.palette.subtle : Color.Transparent)
       .onClick(() => this.onCardToggle('model'))
-      .accessibilityText(this.strings.nsModel);
+      .accessibilityGroup(true)
+      .accessibilityText(this.modelChipSpoken());
     }
   }
 
-  private modelChipName(): string {
-    if (this.activeProvider !== null) {
-      return this.activeProviderModelName.length > 0 ? this.activeProviderModelName : this.activeProvider.model;
+  private noModelSources(): boolean {
+    return this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider;
+  }
+
+  private modelChipWords(): ModelWords {
+    if (this.noModelSources()) {
+      return modelNameOnly(providersThemesStrings(this.strings.language).providersNoModelSourcesBadge);
     }
-    if (this.officialDisabled && !this.hasUsableProvider) {
-      return providersThemesStrings(this.strings.language).providersNoModelSourcesBadge;
-    }
-    const option = this.modelOption();
-    if (option === undefined) {
-      return this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? this.agentId;
-    }
-    const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    return choice?.name ?? String(option.value);
+    if (this.modelWords !== null) return this.modelWords;
+    const agentName = this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name;
+    return modelNameOnly(agentName ?? this.agentId);
+  }
+
+  /** The whole button for the screen reader, however much of it the space cuts. */
+  private modelChipSpoken(): string {
+    return [`${this.strings.nsModel}: ${modelLine(this.modelChipWords())}`, this.speedLabel(), this.effortName()]
+      .filter((part: string): boolean => part.length > 0).join(', ');
+  }
+
+  /** The effort on the button, where neither a speed nor Ultracode stands in its place. */
+  private shownEffort(): string {
+    return this.speedBadge() === null && !ultracodeOn(this.config) ? this.effortName() : '';
   }
 
   private speedBadge(): string | null {

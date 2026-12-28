@@ -375,6 +375,25 @@ test('the project tail takes its marks, names and navigation from the omitted li
   assert.deepEqual(calls, [['a', '/code']]);
 });
 
+test('each project counts its own pins once across all pin scopes and linked folders', () => {
+  const source = input({
+    hosts: [host('a'), host('b')], readings: ['a', 'b'].map(hostId => ({ hostId, phase: 'ready' })),
+    projectsByHost: { a: [{ ...project, folders: ['/linked'] }], b: [project] },
+    sessions: [
+      session('a', 'Regular'), session('a', 'Project', { pinnedAt: 1, pinScope: 'project' }),
+      session('a', 'Sidebar', { pinnedAt: 2, pinScope: 'sidebar', projectPath: '/linked' }),
+      session('a', 'Computer', { pinnedAt: 3, pinScope: 'global' }), session('b', 'Regular'),
+    ],
+  });
+  for (const layout of ['computer', 'flat']) {
+    const blocks = model.homeView({ ...source, layout }).sections.flatMap(section => section.blocks);
+    const projects = blocks.filter(block => block.kind === 'project');
+    assert.equal(projects.find(block => block.host.id === 'a').total, 4);
+    assert.equal(projects.find(block => block.host.id === 'b').total, 1);
+    assert.equal(blocks.filter(block => block.kind === 'pinned').flatMap(block => block.lines).length, 3);
+  }
+});
+
 test('project heading and tail count all 31 sessions across seven cards and a separate pin', () => {
   const source = input({
     bots: [bot], shownBotIds: [bot.id],

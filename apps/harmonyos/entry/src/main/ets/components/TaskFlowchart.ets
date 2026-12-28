@@ -11,6 +11,7 @@ import {
   isNoteOnlyReview,
   TASK_FLOW_BACK_LABEL_GAP,
   TASK_FLOW_BACK_LABEL_WIDTH,
+  modelNameOnly,
   TASK_FLOW_END_SIZE,
   taskFlowBackLabelHeight,
   workflowOutcomeDisplayName,
@@ -20,6 +21,7 @@ import {
 import type {
   ArrowView,
   RoundView,
+  ModelWords,
   TaskEnd,
   TaskFlowEdge,
   TaskFlowEndBox,
@@ -41,6 +43,7 @@ import {
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { ModelNameLine } from './ComposerParts';
 
 const MIN_SCALE: number = 0.45;
 const MAX_SCALE: number = 1.65;
@@ -266,25 +269,11 @@ export struct TaskFlowchart {
       .join(' / ');
   }
 
-  private stepActorText(facts: TaskStepFacts, narrow: boolean = false): string {
+  private stepActorText(facts: TaskStepFacts): string {
     if (facts.step.by === 'you') {
       return this.lang === 'zh-CN' ? '由你处理' : 'You';
     }
-    if (facts.pick !== undefined) {
-      const name = this.store.agentDisplayName(this.hostId, facts.pick.agentId);
-      if (!narrow) {
-        const modelLabel = this.store.formatModelChoiceLabel(
-          this.hostId,
-          facts.pick.agentId,
-          facts.pick.model,
-          false,
-        );
-        if (modelLabel !== null) {
-          return `${name} · ${modelLabel}`;
-        }
-      }
-      return name;
-    }
+    if (facts.pick !== undefined) return this.store.agentDisplayName(this.hostId, facts.pick.agentId);
     return workflowCopy(this.lang).taskStepsAuto;
   }
 
@@ -294,6 +283,18 @@ export struct TaskFlowchart {
     return this.taskView.needs.find((need: TaskNeedSummary): boolean => need.stepId === stepId &&
       (need.kind === 'person' || (need.kind === 'review' &&
         isNoteOnlyReview(rounds.find((round: RoundView): boolean => round.id === need.roundId)))));
+  }
+
+  /** The words for a step's own model, which a narrow box leaves out. */
+  private stepModelWords(stepId: string, narrow: boolean): ModelWords {
+    const pick = computeTaskStepFacts(this.taskView, stepId)?.pick;
+    if (narrow || pick === undefined || pick.model === null || pick.model.length === 0) {
+      return modelNameOnly('');
+    }
+    const words = this.store.modelWordsFor(this.hostId, pick.agentId, pick.model);
+    const name = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
+    if (words.source.length === 0 && words.upstream.length === 0 && name !== null) return modelNameOnly(name);
+    return words;
   }
 
   private handleStepTap(node: TaskFlowNodeBox): void {
@@ -546,12 +547,17 @@ export struct TaskFlowchart {
       .alignItems(VerticalAlign.Center);
 
       Row({ space: 6 }) {
-        Text(this.actorOf(node.id, node.width <= 190))
-          .fontSize(11.5)
-          .fontColor(this.palette.ink3)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1);
+        Row() {
+          ModelNameLine({
+            words: this.stepModelWords(node.id, node.width <= 190),
+            agentName: this.actorOf(node.id),
+            textSize: 11.5,
+            nameColor: this.palette.ink3,
+            originColor: this.palette.ink3,
+            dotted: true,
+          });
+        }
+        .layoutWeight(1);
 
         if (this.durationOf(node.id).length > 0) {
           Text(this.durationOf(node.id))
@@ -652,9 +658,9 @@ export struct TaskFlowchart {
     return f?.round?.n ?? 0;
   }
 
-  private actorOf(stepId: string, narrow: boolean = false): string {
+  private actorOf(stepId: string): string {
     const f = computeTaskStepFacts(this.taskView, stepId);
-    return f !== undefined ? this.stepActorText(f, narrow) : '';
+    return f !== undefined ? this.stepActorText(f) : '';
   }
 
   private durationOf(stepId: string): string {

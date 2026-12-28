@@ -17,6 +17,7 @@ import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 class GalleryStore {
   routinesLoadedByHost = {};
   routinesErrorByHost = {};
+  readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; }
   pendingAsksBySession = {};
   unreadableHostIds = [];
   routineRunsByKey = {};
@@ -74,6 +75,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
+    readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; },
     pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
     agentDisplayName: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',

@@ -2,12 +2,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import * as kit from '../main/ets/index.ts';
 import { parseTaskView } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 
 const { workflowCopy } = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, workflowCopy, resolveProtectedPalette: () => ({}) });
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ownAnswers, ANSWER_WAIT_OPACITY: 0.5, workflowCopy, resolveProtectedPalette: () => ({}) });
 const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, workflowCopy });
 
 const review = { kind: 'review', stepId: 'plan', roundId: 'r1' };
@@ -69,9 +70,9 @@ test('the dock stays on its item when another is answered, and keeps no note for
   assert.deepEqual([page.current().roundId, page.noteText], ['r3', '']);
   page.taskView = task([review, check, person]);
   assert.equal(page.current().roundId, 'r3');
-  page.turnPage(-1);
+  page.stepByHand(-1);
   assert.equal(page.current().roundId, 'r2');
-  page.turnPage(-1);
+  page.stepByHand(-1);
   assert.equal(page.current().roundId, 'r1');
 });
 

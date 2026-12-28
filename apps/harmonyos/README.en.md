@@ -29,7 +29,7 @@
 Enable [developer mode](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/) and USB debugging on your phone or tablet. Connect it by USB and authorize your computer. On a Mac, choose one of these methods.
 
 - **Community tool**. When an unsigned HAP is available, check its SHA-256 against the [download page](https://code.anzhiyu.com/en/download/) before signing. In Terminal, type `shasum -a 256` followed by a space, drag in the HAP and press Return. Stop if the hashes differ. Review the risks of third-party tools. If you trust the open-source [HapSign](https://github.com/guantw/HapSign), drag in the HAP, choose **Sign and install** and authorize your Huawei account yourself. Never share your password or verification codes.
-- **From source**. Open `apps/harmonyos` in DevEco Studio with SDK API 23 or later. Select your device, enable [automatic signing](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/) with your own Huawei account and run `entry`.
+- **From source**. Open `apps/harmonyos` in DevEco Studio 26.0 or later with HarmonyOS SDK API 26 or later. Select your device, enable [automatic signing](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/) with your own Huawei account and run `entry`.
 - **Command line**. Use the [local signing and installation guide](./docs/development.md#sideload-an-unsigned-hap).
 
 Keep the original bundle name `com.anzhiyu.yuyucode.harmonyos`. The debug profile must include your device's UDID. Back up your data and update in place with the same signing identity. Keep the existing app installed.

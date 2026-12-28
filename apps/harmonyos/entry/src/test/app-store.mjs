@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
+import { formatRequestAnswerError } from '../main/ets/state/RequestAnswerFeedback.ts';
+import { friendlyErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
@@ -50,9 +53,12 @@ export function openApp(disk = new Map(), system = {}) {
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
+    HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
     LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
+    appStoreFallbackError, formatRequestAnswerError, friendlyErrorWords, friendlyToastErrorWords,
+    requestStrings: () => ({ requestGone: 'gone', requestsGone: '{n} gone' }),
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },
     accountSession: { state: { status: 'signedOut' } },

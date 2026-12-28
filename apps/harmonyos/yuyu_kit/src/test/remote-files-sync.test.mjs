@@ -147,11 +147,154 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
   assert.equal(sync.autoTrustPairedKeyHandoff, true);
   assert.equal(sync.requireExecutableGate, false);
 
-  const rawRead = parseRawFileRead({ name: 'a.bin', size: 3, mimeType: 'application/octet-stream', offset: 0, length: 3, bytes: 'AQID' });
+  const rawRead = parseRawFileRead({ kind: 'granted', name: 'a.bin', size: 3, mimeType: 'application/octet-stream', offset: 0, length: 3, bytes: 'AQID', mtimeMs: 1700000000000 });
   assert.equal(rawRead?.name, 'a.bin');
   assert.equal(parseUserForwardsStatus({ allowUserForwards: true, active: [] }).allowUserForwards, true);
   assert.equal(parseDiscoveredPorts([{ port: 3000, host: '127.0.0.1', label: 'vite' }]).length, 1);
   assert.equal(parseHostInboxStatus({ dir: '/tmp/inbox', requireConfirm: false, recent: [] }).dir, '/tmp/inbox');
+  assert.equal(parseRawFileRead({ kind: 'not_found' }), undefined);
+  assert.equal(parseFileArchiveResult({ kind: 'granted', archiveName: 'bundle.zip', entryCount: 2, bytes: 'UEs=' })?.filename, 'bundle.zip');
+  assert.equal(parseFileArchiveResult({ kind: 'forbidden' }), undefined);
+  const fsRoots = parseHostFsRoots({ home: 'C:\\Users\\a', sep: '\\', roots: [{ label: 'Home', path: 'C:\\Users\\a', kind: 'home' }] });
+  assert.equal(fsRoots.roots.length, 1);
+  assert.equal(fsRoots.sep, '\\');
+  assert.equal(parseHostFsListDir({ path: '/Users/a', parent: '/Users', entries: [{ name: 'doc.pdf', path: '/Users/a/doc.pdf', kind: 'file', size: 12, mtimeMs: 1, hidden: false }], truncated: false }).entries.length, 1);
+  const fsWrite = parseHostFsWrite({ version: 'v2', size: 42 });
+  assert.equal(fsWrite?.version, 'v2');
+  assert.equal(fsWrite?.size, 42);
+
+  // Desktop wire shapes from user-forwards.ts and inbox.ts.
+  const forwards = parseUserForwardsStatus({
+    enabled: true,
+    activeTunnels: [
+      {
+        id: 'tun-1',
+        deviceId: 'dev-1',
+        deviceName: 'Phone',
+        host: '127.0.0.1',
+        port: 5173,
+        via: 'direct',
+        relayLabel: null,
+        openedAt: 1700000000000,
+      },
+      {
+        id: 'tun-2',
+        deviceId: 'dev-2',
+        deviceName: 'Tablet',
+        host: '::1',
+        port: 8080,
+        via: 'relay',
+        relayLabel: 'Tokyo',
+        openedAt: 1700000005000,
+      },
+    ],
+  });
+  assert.equal(forwards.enabled, true);
+  assert.equal(forwards.activeTunnels.length, 2);
+  assert.deepEqual(forwards.activeTunnels[0], {
+    id: 'tun-1',
+    tunnelId: 'tun-1', peerId: 'dev-1', targetHost: '127.0.0.1', targetPort: 5173, bytesIn: 0, bytesOut: 0,
+    deviceId: 'dev-1',
+    deviceName: 'Phone',
+    host: '127.0.0.1',
+    port: 5173,
+    via: 'direct',
+    relayLabel: undefined,
+    openedAt: 1700000000000,
+  });
+  assert.equal(forwards.activeTunnels[1].via, 'relay');
+  assert.equal(forwards.activeTunnels[1].relayLabel, 'Tokyo');
+
+  assert.equal(parseUserForwardsStatus({ enabled: false, activeTunnels: [] }).enabled, false);
+  // Missing fields on older hosts must not throw or guess enabled=true.
+  const emptyForwards = parseUserForwardsStatus({});
+  assert.equal(emptyForwards.enabled, false);
+  assert.deepEqual(emptyForwards.activeTunnels, []);
+  const minimalTunnel = parseUserForwardsStatus({
+    enabled: true,
+    activeTunnels: [{ id: 'tun-min', host: '::1', port: 9000 }],
+  });
+  assert.equal(minimalTunnel.activeTunnels.length, 1);
+  assert.equal(minimalTunnel.activeTunnels[0].id, 'tun-min');
+  assert.equal(minimalTunnel.activeTunnels[0].via, undefined);
+
+  const ports = parseDiscoveredPorts([
+    { host: '127.0.0.1', port: 3000, process: 'node' },
+    { host: '::1', port: 8080 },
+  ]);
+  assert.equal(ports.length, 2);
+  assert.equal(ports[0].host, '127.0.0.1');
+  assert.equal(ports[0].port, 3000);
+  assert.equal(ports[0].process, 'node');
+  assert.equal(ports[1].process, undefined);
+
+  const inbox = parseHostInboxStatus({
+    resolvedDir: '/Users/demo/Downloads/Kettu',
+    defaultDir: '/Users/demo/Downloads/Kettu',
+    isCustomDir: false,
+    freeBytes: 412000000000,
+    requireConfirm: true,
+    canAsk: false,
+    minFreeBytes: 1000000000,
+    activeTransfers: 1,
+    recent: [
+      {
+        transferId: 'tx-1',
+        filename: 'report.pdf',
+        savedPath: '/Users/demo/Downloads/Kettu/report.pdf',
+        sizeBytes: 2048,
+        deviceId: 'dev-1',
+        deviceName: 'Phone',
+        receivedAt: 1700000100000,
+        sha256Verified: true,
+      },
+    ],
+  });
+  assert.equal(inbox.resolvedDir, '/Users/demo/Downloads/Kettu');
+  assert.equal(inbox.defaultDir, '/Users/demo/Downloads/Kettu');
+  assert.equal(inbox.isCustomDir, false);
+  assert.equal(inbox.freeBytes, 412000000000);
+  assert.equal(inbox.requireConfirm, true);
+  assert.equal(inbox.canAsk, false);
+  assert.equal(inbox.minFreeBytes, 1000000000);
+  assert.equal(inbox.activeTransfers, 1);
+  assert.deepEqual(inbox.recent, [
+    {
+      transferId: 'tx-1',
+      name: 'report.pdf', path: '/Users/demo/Downloads/Kettu/report.pdf', size: 2048, fromDevice: 'Phone',
+      filename: 'report.pdf',
+      savedPath: '/Users/demo/Downloads/Kettu/report.pdf',
+      sizeBytes: 2048,
+      deviceId: 'dev-1',
+      deviceName: 'Phone',
+      receivedAt: 1700000100000,
+      sha256Verified: true,
+    },
+  ]);
+
+  const minimalInbox = parseHostInboxStatus({ resolvedDir: '/inbox', freeBytes: null });
+  assert.equal(minimalInbox.resolvedDir, '/inbox');
+  assert.equal(minimalInbox.freeBytes, null);
+  assert.equal(minimalInbox.canAsk, undefined);
+  assert.equal(minimalInbox.requireConfirm, false);
+  assert.deepEqual(minimalInbox.recent, []);
+
+  // Also check desktop onlinePeers (`hostId`) and backend `disabled` flags in sync state.
+  const syncWithPeers = parseHostConfigSyncState({
+    status: 'idle',
+    enabled: true,
+    keyInitialized: true,
+    backendId: 'kettu-cloud',
+    availableBackends: [
+      { id: 'kettu-cloud', name: 'Kettu Cloud', kind: 'official', disabled: true, description: 'Requires plan' },
+      { id: 'own', name: 'Own Relay', kind: 'own-relay' },
+    ],
+    onlinePeers: [{ hostId: 'host-2', name: 'Studio', platform: 'darwin' }],
+  });
+  assert.equal(syncWithPeers.availableBackends[0].disabled, true);
+  assert.equal(syncWithPeers.availableBackends[0].description, 'Requires plan');
+  assert.equal(syncWithPeers.availableBackends[1].disabled, undefined);
+  assert.deepEqual(syncWithPeers.onlinePeers, [{ hostId: 'host-2', name: 'Studio', platform: 'darwin' }]);
 });
 
 test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*, forwards.*, and inbox.status', () => {
@@ -251,10 +394,10 @@ test('forwards.status, forwards.changed, and forwards.listPorts decode host wire
   assert.equal(legacyAllowed.activeTunnels[0].relayLabel, undefined);
 
   const emptyOldHost = parseUserForwardsStatus({});
-  assert.equal(emptyOldHost.enabled, true);
+  assert.equal(emptyOldHost.enabled, false);
   assert.deepEqual(emptyOldHost.activeTunnels, []);
   const nullOldHost = parseUserForwardsStatus(null);
-  assert.equal(nullOldHost.enabled, true);
+  assert.equal(nullOldHost.enabled, false);
   assert.deepEqual(nullOldHost.activeTunnels, []);
 
   // Listening ports decode host + process, legacy address + label, and IPv6 ::1.

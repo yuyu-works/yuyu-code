@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { openApp } from './app-store.mjs';
-import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostRequestNotStarted, HostSessions, ownAnswers } from '../main/ets/state/HostSessions.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
@@ -67,8 +67,10 @@ function mount(t, data = {}, props = {}) {
   const store = {
     hosts: ['a', 'b', 'c'].map(host), selectedHostId: 'c', hostsUnread: false, unreadableHostIds: [],
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
+    onPhoneClock: (_hostId, at) => at,
     overviewResolutionScope: id => id,
     isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
+    readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
     onHostConnectionChange: watch(connections), onHostEvent: watch(events),
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
@@ -280,7 +282,7 @@ for (const allow of [true, false]) {
 }
 
 test('a stale confirmation never transfers to a new owner, connection or reused request', async t => {
-  for (const change of ['owner', 'connection', 'gone', 'unsafe', 'option', 'answered', 'replaced', 'resolved', 'cancel', 'exit']) {
+  for (const change of ['owner', 'connection', 'gone', 'unsafe', 'option', 'answered', 'refresh', 'replaced', 'resolved', 'cancel', 'exit']) {
     const { child, alerts, rows, sent, store, reconnect, close } = approvals(t);
     child.onBatch(rows.slice(), true);
     if (change === 'owner') store.workflowOwner = () => 'new';
@@ -289,6 +291,7 @@ test('a stale confirmation never transfers to a new owner, connection or reused 
     if (change === 'unsafe') rows[0] = request('a', 'risky');
     if (change === 'option') rows[0].request.entry.permission.options[0].optionId = 'different';
     if (change === 'answered') store.pendingAsksBySession['a/s'] = { answeredHere: true };
+    if (change === 'refresh') store.readingPendingAsks = id => id === 'a/s';
     if (change === 'replaced') rows[0] = request('a', 'safe', 'other');
     if (change === 'resolved') rows[0].request.entry.permission.resolvedOptionId = 'no';
     if (change === 'cancel') alerts[0].primaryButton.action();
@@ -296,6 +299,7 @@ test('a stale confirmation never transfers to a new owner, connection or reused 
     alerts[0].secondaryButton.action();
     await tick();
     assert.deepEqual(sent.map(call => call[0]), ['owner', 'cancel', 'exit'].includes(change) ? [] : ['b/s'], change);
+    if (change === 'refresh') assert.deepEqual(sent, [['b/s', 'token', 'yes']]);
   }
 });
 
@@ -580,8 +584,10 @@ function pendingAnswer(t, openThread, allow) {
   const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
   const original = request('h1').request;
   store.pendingAsksBySession[id] = { resolutionScope: store.overviewResolutionScope('h1'),
-    requests: [original], readKey: pendingAskReadKey(update.sessions[0]) };
-  store.receiveUpdate('h1', update);
+    requests: [original], readKey: pendingAskReadKey(update.sessions[0], store.requestRounds.of(id)),
+  };
+  // Supply the connection's clock so a running summary needs no separate snapshot.
+  store.receiveUpdate('h1', { ...update, hostNow: Date.now() });
   if (openThread) {
     store.activeSessionId = id;
     const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
@@ -620,7 +626,7 @@ for (const opened of [false, true]) {
       const { store, item, sent, notices, clearRequest, finish } = pendingAnswer(t, opened, allow);
       clearRequest();
       await finish();
-      assert.equal(sent.length, 1);
+      assert.deepEqual(sent.map(call => call.method), ['permissions.respond']);
       const strings = scope.overviewStrings('en');
       const label = allow ? strings.detailAnsweredAllowed : strings.detailAnsweredDenied;
       assert.deepEqual(notices, [[label, 'check-circle']]);
@@ -682,14 +688,26 @@ for (const allow of [true, false]) {
       client.receive({ type: 'event', event: { type: 'session.summary', summary: { ...session, updatedAt: 102 } } });
       const read = sent.find(call => call.method === 'sessions.requests');
       assert.ok(read);
-      assert.equal(store.pendingAsksBySession[item.sessionId].loading, true);
+      assert.equal(store.readingPendingAsks(item.sessionId), true);
+      if (order === 'refresh with previous entry') {
+        assert.equal(store.pendingAsksBySession[item.sessionId].loading, undefined);
+        assert.equal(store.globalNeedItems()[0].request, item.request);
+      } else {
+        assert.equal(store.pendingAsksBySession[item.sessionId].loading, true);
+      }
+      assert.deepEqual(scope.choosePermissions(store, [item], allow, 'en', () => () => true), []);
       if (order !== 'details first') await finish();
+      if (order === 'refresh with previous entry') {
+        assert.deepEqual(store.pendingAsksBySession[item.sessionId].requests, [item.request]);
+      }
       client.receive({ type: 'response', id: read.id, result: {
         entries: [permissionEntry('replacement')], askedAt: { entry: 102 },
       } });
       await tick();
       if (order === 'details first') await finish();
+      assert.equal(store.readingPendingAsks(item.sessionId), false);
       assert.equal(sent.filter(call => call.method === 'permissions.respond').length, 1);
+      assert.deepEqual(sent.map(call => call.method), ['permissions.respond', 'sessions.requests']);
       assert.deepEqual(notices.map(n => n[1]), ['check-circle']);
       const view = waitingPermissions(store);
       assert.deepEqual(view.waiting.map(row => row.need.request.entry.permission.requestId), ['replacement']);
@@ -727,7 +745,10 @@ test('batch choices omit tools whose names are hidden behind the same long escap
   });
   rows.push(request('h1', 'safe', 'short'));
   const store = { globalNeedItems: () => rows, pendingAsksBySession: {}, overviewResolvedRecords: [],
-    overviewResolutionScope: id => id, isCurrentOverviewResolution: item => item.resolutionScope === item.hostId };
+    overviewResolutionScope: id => id,
+    readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; },
+    isCurrentOverviewResolution: item => item.resolutionScope === store.overviewResolutionScope(item.hostId),
+  };
   for (const language of ['en', 'zh-CN']) {
     const choices = scope.choosePermissions(store, rows, true, language, () => () => true);
     assert.deepEqual(choices.map(pick => pick.target.requestId), ['short']);
@@ -789,7 +810,7 @@ test('a missing batch receipt after a summary never records success', async t =>
   await pending;
   assert.deepEqual(notices, [[words.needWords('en').writeFailed, 'alert']]);
   assert.deepEqual(store.overviewResolvedRecords, []);
-  assert.equal(sent.length, 1);
+  assert.deepEqual(sent.map(call => call.method), ['permissions.respond']);
 });
 
 test('a confirmed batch receipt still counts after a connection change, without touching the new list', async t => {
@@ -821,12 +842,19 @@ test('single permission answers still report a host failure and do not use the b
   store.botWorkApprovalRouteFor = () => undefined;
   store.issue = () => {};
   const sent = [];
-  store.clients.get('h1').call = async (_request, _upload, guard, mode) => {
-    sent.push([guard, mode]);
+  const guards = [];
+  store.clients.get('h1').call = async (request, upload, guard, mode) => {
+    sent.push({ method: request.method, params: request.params, upload, mode });
+    guards.push([guard(), guard(true)]);
     throw new Error('host failure');
   };
-  await assert.rejects(store.resolvePermission('h1/s', 'token', 'yes'), /host failure/);
-  assert.deepEqual(sent, [[undefined, undefined]]);
+  const outcome = await store.resolvePermission('h1/s', 'token', 'yes');
+  assert.deepEqual(outcome, { failure: 'host failure', failureCode: undefined });
+  assert.deepEqual(sent, [{
+    method: 'permissions.respond', params: { sessionId: 's', requestId: 'token', optionId: 'yes' },
+    upload: undefined, mode: undefined,
+  }]);
+  assert.deepEqual(guards, [[true, true]]);
 });
 
 const { OverviewPage } = load('pages/OverviewPage.ets', scope);
@@ -954,9 +982,10 @@ function overviewBatch(t, size = 3) {
     const update = client.wire.receive({ type: 'event', event: { type: 'session.summary', summary: session } });
     store.pendingAsksBySession[id + '/s'] = {
       resolutionScope: store.overviewResolutionScope(id),
-      requests: [request(id, 'safe', 'token' + i).request], readKey: pendingAskReadKey(update.sessions[0]),
+      requests: [request(id, 'safe', 'token' + i).request],
+      readKey: pendingAskReadKey(update.sessions[0], store.requestRounds.of(id + '/s')),
     };
-    store.receiveUpdate(id, update);
+    store.receiveUpdate(id, { ...update, hostNow: Date.now() });
   }
   const page = Object.assign(new OverviewPage.struct(), { store, strings: { language: 'en' }, selecting: true,
     refreshReview() { this.review = scope.buildUnifiedReviewItems(store, null); },
@@ -1004,13 +1033,15 @@ test('overview rechecks a queued permission before the first frame', async t => 
 });
 
 const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', {
-  ...scope, ...decisionNote, pendingErrorMessage, permissionOptionLabel: option => option.label,
+  ...scope, ...decisionNote, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
 });
 
-function submitOverviewDeny(store, id) {
+function submitOverviewDeny(t, store, id) {
   const item = scope.buildUnifiedReviewItems(store, null).find(row =>
     row.needItem.request.entry.permission.requestId === id);
   const page = open(OverviewDetailPage, { store, rowId: item.key, lang: 'en' });
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  t.after(() => page.aboutToDisappear());
   page.drawn.id = page.desk.idOf(item);
   const permission = item.needItem.request.entry.permission;
   return page.submitPlainPermission(item, item.needItem, permission, permission.options[1]);
@@ -1022,12 +1053,13 @@ function nextPermission(id, entryId = 'entry') {
 }
 
 test('overview receipts only remove the permission that was answered in the original list', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const change of ['sibling', 'replacement', 'account', 'loading', 'reread']) {
     const { store, sent, finish } = overviewBatch(t, 1);
     const state = store.pendingAsksBySession['h1/s'];
     const other = nextPermission('next', 'different');
     if (change === 'sibling') state.requests.unshift(other);
-    const pending = submitOverviewDeny(store, 'token1');
+    const pending = submitOverviewDeny(t, store, 'token1');
     assert.equal(sent[0].call.params.requestId, 'token1');
     if (change === 'account') store.workflowOwner = () => 'new';
     if (change === 'loading') state.loading = true;
@@ -1045,8 +1077,9 @@ test('overview receipts only remove the permission that was answered in the orig
 });
 
 test('both overviews keep the next permission on an earlier reused entry after a single answer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { store, finish } = overviewBatch(t, 1);
-  const pending = submitOverviewDeny(store, 'token1');
+  const pending = submitOverviewDeny(t, store, 'token1');
   finish(0);
   await pending;
   const state = store.pendingAsksBySession['h1/s'];

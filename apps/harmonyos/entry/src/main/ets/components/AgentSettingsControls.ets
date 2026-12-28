@@ -4,6 +4,7 @@
 // - AddAgentSheet: adds an agent to a harness that takes several
 
 import { showAppAlert } from '../state/AppAlert';
+import { isAgentNameTooLong, normalizedAgentName } from '@yuyu/kit';
 import type { RichAgentStatus, SessionSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import {
@@ -239,16 +240,18 @@ export struct AddAgentSheet {
   }
 
   private ready(): boolean {
-    return this.harnessId.length > 0 && this.name.trim().length > 0 && !this.saving;
+    return !this.saving && normalizedAgentName(this.name) !== null &&
+      this.offered().some((agent: RichAgentStatus): boolean => agent.id === this.harnessId);
   }
 
   private async submit(): Promise<void> {
-    if (!this.ready()) return;
+    const name = normalizedAgentName(this.name);
+    if (name === null || !this.ready()) return;
     this.saving = true;
     this.errorText = '';
     try {
       const folder = this.folder.trim();
-      await this.onAdd(this.harnessId, this.name.trim(), folder.length > 0 ? folder : undefined);
+      await this.onAdd(this.harnessId, name, folder.length > 0 ? folder : undefined);
       this.onClose();
     } catch (err) {
       this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).addAgentFailed);
@@ -293,8 +296,13 @@ export struct AddAgentSheet {
 
         this.Label(yuyuAgentText(this.language).name);
         TextInput({ text: $$this.name })
-          .height(44).borderRadius(12).backgroundColor(this.palette.card).maxLength(40)
+          .height(44).borderRadius(12).backgroundColor(this.palette.card)
           .fontColor(this.palette.ink).fontSize(scaledFont(14.5, this.textSizeIndex));
+
+        if (isAgentNameTooLong(this.name)) {
+          Text(hostAdminStrings(this.language).agentNameTooLong)
+            .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.dangerStrong).width('100%');
+        }
 
         this.Label(yuyuAgentText(this.language).folder);
         TextInput({ text: $$this.folder })

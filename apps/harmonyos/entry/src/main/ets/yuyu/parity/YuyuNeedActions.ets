@@ -47,6 +47,7 @@ function choiceTarget(item: NeedItem, allow: boolean): BatchPermissionTarget | u
 function currentChoice(store: AppStore, pick: NeedChoice, allow: boolean): NeedItem | undefined {
   if (!pick.connected() || !store.isCurrentOverviewResolution(pick)) return undefined;
   const target = pick.target;
+  if (store.readingPendingAsks(target.sessionId)) return undefined;
   const rows = store.globalNeedItems().filter(row => {
     if (row.hostId !== pick.hostId) return false;
     const request = row.request?.asks ?? row.request;
@@ -158,7 +159,7 @@ export async function answerChoices(
       answered++;
       // A refresh keeps the previous rows while it reads the new list.
       const state = store.pendingAsksBySession[target.sessionId];
-      if (state && !state.loading && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
+      if (state && state.readKey === pick.readKey && currentChoice(store, pick, allow)) {
         store.markRequestAnsweredOptimistically(target.sessionId, openId, target.requestId, original);
       }
       store.recordOverviewResolved({

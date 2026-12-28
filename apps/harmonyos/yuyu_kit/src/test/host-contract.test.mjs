@@ -1,3 +1,4 @@
+import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 // Holds the requests this client sends to the host's own method tables: each method must exist, and each
 // request must carry the params the host requires and none it does not know. The Cloud Sync page is also held
 // to the state it is sent: it opens with one made from the host's own type.
@@ -215,6 +216,7 @@ test('the host announces a feature once it takes all of its requests', () => {
 });
 
 const parts = {
+  formatCount,
   ...kit, ...liveRequests, ...syncRequests, ...syncText, HostCallError, mediaBytesToDataUrl, yuyuUiCopy,
   ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
   yuyuInstanceCopy, emptyInstanceSnapshot: () => ({ policy: { allowCloudSync: true } }),
@@ -247,18 +249,24 @@ async function pressAll(page, theirs, answers) {
       findSession: () => undefined, browserTabsBySession: {}, activeSessionId: 'mac/s', inForeground: true,
       workflowOwner: () => 'owner', overviewResolutionScope: id => id, hostConnectionGeneration: () => 1,
       hostOnline: () => true, hostWriteGuard: () => () => true, onHostConnectionChange: () => () => {},
+      onHostEvent: () => () => {},
+      browserTabsForSession: () => answers['browser.tabs']?.tabs ?? [],
+      refreshBrowserTabs: async () => { await requestHost('mac', 'browser.tabs'); },
       requestHost, sessionAction: async () => {}, setDraft() {}, showToast() {},
     };
     const shown = open(page, { store, hostId: 'mac', sessionId: 'mac/s', palette: {} });
-    await new Promise(setImmediate);
-    for (const index of path) {
-      const { label, press } = controls(shown)[index];
-      pressed.push(label);
-      press();
+    try {
       await new Promise(setImmediate);
+      for (const index of path) {
+        const { label, press } = controls(shown)[index];
+        pressed.push(label);
+        press();
+        await new Promise(setImmediate);
+      }
+      if (path.length < 2) controls(shown).forEach((_, index) => paths.push([...path, index]));
+    } finally {
+      shown.aboutToDisappear?.();
     }
-    if (path.length < 2) controls(shown).forEach((_, index) => paths.push([...path, index]));
-    shown.aboutToDisappear?.();
   }
   return { asked, refused };
 }
@@ -286,7 +294,12 @@ test('a page offers a control only to a host that takes its request', async () =
 
   const later = await Promise.all(states.map(([page, answers]) => pressAll(page, features, answers)));
   const asked = new Set(later.flatMap((state) => [...state.asked]));
-  assert.deepEqual(Object.values(BEHIND_FEATURE).flat().filter((method) => !asked.has(method)), []);
+  assert.deepEqual(BEHIND_FEATURE[kit.BROWSER_CONTROL_FEATURE].filter((method) => !asked.has(method)), []);
+  // #273 keeps gate decisions and handoff approval on the computer, even when it advertises these calls.
+  for (const method of BEHIND_FEATURE[kit.SYNC_APPROVALS_FEATURE]) {
+    assert.equal(today.some(({ asked }) => asked.has(method)), false, method);
+    assert.equal(asked.has(method), false, method);
+  }
 });
 
 /** Opens the Cloud Sync page of a computer in this state, and its sheets. */
@@ -296,7 +309,7 @@ async function openSync(state) {
     asked.push([method, params]);
     return state;
   };
-  const store = { hosts: [], isHostConnected: () => true, hostWelcomeFeatures: () => [], requestHost, showToast() {} };
+  const store = { hosts: [], isHostConnected: () => true, hostConnectionGeneration: () => 1, hostWelcomeFeatures: () => [], requestHost, showToast() {} };
   const page = open(CloudSyncPage, { store, hostId: 'mac', palette: {}, execSheetOpen: true, sasSheetOpen: true });
   await new Promise(setImmediate);
   return { page, asked, text: textOn(page) };

@@ -3,6 +3,7 @@
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
 import type { HostMessage } from '../yuyu/HostMessage';
+import type { PinScope } from './PinModels';
 import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
 
@@ -198,12 +199,14 @@ export interface TaskSummary {
   steps: TaskStepSummary[];
   at?: number;
   needsYou: boolean;
+  needKinds?: string[];
   error: boolean;
   running: boolean;
   branch?: string;
   worktreePath?: string;
   agents: string[];
   pinnedAt?: number;
+  pinScope?: PinScope;
   archivedAt?: number;
   unread: boolean;
   createdAt: number;
@@ -643,6 +646,35 @@ export function canAgentDoWorkflowSteps(agentId: string): boolean {
   const harness = lower.split(':')[0];
   return harness === 'claude-code' || harness === 'codex' ||
     lower.startsWith('claude') || lower.startsWith('codex');
+}
+
+/**
+ * True when this workflow task must appear in Needs you on its own (such as a step question,
+ * review, person step, blocked/stuck state, unknown kind, or an asking step whose session is
+ * not loaded on this device), rather than being represented solely by a waiting step session.
+ */
+export function hasOwnBlockingTaskNeed(
+  task: TaskSummary,
+  stepSessionWaits: boolean,
+  hasUnloadedNeedsYouStep: boolean = !stepSessionWaits,
+): boolean {
+  if (task.archivedAt !== undefined || task.status !== 'running' || !task.needsYou) return false;
+  const rawKinds = task.needKinds;
+  if (rawKinds !== undefined) {
+    const kinds: string[] = [];
+    for (let i = 0; i < rawKinds.length; i++) {
+      const k = rawKinds[i].trim().toLowerCase();
+      if (k.length > 0) kinds.push(k);
+    }
+    if (kinds.length > 0) {
+      for (let i = 0; i < kinds.length; i++) {
+        if (kinds[i] !== 'asking') return true;
+      }
+      if (stepSessionWaits) return false;
+      return hasUnloadedNeedsYouStep;
+    }
+  }
+  return !stepSessionWaits;
 }
 
 /** Started steps in the order they first started, matching iOS TaskSummary.startedSteps. */

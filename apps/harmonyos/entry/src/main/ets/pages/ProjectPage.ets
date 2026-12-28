@@ -9,12 +9,19 @@
 import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { common } from '@kit.AbilityKit';
 import {
+  activeProjectOwnerByPath,
   botFaceKey,
   buildHomeGroups,
+  buildPinMenuModel,
+  canPinHomeNode,
+  effectiveContainerPinScope,
+  effectiveSessionPinScope,
   groupProjectSessions,
   hasOpenTurn,
   homeNodeMatchesQuery,
   homeNodeTitle,
+  projectGroupPath,
+  rawSessionIdOf,
   resumeCommandOf,
   waitingPermissionCountElsewhere,
 } from '@yuyu/kit';
@@ -22,6 +29,7 @@ import type {
   BotHomeHostSnapshot,
   BotView,
   HomeNode,
+  PinMenuModel,
   Project,
   ProjectSessionGroup,
   RunningWork,
@@ -30,10 +38,14 @@ import type {
   SessionSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { ActionResult } from '../state/ActionFeedback';
 import type { LiveAgent } from '../state/LiveSessions';
 import { botWorkAskedInChats } from '../state/RequestStore';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { formatCount } from '../state/CountWords';
 import type { ThemePalette } from '../theme/Palette';
+import { pinStrings } from '../theme/PinStrings';
 import { formatMonthHeading, projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -56,6 +68,13 @@ import type { ArchiveChildrenAsk } from '../components/HomeTreeRows';
 import { HostIcon } from '../components/HostIcon';
 import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
+import {
+  PinPlaceSheet,
+  archiveSessionWithPinUndo,
+  archiveTaskWithPinUndo,
+  executePinChoice,
+} from '../components/PinPlaceSheet';
+import type { PinTarget } from '../components/PinPlaceSheet';
 import { ProjectIconMark } from '../components/ProjectIconMark';
 import { ProjectBotsAtWorkSheet } from '../components/ProjectBotsAtWorkSheet';
 import { openRequestHeadline } from '../components/RequestCopy';
@@ -116,6 +135,7 @@ export struct ProjectPage {
   @State removingProject: boolean = false;
   @State renameTarget: SessionSummary | null = null;
   @State archiveChildrenAsk: ArchiveChildrenAsk | null = null;
+  @State pinTarget: PinTarget | null = null;
   @State subSessionParentId: string = '';
   @State private nowMs: number = Date.now();
   private scroller: ListScroller = new ListScroller();
@@ -189,17 +209,24 @@ export struct ProjectPage {
       .filter((s: SessionSummary): boolean => s.hostId === this.hostId && !dustSessions.has(s.id));
     const tasks = this.store.tasks
       .filter((t): boolean => t.hostId === this.hostId && !dustTasks.has(`${t.hostId}/task/${t.id}`));
-    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.hostId);
+    const groups = buildHomeGroups(
+      sessions,
+      tasks,
+      this.store.taskSessions,
+      this.hostId,
+      this.store.hostProjectsByHost,
+    );
     return groups.needsYou.concat(groups.running).concat(groups.recent);
   }
 
-  private projectNodes(): HomeNode[] {
-    const all = this.hostNodes();
-    if (this.activePath === null) {
-      return all.filter((n: HomeNode): boolean => n.scratch || n.projectPath.length === 0);
-    }
-    const target = this.activePath;
-    return all.filter((n: HomeNode): boolean => !n.scratch && n.projectPath === target);
+  private projectOwners(): Map<string, string> {
+    return activeProjectOwnerByPath(this.store.projectsForHost(this.hostId));
+  }
+
+  private projectNodes(path: string | null = this.activePath): HomeNode[] {
+    const owners = this.projectOwners();
+    return this.hostNodes().filter((node: HomeNode): boolean =>
+      projectGroupPath(owners, node.projectPath, node.scratch) === path);
   }
 
   private filteredNodes(): HomeNode[] {
@@ -230,36 +257,19 @@ export struct ProjectPage {
   }
 
   private countForPath(path: string | null): number {
-    const all = this.hostNodes();
-    let n = 0;
-    for (let i = 0; i < all.length; i++) {
-      const node = all[i];
-      if (path === null) {
-        if (node.scratch || node.projectPath.length === 0) n++;
-      } else if (!node.scratch && node.projectPath === path) {
-        n++;
-      }
-    }
-    return n;
+    return this.projectNodes(path).length;
   }
 
   private archivedCountInProject(): number {
-    let n = 0;
-    for (let i = 0; i < this.store.archivedSessions.length; i++) {
-      const s = this.store.archivedSessions[i];
-      if (s.hostId !== this.hostId) continue;
-      if (this.activePath === null) {
-        if (s.scratch === true || s.projectPath.length === 0) n++;
-      } else if (s.scratch !== true && s.projectPath === this.activePath) {
-        n++;
-      }
-    }
-    return n;
+    const owners = this.projectOwners();
+    return this.store.archivedSessions.filter((s: SessionSummary): boolean =>
+      s.hostId === this.hostId && projectGroupPath(owners, s.projectPath, s.scratch) === this.activePath).length;
   }
 
   private waitingElsewhere(): number {
     const allSessions = this.store.sessions.concat(this.store.subSessions).concat(this.store.botSessions);
     const askedInChats = botWorkAskedInChats(this.store.bots, this.store.botRequests, this.store.botSessions);
+    const owners = this.projectOwners();
     let totalWaiting = 0;
     let inThisProject = 0;
     for (let i = 0; i < allSessions.length; i++) {
@@ -267,12 +277,8 @@ export struct ProjectPage {
       if (s.archivedAt !== undefined || askedInChats.has(s.id)) continue;
       if (s.phase !== 'needs_you' && s.attention !== 'permission' && s.pendingRequestCount <= 0) continue;
       totalWaiting++;
-      if (s.hostId === this.hostId) {
-        if (this.activePath === null) {
-          if (s.scratch === true || s.projectPath.length === 0) inThisProject++;
-        } else if (s.scratch !== true && s.projectPath === this.activePath) {
-          inThisProject++;
-        }
+      if (s.hostId === this.hostId && projectGroupPath(owners, s.projectPath, s.scratch) === this.activePath) {
+        inThisProject++;
       }
     }
     return waitingPermissionCountElsewhere(totalWaiting, inThisProject);
@@ -280,12 +286,12 @@ export struct ProjectPage {
 
   private activeBotWorkSessions(): SessionSummary[] {
     if (this.activePath === null) return [];
-    const target = this.activePath;
+    const owners = this.projectOwners();
     return this.store.botSessions.filter((s: SessionSummary): boolean =>
       s.archivedAt === undefined &&
       s.origin === 'bot_work' &&
       s.hostId === this.hostId &&
-      s.projectPath === target &&
+      projectGroupPath(owners, s.projectPath, s.scratch) === this.activePath &&
       (s.phase === 'running' || s.phase === 'needs_you'));
   }
 
@@ -350,11 +356,22 @@ export struct ProjectPage {
     const group: SessionSortGroup = this.activePath === null
       ? { kind: 'no_project' }
       : { kind: 'project', projectPath: this.activePath };
-    void this.store.setProjectSessionSort(this.hostId, sort, group);
+    void this.store.setProjectSessionSortResult(this.hostId, sort, group).then((res: ActionResult): void => {
+      if (!res.ok) {
+        this.store.showToast(
+          formatAppActionFailure('session_sort', res.error, this.lang()),
+          '',
+          undefined,
+          'alert',
+          4.5,
+        );
+      }
+    });
   }
 
   private switchProjectInPlace(nextPath: string | null): void {
     if (this.activePath === nextPath) return;
+    this.showRemoveConfirm = false;
     this.activePath = nextPath;
     this.searchQuery = '';
     this.store.refreshPendingAsks();
@@ -362,23 +379,34 @@ export struct ProjectPage {
 
   private async beginRemoveProject(): Promise<void> {
     if (this.activePath === null) return;
+    const path = this.activePath;
+    const hostId = this.hostId;
     const nodes = this.projectNodes();
     const sessionIds: string[] = [];
-    let running = 0;
+    const runningSessions = new Set<string>();
+    let runningTasks = 0;
     for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].running) running++;
-      if (nodes[i].session !== undefined) sessionIds.push(nodes[i].session!.id);
+      const node = nodes[i];
+      if (node.session !== undefined) {
+        sessionIds.push(node.session.id);
+        if (node.running) runningSessions.add(rawSessionIdOf(node.session.id, hostId));
+      } else if (node.running) {
+        runningTasks++;
+      }
     }
     if (sessionIds.length > 0 && this.hostOnline()) {
-      const work: RunningWork[] = await this.store.fetchRunningWork(this.hostId, sessionIds);
-      let active = 0;
+      const requested = new Set<string>(sessionIds.map((id: string): string => rawSessionIdOf(id, hostId)));
+      const work: RunningWork[] = await this.store.fetchRunningWork(hostId, sessionIds);
+      if (hostId !== this.hostId || path !== this.activePath) return;
       for (let i = 0; i < work.length; i++) {
         const w = work[i];
-        if (w.turn || w.waiting > 0 || w.commands.length > 0 || w.tasks.length > 0 || w.subagents.length > 0) active++;
+        if (!requested.has(w.sessionId)) continue;
+        if (w.turn || w.waiting > 0 || w.commands.length > 0 || w.tasks.length > 0 || w.subagents.length > 0) {
+          runningSessions.add(w.sessionId);
+        }
       }
-      if (active > running) running = active;
     }
-    this.removeRunningCount = running;
+    this.removeRunningCount = runningTasks + runningSessions.size;
     this.showRemoveConfirm = true;
   }
 
@@ -417,16 +445,77 @@ export struct ProjectPage {
     }
   }
 
-  private async togglePinCurrentProject(): Promise<void> {
-    const project = this.currentProject();
-    if (project === undefined || !this.hostOnline()) return;
-    const params: ProjectPinWireParams = { path: project.path, pinned: project.pinnedAt === undefined };
-    try {
-      await this.store.requestHost(this.hostId, 'projects.pin', params);
-      await this.store.refreshHostProjects(this.hostId);
-    } catch {
-      // Ignore transient host errors.
+  private currentContainerPinTarget(): PinTarget {
+    if (this.activePath === null) {
+      const np = this.store.noProjectByHost[this.hostId];
+      return {
+        kind: 'no_project',
+        hostId: this.hostId,
+        hostName: this.hostName(),
+        title: projectStrings(this.lang()).noProject,
+        projectPath: null,
+        currentScope: effectiveContainerPinScope(np?.pinnedAt, np?.pinScope),
+        outOfView: true,
+      };
     }
+    const p = this.currentProject();
+    return {
+      kind: 'project',
+      hostId: this.hostId,
+      hostName: this.hostName(),
+      title: this.displayTitle(),
+      projectPath: this.activePath,
+      currentScope: effectiveContainerPinScope(p?.pinnedAt, p?.pinScope),
+      outOfView: true,
+    };
+  }
+
+  private currentContainerPinModel(): PinMenuModel {
+    const target = this.currentContainerPinTarget();
+    return buildPinMenuModel({
+      kind: target.kind,
+      currentScope: target.currentScope,
+      showComputerPlace: this.store.showsComputerPinPlace(),
+      supportsSidebarPins: this.store.hostSupportsSidebarPins(this.hostId),
+      hostName: target.hostName,
+      pinnable: this.activePath === null || this.currentProject() !== undefined,
+    });
+  }
+
+  private currentContainerPinOpensPlaces(): boolean {
+    const m = this.currentContainerPinModel();
+    return !m.singlePlace || (!m.showUnpin && m.options.length === 1 && m.options[0].disabled);
+  }
+
+  private triggerCurrentContainerPin(): void {
+    const target = this.currentContainerPinTarget();
+    const model = this.currentContainerPinModel();
+    if (model.singlePlace && (model.showUnpin || !model.options[0].disabled)) {
+      void executePinChoice(
+        this.store,
+        target,
+        model.showUnpin ? null : 'sidebar',
+        this.lang(),
+        this.getUIContext(),
+      );
+      return;
+    }
+    this.pinTarget = target;
+  }
+
+  private openNodePinPlaces(node: HomeNode): void {
+    const isTask = node.kind === 'task' && node.task !== undefined;
+    this.pinTarget = {
+      kind: isTask ? 'task' : 'session',
+      hostId: node.hostId,
+      hostName: this.store.hostById(node.hostId)?.name ?? node.hostName,
+      title: homeNodeTitle(node),
+      sessionId: isTask ? undefined : node.session?.id,
+      taskId: isTask ? node.task?.id : undefined,
+      isScratch: !isTask && (node.scratch || node.projectPath.length === 0),
+      currentScope: effectiveSessionPinScope(node.pinnedAt, node.pinScope),
+      outOfView: true,
+    };
   }
 
   private async toggleArchiveCurrentProject(): Promise<void> {
@@ -465,7 +554,7 @@ export struct ProjectPage {
 
   private async archiveNode(node: HomeNode): Promise<void> {
     if (node.kind === 'task' && node.task !== undefined) {
-      await this.store.updateTask(node.hostId, node.task.id, { archived: true });
+      await archiveTaskWithPinUndo(this.store, node.hostId, node.task.id, this.lang());
     } else if (node.session !== undefined) {
       const kids = userSubSessionsOf(this.store, node.session.id);
       const hasRunningKid = kids.some((k: SessionSummary): boolean => 
@@ -474,16 +563,7 @@ export struct ProjectPage {
         this.archiveChildrenAsk = { hostId: node.hostId, summary: node.session, kids };
         return;
       }
-      await this.store.archiveSession(node.session.id);
-    }
-  }
-
-  private async togglePinNode(node: HomeNode): Promise<void> {
-    const pinned = node.pinnedAt !== undefined;
-    if (node.kind === 'task' && node.task !== undefined) {
-      await this.store.updateTask(node.hostId, node.task.id, { pinned: !pinned });
-    } else if (node.session !== undefined) {
-      await this.store.pinSession(node.session.id, !pinned);
+      await archiveSessionWithPinUndo(this.store, node.session.id, this.lang());
     }
   }
 
@@ -565,16 +645,38 @@ export struct ProjectPage {
           .onClick((): void => this.setSort('name'));
       }
 
-      if (this.activePath !== null) {
+      if (this.activePath === null) {
         MenuItemGroup() {
-          if (this.currentProject() !== undefined) {
+          if (this.currentContainerPinOpensPlaces()) {
+            MenuItem({ content: pinStrings(this.lang()).pinAction, labelInfo: '›' })
+              .enabled(this.hostOnline())
+              .onClick((): void => this.triggerCurrentContainerPin());
+          } else {
             MenuItem({
-              content: this.currentProject()!.pinnedAt !== undefined
-                ? homeNewSessionStrings(this.lang()).unpinProject
-                : homeNewSessionStrings(this.lang()).pinProject,
+              content: this.currentContainerPinModel().showUnpin
+                ? pinStrings(this.lang()).unpinAction
+                : pinStrings(this.lang()).pinAction,
             })
               .enabled(this.hostOnline())
-              .onClick((): void => { void this.togglePinCurrentProject(); });
+              .onClick((): void => this.triggerCurrentContainerPin());
+          }
+        }
+      } else {
+        MenuItemGroup() {
+          if (this.currentProject() !== undefined) {
+            if (this.currentContainerPinOpensPlaces()) {
+              MenuItem({ content: pinStrings(this.lang()).pinAction, labelInfo: '›' })
+                .enabled(this.hostOnline())
+                .onClick((): void => this.triggerCurrentContainerPin());
+            } else {
+              MenuItem({
+                content: this.currentContainerPinModel().showUnpin
+                  ? pinStrings(this.lang()).unpinAction
+                  : pinStrings(this.lang()).pinAction,
+              })
+                .enabled(this.hostOnline())
+                .onClick((): void => this.triggerCurrentContainerPin());
+            }
             MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
               .onClick((): void => { this.showEditProject = true; });
           }
@@ -616,13 +718,12 @@ export struct ProjectPage {
       }
 
       MenuItemGroup() {
-        if (node.session === undefined || node.session.parentId === undefined) {
+        if (canPinHomeNode(node)) {
           MenuItem({
-            content: node.pinnedAt !== undefined
-              ? homeNewSessionStrings(this.lang()).unpinAction
-              : homeNewSessionStrings(this.lang()).pinAction,
+            content: pinStrings(this.lang()).pinAction,
+            labelInfo: '›',
           })
-            .onClick((): void => { void this.togglePinNode(node); });
+            .onClick((): void => this.openNodePinPlaces(node));
         }
 
         MenuItem({
@@ -644,7 +745,7 @@ export struct ProjectPage {
             })
               .onClick((): void => {
                 const muted = this.store.isSessionMuted(node.session!.id);
-                void this.store.setSessionMuted(node.session!.id, !muted);
+                void this.store.toggleSessionMutedAction(node.session!.id, !muted, this.lang());
               });
           }
         }
@@ -694,7 +795,9 @@ export struct ProjectPage {
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveAllAction })
               .onClick((): void => { void this.archiveNode(node); });
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveOnlyThisAction })
-              .onClick((): void => { void archiveSessionOnly(this.store, node.session!.id); });
+              .onClick((): void => {
+                void archiveSessionWithPinUndo(this.store, node.session!.id, this.lang(), false);
+              });
           } else {
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveAction })
               .onClick((): void => { void this.archiveNode(node); });
@@ -886,7 +989,11 @@ export struct ProjectPage {
         if (this.removeRunningCount > 0) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.dangerStrong });
-            Text(projectStrings(this.lang()).removeProjectRunningStop.replace('{n}', String(this.removeRunningCount)))
+            Text(formatCount(
+              this.removeRunningCount,
+              projectStrings(this.lang()).removeProjectRunningStopOne,
+              projectStrings(this.lang()).removeProjectRunningStop,
+            ))
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontColor(this.palette.dangerStrong)
               .layoutWeight(1);
@@ -1081,7 +1188,11 @@ export struct ProjectPage {
             YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
             TextInput({
               text: this.searchQuery,
-              placeholder: projectStrings(this.lang()).searchSessionsPrompt.replace('{n}', String(this.projectNodes().length)),
+              placeholder: formatCount(
+                this.projectNodes().length,
+                projectStrings(this.lang()).searchSessionsPromptOne,
+                projectStrings(this.lang()).searchSessionsPrompt,
+              ),
             })
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
@@ -1205,7 +1316,7 @@ export struct ProjectPage {
                   end: { builder: (): void => this.NodeSwipeEnd(node) },
                 });
               }, (node: HomeNode): string =>
-                `${homeNodeKey(node)}:${this.pendingAskPreview(node)}:${homeNodeTitle(node)}:${this.store.swarmRevision}`);
+                `${homeNodeKey(node)}:${this.pendingAskPreview(node)}:${homeNodeTitle(node)}:${this.store.swarmRevision}:${node.session !== undefined ? this.store.runningSubagentCount(node.session.id) : 0}/${node.session !== undefined ? this.store.allSubagentsOf(node.session.id).length : 0}/${this.store.showFinishedSubagents ? 1 : 0}:${this.store.hostSupportsSidebarPins(node.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}`);
             }, (group: ProjectSessionGroup): string => `${group.key}:${group.nodes.length}`);
           }
 
@@ -1395,6 +1506,17 @@ export struct ProjectPage {
 
       if (this.showRemoveConfirm) {
         this.RemoveConfirmModal();
+      }
+
+      if (this.pinTarget !== null) {
+        PinPlaceSheet({
+          store: this.store,
+          target: this.pinTarget,
+          palette: this.palette,
+          lang: this.lang(),
+          isDark: this.isDark,
+          onDismiss: (): void => { this.pinTarget = null; },
+        });
       }
     }
     .width('100%')

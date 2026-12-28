@@ -48,7 +48,7 @@ test('session cards and project rows translate known reasons and hide unknown on
 
 test('the home menu stops an unopened session and reports a failed stop', async () => {
   const { HomeSessionsTab } = load('pages/HomeSessionsTab.ets', {
-    ...parts, PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
+    ...parts, ...load('theme/PinStrings.ets', parts), PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     primaryPullRequestOf: () => undefined, userSubSessionsOf: () => [],
   });
   const { store, calls } = openApp();

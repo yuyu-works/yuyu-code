@@ -62,11 +62,13 @@ import type { NoticePress, PendingPressEnvelope } from '../state/NotificationAns
 import { AppLockWindow } from '../state/AppLockWindow';
 import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
+import { systemColorMode } from '../state/SystemColorMode';
+import type { ColorModePort, ToldColorMode } from '../state/SystemColorMode';
 import { themeStore } from '../state/ThemeStore';
 import { initializeTeams, receiveTeamInvite, teamDesk } from '../state/TeamState';
 import { classifyNetworkCost } from '../state/ThreadReadAhead';
 import type { HostNetworkCost } from '../state/ThreadReadAhead';
-import { setSystemFontScale } from '../theme/Typography';
+import { followedFontScale, setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
 export const PENDING_DEEP_LINK_KEY = 'kettu_pending_deep_link';
@@ -82,6 +84,8 @@ export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
 export const SIDE_INSET_KEY = 'kettu_side_inset';
 export const NAV_INDICATOR_INSET_KEY = 'kettu_nav_indicator_inset';
 export const SYSTEM_BOTTOM_INSET_KEY = 'kettu_system_bottom_inset';
+/** The keyboard stands at the bottom of the window, or is on its way there or away. */
+export const KEYBOARD_UP_KEY = 'kettu_keyboard_up';
 export const WINDOW_WIDTH_KEY = 'kettu_window_width';
 export const WINDOW_HEIGHT_KEY = 'kettu_window_height';
 export const WINDOW_BREAKPOINT_KEY = 'kettu_window_breakpoint';
@@ -102,6 +106,7 @@ export interface DemoLaunchConfig {
   route?: string;
   shareExample?: string;
   themeId?: string;
+  textSize?: number;
 }
 
 export type FoldPostureName = 'unknown' | 'expanded' | 'folded' | 'half_folded';
@@ -339,10 +344,10 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  // fp font sizes already scale with the system; the scale itself positions Appearance's slider
-  // and compensates a pinned size. It also goes into AppStorage so the settings page redraws.
+  // fp font sizes scale with the system because app.json5 names a `configuration` profile that says
+  // so, up to its largest scale. The scale itself positions Appearance's slider and compensates a pinned size. It also goes into AppStorage so the settings page redraws.
   private syncFontScale(config: Configuration): void {
-    const scale = config.fontSizeScale ?? 1;
+    const scale = followedFontScale(config.fontSizeScale ?? 1);
     setSystemFontScale(scale);
     AppStorage.setOrCreate<number>(SYSTEM_FONT_SCALE_KEY, scale);
   }
@@ -380,6 +385,7 @@ export default class EntryAbility extends UIAbility {
         this.publishWindowSizePx(win, size.width, size.height);
         this.syncInsets(win);
       });
+      this.watchKeyboard(win);
     };
     const attachIfReady = (): void => {
       if (this.mainWindow !== undefined || !securityLock.snapshot().enabled) return;
@@ -405,7 +411,34 @@ export default class EntryAbility extends UIAbility {
         this.syncInsets(this.mainWindow);
         this.syncWindowMetrics(this.mainWindow);
       }
+      systemColorMode.attach(this.colorModePort());
     });
+  }
+
+  private colorModePort(): ColorModePort {
+    return {
+      tell: (mode: ToldColorMode | null): void => {
+        this.context.getApplicationContext().setColorMode(
+          mode === null ? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET :
+            mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
+        );
+      },
+      phoneIsDark: (): boolean =>
+        this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK,
+      publishPhoneIsDark: (isDark: boolean): void => {
+        AppStorage.setOrCreate<boolean>(SYSTEM_DARK_MODE_KEY, isDark);
+      },
+    };
+  }
+
+  private watchKeyboard(win: window.Window): void {
+    AppStorage.setOrCreate<boolean>(KEYBOARD_UP_KEY, false);
+    try {
+      win.on('keyboardWillShow', (): void => { AppStorage.setOrCreate<boolean>(KEYBOARD_UP_KEY, true); });
+      win.on('keyboardDidHide', (): void => { AppStorage.setOrCreate<boolean>(KEYBOARD_UP_KEY, false); });
+    } catch {
+      // A device that cannot tell: the pause of a request that comes up is counted without it.
+    }
   }
 
   onWindowStageDestroy(): void {
@@ -501,6 +534,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   private syncColorMode(config: Configuration): void {
+    if (!systemColorMode.saysPhoneMode()) return;
     const isDark = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate<boolean>(SYSTEM_DARK_MODE_KEY, isDark);
   }
@@ -543,6 +577,9 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     this.demoSeq += 1;
+    const rawTextSize = params['kettu_demo_text_size'];
+    const parsedTextSize = typeof rawTextSize === 'number' ? rawTextSize :
+      (typeof rawTextSize === 'string' && rawTextSize.length > 0 ? Number(rawTextSize) : Number.NaN);
     const cfg: DemoLaunchConfig = {
       seq: this.demoSeq,
       enabled: true,
@@ -552,6 +589,7 @@ export default class EntryAbility extends UIAbility {
       shareExample: typeof params['kettu_demo_share'] === 'string' ? (params['kettu_demo_share'] as string) : undefined,
       route: typeof params['kettu_demo_route'] === 'string' ? (params['kettu_demo_route'] as string) : undefined,
       themeId: typeof params['kettu_demo_theme_id'] === 'string' ? (params['kettu_demo_theme_id'] as string) : undefined,
+      textSize: Number.isFinite(parsedTextSize) ? Math.round(parsedTextSize) : undefined,
     };
     AppStorage.setOrCreate<string>(DEMO_LAUNCH_KEY, JSON.stringify(cfg));
   }

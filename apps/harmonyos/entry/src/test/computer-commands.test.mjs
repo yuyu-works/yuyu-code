@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { harnessesToAddTo } from '../main/ets/state/HostAgentsProtocol.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
 
 const { HostAgentsPage } = load('pages/HostAgentsPage.ets', {
-  ...load('theme/HostAdminStrings.ets'), yuyuAgentText, rpcFailureWords, scaledFont: n => n,
+  ...load('theme/HostAdminStrings.ets'), harnessesToAddTo, yuyuAgentText, rpcFailureWords, scaledFont: n => n,
 });
 
 test('computer commands separate user prompts from plugins and never borrow another host’s list', async () => {

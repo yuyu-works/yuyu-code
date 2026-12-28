@@ -172,6 +172,34 @@ export function buildTerminalsRevokeAccessParams(sessionId: string, terminalId: 
   return { sessionId, terminalId };
 }
 
+// MARK: - The terminals of one session
+
+/** The session a terminal serves, as the computer tells: its own, else the one whose agent started it. */
+export function terminalSessionOf(info: TerminalInfoFull): string {
+  return info.sessionId ?? info.owner?.sessionId ?? '';
+}
+
+/** Those of `list` that serve `sessionId`. */
+export function terminalsOfSession(list: TerminalInfoFull[], sessionId: string): TerminalInfoFull[] {
+  if (sessionId.length === 0) return [];
+  return list.filter((t: TerminalInfoFull): boolean => terminalSessionOf(t) === sessionId);
+}
+
+/**
+ * `list` after the computer told of `info`. The computer tells of every terminal it has, so with
+ * `onlySession` one of another session is not added.
+ */
+export function withTerminalInfo(
+  list: TerminalInfoFull[],
+  info: TerminalInfoFull,
+  onlySession: string | null = null,
+): TerminalInfoFull[] {
+  const known = list.some((t: TerminalInfoFull): boolean => t.id === info.id);
+  if (known) return list.map((t: TerminalInfoFull): TerminalInfoFull => (t.id === info.id ? info : t));
+  if (onlySession !== null && terminalsOfSession([info], onlySession).length === 0) return list;
+  return list.concat([info]);
+}
+
 // MARK: - Live Terminal Events
 
 export type TerminalWireEventKind =

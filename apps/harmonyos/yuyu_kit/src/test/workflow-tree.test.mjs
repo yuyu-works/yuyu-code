@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHomeGroups,
+  buildHomeProjectsForHost,
+  buildHomeProjectsSnapshot,
   computeStepDurationMs,
   latestStepNeed,
   latestStepRound,
@@ -263,4 +265,264 @@ test('LiveSessions handles tasks.list, tasks.get, tasks.sessions, task.changed, 
   const removed = wire.receive({ type: 'event', event: { type: 'task.removed', taskId: 'task-1' } });
   assert.equal(removed.taskRemovedId, 'task-1');
   assert.equal(removed.taskSessions.length, 0);
+});
+
+test('workflow tasks started from No project sessions appear under No project without double-counting', () => {
+  const host = {
+    id: 'h1',
+    name: 'Mac mini',
+    platform: 'darwin',
+    version: '0.2.0',
+    connection: 'direct',
+    latencyMs: 10,
+    addresses: ['127.0.0.1'],
+    activeSessions: 0,
+    needsYouCount: 0,
+    pairedAt: 1000,
+  };
+  const projects = [
+    { path: '/code/harmonyos', name: 'harmonyos', missing: false, lastOpenedAt: 1000, movable: true, isRepository: true },
+  ];
+  const scratchPath = '/Users/dev/.kettu/scratch/scratch-2026-12-26-ab12cd';
+  const originScratch = mkSession({
+    id: 'h1/origin-scratch',
+    title: 'Quick question',
+    projectName: '',
+    projectPath: scratchPath,
+    scratch: true,
+    updatedAt: 7000,
+  });
+  const stepSession = mkSession({
+    id: 'h1/step-wait',
+    origin: 'task',
+    projectName: '',
+    projectPath: scratchPath,
+    scratch: true,
+    phase: 'needs_you',
+    pendingRequestCount: 1,
+    task: { taskId: 'task-scratch', stepId: 'review', roundId: 'r1' },
+    updatedAt: 8000,
+  });
+  const scratchTask = mkTask({
+    id: 'task-scratch',
+    projectPath: scratchPath,
+    projectName: '',
+    title: 'Scratch workflow',
+    status: 'running',
+    needsYou: true,
+    running: true,
+    steps: [
+      { id: 'review', name: 'Review', state: 'needs_you', rounds: 1, agentId: 'codex', sessionId: 'step-wait', startedAt: 100 },
+    ],
+    from: { sessionId: 'origin-scratch' },
+    updatedAt: 8000,
+  });
+  const regularTask = mkTask({
+    id: 'task-regular',
+    projectPath: '/code/harmonyos',
+    projectName: 'harmonyos',
+    title: 'Project workflow',
+    from: undefined,
+    updatedAt: 5000,
+  });
+
+  const groups = buildHomeGroups(
+    [originScratch],
+    [scratchTask, regularTask],
+    [stepSession],
+    null,
+    { h1: projects },
+  );
+  assert.equal(groups.totalNeedsYou, 1);
+  assert.equal(groups.needsYou.length, 1);
+  assert.equal(groups.needsYou[0].kind, 'task');
+  assert.equal(groups.needsYou[0].scratch, true);
+  assert.equal(groups.recent.length, 1);
+  assert.equal(groups.recent[0].task.id, 'task-regular');
+  assert.equal(groups.recent[0].scratch, false);
+
+  const allNodes = groups.needsYou.concat(groups.running).concat(groups.recent);
+  const rows = buildHomeProjectsForHost(host, projects, allNodes);
+  assert.deepEqual(rows.map((r) => r.project?.path ?? ':none'), [':none', '/code/harmonyos']);
+  assert.equal(rows[0].nodes.length, 1);
+  assert.equal(rows[0].nodes[0].task.id, 'task-scratch');
+  assert.equal(rows[0].line.kind, 'waiting');
+  assert.equal(rows[0].line.nodes.length, 1);
+  assert.equal(rows[1].nodes.length, 1);
+  assert.equal(rows[1].nodes[0].task.id, 'task-regular');
+
+  const snapshot = buildHomeProjectsSnapshot(
+    [host],
+    { h1: projects },
+    allNodes,
+    false,
+    'flat',
+    'custom',
+    true,
+    [],
+  );
+  const noProjSnapRow = snapshot.flatItems.find((r) => r.project === undefined);
+  assert.ok(noProjSnapRow, 'No project row must appear in HomeProjectsSnapshot');
+  assert.equal(noProjSnapRow.nodes.length, 1);
+  assert.equal(noProjSnapRow.nodes[0].task.id, 'task-scratch');
+  assert.equal(noProjSnapRow.line.kind, 'waiting');
+  assert.equal(noProjSnapRow.line.nodes.length, 1);
+});
+
+test('scratch workflow task classification follows origin, from, registered project, step, sibling, and path fallback order', () => {
+  const registeredInScratchLayout = {
+    path: '/Users/dev/Kettu/scratch/registered-app',
+    name: 'registered-app',
+    folders: ['/Users/dev/.kettu/scratch/secondary-folder'],
+    repositories: [{ path: '/Users/dev/repos/scratch-2026-12-26-abcdef', name: 'repo' }],
+    missing: false,
+    lastOpenedAt: 1000,
+    movable: true,
+    isRepository: true,
+  };
+  const archivedRegistered = {
+    path: '/Users/dev/.kettu/scratch/archived-proj',
+    name: 'archived-proj',
+    archivedAt: 500,
+    missing: false,
+    lastOpenedAt: 400,
+    movable: true,
+    isRepository: false,
+  };
+  const projectsByHost = { h1: [registeredInScratchLayout, archivedRegistered] };
+
+  // 1. Archived scratch origin via task.from.sessionId -> scratch: true
+  const archivedScratchOrigin = mkSession({
+    id: 'h1/arch-scratch',
+    projectName: '',
+    projectPath: '/custom/unregistered',
+    scratch: true,
+    archivedAt: 900,
+  });
+  const fromArchivedScratch = mkTask({
+    id: 't-arch-scratch',
+    projectPath: '/custom/unregistered',
+    from: { sessionId: 'arch-scratch' },
+    steps: [],
+  });
+
+  // 2. Registered project path (primary, secondary folder, repo, archived project) -> scratch: false
+  const registeredPrimary = mkTask({
+    id: 't-reg-primary',
+    projectPath: '/Users/dev/Kettu/scratch/registered-app/',
+    from: undefined,
+    steps: [],
+  });
+  const registeredSecondary = mkTask({
+    id: 't-reg-folder',
+    projectPath: '/Users/dev/.kettu/scratch/secondary-folder',
+    from: undefined,
+    steps: [],
+  });
+  const registeredRepo = mkTask({
+    id: 't-reg-repo',
+    projectPath: '/Users/dev/repos/scratch-2026-12-26-abcdef',
+    from: undefined,
+    steps: [],
+  });
+  const registeredArchived = mkTask({
+    id: 't-reg-archived',
+    projectPath: '/Users/dev/.kettu/scratch/archived-proj',
+    from: undefined,
+    steps: [],
+  });
+
+  // 3. Step session is scratch -> scratch: true
+  const stepScratchSession = mkSession({
+    id: 'h1/s-step-scratch',
+    origin: 'task',
+    projectName: '',
+    projectPath: '/tmp/unlisted-step',
+    scratch: true,
+  });
+  const viaStepSession = mkTask({
+    id: 't-step-scratch',
+    projectPath: '/tmp/unlisted-step',
+    from: undefined,
+    steps: [{ id: 's1', name: 'Step', state: 'done', rounds: 1, sessionId: 's-step-scratch' }],
+  });
+
+  // 4. Sibling scratch session shares projectPath -> scratch: true
+  const siblingScratch = mkSession({
+    id: 'h1/s-sibling-scratch',
+    projectName: '',
+    projectPath: '/tmp/shared-scratch-dir',
+    scratch: true,
+  });
+  const viaSiblingPath = mkTask({
+    id: 't-sibling-scratch',
+    projectPath: '/tmp/shared-scratch-dir/',
+    from: undefined,
+    steps: [],
+  });
+
+  // 5. Path fallback: generated scratch folder, Windows <Kettu>\scratch\..., empty path -> scratch: true
+  const viaGeneratedDir = mkTask({
+    id: 't-gen-dir',
+    projectPath: '/var/folders/scratch-2026-12-26-a1b2c3',
+    from: undefined,
+    steps: [],
+  });
+  const viaWindowsScratchDir = mkTask({
+    id: 't-win-dir',
+    projectPath: 'C:\\Users\\Dev\\AppData\\Roaming\\Yuyu Code\\scratch\\work-1',
+    from: undefined,
+    steps: [],
+  });
+  const viaEmptyPath = mkTask({
+    id: 't-empty-path',
+    projectPath: '',
+    from: undefined,
+    steps: [],
+  });
+
+  // 6. Unregistered non-scratch path -> scratch: false
+  const plainUnregistered = mkTask({
+    id: 't-plain-other',
+    projectPath: '/tmp/regular-dir',
+    from: undefined,
+    steps: [],
+  });
+
+  const groups = buildHomeGroups(
+    [archivedScratchOrigin, siblingScratch],
+    [
+      fromArchivedScratch,
+      registeredPrimary,
+      registeredSecondary,
+      registeredRepo,
+      registeredArchived,
+      viaStepSession,
+      viaSiblingPath,
+      viaGeneratedDir,
+      viaWindowsScratchDir,
+      viaEmptyPath,
+      plainUnregistered,
+    ],
+    [stepScratchSession],
+    null,
+    projectsByHost,
+  );
+
+  const byTaskId = new Map();
+  for (const n of groups.needsYou.concat(groups.running).concat(groups.recent)) {
+    if (n.kind === 'task') byTaskId.set(n.task.id, n.scratch);
+  }
+
+  assert.equal(byTaskId.get('t-arch-scratch'), true);
+  assert.equal(byTaskId.get('t-reg-primary'), false);
+  assert.equal(byTaskId.get('t-reg-folder'), false);
+  assert.equal(byTaskId.get('t-reg-repo'), false);
+  assert.equal(byTaskId.get('t-reg-archived'), false);
+  assert.equal(byTaskId.get('t-step-scratch'), true);
+  assert.equal(byTaskId.get('t-sibling-scratch'), true);
+  assert.equal(byTaskId.get('t-gen-dir'), true);
+  assert.equal(byTaskId.get('t-win-dir'), true);
+  assert.equal(byTaskId.get('t-empty-path'), true);
+  assert.equal(byTaskId.get('t-plain-other'), false);
 });

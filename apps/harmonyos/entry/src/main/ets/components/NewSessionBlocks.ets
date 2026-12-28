@@ -39,7 +39,7 @@ import type { LiveAgent, LiveAgentStatus, LiveProject } from '../state/LiveSessi
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
-import type { AppLanguage, YuyuStrings } from '../theme/Strings';
+import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { workflowCopy } from '../theme/WorkflowStrings';
 import { AgentBubble, agentMarkMedia } from './AgentMark';
@@ -1866,7 +1866,7 @@ export struct NewSessionAgentSheet {
                 else this.onSelectAgent(row.id);
                 this.onDismiss();
               });
-            }, (row: AgentDisplayRow): string => `ready:${row.id}:${row.busy ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.updateAvailable ? 1 : 0}`);
+            }, (row: AgentDisplayRow): string => `ready:${row.id}:${row.busy ? 1 : 0}:${row.needsSignIn ? 1 : 0}:${row.updateAvailable ? row.latestVersion : ''}`);
 
             // Turned off agents
             if (this.turnedOffRows().length > 0) {

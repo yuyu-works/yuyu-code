@@ -5,6 +5,8 @@
 
 import {
   isNoteOnlyReview,
+  DockPlace,
+  effectiveSessionPinScope,
   workflowLocaleName,
   workflowStepDisplayName,
 } from '@yuyu/kit';
@@ -27,8 +29,11 @@ import {
   taskStatusLabel,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { pinStrings } from '../theme/PinStrings';
 import { countedWords, worktreeStrings } from '../theme/WorktreeStrings';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { PinPlaceSheet, archiveTaskWithPinUndo } from '../components/PinPlaceSheet';
+import type { PinTarget } from '../components/PinPlaceSheet';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TaskDeliverablesList } from '../components/TaskDeliverables';
 import { TaskDock, taskNeedKey } from '../components/TaskDock';
@@ -51,7 +56,7 @@ interface TaskDocRow {
 
 @Component
 export struct TaskScreen {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncDockPlace') store: AppStore;
   @Prop hostId: string = '';
   @Prop taskId: string = '';
   @Prop topInset: number = 0;
@@ -74,9 +79,20 @@ export struct TaskScreen {
   @State showRenameModal: boolean = false;
   @State renameDraft: string = '';
   @State confirmAction: '' | 'cancel' | 'delete' = '';
+  @State pinTarget: PinTarget | null = null;
+  private dockPlace: DockPlace = new DockPlace();
+  private writing: boolean = false;
 
   aboutToAppear(): void {
+    this.dockPlace.open();
+    this.syncDockPlace();
     void this.loadTask();
+  }
+
+  syncDockPlace(): void {
+    const view = this.taskView();
+    const shown = view !== undefined && view.needs.length > 0;
+    this.dockPlace.update(shown, view !== undefined, this.writing);
   }
 
   private async loadTask(): Promise<void> {
@@ -442,6 +458,7 @@ export struct TaskScreen {
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,
+            arrival: this.dockPlace.entry,
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
@@ -471,6 +488,17 @@ export struct TaskScreen {
       }
 
       // Step pick sheet modal
+      if (this.pinTarget !== null) {
+        PinPlaceSheet({
+          store: this.store,
+          target: this.pinTarget,
+          palette: this.palette,
+          lang: this.lang,
+          isDark: this.isDark,
+          onDismiss: (): void => { this.pinTarget = null; },
+        });
+      }
+
       if (this.pickingStep !== undefined) {
         StepPickSheet({
           store: this.store,
@@ -551,6 +579,8 @@ export struct TaskScreen {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
+            .onFocus((): void => { this.writing = true; })
+            .onBlur((): void => { this.writing = false; })
             .onChange((val: string): void => { this.noteDraft = val; })
             .onSubmit((): void => { void this.sendNote(); });
 
@@ -586,12 +616,19 @@ export struct TaskScreen {
   private TaskOverflowMenu() {
     Menu() {
       if (this.summary() !== undefined) {
-        MenuItem({ content: this.summary()!.pinnedAt !== undefined ? workflowCopy(this.lang).unpinTask : workflowCopy(this.lang).pinTask })
+        MenuItem({ content: pinStrings(this.lang).pinAction, labelInfo: '›' })
           .onClick((): void => {
-            const pinned = this.summary()?.pinnedAt === undefined;
-            void this.runAction(async (): Promise<void> => {
-              await this.store.updateTask(this.hostId, this.taskId, { pinned });
-            });
+            const s = this.summary();
+            if (s === undefined) return;
+            this.pinTarget = {
+              kind: 'task',
+              hostId: this.hostId,
+              hostName: this.store.hostById(this.hostId)?.name ?? s.hostName,
+              title: s.title,
+              taskId: this.taskId,
+              currentScope: effectiveSessionPinScope(s.pinnedAt, s.pinScope),
+              outOfView: true,
+            };
           });
         MenuItem({ content: this.summary()!.unread ? workflowCopy(this.lang).markRead : workflowCopy(this.lang).markUnread })
           .onClick((): void => {
@@ -609,7 +646,11 @@ export struct TaskScreen {
           .onClick((): void => {
             const archived = this.summary()?.archivedAt === undefined;
             void this.runAction(async (): Promise<void> => {
-              await this.store.updateTask(this.hostId, this.taskId, { archived });
+              if (archived) {
+                await archiveTaskWithPinUndo(this.store, this.hostId, this.taskId, this.lang);
+              } else {
+                await this.store.updateTask(this.hostId, this.taskId, { archived: false });
+              }
             });
           });
         if (this.isTaskActive() && this.hostOnline()) {

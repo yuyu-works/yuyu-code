@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import {
   parseTaskView,
   parseWorkflowDefinition,
@@ -10,7 +11,7 @@ import {
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ...workflowStrings, resolveProtectedPalette: () => ({}) });
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ownAnswers, ...workflowStrings, resolveProtectedPalette: () => ({}) });
 const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, ...workflowStrings });
 const { TaskTimeline } = load('components/TaskTimeline.ets', { ...kit, ...workflowStrings });
 
@@ -151,7 +152,8 @@ test('WorkflowProtocol parses locales.outcomes and workflowOutcomeDisplayName lo
   assert.equal(kit.workflowOutcomeDisplayName(wf, 'constructor', 'toString', 'zh-CN'), 'toString');
 });
 
-test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while keeping raw names for matching and answers', () => {
+test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while keeping raw names for matching and answers', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const personWorkflow = {
     ...FRONTEND_BACKEND_RAW,
     locales: {
@@ -246,6 +248,7 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
   assert.match(dockText, /现在修复/);
   assert.match(dockText, /保留报告/);
   assert.doesNotMatch(dockText, /Fix them now/);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   controls(personPage).find(({ label }) => label.includes('现在修复')).press();
   assert.deepEqual(answers, [['r3', 'Fix them now', undefined]]);
 

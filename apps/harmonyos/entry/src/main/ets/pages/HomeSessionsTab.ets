@@ -14,36 +14,53 @@
 import { common } from '@kit.AbilityKit';
 import {
   HOME_BOTS_COLLAPSED_KEY,
+  HOME_PINNED_COLLAPSED_KEY,
   HOME_TREE_ROWS_SHOWN,
   TEAM_INSTANCES,
+  botFaceKey,
+  botSortTimestamp,
   buildHomeGroups,
   buildHomeProjectsSnapshot,
+  buildPinMenuModel,
+  canPinHomeNode,
   computeHomeProjectReorder,
+  effectiveContainerPinScope,
+  effectiveSessionPinScope,
+  emptyHomePinnedSection,
   hasOpenTurn,
   homeHostFoldKey,
   homeNodeTitle,
   homeNodeUnseen,
   homeProjectFoldKey,
   homeTreeProjectMeta,
+  isProjectRowPinned,
   limitHomeTreeRows,
   orderProjectTreeNodes,
+  projectRowPinScope,
+  projectRowPinnedAt,
   resolveHomeShowBots,
   resolveHomeTreeOpenStates,
   resumeCommandOf,
   shouldShowHomeBotsSection,
 } from '@yuyu/kit';
 import type {
+  BotPinEntry,
+  BotView,
   HomeHostProjectGroup,
   HomeNode,
+  HomePinInputs,
+  HomePinnedBotItem,
+  HomePinnedNodeItem,
+  HomePinnedProjectItem,
   HomeProjectLayout,
   HomeProjectReorderAction,
   HomeProjectRowModel,
   HomeProjectSort,
-  HomeProjectStyle,
   HomeProjectsSnapshot,
   HomeTreeProjectMeta,
   HostSummary,
   NoProject,
+  PinMenuModel,
   Project,
   QueuedBotShare,
   SessionSort,
@@ -54,16 +71,24 @@ import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import type { AppStore } from '../state/AppStore';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { botPauseActionKey } from '../state/BotActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { ActionResult } from '../state/ActionFeedback';
 import { sessionStrings } from '../theme/SessionStrings';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
-import type { ThemePalette } from '../theme/Palette';
-import { projectStrings } from '../theme/ProjectStrings';
+import { formatCount } from '../state/CountWords';
 import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
+import type { ThemePalette } from '../theme/Palette';
+import { pinStrings } from '../theme/PinStrings';
+import { needsYouWords, projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { CompanyServerHome } from '../components/CompanyServerHome';
+import { BotAvatarView } from '../components/BotAvatarView';
+import { botContactSubtitle } from '../components/BotBadges';
 import { ComputerDot, hostNeedsKettuUpdate, pickerConnectionText } from '../components/ComputerPicker';
 import { EditProjectSheet } from '../components/EditProjectSheet';
 import { HomeBotsStrip } from '../components/HomeBotsStrip';
@@ -71,7 +96,6 @@ import { HostIcon } from '../components/HostIcon';
 import {
   ArchiveWithChildrenSheet,
   RenameSessionModal,
-  archiveSessionOnly,
   copyResumeCommandToClipboard,
   homeNodeKey,
   openPullRequestLink,
@@ -84,8 +108,16 @@ import { ImportSessionsSheet } from '../components/ImportSessionsSheet';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
+import {
+  PinPlaceSheet,
+  archiveSessionWithPinUndo,
+  archiveTaskWithPinUndo,
+  executePinChoice,
+} from '../components/PinPlaceSheet';
+import type { PinTarget } from '../components/PinPlaceSheet';
 import { AskDot, ProjectTile, RunningCornerBadge } from '../components/ProjectIconMark';
 import { rowDustCoordinator } from '../components/RowDustOverlay';
+import { SubagentCountBadge } from '../components/SubagentRows';
 import { SwarmSidebarMemberRows } from '../components/SwarmMarks';
 import { TaskMark } from '../components/TaskRing';
 import { TurnDots } from '../components/TurnDots';
@@ -96,6 +128,7 @@ import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { Scrim } from '../components/Scrim';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
+PersistentStorage.persistProp(HOME_PINNED_COLLAPSED_KEY, false);
 
 function fmt(template: string, n: number): string {
   return template.replace('%d', `${n}`);
@@ -170,15 +203,6 @@ interface ArchiveProjectTarget {
   projectName: string;
 }
 
-interface ProjectPinWireParams {
-  path: string | null;
-  pinned: boolean;
-}
-
-interface ProjectPinnedOrderWireParams {
-  order: string[];
-}
-
 interface ProjectArchiveWireParams {
   path: string;
 }
@@ -191,6 +215,9 @@ class HomeSnapshotCache {
   private subSessionsRef: SessionSummary[] | null = null;
   private tasksRef: TaskSummary[] | null = null;
   private taskSessionsRef: SessionSummary[] | null = null;
+  private botsRef: BotView[] | null = null;
+  private botPinsRef: Record<string, Record<string, BotPinEntry>> | null = null;
+  private localBotPinsRef: string[] | null = null;
   private dustSessionsRef: string[] | null = null;
   private dustTasksRef: string[] | null = null;
   private selectedHostId: string | null = null;
@@ -214,6 +241,9 @@ class HomeSnapshotCache {
       this.subSessionsRef === store.subSessions &&
       this.tasksRef === store.tasks &&
       this.taskSessionsRef === store.taskSessions &&
+      this.botsRef === store.bots &&
+      this.botPinsRef === store.botPinsByHost &&
+      this.localBotPinsRef === store.localBotPinnedKeys &&
       this.dustSessionsRef === store.dustHiddenSessionIds &&
       this.dustTasksRef === store.dustHiddenTaskIds &&
       this.selectedHostId === store.selectedHostId &&
@@ -232,6 +262,9 @@ class HomeSnapshotCache {
     this.subSessionsRef = store.subSessions;
     this.tasksRef = store.tasks;
     this.taskSessionsRef = store.taskSessions;
+    this.botsRef = store.bots;
+    this.botPinsRef = store.botPinsByHost;
+    this.localBotPinsRef = store.localBotPinnedKeys;
     this.dustSessionsRef = store.dustHiddenSessionIds;
     this.dustTasksRef = store.dustHiddenTaskIds;
     this.selectedHostId = store.selectedHostId;
@@ -271,6 +304,7 @@ export struct HomeSessionsTab {
   @Prop hideGreeting: boolean = false;
   @Prop transparentBackground: boolean = false;
   @Prop sidebarSectionIndex: number = -1;
+  @Prop @Watch('syncDemoPinSession') demoPinSessionId: string = '';
   onSelectSidebarSection: (index: number) => void = () => {};
   onSelectSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
@@ -291,6 +325,8 @@ export struct HomeSessionsTab {
   onOpenNewSubSession?: (parentFullSessionId: string) => void;
 
   @StorageLink(HOME_BOTS_COLLAPSED_KEY) botsCollapsed: boolean = false;
+  @StorageLink(HOME_PINNED_COLLAPSED_KEY) pinnedCollapsed: boolean = false;
+  @State pinTarget: PinTarget | null = null;
   @State editTarget: EditProjectTarget | null = null;
   @State importTarget: ImportProjectTarget | null = null;
   @State worktreeTarget: WorktreeSettingsTarget | null = null;
@@ -313,6 +349,27 @@ export struct HomeSessionsTab {
     this.tickTimer = setInterval((): void => {
       this.tick++;
     }, 30000);
+    this.syncDemoPinSession();
+  }
+
+  syncDemoPinSession(): void {
+    if (this.demoPinSessionId.length === 0) {
+      return;
+    }
+    const s = this.store.findSession(this.demoPinSessionId);
+    if (s === undefined) {
+      return;
+    }
+    this.pinTarget = {
+      kind: 'session',
+      hostId: s.hostId,
+      hostName: s.hostName,
+      title: s.title,
+      sessionId: s.id,
+      isScratch: s.scratch === true,
+      currentScope: effectiveSessionPinScope(s.pinnedAt, s.pinScope),
+      outOfView: false,
+    };
   }
 
   aboutToDisappear(): void {
@@ -389,6 +446,13 @@ export struct HomeSessionsTab {
 
   private visibleExpandableTreeRows(snap: HomeProjectsSnapshot): HomeProjectRowModel[] {
     const out: HomeProjectRowModel[] = [];
+    if (!this.pinnedCollapsed) {
+      for (let i = 0; i < snap.pinned.projects.length; i++) {
+        if (snap.pinned.projects[i].row.nodes.length > 0) {
+          out.push(snap.pinned.projects[i].row);
+        }
+      }
+    }
     if (this.isGrouped()) {
       for (let i = 0; i < snap.groups.length; i++) {
         const g = snap.groups[i];
@@ -408,15 +472,22 @@ export struct HomeSessionsTab {
   }
 
   private hasCollapsibleSections(): boolean {
+    const snap = this.currentSnapshot();
+    if (snap.pinned.totalCount > 0) return true;
     if (this.shouldShowBotsSection()) return true;
     if (this.isGrouped() && this.scopedHosts().length > 0) return true;
-    if (this.isTreeMode() && this.visibleExpandableTreeRows(this.currentSnapshot()).length > 0) return true;
+    if (this.isTreeMode() && this.visibleExpandableTreeRows(snap).length > 0) return true;
     return false;
   }
 
-  /** Collapse all / Expand all spans Bots strip, computer groups, and expanded tree projects together. */
+  /** Collapse all / Expand all spans Pinned, Bots strip, computer groups, and expanded tree projects together. */
   private allCollapsibleSectionsCollapsed(): boolean {
     let checkedAny = false;
+    const snap = this.currentSnapshot();
+    if (snap.pinned.totalCount > 0) {
+      checkedAny = true;
+      if (!this.pinnedCollapsed) return false;
+    }
     if (this.shouldShowBotsSection()) {
       checkedAny = true;
       if (!this.botsCollapsed) return false;
@@ -431,7 +502,6 @@ export struct HomeSessionsTab {
       }
     }
     if (this.isTreeMode()) {
-      const snap = this.currentSnapshot();
       const rows = this.visibleExpandableTreeRows(snap);
       if (rows.length > 0) {
         checkedAny = true;
@@ -442,6 +512,17 @@ export struct HomeSessionsTab {
       }
     }
     return checkedAny;
+  }
+
+  private togglePinnedCollapsed(): void {
+    const apply = (): void => {
+      this.pinnedCollapsed = !this.pinnedCollapsed;
+    };
+    if (this.store.reduceMotion) {
+      apply();
+    } else {
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, apply);
+    }
   }
 
   private toggleBotsCollapsed(): void {
@@ -467,6 +548,9 @@ export struct HomeSessionsTab {
       }
     }
     const apply = (): void => {
+      if (snap.pinned.totalCount > 0) {
+        this.pinnedCollapsed = !nextOpen;
+      }
       if (this.shouldShowBotsSection()) {
         this.botsCollapsed = !nextOpen;
       }
@@ -522,7 +606,13 @@ export struct HomeSessionsTab {
     const sessions = this.store.sessions.concat(this.store.subSessions)
       .filter((s: SessionSummary): boolean => !dustSessions.has(s.id));
     const tasks = this.store.tasks.filter((t): boolean => !dustTasks.has(`${t.hostId}/task/${t.id}`));
-    const groups = buildHomeGroups(sessions, tasks, this.store.taskSessions, this.store.selectedHostId);
+    const groups = buildHomeGroups(
+      sessions,
+      tasks,
+      this.store.taskSessions,
+      this.store.selectedHostId,
+      this.store.hostProjectsByHost,
+    );
     return groups.needsYou.concat(groups.running).concat(groups.recent);
   }
 
@@ -531,6 +621,8 @@ export struct HomeSessionsTab {
       const hosts = this.scopedHosts();
       if (hosts.length === 0) {
         return {
+          pinned: emptyHomePinnedSection(),
+          stripBots: [],
           groups: [],
           flatItems: [],
           allFlatEditableItems: [],
@@ -539,6 +631,11 @@ export struct HomeSessionsTab {
           allDisplayedItems: [],
         };
       }
+      const pinInputs: HomePinInputs = {
+        bots: this.store.bots,
+        botPinsByHost: this.store.botPinsByHost,
+        localBotPinnedKeys: this.store.localBotPinnedKeys,
+      };
       return buildHomeProjectsSnapshot(
         hosts,
         this.store.hostProjectsByHost,
@@ -549,6 +646,7 @@ export struct HomeSessionsTab {
         this.store.homeShowEmptyProjects,
         this.store.homeFlatProjectOrder,
         this.store.noProjectByHost,
+        pinInputs,
       );
     });
   }
@@ -571,11 +669,7 @@ export struct HomeSessionsTab {
   }
 
   private hasVisibleBots(): boolean {
-    const scope = this.store.selectedHostId;
-    for (let i = 0; i < this.store.bots.length; i++) {
-      if (scope === null || this.store.bots[i].hostId === scope) return true;
-    }
-    return false;
+    return this.currentSnapshot().stripBots.length > 0;
   }
 
   private hasOnlineScopedHost(): boolean {
@@ -638,12 +732,27 @@ export struct HomeSessionsTab {
     }
     const hostIds = this.store.selectedHostId !== null ? [this.store.selectedHostId] : undefined;
     const needsCount = this.store.globalNeedItems(hostIds).length;
-    const projects = this.currentSnapshot().allFlatEditableItems;
+    const snap = this.currentSnapshot();
     let runningCount = 0;
     let readyCount = 0;
-    for (let i = 0; i < projects.length; i++) {
-      if (projects[i].line.kind === 'running') runningCount += projects[i].line.nodes.length;
-      readyCount += projects[i].unreadSessions.length + projects[i].unreadTasks.length;
+    for (let i = 0; i < snap.allDisplayedItems.length; i++) {
+      const proj = snap.allDisplayedItems[i];
+      if (proj.line.kind === 'running') runningCount += proj.line.nodes.length;
+      readyCount += proj.unreadSessions.length + proj.unreadTasks.length;
+    }
+    for (let i = 0; i < snap.pinned.nodes.length; i++) {
+      const n = snap.pinned.nodes[i].node;
+      if (n.running && !n.needsYou) runningCount++;
+      if (homeNodeUnseen(n)) readyCount++;
+    }
+    if (this.isGrouped()) {
+      for (let i = 0; i < snap.groups.length; i++) {
+        const gNodes = snap.groups[i].pinnedNodes;
+        for (let j = 0; j < gNodes.length; j++) {
+          if (gNodes[j].running && !gNodes[j].needsYou) runningCount++;
+          if (homeNodeUnseen(gNodes[j])) readyCount++;
+        }
+      }
     }
     const parts: string[] = [];
     if (needsCount > 0) parts.push(projectWaitingCount(this.lang(), needsCount));
@@ -676,26 +785,45 @@ export struct HomeSessionsTab {
     );
     if (action.kind === 'noop') return;
     if (action.kind === 'pinned_order') {
-      if (!this.store.isHostConnected(action.hostId)) return;
-      const params: ProjectPinnedOrderWireParams = { order: action.order };
-      void this.store.requestHost(action.hostId, 'projects.setPinnedOrder', params)
-        .then((): Promise<void> => this.store.refreshHostProjects(action.hostId))
-        .catch((): void => {});
+      void this.store.setPinnedProjectOrderResult(action.hostId, action.order)
+        .then((res: ActionResult): void => {
+          if (!res.ok) {
+            this.tick++;
+            this.store.showToast(
+              formatAppActionFailure('project_reorder', res.error, this.lang()),
+              '',
+              undefined,
+              'alert',
+              4.5,
+            );
+          }
+        });
       return;
     }
     if (action.kind === 'host_move') {
-      if (!this.store.isHostConnected(action.hostId)) return;
-      void this.store.moveProject(action.hostId, action.projectPath, action.beforePath);
+      void this.store.moveProjectResult(action.hostId, action.projectPath, action.beforePath)
+        .then((res: ActionResult): void => {
+          if (!res.ok) {
+            this.tick++;
+            this.store.showToast(
+              formatAppActionFailure('project_reorder', res.error, this.lang()),
+              '',
+              undefined,
+              'alert',
+              4.5,
+            );
+          }
+        });
       return;
     }
     // flat_move: keep phone-local custom order synced via store.moveFlatProjects
     const moving = items[from];
-    const movingPinned = moving.project !== undefined && moving.project.pinnedAt !== undefined;
+    const movingPinned = isProjectRowPinned(moving);
     let bandStart = -1;
     let bandEnd = -1;
     for (let i = 0; i < items.length; i++) {
       if (items[i].project === undefined) continue;
-      if ((items[i].project!.pinnedAt !== undefined) === movingPinned) {
+      if (isProjectRowPinned(items[i]) === movingPinned) {
         if (bandStart < 0) bandStart = i;
         bandEnd = i;
       }
@@ -704,6 +832,140 @@ export struct HomeSessionsTab {
     if (clampedTo !== from) {
       const shownIds = items.map((r: HomeProjectRowModel): string => r.id);
       this.store.moveFlatProjects(shownIds, from, clampedTo);
+    }
+  }
+
+  // MARK: - Pin targets, models & triggers
+
+  private projectPinTarget(item: HomeProjectRowModel, fromPinned: boolean): PinTarget {
+    if (item.project === undefined) {
+      return {
+        kind: 'no_project',
+        hostId: item.hostId,
+        hostName: item.hostName,
+        title: projectStrings(this.lang()).noProject,
+        projectPath: null,
+        currentScope: effectiveContainerPinScope(item.noProjectPinnedAt, item.noProjectPinScope),
+        outOfView: this.scrolled || fromPinned,
+      };
+    }
+    return {
+      kind: 'project',
+      hostId: item.hostId,
+      hostName: item.hostName,
+      title: item.project.name,
+      projectPath: item.project.path,
+      currentScope: effectiveContainerPinScope(item.project.pinnedAt, item.project.pinScope),
+      outOfView: this.scrolled || fromPinned,
+    };
+  }
+
+  private projectPinMenuModel(item: HomeProjectRowModel): PinMenuModel {
+    const target = this.projectPinTarget(item, false);
+    return buildPinMenuModel({
+      kind: target.kind,
+      currentScope: target.currentScope,
+      showComputerPlace: this.store.showsComputerPinPlace(),
+      supportsSidebarPins: this.store.hostSupportsSidebarPins(item.hostId),
+      hostName: item.hostName,
+      pinnable: true,
+    });
+  }
+
+  private projectPinMenuOpensPlaces(item: HomeProjectRowModel): boolean {
+    const m = this.projectPinMenuModel(item);
+    return !m.singlePlace || (!m.showUnpin && m.options.length === 1 && m.options[0].disabled);
+  }
+
+  private handleProjectMenuPin(item: HomeProjectRowModel, fromPinned: boolean): void {
+    const target = this.projectPinTarget(item, fromPinned);
+    const model = this.projectPinMenuModel(item);
+    if (model.singlePlace && (model.showUnpin || !model.options[0].disabled)) {
+      void executePinChoice(
+        this.store,
+        target,
+        model.showUnpin ? null : model.options[0].scope,
+        this.lang(),
+        this.getUIContext(),
+      );
+      return;
+    }
+    this.pinTarget = target;
+  }
+
+  private botPinTarget(bot: BotView, fromPinned: boolean): PinTarget {
+    return {
+      kind: 'bot',
+      hostId: bot.hostId,
+      hostName: this.store.hostById(bot.hostId)?.name ?? bot.hostId,
+      title: bot.name,
+      botId: bot.id,
+      currentScope: this.store.effectiveBotPinScope(bot.hostId, bot.id),
+      outOfView: this.scrolled || fromPinned,
+    };
+  }
+
+  private botPinMenuModel(bot: BotView): PinMenuModel {
+    return buildPinMenuModel({
+      kind: 'bot',
+      currentScope: this.store.effectiveBotPinScope(bot.hostId, bot.id),
+      showComputerPlace: this.store.showsComputerPinPlace(),
+      supportsSidebarPins: this.store.hostSupportsSidebarPins(bot.hostId),
+      hostName: this.store.hostById(bot.hostId)?.name ?? bot.hostId,
+      pinnable: true,
+    });
+  }
+
+  private botPinMenuOpensPlaces(bot: BotView): boolean {
+    const m = this.botPinMenuModel(bot);
+    return !m.singlePlace || (!m.showUnpin && m.options.length === 1 && m.options[0].disabled);
+  }
+
+  private openBotPinPlaces(bot: BotView, fromPinned: boolean): void {
+    this.pinTarget = this.botPinTarget(bot, fromPinned);
+  }
+
+  private handleBotMenuPin(bot: BotView, fromPinned: boolean): void {
+    const target = this.botPinTarget(bot, fromPinned);
+    const model = this.botPinMenuModel(bot);
+    if (model.singlePlace && (model.showUnpin || !model.options[0].disabled)) {
+      void executePinChoice(
+        this.store,
+        target,
+        model.showUnpin ? null : model.options[0].scope,
+        this.lang(),
+        this.getUIContext(),
+      );
+      return;
+    }
+    this.pinTarget = target;
+  }
+
+  private openNodePinPlaces(node: HomeNode, fromPinned: boolean): void {
+    if (!canPinHomeNode(node)) return;
+    if (node.kind === 'task' && node.task !== undefined) {
+      this.pinTarget = {
+        kind: 'task',
+        hostId: node.hostId,
+        hostName: node.hostName,
+        title: homeNodeTitle(node),
+        taskId: node.task.id,
+        currentScope: effectiveSessionPinScope(node.pinnedAt, node.pinScope),
+        outOfView: this.scrolled || (!this.isTreeMode() && fromPinned),
+      };
+      return;
+    }
+    if (node.session !== undefined) {
+      this.pinTarget = {
+        kind: 'session',
+        hostId: node.hostId,
+        hostName: node.hostName,
+        title: homeNodeTitle(node),
+        sessionId: node.session.id,
+        isScratch: node.scratch,
+        currentScope: effectiveSessionPinScope(node.pinnedAt, node.pinScope),
+        outOfView: this.scrolled || (!this.isTreeMode() && fromPinned),
+      };
     }
   }
 
@@ -721,18 +983,6 @@ export struct HomeSessionsTab {
     await Promise.all(calls);
   }
 
-  private async togglePinProject(item: HomeProjectRowModel): Promise<void> {
-    if (item.project === undefined || !this.store.isHostConnected(item.hostId)) return;
-    const pinned = item.project.pinnedAt === undefined;
-    const params: ProjectPinWireParams = { path: item.project.path, pinned };
-    try {
-      await this.store.requestHost(item.hostId, 'projects.pin', params);
-      await this.store.refreshHostProjects(item.hostId);
-    } catch {
-      // Ignore transient errors.
-    }
-  }
-
   private async confirmArchiveProject(): Promise<void> {
     const target = this.archiveProjectTarget;
     if (target === null || this.archivingProject) return;
@@ -740,10 +990,18 @@ export struct HomeSessionsTab {
     const params: ProjectArchiveWireParams = { path: target.projectPath };
     try {
       await this.store.requestHost(target.hostId, 'projects.archive', params);
-      await this.store.refreshHostProjects(target.hostId);
+      await this.store.refreshHostProjects(target.hostId).catch((): void => {});
+      this.archiveProjectTarget = null;
+    } catch (error) {
+      this.store.showToast(
+        formatAppActionFailure('project_archive', error as BotActionError, this.lang()),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.archivingProject = false;
-      this.archiveProjectTarget = null;
     }
   }
 
@@ -848,15 +1106,6 @@ export struct HomeSessionsTab {
     }
   }
 
-  private async togglePinNode(node: HomeNode): Promise<void> {
-    const pinned = node.pinnedAt !== undefined;
-    if (node.kind === 'task' && node.task !== undefined) {
-      await this.store.updateTask(node.hostId, node.task.id, { pinned: !pinned });
-    } else if (node.session !== undefined) {
-      await this.store.pinSession(node.session.id, !pinned);
-    }
-  }
-
   private async toggleUnreadNode(node: HomeNode): Promise<void> {
     const unread = homeNodeUnseen(node);
     if (node.kind === 'task' && node.task !== undefined) {
@@ -868,7 +1117,7 @@ export struct HomeSessionsTab {
 
   private async requestArchiveNode(node: HomeNode): Promise<void> {
     if (node.kind === 'task' && node.task !== undefined) {
-      await this.store.updateTask(node.hostId, node.task.id, { archived: true });
+      await archiveTaskWithPinUndo(this.store, node.hostId, node.task.id, this.lang());
       return;
     }
     if (node.session === undefined) return;
@@ -879,7 +1128,7 @@ export struct HomeSessionsTab {
       this.archiveChildrenAsk = { hostId: node.hostId, summary: node.session, kids };
       return;
     }
-    await this.store.archiveSession(node.session.id);
+    await archiveSessionWithPinUndo(this.store, node.session.id, this.lang(), true);
   }
 
   private dissolveNode(node: HomeNode): void {
@@ -953,24 +1202,102 @@ export struct HomeSessionsTab {
     return this.palette.ink3;
   }
 
-  private projectRowKey(item: HomeProjectRowModel, showHostPill: boolean): string {
-    return `${item.id}:${item.updatedAt}:${item.line.kind}:${item.line.nodes.length}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${showHostPill ? 1 : 0}:${this.tick}`;
+  private pinnedBotWaitingCount(bot: BotView): number {
+    return this.store.botPageWaitingCount(bot);
   }
 
-  private treeSessionRowKey(node: HomeNode, hostOnline: boolean): string {
+  private pinnedBotSubtitleText(bot: BotView): string {
+    const sub = botContactSubtitle(bot, this.store.requestsForBot(bot.hostId, bot.id), this.lang());
+    return sub.prefix !== null ? `[${sub.prefix}] ${sub.text}` : sub.text;
+  }
+
+  private pinnedBotSubtitleColor(bot: BotView): string {
+    const sub = botContactSubtitle(bot, this.store.requestsForBot(bot.hostId, bot.id), this.lang());
+    if (sub.attention) return this.palette.att;
+    return this.palette.ink3;
+  }
+
+  private pinnedNodeSubtitleText(node: HomeNode): string {
+    if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
+      return needsYouWords(node.session.needsYouReason, this.lang());
+    }
+    let rawProject: string = '';
+    if (node.session !== undefined && node.session.projectName.length > 0) {
+      rawProject = node.session.projectName;
+    } else if (node.task !== undefined && node.task.projectName.length > 0) {
+      rawProject = node.task.projectName;
+    } else if (node.projectPath.length > 0) {
+      const normalized = node.projectPath.replace(/[\\/]+$/, '');
+      const sep = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+      rawProject = sep >= 0 ? normalized.slice(sep + 1) : normalized;
+    }
+    const projName: string = node.scratch || rawProject.length === 0
+      ? projectStrings(this.lang()).noProject
+      : rawProject;
+    if (node.session?.branch !== undefined && node.session.branch.length > 0) {
+      return `${projName} · ${node.session.branch}`;
+    }
+    return projName;
+  }
+
+  private pinnedNodeSubtitleColor(node: HomeNode): string {
+    if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
+      return this.palette.att;
+    }
+    return this.palette.ink3;
+  }
+
+  private pinnedBotKey(entry: HomePinnedBotItem, showHostSecondLine: boolean): string {
+    const b = entry.bot;
+    const sub = botContactSubtitle(b, this.store.requestsForBot(b.hostId, b.id), this.lang());
+    return `pbot:${b.hostId}/${b.id}:${botFaceKey(b)}:${b.name}:${b.status}:${b.paused ? 1 : 0}:${this.store.botPageActiveCount(b)}:${this.pinnedBotWaitingCount(b)}:${b.unread ? 1 : 0}:${b.updatedAt}:${sub.prefix ?? ''}:${sub.attention ? 1 : 0}:${sub.text}:${entry.scope}:${entry.pinnedAt}:${entry.localOnly ? 1 : 0}:${this.store.hostSupportsSidebarPins(b.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${this.store.isHostConnected(b.hostId) ? 1 : 0}:${this.isTreeMode() ? 1 : 0}:${showHostSecondLine ? 1 : 0}:${this.tick}`;
+  }
+
+  private pinnedNodeKey(node: HomeNode, scope: string, showHostSecondLine: boolean): string {
     const muted = node.session !== undefined && this.store.isSessionMuted(node.session.id) ? 1 : 0;
     const wt = node.session?.worktree !== undefined ? 1 : 0;
+    const subRun = node.session !== undefined ? this.store.runningSubagentCount(node.session.id) : 0;
+    const subAll = node.session !== undefined ? this.store.allSubagentsOf(node.session.id).length : 0;
     const swarmMembers = node.session !== undefined ? this.store.swarmSidebarMembersFor(node.session.id) : [];
     const swarmSig = swarmMembers.length > 0
       ? `${this.store.swarmRevision}:${swarmMembers.map((m: SwarmSidebarMember): string =>
         `${m.name}/${m.working ? 1 : 0}/${m.needsYou ? 1 : 0}`).join(',')}`
       : '0';
-    return `tsr:${homeNodeKey(node)}:${homeNodeTitle(node)}:${muted}:${wt}:${hostOnline ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
+    return `pnode:${homeNodeKey(node)}:${homeNodeTitle(node)}:${scope}:${muted}:${wt}:${subRun}/${subAll}/${this.store.showFinishedSubagents ? 1 : 0}:${this.store.hostSupportsSidebarPins(node.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${this.store.isHostConnected(node.hostId) ? 1 : 0}:${this.isTreeMode() ? 1 : 0}:${showHostSecondLine ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
   }
 
-  private treeProjectBlockKey(item: HomeProjectRowModel, showHostPill: boolean): string {
+  private projectRowKey(
+    item: HomeProjectRowModel,
+    showHostPill: boolean,
+    showHostSecondLine: boolean,
+  ): string {
+    const pinnedAt = projectRowPinnedAt(item) ?? 0;
+    const pinScope = projectRowPinScope(item) ?? '';
+    return `${item.id}:${item.updatedAt}:${item.line.kind}:${item.line.nodes.length}:${item.hasUnread ? 1 : 0}:${pinnedAt}:${pinScope}:${this.store.hostSupportsSidebarPins(item.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${this.store.isHostConnected(item.hostId) ? 1 : 0}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${showHostPill ? 1 : 0}:${showHostSecondLine ? 1 : 0}:${this.tick}`;
+  }
+
+  private treeSessionRowKey(node: HomeNode, hostOnline: boolean): string {
+    const muted = node.session !== undefined && this.store.isSessionMuted(node.session.id) ? 1 : 0;
+    const wt = node.session?.worktree !== undefined ? 1 : 0;
+    const subRun = node.session !== undefined ? this.store.runningSubagentCount(node.session.id) : 0;
+    const subAll = node.session !== undefined ? this.store.allSubagentsOf(node.session.id).length : 0;
+    const swarmMembers = node.session !== undefined ? this.store.swarmSidebarMembersFor(node.session.id) : [];
+    const swarmSig = swarmMembers.length > 0
+      ? `${this.store.swarmRevision}:${swarmMembers.map((m: SwarmSidebarMember): string =>
+        `${m.name}/${m.working ? 1 : 0}/${m.needsYou ? 1 : 0}`).join(',')}`
+      : '0';
+    return `tsr:${homeNodeKey(node)}:${homeNodeTitle(node)}:${muted}:${wt}:${subRun}/${subAll}/${this.store.showFinishedSubagents ? 1 : 0}:${this.store.hostSupportsSidebarPins(node.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${hostOnline ? 1 : 0}:${this.store.activeSessionId === node.session?.id ? 1 : 0}:${swarmSig}:${this.tick}`;
+  }
+
+  private treeProjectBlockKey(
+    item: HomeProjectRowModel,
+    showHostPill: boolean,
+    showHostSecondLine: boolean,
+  ): string {
     const expanded = this.isTreeItemExpanded(item);
     const hostOnline = this.store.isHostConnected(item.hostId);
+    const pinnedAt = projectRowPinnedAt(item) ?? 0;
+    const pinScope = projectRowPinScope(item) ?? '';
     const childSigs: string[] = [];
     if (expanded) {
       const visible = this.treeVisibleSessionsForProject(item);
@@ -978,7 +1305,7 @@ export struct HomeSessionsTab {
         childSigs.push(this.treeSessionRowKey(visible[i], hostOnline));
       }
     }
-    return `tblk:${item.id}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${item.project?.pinnedAt ?? 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
+    return `tblk:${item.id}:${item.project?.name ?? ''}:${item.project?.icon?.kind ?? ''}:${item.project?.icon?.value ?? ''}:${expanded ? 1 : 0}:${item.nodes.length}:${item.updatedAt}:${item.line.kind}:${item.hasUnread ? 1 : 0}:${pinnedAt}:${pinScope}:${this.store.hostSupportsSidebarPins(item.hostId) ? 1 : 0}:${this.store.showsComputerPinPlace() ? 1 : 0}:${hostOnline ? 1 : 0}:${showHostPill ? 1 : 0}:${showHostSecondLine ? 1 : 0}:${this.tick}|${childSigs.join(';')}`;
   }
 
   private hostGroupBrowseKey(group: HomeHostProjectGroup, index: number): string {
@@ -986,13 +1313,24 @@ export struct HomeSessionsTab {
     const treeMode = this.isTreeMode();
     const itemKeys: string[] = [];
     if (isOpen) {
-      for (let i = 0; i < group.items.length; i++) {
+      for (let i = 0; i < group.pinnedBots.length; i++) {
+        itemKeys.push(this.pinnedBotKey(group.pinnedBots[i], false));
+      }
+      for (let i = 0; i < group.pinnedProjects.length; i++) {
         itemKeys.push(treeMode
-          ? this.treeProjectBlockKey(group.items[i], false)
-          : this.projectRowKey(group.items[i], false));
+          ? this.treeProjectBlockKey(group.pinnedProjects[i], false, false)
+          : this.projectRowKey(group.pinnedProjects[i], false, false));
+      }
+      for (let i = 0; i < group.pinnedNodes.length; i++) {
+        itemKeys.push(this.pinnedNodeKey(group.pinnedNodes[i], 'global', false));
+      }
+      for (let i = 0; i < group.unpinnedItems.length; i++) {
+        itemKeys.push(treeMode
+          ? this.treeProjectBlockKey(group.unpinnedItems[i], false, false)
+          : this.projectRowKey(group.unpinnedItems[i], false, false));
       }
     }
-    return `hgrp:${group.host.id}:${index}:${treeMode ? 'tree' : 'drill'}:${isOpen ? 1 : 0}:${group.visibleProjectCount}:${group.hiddenEmptyCount}:${group.waitingCount}:${group.runningCount}:${group.host.signal ?? ''}:${group.host.connection}:${group.host.relayOrigin ?? ''}:${group.host.relayRegion ?? ''}:${group.host.relayIsOwn === true ? 1 : 0}:${group.host.relayPreference ?? 'auto'}:${this.store.homeProjectSort}:${this.store.homeShowEmptyProjects ? 1 : 0}:${this.tick}|${itemKeys.join(';')}`;
+    return `hgrp:${group.host.id}:${index}:${treeMode ? 'tree' : 'drill'}:${isOpen ? 1 : 0}:${group.allInPinned ? 1 : 0}:${group.visibleProjectCount}:${group.hiddenEmptyCount}:${group.waitingCount}:${group.runningCount}:${this.store.hostSupportsSidebarPins(group.host.id) ? 1 : 0}:${group.host.signal ?? ''}:${group.host.connection}:${group.host.relayOrigin ?? ''}:${group.host.relayRegion ?? ''}:${group.host.relayIsOwn === true ? 1 : 0}:${group.host.relayPreference ?? 'auto'}:${this.store.homeProjectSort}:${this.store.homeShowEmptyProjects ? 1 : 0}:${this.tick}|${itemKeys.join(';')}`;
   }
 
   // MARK: - Menus
@@ -1093,7 +1431,7 @@ export struct HomeSessionsTab {
   }
 
   @Builder
-  private ProjectContextMenu(item: HomeProjectRowModel, inTree: boolean) {
+  private ProjectContextMenu(item: HomeProjectRowModel, inTree: boolean, fromPinned: boolean) {
     Menu() {
       MenuItemGroup() {
         if (inTree) {
@@ -1109,16 +1447,25 @@ export struct HomeSessionsTab {
         }
       }
 
-      if (item.project !== undefined) {
-        MenuItemGroup() {
+      MenuItemGroup() {
+        if (this.projectPinMenuOpensPlaces(item)) {
           MenuItem({
-            content: item.project.pinnedAt !== undefined
-              ? homeNewSessionStrings(this.lang()).unpinProject
-              : homeNewSessionStrings(this.lang()).pinProject,
+            content: pinStrings(this.lang()).pinAction,
+            labelInfo: '›',
           })
             .enabled(this.store.isHostConnected(item.hostId))
-            .onClick((): void => { void this.togglePinProject(item); });
+            .onClick((): void => this.handleProjectMenuPin(item, fromPinned));
+        } else {
+          MenuItem({
+            content: this.projectPinMenuModel(item).showUnpin
+              ? pinStrings(this.lang()).unpinAction
+              : pinStrings(this.lang()).pinAction,
+          })
+            .enabled(this.store.isHostConnected(item.hostId))
+            .onClick((): void => this.handleProjectMenuPin(item, fromPinned));
+        }
 
+        if (item.project !== undefined) {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
             .onClick((): void => {
               this.editTarget = { hostId: item.hostId, project: item.project! };
@@ -1147,7 +1494,9 @@ export struct HomeSessionsTab {
               };
             });
         }
+      }
 
+      if (item.project !== undefined) {
         MenuItemGroup() {
           MenuItem({ content: projectStrings(this.lang()).files })
             .onClick((): void => this.onOpenProjectPanel(item.hostId, item.project!.path, 'files'));
@@ -1180,7 +1529,42 @@ export struct HomeSessionsTab {
   }
 
   @Builder
-  private SessionFullContextMenu(node: HomeNode) {
+  private PinnedBotContextMenu(bot: BotView, fromPinned: boolean) {
+    Menu() {
+      MenuItemGroup() {
+        MenuItem({ content: projectStrings(this.lang()).openBot })
+          .onClick((): void => this.onOpenBot(bot.hostId, bot.id));
+        MenuItem({ content: projectStrings(this.lang()).newChat })
+          .enabled(this.store.isHostConnected(bot.hostId))
+          .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'new_chat'));
+        MenuItem({ content: projectStrings(this.lang()).tasks })
+          .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'tasks'));
+      }
+      MenuItemGroup() {
+        if (this.botPinMenuOpensPlaces(bot)) {
+          MenuItem({ content: pinStrings(this.lang()).pinAction, labelInfo: '›' })
+            .onClick((): void => this.handleBotMenuPin(bot, fromPinned));
+        } else {
+          MenuItem({
+            content: this.botPinMenuModel(bot).showUnpin
+              ? pinStrings(this.lang()).unpinAction
+              : pinStrings(this.lang()).pinAction,
+          })
+            .onClick((): void => this.handleBotMenuPin(bot, fromPinned));
+        }
+        MenuItem({ content: bot.paused ? projectStrings(this.lang()).resume : projectStrings(this.lang()).pause })
+          .enabled(this.store.isHostConnected(bot.hostId) && !this.store.isBotActionBusy(botPauseActionKey(bot.hostId, bot.id)))
+          .onClick((): void => {
+            void this.store.toggleBotPausedAction(bot.hostId, bot.id, !bot.paused, this.lang());
+          });
+        MenuItem({ content: projectStrings(this.lang()).botSettings })
+          .onClick((): void => this.onOpenBotAction(bot.hostId, bot.id, 'settings'));
+      }
+    }
+  }
+
+  @Builder
+  private SessionFullContextMenu(node: HomeNode, fromPinned: boolean) {
     Menu() {
       if (node.session !== undefined && hasOpenTurn(node.session)) {
         MenuItemGroup() {
@@ -1192,13 +1576,12 @@ export struct HomeSessionsTab {
       }
 
       MenuItemGroup() {
-        if (node.session === undefined || node.session.parentId === undefined) {
+        if (canPinHomeNode(node)) {
           MenuItem({
-            content: node.pinnedAt !== undefined
-              ? homeNewSessionStrings(this.lang()).unpinAction
-              : homeNewSessionStrings(this.lang()).pinAction,
+            content: pinStrings(this.lang()).pinAction,
+            labelInfo: '›',
           })
-            .onClick((): void => { void this.togglePinNode(node); });
+            .onClick((): void => this.openNodePinPlaces(node, fromPinned));
         }
 
         MenuItem({
@@ -1220,7 +1603,7 @@ export struct HomeSessionsTab {
             })
               .onClick((): void => {
                 const muted = this.store.isSessionMuted(node.session!.id);
-                void this.store.setSessionMuted(node.session!.id, !muted);
+                void this.store.toggleSessionMutedAction(node.session!.id, !muted, this.lang());
               });
           }
         }
@@ -1270,7 +1653,9 @@ export struct HomeSessionsTab {
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveAllAction })
               .onClick((): void => { void this.requestArchiveNode(node); });
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveOnlyThisAction })
-              .onClick((): void => { void archiveSessionOnly(this.store, node.session!.id); });
+              .onClick((): void => {
+                void archiveSessionWithPinUndo(this.store, node.session!.id, this.lang(), false);
+              });
           } else {
             MenuItem({ content: homeNewSessionStrings(this.lang()).archiveAction })
               .onClick((): void => { void this.requestArchiveNode(node); });
@@ -1377,7 +1762,381 @@ export struct HomeSessionsTab {
   }
 
   @Builder
-  private ProjectCardRow(item: HomeProjectRowModel, showHostPill: boolean) {
+  private PinnedSectionHeader() {
+    Row({ space: 6 }) {
+      YuyuIcon({
+        icon: this.pinnedCollapsed ? 'chevron-right' : 'chevron-down',
+        iconSize: 12,
+        tint: this.palette.ink3,
+      });
+
+      YuyuIcon({
+        icon: 'pin',
+        iconSize: 12,
+        tint: this.palette.ink3,
+      });
+
+      Text(pinStrings(this.lang()).pinnedSection)
+        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink3);
+
+      Text(String(this.currentSnapshot().pinned.totalCount))
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontColor(this.palette.faint);
+
+      Blank();
+
+      if (this.pinnedCollapsed) {
+        if (this.currentSnapshot().pinned.waitingCount > 0) {
+          Text(projectWaitingCount(this.lang(), this.currentSnapshot().pinned.waitingCount))
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.att);
+        } else if (this.currentSnapshot().pinned.runningCount > 0) {
+          Row({ space: 4 }) {
+            TurnDots({
+              phase: 'chase',
+              color: this.palette.fox,
+              dotGridSize: 9,
+              reduceMotion: this.store.reduceMotion,
+            });
+            Text(String(this.currentSnapshot().pinned.runningCount))
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
+        }
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 6, bottom: 4 })
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => this.togglePinnedCollapsed());
+  }
+
+  @Builder
+  private AllInPinnedNote() {
+    Text(pinStrings(this.lang()).everythingInPinned)
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontColor(this.palette.ink3)
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 6, bottom: 10 });
+  }
+
+  @Builder
+  private PinnedBotSwipeStart(bot: BotView, fromPinned: boolean) {
+    Row() {
+      Button(pinStrings(this.lang()).pinAction, { type: ButtonType.Normal })
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(this.palette.warning)
+        .borderRadius(10)
+        .height('100%')
+        .padding({ left: 14, right: 14 })
+        .onClick((): void => this.openBotPinPlaces(bot, fromPinned));
+    }
+    .padding({ right: 8, top: 2, bottom: 2 })
+    .height('100%');
+  }
+
+  @Builder
+  private PinnedBotRow(
+    entry: HomePinnedBotItem,
+    showHostSecondLine: boolean,
+    fromPinned: boolean,
+  ) {
+    Column() {
+      Row({ space: this.isTreeMode() ? 10 : 12 }) {
+        BotAvatarView({
+          avatar: entry.bot.avatar,
+          avatarSize: this.isTreeMode() ? 30 : 40,
+          status: entry.bot.paused
+            ? 'paused'
+            : (this.pinnedBotWaitingCount(entry.bot) > 0
+              ? 'needs_you'
+              : (this.store.botPageActiveCount(entry.bot) > 0 ? 'running' : 'idle')),
+          fallbackName: entry.bot.name,
+          ground: this.isTreeMode() ? this.palette.app : this.palette.card,
+          showReadyDot: false,
+          botHostId: entry.bot.hostId,
+          botId: entry.bot.id,
+          botUpdatedAt: entry.bot.updatedAt,
+          customImageUrl: this.store.botAvatarUrl(entry.bot.hostId, entry.bot.id),
+          palette: this.palette,
+          isDark: this.isDark,
+          reduceMotion: this.store.reduceMotion,
+        });
+
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text(entry.bot.name)
+              .fontSize(scaledFont(this.isTreeMode() ? 14.5 : 15.5, this.store.textSizeIndex))
+              .fontWeight(entry.bot.unread === true || this.pinnedBotWaitingCount(entry.bot) > 0
+                ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+
+
+            if (this.pinnedBotWaitingCount(entry.bot) > 0) {
+              Text(String(this.pinnedBotWaitingCount(entry.bot)))
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 5.5, right: 5.5 })
+                .constraintSize({ minWidth: 18, minHeight: 18 })
+                .textAlign(TextAlign.Center)
+                .backgroundColor(this.palette.dangerStrong)
+                .borderRadius(999);
+            } else if (this.store.botPageActiveCount(entry.bot) > 0 && !entry.bot.paused) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.fox,
+                dotGridSize: 10,
+                reduceMotion: this.store.reduceMotion,
+              });
+            } else if (entry.bot.unread === true) {
+              Column().width(6.5).height(6.5).borderRadius(3.25).backgroundColor(this.palette.control);
+            }
+
+            if (botSortTimestamp(entry.bot) > 0) {
+              Text(formatRelativeClock(botSortTimestamp(entry.bot), this.strings))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1);
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          Row({ space: 4 }) {
+            Text(this.pinnedBotSubtitleText(entry.bot))
+              .fontSize(scaledFont(this.isTreeMode() ? 12.5 : 13, this.store.textSizeIndex))
+              .fontColor(this.pinnedBotSubtitleColor(entry.bot))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1);
+
+            if (showHostSecondLine) {
+              Text('·')
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .flexShrink(0);
+              Text(entry.hostName)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .maxLines(1)
+                .constraintSize({ maxWidth: 96 })
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(0);
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+
+        if (!this.isTreeMode()) {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
+        }
+      }
+      .width('100%')
+      .padding(this.isTreeMode()
+        ? { left: 18, right: 18, top: 8, bottom: 8 }
+        : { left: 12, right: 12, top: 11, bottom: 11 })
+      .borderRadius(this.isTreeMode() ? 0 : 16)
+      .backgroundColor(this.isTreeMode() ? Color.Transparent : this.palette.card)
+      .border(this.isTreeMode() ? { width: 0 } : { width: 0.5, color: this.palette.lineSubtle })
+      .opacity(!this.store.isHostConnected(entry.bot.hostId) ? 0.55 : (entry.bot.paused ? 0.72 : 1))
+      .onClick((): void => this.onOpenBot(entry.bot.hostId, entry.bot.id))
+      .bindContextMenu(this.PinnedBotContextMenu(entry.bot, fromPinned), ResponseType.LongPress);
+    }
+    .width('100%')
+    .padding(this.isTreeMode() ? { left: 0, right: 0 } : { left: 16, right: 16 });
+  }
+
+  @Builder
+  private PinnedNodeRow(
+    node: HomeNode,
+    showHostSecondLine: boolean,
+    fromPinned: boolean,
+  ) {
+    Column({ space: 0 }) {
+      Column() {
+        Row({ space: this.isTreeMode() ? 10 : 12 }) {
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            if (node.kind === 'task' && node.task !== undefined) {
+              TaskMark({
+                statesKey: node.task.steps.map((s): string => s.state).join(','),
+                ended: node.task.status === 'dropped' || node.task.status === 'cancelled',
+                bubbleSize: this.isTreeMode() ? 26 : 36,
+                bubbleColor: this.palette.subtle,
+                okColor: this.palette.ok,
+                foxColor: this.palette.fox,
+                amberColor: this.palette.limitWarn,
+                dangerColor: this.palette.dangerStrong,
+                trackColor: this.palette.ringTrack,
+                offColor: this.palette.lineSubtle,
+                reduceMotion: this.store.reduceMotion,
+              });
+            } else if (node.session !== undefined) {
+              AgentBubble({
+                agentId: node.session.agentId,
+                agentName: node.session.agentName,
+                isDark: this.isDark,
+                bubbleColor: this.palette.subtle,
+                ink: this.palette.ink,
+                bubbleSize: this.isTreeMode() ? 26 : 36,
+                accountColor: node.needsYou || node.running
+                  ? ''
+                  : this.store.agentDotColor(node.session.hostId, node.session.agentId),
+                dotRingColor: this.isTreeMode() ? this.palette.app : this.palette.card,
+              });
+            }
+            if (node.needsYou) {
+              Column()
+                .width(8.5)
+                .height(8.5)
+                .borderRadius(4.25)
+                .backgroundColor(this.palette.attDot)
+                .border({ width: 1.5, color: this.isTreeMode() ? this.palette.app : this.palette.card })
+                .offset({ x: 2, y: 2 });
+            } else if (node.running) {
+              Row() {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.fox,
+                  dotGridSize: 8,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              }
+              .padding({ left: 2.5, right: 2.5, top: 2, bottom: 2 })
+              .borderRadius(999)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .offset({ x: 4, y: 3 });
+            }
+          }
+          .width(this.isTreeMode() ? 26 : 36)
+          .height(this.isTreeMode() ? 26 : 36);
+
+          Column({ space: 2 }) {
+            Row({ space: 5 }) {
+              Text(homeNodeTitle(node))
+                .fontSize(scaledFont(this.isTreeMode() ? 14.5 : 15, this.store.textSizeIndex))
+                .fontWeight(homeNodeUnseen(node) || node.needsYou ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.palette.ink)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+
+              if (node.session !== undefined) {
+                SubagentCountBadge({
+                  store: this.store,
+                  sessionId: node.session.id,
+                  palette: this.palette,
+                  strings: this.strings,
+                  compact: true,
+                });
+              }
+              if (node.session !== undefined && node.session.worktree !== undefined) {
+                YuyuIcon({ icon: 'git-fork', iconSize: 12, tint: this.palette.control });
+              }
+              if (node.session !== undefined && this.store.isSessionMuted(node.session.id)) {
+                YuyuIcon({ icon: 'bell-off', iconSize: 12, tint: this.palette.faint });
+              }
+              if (homeNodeUnseen(node)) {
+                Column().width(6.5).height(6.5).borderRadius(3.25).backgroundColor(this.palette.control);
+              }
+              Text(formatRelativeClock(node.updatedAt, this.strings))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1);
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+
+            Row({ space: 4 }) {
+              Text(this.pinnedNodeSubtitleText(node))
+                .fontSize(scaledFont(this.isTreeMode() ? 12 : 12.5, this.store.textSizeIndex))
+                .fontColor(this.pinnedNodeSubtitleColor(node))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1);
+
+              if (showHostSecondLine) {
+                Text('·')
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.faint)
+                  .flexShrink(0);
+                Text(node.hostName)
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.palette.faint)
+                  .maxLines(1)
+                  .constraintSize({ maxWidth: 96 })
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(0);
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center);
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+        }
+        .width('100%')
+        .id(`home-tree-node-${node.id}`)
+        .padding(this.isTreeMode()
+          ? { left: 18, right: 18, top: 8, bottom: 8 }
+          : { left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(this.isTreeMode() ? 0 : 16)
+        .backgroundColor(node.session !== undefined && this.store.activeSessionId === node.session.id
+          ? this.palette.selected
+          : (this.isTreeMode() ? Color.Transparent : this.palette.card))
+        .border(this.isTreeMode() ? { width: 0 } : { width: 0.5, color: this.palette.lineSubtle })
+        .opacity(this.store.isHostConnected(node.hostId) ? 1 : 0.55)
+        .onClick((): void => {
+          if (node.kind === 'task' && node.task !== undefined) {
+            this.onOpenTask(node.hostId, node.task.id);
+          } else if (node.session !== undefined) {
+            this.onSelectSession(node.session.id);
+          }
+        })
+        .bindContextMenu(this.SessionFullContextMenu(node, fromPinned), ResponseType.LongPress);
+      }
+      .width('100%')
+      .padding(this.isTreeMode() ? { left: 0, right: 0 } : { left: 16, right: 16 });
+
+      if (node.session !== undefined && this.store.swarmSidebarMembersFor(node.session.id).length > 0) {
+        SwarmSidebarMemberRows({
+          members: this.store.swarmSidebarMembersFor(node.session.id),
+          indentLeft: this.isTreeMode() ? 54 : 64,
+          palette: this.palette,
+          textSizeIndex: this.store.textSizeIndex,
+          isDark: this.isDark,
+          reduceMotion: !this.store.isHostConnected(node.hostId) || this.store.reduceMotion,
+          activeSessionId: this.store.activeSessionId ?? '',
+          onTapMember: (member: SwarmSidebarMember): void => {
+            if (node.session !== undefined) {
+              this.openSwarmSidebarMember(node.session.id, member);
+            }
+          },
+        });
+      }
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private ProjectCardRow(
+    item: HomeProjectRowModel,
+    showHostPill: boolean,
+    showHostSecondLine: boolean,
+    fromPinned: boolean,
+  ) {
     Column() {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.TopEnd }) {
@@ -1429,9 +2188,6 @@ export struct HomeSessionsTab {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1);
 
-            if (item.project !== undefined && item.project.pinnedAt !== undefined) {
-              YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
-            }
 
             if (showHostPill) {
               Row({ space: 3 }) {
@@ -1462,12 +2218,30 @@ export struct HomeSessionsTab {
           .width('100%')
           .alignItems(VerticalAlign.Center);
 
-          Text(this.projectLineText(item))
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.projectLineColor(item))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%');
+          Row({ space: 4 }) {
+            Text(this.projectLineText(item))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.projectLineColor(item))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1);
+
+            if (showHostSecondLine) {
+              Text('·')
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .flexShrink(0);
+              Text(item.hostName)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .maxLines(1)
+                .constraintSize({ maxWidth: 96 })
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(0);
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start);
@@ -1481,14 +2255,19 @@ export struct HomeSessionsTab {
       .border({ width: 0.5, color: this.palette.lineSubtle })
       .opacity(this.store.isHostConnected(item.hostId) ? 1 : 0.65)
       .onClick((): void => this.onOpenProject(item.hostId, item.project !== undefined ? item.project.path : null))
-      .bindContextMenu(this.ProjectContextMenu(item, false), ResponseType.LongPress);
+      .bindContextMenu(this.ProjectContextMenu(item, false, fromPinned), ResponseType.LongPress);
     }
     .width('100%')
     .padding({ left: 16, right: 16 });
   }
 
   @Builder
-  private TreeProjectHeaderRow(item: HomeProjectRowModel, showHostPill: boolean) {
+  private TreeProjectHeaderRow(
+    item: HomeProjectRowModel,
+    showHostPill: boolean,
+    showHostSecondLine: boolean,
+    fromPinned: boolean,
+  ) {
     Row({ space: 8 }) {
       Stack({ alignContent: Alignment.Center }) {
         if (item.nodes.length > 0) {
@@ -1512,17 +2291,25 @@ export struct HomeSessionsTab {
         reduceMotion: this.store.reduceMotion,
       });
 
-      Text(item.project !== undefined ? item.project.name : projectStrings(this.lang()).noProject)
-        .fontSize(scaledFont(15, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1);
+      Column({ space: 1 }) {
+        Text(item.project !== undefined ? item.project.name : projectStrings(this.lang()).noProject)
+          .fontSize(scaledFont(15, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-      if (item.project !== undefined && item.project.pinnedAt !== undefined) {
-        YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
+        if (showHostSecondLine) {
+          Text(item.hostName)
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontColor(this.palette.faint)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
       }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
 
       if (showHostPill) {
         Text(item.hostName)
@@ -1558,7 +2345,7 @@ export struct HomeSessionsTab {
         this.onOpenProject(item.hostId, item.project !== undefined ? item.project.path : null);
       }
     })
-    .bindContextMenu(this.ProjectContextMenu(item, true), ResponseType.LongPress);
+    .bindContextMenu(this.ProjectContextMenu(item, true, fromPinned), ResponseType.LongPress);
   }
 
   private openSwarmSidebarMember(coordinatorSessionId: string, member: SwarmSidebarMember): void {
@@ -1598,6 +2385,10 @@ export struct HomeSessionsTab {
               bubbleColor: this.palette.subtle,
               ink: this.palette.ink,
               bubbleSize: 26,
+              accountColor: node.needsYou || node.running
+                ? ''
+                : this.store.agentDotColor(node.session.hostId, node.session.agentId),
+              dotRingColor: this.palette.app,
             });
           }
           if (node.needsYou) {
@@ -1637,13 +2428,22 @@ export struct HomeSessionsTab {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1);
 
+            if (node.session !== undefined) {
+              SubagentCountBadge({
+                store: this.store,
+                sessionId: node.session.id,
+                palette: this.palette,
+                strings: this.strings,
+                compact: true,
+              });
+            }
             if (node.session !== undefined && node.session.worktree !== undefined) {
               YuyuIcon({ icon: 'git-fork', iconSize: 12, tint: this.palette.control });
             }
             if (node.session !== undefined && this.store.isSessionMuted(node.session.id)) {
               YuyuIcon({ icon: 'bell-off', iconSize: 12, tint: this.palette.faint });
             }
-            if (node.pinnedAt !== undefined) {
+            if (effectiveSessionPinScope(node.pinnedAt, node.pinScope) === 'project') {
               YuyuIcon({ icon: 'pin', iconSize: 11.5, tint: this.palette.faint });
             }
             if (homeNodeUnseen(node)) {
@@ -1658,7 +2458,7 @@ export struct HomeSessionsTab {
           .alignItems(VerticalAlign.Center);
 
           if (node.session?.needsYouReason !== undefined && node.session.needsYouReason.length > 0) {
-            Text(sessionReasonText(node.session.needsYouReason, this.strings.language))
+            Text(sessionReasonText(node.session.needsYouReason, this.lang()))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.att)
               .maxLines(1)
@@ -1690,7 +2490,7 @@ export struct HomeSessionsTab {
           this.onSelectSession(node.session.id);
         }
       })
-      .bindContextMenu(this.SessionFullContextMenu(node), ResponseType.LongPress);
+      .bindContextMenu(this.SessionFullContextMenu(node, false), ResponseType.LongPress);
 
       if (node.session !== undefined && this.store.swarmSidebarMembersFor(node.session.id).length > 0) {
         SwarmSidebarMemberRows({
@@ -1771,19 +2571,21 @@ export struct HomeSessionsTab {
   }
 
   @Builder
-  private TreeSessionSwipeStart(node: HomeNode) {
+  private TreeSessionSwipeStart(node: HomeNode, fromPinned: boolean) {
     Row({ space: 6 }) {
-      Button(node.pinnedAt !== undefined ? this.strings.homeSessionUnpin : this.strings.homeSessionPin, {
-        type: ButtonType.Normal,
-      })
-        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
-        .backgroundColor(this.palette.warning)
-        .borderRadius(10)
-        .height('100%')
-        .padding({ left: 12, right: 12 })
-        .onClick((): void => { void this.togglePinNode(node); });
+      if (canPinHomeNode(node)) {
+        Button(pinStrings(this.lang()).pinAction, {
+          type: ButtonType.Normal,
+        })
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .backgroundColor(this.palette.warning)
+          .borderRadius(10)
+          .height('100%')
+          .padding({ left: 12, right: 12 })
+          .onClick((): void => this.openNodePinPlaces(node, fromPinned));
+      }
 
       Button(homeNodeUnseen(node)
         ? projectStrings(this.lang()).markAsRead
@@ -1971,7 +2773,11 @@ export struct HomeSessionsTab {
         if (target.runningCount > 0) {
           Row({ space: 8 }) {
             YuyuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.dangerStrong });
-            Text(projectStrings(this.lang()).removeProjectRunningStop.replace('{n}', String(target.runningCount)))
+            Text(formatCount(
+              target.runningCount,
+              projectStrings(this.lang()).removeProjectRunningStopOne,
+              projectStrings(this.lang()).removeProjectRunningStop,
+            ))
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontColor(this.palette.dangerStrong)
               .layoutWeight(1);
@@ -2157,13 +2963,79 @@ export struct HomeSessionsTab {
             this.EmptyWorkspace();
           }
         } else {
-          // Collapsible HomeBotsStrip with direct in-place hold-and-drag reorder
+          // Top Pinned section (hidden when empty): Bots -> Projects -> Sessions & Tasks
+          if (this.currentSnapshot().pinned.totalCount > 0) {
+            ListItemGroup({
+              header: this.PinnedSectionHeader(),
+              space: this.isTreeMode() ? 0 : 8,
+            }) {
+              if (!this.pinnedCollapsed) {
+                ForEach(this.currentSnapshot().pinned.bots, (entry: HomePinnedBotItem) => {
+                  ListItem() {
+                    this.PinnedBotRow(entry, this.isSeveral(), true);
+                  }
+                  .swipeAction({
+                    start: { builder: (): void => this.PinnedBotSwipeStart(entry.bot, true) },
+                  });
+                }, (entry: HomePinnedBotItem): string => this.pinnedBotKey(entry, this.isSeveral()));
+
+                if (this.isTreeMode()) {
+                  ForEach(this.currentSnapshot().pinned.projects, (entry: HomePinnedProjectItem) => {
+                    ListItem() {
+                      this.TreeProjectHeaderRow(entry.row, false, this.isSeveral(), true);
+                    }
+                    if (this.isTreeItemExpanded(entry.row)) {
+                      ForEach(this.treeVisibleSessionsForProject(entry.row), (node: HomeNode) => {
+                        ListItem() {
+                          this.TreeSessionItemRow(node, this.store.isHostConnected(entry.row.hostId));
+                        }
+                        .swipeAction({
+                          start: { builder: (): void => this.TreeSessionSwipeStart(node, false) },
+                          end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
+                        });
+                      }, (node: HomeNode): string =>
+                        this.treeSessionRowKey(node, this.store.isHostConnected(entry.row.hostId)));
+                      ListItem() {
+                        this.TreeProjectFooter(entry.row);
+                      }
+                    }
+                  }, (entry: HomePinnedProjectItem): string =>
+                    `pp:${entry.scope}:${this.treeProjectBlockKey(entry.row, false, this.isSeveral())}`);
+                } else {
+                  ForEach(this.currentSnapshot().pinned.projects, (entry: HomePinnedProjectItem) => {
+                    ListItem() {
+                      this.ProjectCardRow(entry.row, false, this.isSeveral(), true);
+                    }
+                    .swipeAction({
+                      end: entry.row.hasUnread ? { builder: (): void => this.MarkReadSwipe(entry.row) } : undefined,
+                    });
+                  }, (entry: HomePinnedProjectItem): string =>
+                    `pp:${entry.scope}:${this.projectRowKey(entry.row, false, this.isSeveral())}`);
+                }
+
+                ForEach(this.currentSnapshot().pinned.nodes, (entry: HomePinnedNodeItem) => {
+                  ListItem() {
+                    this.PinnedNodeRow(entry.node, this.isSeveral(), true);
+                  }
+                  .swipeAction({
+                    start: { builder: (): void => this.TreeSessionSwipeStart(entry.node, true) },
+                    end: { builder: (): void => this.TreeSessionSwipeEnd(entry.node) },
+                  });
+                }, (entry: HomePinnedNodeItem): string =>
+                  this.pinnedNodeKey(entry.node, entry.scope, this.isSeveral()));
+              }
+            }
+          }
+
+          // Collapsible HomeBotsStrip with direct in-place hold-and-drag reorder (excludes pinned Bots)
           if (this.shouldShowBotsSection()) {
             ListItem() {
               HomeBotsStrip({
                 store: this.store,
                 collapsed: this.botsCollapsed,
                 several: this.isSeveral(),
+                useFilteredBots: true,
+                filteredBots: this.currentSnapshot().stripBots,
                 palette: this.palette,
                 lang: this.lang(),
                 textSizeIndex: this.store.textSizeIndex,
@@ -2172,6 +3044,7 @@ export struct HomeSessionsTab {
                 onOpenBotAction: (hostId: string, botId: string, action: 'new_chat' | 'tasks' | 'settings'): void =>
                   this.onOpenBotAction(hostId, botId, action),
                 onCreateBot: (hostId: string): void => this.onCreateBot(hostId),
+                onPinBot: (bot: BotView): void => this.handleBotMenuPin(bot, false),
                 onToggleCollapse: (): void => this.toggleBotsCollapsed(),
               })
                 .margin({ top: 4, bottom: this.isTreeMode() ? 8 : 2 });
@@ -2191,72 +3064,157 @@ export struct HomeSessionsTab {
                 space: this.isTreeMode() ? 0 : 8,
               }) {
                 if (this.isHostGroupOpen(group.host.id)) {
-                  if (group.items.length === 0 && group.hiddenEmptyCount > 0) {
+                  if (group.allInPinned) {
                     ListItem() {
-                      this.EmptyHiddenNote(group.hiddenEmptyCount);
+                      this.AllInPinnedNote();
                     }
-                  } else if (group.items.length === 0) {
-                    ListItem() {
-                      Text(this.store.isHostConnected(group.host.id)
-                        ? projectStrings(this.lang()).noProjectsOnHost.replace('{host}', group.host.name)
-                        : projectStrings(this.lang()).offlineProjectsWait.replace('{host}', group.host.name))
-                        .fontSize(scaledFont(13, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink3)
-                        .width('100%')
-                        .padding({ left: 18, right: 18, top: 8, bottom: 10 });
-                    }
-                  } else if (this.isTreeMode()) {
-                    ForEach(group.items, (item: HomeProjectRowModel) => {
-                      ListItem() {
-                        this.TreeProjectHeaderRow(item, false);
-                      }
-                      if (this.isTreeItemExpanded(item)) {
-                        ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
-                          ListItem() {
-                            this.TreeSessionItemRow(node, this.store.isHostConnected(item.hostId));
-                          }
-                          .swipeAction({
-                            start: { builder: (): void => this.TreeSessionSwipeStart(node) },
-                            end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
-                          });
-                        }, (node: HomeNode): string =>
-                          this.treeSessionRowKey(node, this.store.isHostConnected(item.hostId)));
-                        ListItem() {
-                          this.TreeProjectFooter(item);
-                        }
-                      }
-                    }, (item: HomeProjectRowModel): string => this.treeProjectBlockKey(item, false));
-                  } else if (this.isCustomSort() && this.store.isHostConnected(group.host.id)) {
-                    // Direct hold-and-drag reorder within this computer group
-                    ForEach(group.items, (item: HomeProjectRowModel) => {
-                      ListItem() {
-                        this.ProjectCardRow(item, false);
-                      }
-                      .swipeAction({
-                        end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
-                      });
-                    }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false))
-                      .onMove((from: number, to: number): void => {
-                        this.handleProjectMove(group.items, from, to, true);
-                      });
                   } else {
-                    ForEach(group.items, (item: HomeProjectRowModel) => {
+                    // Computer-pinned Bots
+                    ForEach(group.pinnedBots, (entry: HomePinnedBotItem) => {
                       ListItem() {
-                        this.ProjectCardRow(item, false);
+                        this.PinnedBotRow(entry, false, false);
                       }
                       .swipeAction({
-                        end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
+                        start: { builder: (): void => this.PinnedBotSwipeStart(entry.bot, false) },
                       });
-                    }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false));
+                    }, (entry: HomePinnedBotItem): string => this.pinnedBotKey(entry, false));
+
+                    // Computer-pinned Projects
+                    if (this.isTreeMode()) {
+                      ForEach(group.pinnedProjects, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.TreeProjectHeaderRow(item, false, false, false);
+                        }
+                        if (this.isTreeItemExpanded(item)) {
+                          ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
+                            ListItem() {
+                              this.TreeSessionItemRow(node, this.store.isHostConnected(item.hostId));
+                            }
+                            .swipeAction({
+                              start: { builder: (): void => this.TreeSessionSwipeStart(node, false) },
+                              end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
+                            });
+                          }, (node: HomeNode): string =>
+                            this.treeSessionRowKey(node, this.store.isHostConnected(item.hostId)));
+                          ListItem() {
+                            this.TreeProjectFooter(item);
+                          }
+                        }
+                      }, (item: HomeProjectRowModel): string => this.treeProjectBlockKey(item, false, false));
+                    } else if (this.isCustomSort() && this.store.isHostConnected(group.host.id)) {
+                      ForEach(group.pinnedProjects, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.ProjectCardRow(item, false, false, false);
+                        }
+                        .swipeAction({
+                          end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
+                        });
+                      }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false, false))
+                        .onMove((from: number, to: number): void => {
+                          this.handleProjectMove(group.pinnedProjects, from, to, true);
+                        });
+                    } else {
+                      ForEach(group.pinnedProjects, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.ProjectCardRow(item, false, false, false);
+                        }
+                        .swipeAction({
+                          end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
+                        });
+                      }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false, false));
+                    }
+
+                    // Computer-pinned Sessions & Tasks
+                    ForEach(group.pinnedNodes, (node: HomeNode) => {
+                      ListItem() {
+                        this.PinnedNodeRow(node, false, false);
+                      }
+                      .swipeAction({
+                        start: { builder: (): void => this.TreeSessionSwipeStart(node, false) },
+                        end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
+                      });
+                    }, (node: HomeNode): string => this.pinnedNodeKey(node, 'global', false));
+
+                    // Unpinned Projects (or empty state)
+                    if (group.unpinnedItems.length === 0 && group.hiddenEmptyCount > 0) {
+                      ListItem() {
+                        this.EmptyHiddenNote(group.hiddenEmptyCount);
+                      }
+                    } else if (
+                      group.unpinnedItems.length === 0 &&
+                      group.pinnedBots.length === 0 &&
+                      group.pinnedProjects.length === 0 &&
+                      group.pinnedNodes.length === 0
+                    ) {
+                      ListItem() {
+                        Text(this.store.isHostConnected(group.host.id)
+                          ? projectStrings(this.lang()).noProjectsOnHost.replace('{host}', group.host.name)
+                          : projectStrings(this.lang()).offlineProjectsWait.replace('{host}', group.host.name))
+                          .fontSize(scaledFont(13, this.store.textSizeIndex))
+                          .fontColor(this.palette.ink3)
+                          .width('100%')
+                          .padding({ left: 18, right: 18, top: 8, bottom: 10 });
+                      }
+                    } else if (this.isTreeMode()) {
+                      ForEach(group.unpinnedItems, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.TreeProjectHeaderRow(item, false, false, false);
+                        }
+                        if (this.isTreeItemExpanded(item)) {
+                          ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
+                            ListItem() {
+                              this.TreeSessionItemRow(node, this.store.isHostConnected(item.hostId));
+                            }
+                            .swipeAction({
+                              start: { builder: (): void => this.TreeSessionSwipeStart(node, false) },
+                              end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
+                            });
+                          }, (node: HomeNode): string =>
+                            this.treeSessionRowKey(node, this.store.isHostConnected(item.hostId)));
+                          ListItem() {
+                            this.TreeProjectFooter(item);
+                          }
+                        }
+                      }, (item: HomeProjectRowModel): string => this.treeProjectBlockKey(item, false, false));
+                    } else if (this.isCustomSort() && this.store.isHostConnected(group.host.id)) {
+                      // Direct hold-and-drag reorder among unpinned projects within this computer group
+                      ForEach(group.unpinnedItems, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.ProjectCardRow(item, false, false, false);
+                        }
+                        .swipeAction({
+                          end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
+                        });
+                      }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false, false))
+                        .onMove((from: number, to: number): void => {
+                          this.handleProjectMove(group.unpinnedItems, from, to, true);
+                        });
+                    } else {
+                      ForEach(group.unpinnedItems, (item: HomeProjectRowModel) => {
+                        ListItem() {
+                          this.ProjectCardRow(item, false, false, false);
+                        }
+                        .swipeAction({
+                          end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
+                        });
+                      }, (item: HomeProjectRowModel): string => this.projectRowKey(item, false, false));
+                    }
                   }
                 }
               }
             }, (group: HomeHostProjectGroup, index: number): string => this.hostGroupBrowseKey(group, index));
           } else {
-            // Flat multi-host or single-computer view
+            // Flat multi-host or single-computer view (all pinned items live in top Pinned)
             if (this.currentSnapshot().flatItems.length === 0 && this.currentSnapshot().hiddenEmptyCount > 0) {
               ListItem() {
                 this.EmptyHiddenNote(this.currentSnapshot().hiddenEmptyCount);
+              }
+            } else if (
+              this.currentSnapshot().flatItems.length === 0 &&
+              this.currentSnapshot().pinned.totalCount > 0
+            ) {
+              ListItem() {
+                this.AllInPinnedNote();
               }
             } else if (this.currentSnapshot().flatItems.length === 0) {
               ListItem() {
@@ -2278,7 +3236,7 @@ export struct HomeSessionsTab {
             } else if (this.isTreeMode()) {
               ForEach(this.currentSnapshot().flatItems, (item: HomeProjectRowModel) => {
                 ListItem() {
-                  this.TreeProjectHeaderRow(item, this.isSeveral());
+                  this.TreeProjectHeaderRow(item, this.isSeveral(), false, false);
                 }
                 if (this.isTreeItemExpanded(item)) {
                   ForEach(this.treeVisibleSessionsForProject(item), (node: HomeNode) => {
@@ -2286,7 +3244,7 @@ export struct HomeSessionsTab {
                       this.TreeSessionItemRow(node, this.store.isHostConnected(item.hostId));
                     }
                     .swipeAction({
-                      start: { builder: (): void => this.TreeSessionSwipeStart(node) },
+                      start: { builder: (): void => this.TreeSessionSwipeStart(node, false) },
                       end: { builder: (): void => this.TreeSessionSwipeEnd(node) },
                     });
                   }, (node: HomeNode): string =>
@@ -2295,29 +3253,29 @@ export struct HomeSessionsTab {
                     this.TreeProjectFooter(item);
                   }
                 }
-              }, (item: HomeProjectRowModel): string => this.treeProjectBlockKey(item, this.isSeveral()));
+              }, (item: HomeProjectRowModel): string => this.treeProjectBlockKey(item, this.isSeveral(), false));
             } else if (this.isCustomSort()) {
               // Direct hold-and-drag reorder in flat (phone-only) or single-host (host-synced) mode
               ForEach(this.currentSnapshot().flatItems, (item: HomeProjectRowModel) => {
                 ListItem() {
-                  this.ProjectCardRow(item, this.isSeveral());
+                  this.ProjectCardRow(item, this.isSeveral(), false, false);
                 }
                 .swipeAction({
                   end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
                 });
-              }, (item: HomeProjectRowModel): string => this.projectRowKey(item, this.isSeveral()))
+              }, (item: HomeProjectRowModel): string => this.projectRowKey(item, this.isSeveral(), false))
                 .onMove((from: number, to: number): void => {
                   this.handleProjectMove(this.currentSnapshot().flatItems, from, to, !this.isSeveral());
                 });
             } else {
               ForEach(this.currentSnapshot().flatItems, (item: HomeProjectRowModel) => {
                 ListItem() {
-                  this.ProjectCardRow(item, this.isSeveral());
+                  this.ProjectCardRow(item, this.isSeveral(), false, false);
                 }
                 .swipeAction({
                   end: item.hasUnread ? { builder: (): void => this.MarkReadSwipe(item) } : undefined,
                 });
-              }, (item: HomeProjectRowModel): string => this.projectRowKey(item, this.isSeveral()));
+              }, (item: HomeProjectRowModel): string => this.projectRowKey(item, this.isSeveral(), false));
             }
           }
         }
@@ -2357,7 +3315,7 @@ export struct HomeSessionsTab {
             const target = this.editTarget;
             if (target === null) return;
             const snap = this.currentSnapshot();
-            const match = snap.allFlatEditableItems.find((r: HomeProjectRowModel): boolean =>
+            const match = snap.allDisplayedItems.find((r: HomeProjectRowModel): boolean =>
               r.hostId === target.hostId && r.project?.path === target.project.path);
             if (match !== undefined) {
               void this.beginRemoveProject(match);
@@ -2452,6 +3410,18 @@ export struct HomeSessionsTab {
         ForEach([this.removeTarget], (target: RemoveProjectTarget) => {
           this.RemoveProjectModal(target);
         }, (target: RemoveProjectTarget): string => String(target.request))
+      }
+
+      // Pin places picker sheet
+      if (this.pinTarget !== null) {
+        PinPlaceSheet({
+          store: this.store,
+          target: this.pinTarget,
+          palette: this.palette,
+          lang: this.lang(),
+          isDark: this.isDark,
+          onDismiss: (): void => { this.pinTarget = null; },
+        });
       }
     }
     .width('100%')

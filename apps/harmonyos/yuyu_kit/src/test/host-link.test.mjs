@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
-  Vt100Emulator,
+  TerminalOutput, Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -3405,7 +3405,7 @@ test('the terminal grid follows the latest layout on unlock with the same connec
   store.terminalAttach = async () => '';
   let timer;
   const { TerminalPage } = load('pages/TerminalPage.ets', {
-    Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
+    TerminalOutput, Vt100Emulator, setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = undefined; },
   });
   const page = Object.assign(new TerminalPage.struct(), {
     store, hostId: 'h1', terminalId: 'term', locked: false, canvasWidthVp: 312, canvasHeightVp: 342,

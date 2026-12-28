@@ -405,8 +405,8 @@ test('an escaped tool title must fit with its input before a one-line approval',
     assert.equal(dockAllowStep(perm, 'line', true, false), 'now');
   }
   // A fully visible name may fit alone, yet exceed the line limit together with the input.
-  const title = 'kettu:' + ' \u00a0'.repeat(11) + 'terminal_run';
-  assert.equal(visibleText(title).length, 117);
+  const title = 'kettu:' + ' \u00a0'.repeat(4) + '  terminal_run';
+  assert.equal(visibleText(title).length, 56);
   assert.equal(permissionFitsLine(permissionOf({ title, toolKind: 'other' })), true);
   assert.equal(permissionFitsLine(permissionOf({ title, toolKind: 'other', rawInput: '{}' })), false);
 });
@@ -526,6 +526,14 @@ for (const [name, [hidden, mark]] of Object.entries(HIDING)) {
     drawn.opened = visibleText(box);
     drawn.swarm = previewText(swarm).text;
     drawn.botBox = previewText(botBox).text;
+    if (mark.startsWith('[␣')) {
+      // A line ends before the blanks, and does not allow what it leaves out.
+      for (const place of ['line', 'overview', 'noticeBody', 'bot']) {
+        assert.ok(drawn[place].endsWith('echo ok …'), `${place}: ${JSON.stringify(drawn[place])}`);
+        delete drawn[place];
+      }
+    }
+    assert.equal(mayAllowPermission(perm, 'line'), false);
     for (const [place, text] of Object.entries(drawn)) {
       assert.ok(text.includes(mark), `${place}: ${JSON.stringify(text)}`);
       assert.ok(text.includes('make last-step'), place);
@@ -547,11 +555,41 @@ test('a line break is a line of its own in the box and a mark on one line; ordin
   assert.equal(permissionHeadline(tool, FOLDER, false), 'Restart · one ⏎ two');
 });
 
+test('a short command with more behind many blanks ends its line with a sign, and the card shows the rest', () => {
+  const rawInput = `npm test${' '.repeat(40)}node b.mjs`;
+  const perm = permissionOf({ rawInput });
+  assert.equal(permissionHeadline(perm, FOLDER, false), 'Run npm test …');
+  assert.equal(previewText(permissionTarget(perm).text).text, 'npm test[␣ ×40]node b.mjs');
+  assert.deepEqual([mayAllowPermission(perm, 'line'), dockAllowStep(perm, 'line', false, false)], [false, 'open']);
+  assert.equal(permissionHeadline(permissionOf({ rawInput: `cd web\n${rawInput}` }), FOLDER, false), 'Run 2 lines · cd web ⏎ npm test …');
+  // Blanks around a line hide nothing.
+  assert.equal(permissionHeadline(permissionOf({ rawInput: `if a\n${' '.repeat(40)}b\n` }), FOLDER, false), 'Run 2 lines · if a ⏎ b');
+  assert.equal(permissionHeadline(permissionOf({ rawInput: 'ls  -l' }), FOLDER, false), 'Run ls  -l');
+  const mcp = permissionOf({ title: 'mcp__ops__run', toolKind: 'other', rawInput: `{"a":"x${' '.repeat(40)}y"}` });
+  assert.equal(permissionHeadline(mcp, FOLDER, false), 'ops: run · {"a":"x …');
+  assert.equal(mayAllowPermission(mcp, 'line'), false);
+});
+
+test('one line allows one step of at most 60 columns with nothing hidden in it', () => {
+  const line = (over) => mayAllowPermission(permissionOf(over), 'line');
+  for (const rawInput of ['a'.repeat(60), '字'.repeat(30), 'ls -l\n', 'echo "👩‍💻"', 'echo "مرحبا"', 'echo "שלום"']) {
+    assert.equal(line({ rawInput }), true, rawInput);
+  }
+  for (const rawInput of ['a'.repeat(61), '字'.repeat(31), 'a && b', 'a || b', 'a; b', 'a | b', 'a\nb', 'a\rb', 'a\u202eb', 'a\u200bb']) {
+    assert.equal(line({ rawInput }), false, visibleText(rawInput));
+  }
+  const edit = (...paths) => line({ toolKind: 'edit', title: 'Edit', locations: paths.map((path) => ({ path })) });
+  assert.deepEqual([edit('a.ts'), edit('a.ts', 'b.ts'), edit('a\u202est.ts')], [true, false, false]);
+  const mcp = { title: 'mcp__ops__run', toolKind: 'other' };
+  assert.deepEqual([line(mcp), line({ ...mcp, rawInput: '{\n  "server": "prod"\n}' }), line({ ...mcp, rawInput: 'one\ntwo' })],
+    [true, true, false]);
+});
+
 test('a request is allowed only where all of it can be read', () => {
   const may = (perm) => ['line', 'box', 'open'].map((place) => mayAllowPermission(perm, place));
   const of = (rawInput, over = {}) => permissionOf({ rawInput, ...over });
   assert.deepEqual(may(of(COMMAND)), [true, true, true]);
-  assert.deepEqual(may(of('cd web\nnpm ci')), [true, true, true]);
+  assert.deepEqual(may(of('cd web\nnpm ci')), [false, true, true]);
   assert.deepEqual(may(of('# Runs the tests\nmake clean-cache')), [false, true, true]);
   assert.deepEqual(may(of(`echo ${'a'.repeat(150)}`)), [false, true, true]);
   assert.deepEqual(may(of(`echo ${'a'.repeat(900)}`)), [false, false, true]);
@@ -696,16 +734,25 @@ test('a folded long command in sight still requires opening before dock allows; 
   }
 });
 
-test('joined emoji, variants, Arabic and Hebrew are drawn as they are', () => {
-  const kept = [
-    'echo "👩‍💻 👨‍👩‍👧 🏳️‍🌈 ❤️‍🔥 🙂‍↔️ ❤️ 1️⃣ 👍🏽"', 'echo "葛\u{e0100} 禰\ufe00"', 'echo "مرحبا بالعالم"', 'echo "שלום עולם"',
-    'echo "می\u200cخواهم क\u094d\u200dष"',
-  ];
-  for (const command of kept) {
-    assert.equal(visibleText(command), command);
-    assert.equal(permissionHeadline(permissionOf({ rawInput: command }), FOLDER, false), `Run ${command}`);
-  }
-  // The same characters anywhere else hide something.
+const JOINED = {
+  'joined emoji and variants': ['echo "👩‍💻 👨‍👩‍👧 🏳️‍🌈 ❤️‍🔥 🙂‍↔️ ❤️ 1️⃣ 👍🏽"', 'echo "葛\u{e0100} 禰\ufe00"'],
+  'Arabic, Persian and Hindi': ['echo "مرحبا بالعالم"', 'echo "می\u200cخواهم क\u094d\u200dष"'],
+  'Hebrew': ['echo "שלום עולם"'],
+  'line breaks and tabs': ['if true; then\n\techo a\tb\nfi'],
+};
+for (const [name, kept] of Object.entries(JOINED)) {
+  test(`${name} are drawn as they are`, () => {
+    for (const command of kept) {
+      assert.equal(visibleText(command), command);
+      assert.equal(previewText(command).text, command);
+      if (!command.includes('\n')) {
+        assert.equal(permissionHeadline(permissionOf({ rawInput: command }), FOLDER, false), `Run ${command}`);
+      }
+    }
+  });
+}
+
+test('the characters that join are marked anywhere else', () => {
   assert.equal(visibleText('rm\u200d -rf'), 'rm[U+200D] -rf');
   assert.equal(visibleText('a\ufe0fb 1\ufe0f'), 'a[U+FE0F]b 1[U+FE0F]');
   assert.equal(visibleText('❤\ufe0f\ufe0f\ufe0f'), '❤\ufe0f[U+FE0F ×2]');
@@ -786,6 +833,12 @@ test('the commands of hooks, MCP servers and SSH are all listed, and a cut one i
   assert.equal(entryCommandText({ ...base, sshExec: { command: 'uptime' } }), 'uptime');
   assert.equal(entryCommandText({ ...base }), '');
   assert.deepEqual([textShownWhole('a'.repeat(900), false), textShownWhole('a'.repeat(900), true)], [false, true]);
+});
+
+test('what is copied is the text as it was sent, not the one with marks', () => {
+  const box = readFileSync(new URL('../../../entry/src/main/ets/components/PermissionTargetBox.ets', import.meta.url), 'utf8');
+  assert.match(box, /copyPlainText\(this\.content,/);
+  assert.match(box, /copyOption\(this\.open && !this\.isMarked\(\)/);
 });
 
 test('every screen that answers a permission request asks the shared rule first', () => {

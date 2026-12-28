@@ -15,8 +15,11 @@ import type {
   Routine,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { usageLimitsFullest } from '../state/UsageLimitsModel';
-import type { UsageLimitsFullest } from '../state/UsageLimitsModel';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { usageLimitsClosest } from '../state/UsageLimitsModel';
+import type { UsageLimitsClosest, UsageLimitsPool } from '../state/UsageLimitsModel';
+import { usageLimitsPoolSubject, usageLimitsUsedUpText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
@@ -194,17 +197,20 @@ export struct OverviewPanoramaView {
       const r = this.store.routines[i];
       if (!r.enabled) continue;
       if (this.hostScope !== null && r.hostId !== this.hostScope) continue;
-      let computed: number | undefined = r.nextRunAt !== undefined && r.nextRunAt > nowMs
+      // Its times are by the computer's clock.
+      const hostNow = nowMs - this.store.onPhoneClock(r.hostId, 0);
+      let computed: number | undefined = r.nextRunAt !== undefined && r.nextRunAt > hostNow
         ? r.nextRunAt
         : undefined;
       if (computed === undefined && r.trigger.schedule !== undefined) {
-        const nextRuns = nextScheduleRuns(r.trigger.schedule, nowMs, 1);
+        const nextRuns = nextScheduleRuns(r.trigger.schedule, hostNow, 1);
         if (nextRuns.length > 0) {
           computed = nextRuns[0].at;
         }
       }
-      if (computed !== undefined && computed > nowMs) {
-        out.push({ routine: r, nextAt: computed });
+      if (computed !== undefined && computed > hostNow) {
+        // Compare upcoming runs from different computers on one clock.
+        out.push({ routine: r, nextAt: this.store.onPhoneClock(r.hostId, computed) });
       }
     }
     out.sort((a: UpcomingRoutineRow, b: UpcomingRoutineRow): number => a.nextAt - b.nextAt);
@@ -220,11 +226,27 @@ export struct OverviewPanoramaView {
       } else if (job.kind === 'routine' && job.routineRunId !== undefined) {
         await this.store.cancelRoutineRun(job.hostId, job.routineRunId);
       } else if (job.sessionId !== undefined) {
-        await this.store.sessionAction(job.sessionId, 'cancel');
+        const res = await this.store.sessionActionResult(job.sessionId, 'cancel');
+        if (!res.ok) {
+          this.store.showToast(
+            formatAppActionFailure('overview_stop_job', res.error, this.lang),
+            '',
+            undefined,
+            'alert',
+            4.5,
+          );
+          return;
+        }
       }
       this.store.showToast(overviewStrings(this.lang).toastStopped.replace('{name}', job.title));
-    } catch {
-      // Ignore transient offline errors; host state stays truthful.
+    } catch (error) {
+      this.store.showToast(
+        formatAppActionFailure('overview_stop_job', error as BotActionError, this.lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.stoppingJobId = '';
     }
@@ -236,8 +258,14 @@ export struct OverviewPanoramaView {
     try {
       await this.store.runRoutineNow(routine.hostId, routine.id);
       this.store.showToast(overviewStrings(this.lang).toastRoutineStarted.replace('{name}', routine.name || routine.id));
-    } catch {
-      // Surface failure via standard toast.
+    } catch (error) {
+      this.store.showToast(
+        formatAppActionFailure('overview_run_routine', error as BotActionError, this.lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.runningRoutineId = '';
     }
@@ -522,7 +550,7 @@ export struct OverviewPanoramaView {
   @Builder
   private PulseQuotaCard() {
     this.PulseQuotaBody(
-      usageLimitsFullest(
+      usageLimitsClosest(
         this.hostScope === null
           ? this.store.usageLimits.cards
           : this.store.usageLimits.cards.filter((c): boolean => c.hostId === this.hostScope),
@@ -531,8 +559,66 @@ export struct OverviewPanoramaView {
     );
   }
 
+  private poolPercent(pool: UsageLimitsPool): string {
+    return `${Math.min(100, Math.max(0, Math.round(pool.window.reached ? 100 : pool.window.percent)))}%`;
+  }
+
+  private poolColor(pool: UsageLimitsPool): string {
+    return pool.window.level === 'bad'
+      ? this.palette.dangerStrong
+      : (pool.window.level === 'warn' ? this.palette.warning : this.palette.ink);
+  }
+
+  /** The line under the rings: what is used up, or when the shown window starts again. */
+  private quotaNote(closest: UsageLimitsClosest): string {
+    const s = overviewStrings(this.lang);
+    if (closest.summary.usedUp) return s.pulseQuotaReached;
+    // The rows name the pools, so this line says whose they are.
+    if (closest.summary.pools.length > 1) return closest.title;
+    const window = closest.summary.pools[0].window;
+    if (window.reached) return usageLimitsUsedUpText(closest, this.lang);
+    const resetsAt = window.limit.resetsAt;
+    return resetsAt !== undefined && resetsAt !== null && resetsAt > this.tickNow
+      ? s.pulseQuotaResets.replace('{time}', fmtShortCountdown(resetsAt, this.tickNow, this.lang))
+      : s.pulseQuotaGoUsage;
+  }
+
   @Builder
-  private PulseQuotaBody(fullest: UsageLimitsFullest | null) {
+  private PulseQuotaPools(closest: UsageLimitsClosest) {
+    Column({ space: 4 }) {
+      ForEach(closest.summary.pools, (pool: UsageLimitsPool) => {
+        Row({ space: 6 }) {
+          UsageLimitsRings({
+            windows: [pool.window],
+            palette: this.palette,
+            ringSize: 16,
+            showRemaining: this.store.planLimitDisplayMode === 'left',
+            agentId: '',
+            agentName: pool.name ?? '',
+            isDark: this.isDark,
+          });
+          Text(pool.name ?? '')
+            .fontSize(scaledFont(11.5, this.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          Text(this.poolPercent(pool))
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.poolColor(pool))
+            .maxLines(1);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      }, (pool: UsageLimitsPool): string =>
+        `${pool.name}:${pool.window.percent}:${pool.window.reached}:${pool.window.level}`);
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private PulseQuotaBody(closest: UsageLimitsClosest | null) {
     Column({ space: 6 }) {
       Text(overviewStrings(this.lang).pulseQuota)
         .fontSize(scaledFont(12, this.textSizeIndex))
@@ -540,44 +626,42 @@ export struct OverviewPanoramaView {
         .fontColor(this.palette.ink3)
         .maxLines(1);
 
-      if (fullest !== null) {
-        Row({ space: 10 }) {
-          UsageLimitsRings({
-            windows: [fullest.window],
-            palette: this.palette,
-            ringSize: 38,
-            showRemaining: this.store.planLimitDisplayMode === 'left',
-            agentId: '',
-            agentName: fullest.title,
-            isDark: this.isDark,
-          });
+      if (closest !== null) {
+        if (closest.summary.pools.length > 1) {
+          this.PulseQuotaPools(closest);
+        } else {
+          Row({ space: 10 }) {
+            UsageLimitsRings({
+              windows: [closest.summary.pools[0].window],
+              palette: this.palette,
+              ringSize: 38,
+              showRemaining: this.store.planLimitDisplayMode === 'left',
+              agentId: '',
+              agentName: closest.title,
+              isDark: this.isDark,
+            });
 
-          Column({ space: 2 }) {
-            Text(`${Math.min(100, Math.max(0, Math.round(fullest.window.reached ? 100 : fullest.window.percent)))}%`)
-              .fontSize(scaledFont(19, this.textSizeIndex))
-              .fontWeight(FontWeight.Bold)
-              .fontColor(fullest.window.level === 'bad'
-                ? this.palette.dangerStrong
-                : (fullest.window.level === 'warn' ? this.palette.warning : this.palette.ink));
-            Text(fullest.title)
-              .fontSize(scaledFont(11.5, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            Column({ space: 2 }) {
+              Text(this.poolPercent(closest.summary.pools[0]))
+                .fontSize(scaledFont(19, this.textSizeIndex))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.poolColor(closest.summary.pools[0]));
+              Text(usageLimitsPoolSubject(closest.title, closest.summary.pools[0]))
+                .fontSize(scaledFont(11.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1);
           }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1);
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
 
-        Text(fullest.window.reached
-          ? overviewStrings(this.lang).pulseQuotaReached
-          : (fullest.window.limit.resetsAt !== undefined && fullest.window.limit.resetsAt !== null && fullest.window.limit.resetsAt > this.tickNow
-            ? overviewStrings(this.lang).pulseQuotaResets.replace('{time}', fmtShortCountdown(fullest.window.limit.resetsAt, this.tickNow, this.lang))
-            : overviewStrings(this.lang).pulseQuotaGoUsage))
+        Text(this.quotaNote(closest))
           .fontSize(scaledFont(11, this.textSizeIndex))
-          .fontColor(fullest.window.reached ? this.palette.dangerStrong : this.palette.ink3)
+          .fontColor(closest.summary.usedUp ? this.palette.dangerStrong : this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
       } else {

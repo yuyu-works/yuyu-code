@@ -16,6 +16,8 @@ import type {
   NotificationKindKey,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -26,7 +28,6 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import { subscriptionExpiryTitle } from '../yuyu/YuyuSoundText';
 import { HostSwitch } from '../components/HostSwitch';
-import { toastFailure } from '../components/ToastOverlay';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -122,8 +123,12 @@ export struct HostNotificationsSettingsPage {
     const next = cur.filter((id: string): boolean => id !== sessionId);
     // Like the session menu, only replace the list we read when the user tapped.
     const valid = (): boolean => this.notifState()?.choices.muted === cur;
-    toastFailure(this.store.updateHostNotifications(this.hostId, { muted: next }, valid).then((): void => {}),
-      this.strings.language);
+    this.store.updateHostNotifications(this.hostId, { muted: next }, valid).catch((error: Error): void => {
+      this.store.showToast(
+        formatAppActionFailure('host_notifications', error as BotActionError, this.strings.language),
+        '', undefined, 'alert', 4.5,
+      );
+    });
   }
 
   private sessionTitle(rawId: string): string {
