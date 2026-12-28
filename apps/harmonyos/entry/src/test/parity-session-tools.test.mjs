@@ -672,6 +672,41 @@ test('back climbs one menu level and reopening the title never restores More', (
   assert.equal(page.barMenu, 'none');
 });
 
+test('quick dispatch closes on Bot removal but keeps its editor until reconnection resolves the Bot', () => {
+  for (const change of ['removed', 'restored', 'removed offline', 'account']) {
+    const { page, header, store, bot, parts } = botPage();
+    let online = true;
+    let generation = 1;
+    let owner = 'first';
+    let loaded = false;
+    store.isHostConnected = () => online;
+    store.hostConnectionGeneration = () => generation;
+    store.overviewResolutionScope = () => owner;
+    store.hasCurrentBotList = () => loaded;
+    tap(header(), 'more');
+    tap(mountedComponent(page, parts.BotColumnSheet), parts.botStrings('en').quickDispatch);
+    assert.equal(page.quickDispatchOpen, true);
+    store.bots = [];
+    if (change === 'account') owner = 'second';
+    if (change === 'restored' || change === 'removed offline') {
+      online = false;
+      page.onStoreChanged();
+      assert.equal(page.quickDispatchOpen, true);
+      assert.equal(all(page, 'BotQuickDispatchSheet').length, 1);
+      generation++;
+      online = true;
+      page.onStoreChanged();
+      assert.equal(page.quickDispatchOpen, true);
+      assert.equal(all(page, 'BotQuickDispatchSheet').length, 1);
+      loaded = true;
+      if (change === 'restored') store.bots = [bot];
+    }
+    page.onStoreChanged();
+    assert.equal(page.quickDispatchOpen, change === 'restored', change);
+    if (change !== 'restored') assert.ok(textOn(page).includes(parts.botStrings('en').botNotFound));
+  }
+});
+
 for (const reason of ['deletion', 'refresh', 'account change']) {
   test('a mounted Bot header can redraw while its Bot is missing after ' + reason, () => {
     const { page, store, header, bot, parts, clicks } = botPage();

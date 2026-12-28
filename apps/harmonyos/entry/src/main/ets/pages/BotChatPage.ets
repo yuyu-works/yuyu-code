@@ -145,6 +145,9 @@ export struct BotChatPage {
   private dockPlace: DockPlace = new DockPlace();
   private writing: boolean = false;
   @State quickDispatchOpen: boolean = false;
+  private dispatchBot?: BotView;
+  private dispatchOwner: string = '';
+  private dispatchConnection: number = 0;
   @State pausedCallsOpen: boolean = false;
   @State switcherOpen: boolean = false;
   @State archivedOpen: boolean = false;
@@ -605,7 +608,27 @@ export struct BotChatPage {
     this.onStoreChanged();
   }
 
+  private openQuickDispatch(): void {
+    const bot = this.liveBot();
+    if (!bot) return;
+    this.dispatchBot = bot;
+    this.dispatchOwner = this.store.overviewResolutionScope(this.hostId);
+    this.dispatchConnection = this.store.hostConnectionGeneration(this.hostId);
+    this.quickDispatchOpen = true;
+  }
+
   onStoreChanged(): void {
+    if (this.quickDispatchOpen) {
+      const sameOwner = this.dispatchOwner === this.store.overviewResolutionScope(this.hostId);
+      const bot = this.liveBot();
+      // A reconnect can be online before its first Bot list arrives.
+      if (!sameOwner || (bot && bot.createdAt !== this.dispatchBot?.createdAt) ||
+        (!bot && this.hostConnected() && (this.dispatchConnection === this.store.hostConnectionGeneration(this.hostId) ||
+          this.store.hasCurrentBotList(this.hostId)))) {
+        this.quickDispatchOpen = false;
+        this.dispatchBot = undefined;
+      }
+    }
     // The same chat ID can refer to a different account after sign-in.
     if (this.shownChat.length > 0 && (!this.firstDraftCurrent() ||
       (this.liveBot() !== undefined && this.chatInView() !== this.shownChat))) {
@@ -1133,7 +1156,7 @@ export struct BotChatPage {
       MenuItemGroup() {
         MenuItem({ content: `${botStrings(this.lang()).quickDispatch}…` })
           .enabled(this.hostConnected() && this.liveBot()?.paused !== true)
-          .onClick((): void => { this.quickDispatchOpen = true; });
+          .onClick((): void => { this.openQuickDispatch(); });
       }
     }
   }
@@ -2061,9 +2084,8 @@ export struct BotChatPage {
 
   @Builder
   private QuickDispatchSheetBuilder() {
-    if (this.liveBot() !== undefined) {
-      this.ShowBotQuickDispatchSheet(this.liveBot());
-    }
+    // Keep the same editor mounted while the computer reconnects.
+    this.ShowBotQuickDispatchSheet(this.dispatchBot);
   }
 
   private coversVoiceInput(): boolean {
@@ -2168,7 +2190,7 @@ export struct BotChatPage {
         onOpenSession: (fid: string): void => this.onOpenSession(fid),
         onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
         onOpenChat: (cId: string): void => this.switchToChat(cId),
-        onQuickDispatch: (): void => { this.quickDispatchOpen = true; },
+        onQuickDispatch: (): void => { this.openQuickDispatch(); },
         onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },
       });
     }

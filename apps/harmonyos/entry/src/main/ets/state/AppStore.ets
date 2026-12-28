@@ -1467,6 +1467,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botListsRead: Set<string> = new Set();
   // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
+  private botListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
   private projectListGeneration: WeakMap<HostSessions, number> = new WeakMap();
@@ -8396,6 +8397,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(channel.hostId);
   }
 
+  hasCurrentBotList(hostId: string): boolean {
+    const client = this.clients.get(hostId);
+    return client !== undefined && this.botListGeneration.get(client) === this.hostConnectionGeneration(hostId);
+  }
+
   async refreshBots(hostId?: string): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
@@ -8410,11 +8416,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
             const request = ++this.listReadSequence;
+            const generation = this.hostConnectionGeneration(id);
             const update = await client.call(client.wire.listBots());
             report(update.botList === undefined ? 'failed' : 'ready');
             if (this.clients.get(id) !== client || update.botList === undefined ||
               request < (this.lastBotList.get(client) ?? 0)) return;
             this.lastBotList.set(client, request);
+            this.botListGeneration.set(client, generation);
             const list = update.botList;
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
