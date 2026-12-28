@@ -1200,6 +1200,8 @@ data class NoticeEntry(
     val routeTemplate: HostMessage? = null,
     val link: String? = null,
     val detail: String? = null,
+    val retryTurnId: String? = null,
+    val dismissed: Boolean = false,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {

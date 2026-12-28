@@ -54,7 +54,7 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { subscriptionNotice } from './SubscriptionNotices';
+import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
 import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
@@ -184,6 +184,8 @@ class NotificationController {
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
   private expiryEvents: Set<string> = new Set();
+  private pendingExpiry: Set<SubscriptionNotice> = new Set();
+  private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
   private approvalReadFailed: boolean = false;
@@ -657,6 +659,7 @@ class NotificationController {
     request: notificationManager.NotificationRequest,
     scenario: NotificationSoundScenario,
     silent: boolean,
+    stillCurrent?: () => boolean,
   ): Promise<boolean> {
     const plan = this.soundPlan(scenario);
     if (plan.source === 'app') {
@@ -666,6 +669,7 @@ class NotificationController {
         return true;
       }
       // A device that refuses the tone still shows the notification.
+      if (stillCurrent && !stillCurrent()) return false;
       request.sound = undefined;
     }
     const ok = await this.publishRequest(request);
@@ -676,11 +680,30 @@ class NotificationController {
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
-      if (!SUBSCRIPTION_DATES || !source || !this.enabled || !canIUse('SystemCapability.Notification.Notification')) return false;
-      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, this.expiryEvents);
+      if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
+      const id = stableNotificationId('subscription/' + source.hostId);
+      const active = activeSubscriptionKeys(raw);
+      if (active !== undefined) {
+        for (const pending of this.pendingExpiry) {
+          if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
+            this.pendingExpiry.delete(pending);
+          }
+        }
+      }
+      if (active?.size === 0) {
+        // Cancel after any publish already handed to the system, before a replacement can post.
+        this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
+        return false;
+      }
+      if (!this.enabled) return false;
+      const seen = new Set<string>(this.expiryEvents);
+      for (const pending of this.pendingExpiry) {
+        for (const key of pending.keys) seen.add(key);
+      }
+      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, seen);
       if (!notice || (notice.stopped ? !this.prefs.errors : !this.prefs.turnEnded)) return false;
-      for (const key of notice.keys) this.expiryEvents.add(key);
-      void this.publishSubscription(notice);
+      this.pendingExpiry.add(notice);
+      void this.publishSubscription(notice, id);
       return true;
     }
     const scenario = parseHostSoundScenario(eventType, raw);
@@ -695,9 +718,9 @@ class NotificationController {
   }
 
   // Only live alerts from a connected computer. Let the notification deliver the tone once.
-  private async publishSubscription(notice: SubscriptionNotice): Promise<void> {
-    const id = stableNotificationId('subscription/' + notice.keys[0]);
+  private async publishSubscription(notice: SubscriptionNotice, id: number): Promise<void> {
     const tap = await this.createWantAgent(notice.link, id);
+    if (!this.pendingExpiry.has(notice)) return;
     const request: notificationManager.NotificationRequest = {
       id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
       groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: tap,
@@ -706,11 +729,15 @@ class NotificationController {
         normal: { title: notice.title, text: notice.text, additionalText: notice.additionalText },
       },
     };
-    // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
-    if (!await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true)) {
-      for (const key of notice.keys) this.expiryEvents.delete(key);
-    }
-    if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const current = (): boolean => this.pendingExpiry.has(notice);
+      if (!current()) return;
+      // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
+      const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (!this.pendingExpiry.delete(notice) || !sent) return;
+      for (const key of notice.keys) this.expiryEvents.add(key);
+      if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+    });
   }
 
   /** Publishes or withdraws the local notification for incoming remote device pairing requests. */
@@ -1112,10 +1139,15 @@ class NotificationController {
         bundleName: this.context?.abilityInfo?.bundleName ?? BUNDLE_NAME,
         abilityName: ABILITY_NAME,
       };
-      // Standard page link + NoticeSubjects button path: URI safely opens the page when the notice token is gone.
-      const uri = buildNotificationDeepLinkUri(params);
       const wantParams: Record<string, Object> = {};
-      if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      if (params.kind === 'usage' && params.hostId) {
+        // The usage card path checks the current owner and pairing after unlock. A URI takes precedence over it.
+        wantParams['homeCard'] = 'usage/' + params.hostId;
+      } else {
+        // A button without a valid notice token can still open its page.
+        targetWant.uri = buildNotificationDeepLinkUri(params);
+        if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      }
       if (params.sessionId !== undefined) wantParams['kettuSessionId'] = params.sessionId;
       if (params.entryId !== undefined) wantParams['kettuEntryId'] = params.entryId;
       if (params.taskId !== undefined) wantParams['kettuTaskId'] = params.taskId;
@@ -1127,7 +1159,6 @@ class NotificationController {
         wantParams[PARAM_ACTION] = button.action;
         if (button.optionIndex !== undefined) wantParams[PARAM_OPTION] = String(button.optionIndex);
       }
-      targetWant.uri = uri;
       targetWant.parameters = wantParams;
       const requestCode: number = requestCodeOrButtonIndex;
       const info: wantAgent.WantAgentInfo = {

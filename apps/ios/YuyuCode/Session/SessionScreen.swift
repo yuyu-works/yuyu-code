@@ -6,6 +6,8 @@ import YuyuKit
 /// that show it do, so the first move of a finger never draws the whole screen again.
 @Observable
 private final class ScrollTracking {
+  enum Motion { case earlier, later, reachedEnd }
+
   /// Whether the thread keeps its end in view.
   var following = true
   /// The user scrolled well up, which offers the way back to the end.
@@ -16,6 +18,10 @@ private final class ScrollTracking {
   var underBar = false
   @ObservationIgnored var dragging = false
   @ObservationIgnored var phase: ScrollPhase = .idle
+  /// An insertion consumes the motion that asked for it. Layout changes cannot renew it.
+  @ObservationIgnored var motion: Motion?
+  @ObservationIgnored private var lastPanY: CGFloat = 0
+  @ObservationIgnored private var endCheck: Task<Void, Never>?
   /// The thread that opened has landed at its end. Its list is laid out from the top first, which
   /// is no one scrolling there: earlier items drawn then held up the push for rows no one sees.
   @ObservationIgnored var landed = false
@@ -29,21 +35,69 @@ private final class ScrollTracking {
   /// Counts the sessions shown on this screen, so what was started for one leaves the next alone.
   @ObservationIgnored var visit = 0
 
-  /// Starts over for another session.
-  func reset() {
+  /// Leaving the window ends the gesture, even if the same thread is shown again.
+  func endVisit() {
     visit += 1
-    landed = false
+    cancelMotion()
+    dragging = false
+    phase = .idle
     reaching = false
     hurried = false
+  }
+
+  /// Starts over for another session.
+  func reset() {
+    endVisit()
+    landed = false
     failedAt = nil
     follow(true)
   }
 
   var canAsk: Bool { failedAt.map { ContinuousClock.now - $0 > .seconds(3) } ?? true }
 
+  func cancelMotion() {
+    motion = nil
+    endCheck?.cancel()
+    endCheck = nil
+  }
+
+  func checkReturnToEnd(_ scroller: ThreadListScroller) {
+    cancelMotion()
+    guard !hurried else { return }
+    let visit = self.visit
+    endCheck = scroller.confirmEnd { [weak self] in
+      guard let self, self.visit == visit, self.phase == .idle, !self.dragging, !self.hurried, self.motion == nil
+      else { return }
+      self.follow(true)
+      self.watchEndGrowth(scroller)
+    }
+  }
+
+  func watchEndGrowth(_ scroller: ThreadListScroller) {
+    let visit = self.visit
+    scroller.watchEndGrowth { [weak self] in
+      guard let self, self.visit == visit, !self.hurried, self.motion != .earlier else { return false }
+      return self.following || self.motion == .reachedEnd
+    }
+  }
+
+  /// Read the finger independently of corrections to row heights and the list's content offset.
+  func panned(_ y: CGFloat, began: Bool) {
+    if began {
+      cancelMotion()
+      lastPanY = 0
+    }
+    guard abs(y - lastPanY) >= 1 else { return }
+    motion = y > lastPanY ? .earlier : .later
+    lastPanY = y
+  }
+
   /// Follows the end, where nothing new is below, or lets go of it.
   func follow(_ now: Bool) {
-    if following != now { following = now }
+    if following != now {
+      following = now
+      if now { cancelMotion() }
+    }
     if now, newBelow { newBelow = false }
   }
 }
@@ -545,11 +599,13 @@ struct SessionScreen: View {
         onWindowPresence: { inWindow in
           isActiveScreen = inWindow
           if inWindow {
+            if scrollState.visit > 0, model.session != nil { settleLanding() }
             app.sessionFocused(screen, ref: ref)
             keyboard.scheduleReconcile()
             Task { await model.appear(screen) }
           } else {
             planOpen = false
+            scrollState.endVisit()
             followPace.cancel()
             listScroller.cancel()
             revealTask?.cancel()
@@ -776,6 +832,7 @@ struct SessionScreen: View {
         keyboard: keyboard,
         scrollToEnd: scrollToEnd,
         reachUp: reachUp,
+        finishedScrolling: finishedScrolling,
         rested: trimAbove
       )
     )
@@ -805,7 +862,14 @@ struct SessionScreen: View {
           }
         },
         onSessionStatusChange: {
-          if scrollState.following { follow() }
+          guard scrollState.following else { return }
+          if session.isActivelyRunning {
+            follow()
+          } else {
+            // The final run row can resize after the last output event.
+            landAtEnd()
+            trimAbove()
+          }
         }
       )
     )
@@ -1312,6 +1376,7 @@ struct SessionScreen: View {
     followPace.cancel()
     revealTask?.cancel()
     guard putInList(entryId) else { return }
+    scrollState.cancelMotion()
     scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
@@ -1323,6 +1388,7 @@ struct SessionScreen: View {
     followPace.cancel()
     revealTask?.cancel()
     // Stop following before loading earlier pages so prepended items never snap the list back to the end.
+    scrollState.cancelMotion()
     scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
@@ -1373,6 +1439,21 @@ struct SessionScreen: View {
     return true
   }
 
+  private func finishedScrolling() {
+    if scrollState.motion == .reachedEnd, !scrollState.hurried {
+      // Output may already have moved the end past the resting point of this fling.
+      scrollState.follow(true)
+      scrollToEnd(animated: false)
+    } else if scrollState.motion == .later {
+      scrollState.checkReturnToEnd(listScroller)
+    }
+    // A short first drag can finish before the entrance animation lets reachUp start.
+    // Keep only a page the reader could request now. Landing checks it again.
+    if !scrollState.landed, !scrollState.following, scrollState.motion == .earlier, wantsMoreAbove { return }
+    reachUp()
+    if !scrollState.reaching { scrollState.motion = nil }
+  }
+
   /// Keeps earlier items ready above the screen while the user reads upwards, so the thread never
   /// ends under a fling: first those read already, then the host's earlier pages.
   private func reachUp() {
@@ -1380,31 +1461,71 @@ struct SessionScreen: View {
     scrollState.reaching = true
     let visit = scrollState.visit
     Task {
-      defer { if scrollState.visit == visit { scrollState.reaching = false } }
+      defer {
+        if scrollState.visit == visit {
+          scrollState.reaching = false
+          if scrollState.phase == .idle { scrollState.motion = nil }
+        }
+      }
       while scrollState.visit == visit, wantsMoreAbove {
         model.makeWaitingRows()
+        let generation = model.threadGeneration
         let start = drawnStart(model.rowCount)
+        var anchor: ThreadListScroller.HistoryAnchor?
+        var reachedInsertion = false
+        @MainActor func beforeInsert() -> Bool {
+          reachedInsertion = true
+          guard !scrollState.following, !scrollState.hurried else { return true }
+          guard listScroller.isNearTop(1) else { return true }
+          guard !waitingAtTop else { return false }
+          anchor = listScroller.historyAnchor(
+            start: drawnStart(model.rowCount), hasStepSentBack: hasStepSentBack, items: model.items)
+          return anchor != nil
+        }
         if start > 0 {
           await restOrNearTop()
-          guard scrollState.visit == visit else { return }
+          guard scrollState.visit == visit, model.threadGeneration == generation, canExtend, beforeInsert()
+          else { return }
           draw(from: min(start, drawnStart(model.rowCount)) - Self.moreDrawn)
-        } else if !(await model.loadOlder(entries: Self.entriesAhead, ready: restOrNearTop)) {
-          if scrollState.visit == visit { scrollState.failedAt = .now }
-          return
+        } else {
+          @MainActor func shouldInsert() -> Bool {
+            scrollState.visit == visit && (scrollState.hurried || canExtend)
+          }
+          guard
+            await model.loadOlder(
+              entries: Self.entriesAhead, ready: restOrNearTop, shouldInsert: shouldInsert, beforeInsert: beforeInsert)
+          else {
+            if !reachedInsertion, model.threadGeneration == generation, shouldInsert() { scrollState.failedAt = .now }
+            return
+          }
+        }
+        guard scrollState.visit == visit else { return }
+        scrollState.motion = nil
+        if let anchor {
+          await listScroller.restore(anchor) {
+            guard scrollState.visit == visit, model.threadGeneration == generation, !scrollState.following,
+              !scrollState.hurried, scrollState.motion == nil
+            else { return nil }
+            return entryScrollTarget(anchor.id)
+          }
+          guard scrollState.visit == visit else { return }
         }
         // A thread shorter than the screen now has more to show below its new top.
-        if scrollState.visit == visit, scrollState.following { scrollToEnd(animated: false) }
+        if scrollState.following { scrollToEnd(animated: false) }
         // Once the list has laid them out: a page of steps alone takes little room.
         try? await Task.sleep(for: .milliseconds(100))
       }
     }
   }
 
+  private var canExtend: Bool {
+    guard scrollState.following ? listScroller.fitsViewport : scrollState.motion == .earlier else { return false }
+    return listScroller.isNearTop(Self.screensAhead)
+  }
+
   /// The user reads upwards, or sees the top, and few screens are left above.
   private var wantsMoreAbove: Bool {
-    guard model.session != nil, !scrollState.following || !scrollState.underBar,
-      listScroller.isNearTop(Self.screensAhead)
-    else { return false }
+    guard model.session != nil, !scrollState.hurried, canExtend else { return false }
     return drawnStart(model.rowCount) > 0
       || model.older != nil && !model.loadingOlder && model.cachedAt == nil && scrollState.canAsk
   }
@@ -1416,21 +1537,23 @@ struct SessionScreen: View {
     let visit = scrollState.visit
     Task {
       try? await Task.sleep(for: .milliseconds(600))
-      guard scrollState.visit == visit else { return }
+      guard !Task.isCancelled, scrollState.visit == visit, !scrollState.landed else { return }
       scrollState.landed = true
-      // One short enough to show its top has what is above it put there.
+      // Fill a short thread or honor a first drag that ended before landing.
       reachUp()
+      if scrollState.phase == .idle, !scrollState.reaching { scrollState.motion = nil }
     }
   }
 
-  /// Takes the items far above out of the list again once the user is back at the end.
+  /// Removing a page while the reply streams can leave its cell at the old height
+  /// for several edits, drawing new lines over the run status. Check again at run end.
   private func trimAbove() {
     let visit = scrollState.visit
     Task {
       try? await Task.sleep(for: .seconds(1))
       let start = model.rowCount - 2 * Self.firstDrawn
       guard scrollState.visit == visit, scrollState.following, scrollState.phase == .idle, scrollState.underBar,
-        !scrollState.reaching,
+        !scrollState.reaching, model.session?.isActivelyRunning == false,
         !model.finding, !outlineOpen, !outlineHeld, start - drawnStart(model.rowCount) > Self.firstDrawn
       else { return }
       draw(from: start)
@@ -1438,18 +1561,24 @@ struct SessionScreen: View {
     }
   }
 
-  /// Waits for the thread to rest, for a page comes in unnoticed then, unless its top is about to
-  /// be reached.
+  /// At the top, wait out the rubber band and read the anchor just before either insertion.
+  private var waitingAtTop: Bool {
+    listScroller.waitingAtTop || (scrollState.phase != .idle && listScroller.isNearTop(1))
+  }
+
   private func restOrNearTop() async {
-    for _ in 0..<60
-    where scrollState.phase != .idle && !scrollState.hurried && !listScroller.isNearTop(Self.screensLeft) {
+    let visit = scrollState.visit
+    for _ in 0..<60 {
+      guard scrollState.visit == visit, !Task.isCancelled, !scrollState.hurried, scrollState.motion == .earlier,
+        waitingAtTop || (scrollState.phase != .idle && !listScroller.isNearTop(Self.screensLeft))
+      else { return }
       try? await Task.sleep(for: .milliseconds(50))
     }
   }
 
   /// Whether the user's own message just arrived at the end of the thread.
   private static func sentByUser(_ old: EntriesMark, _ new: EntriesMark) -> Bool {
-    new.count > old.count && new.lastIsUser
+    new.count > old.count && new.edits != old.edits && new.lastUserID != nil && new.lastUserID != old.lastUserID
   }
 
   private var projectPath: String? { summary?.projectPath ?? model.session?.projectPath }
@@ -1679,7 +1808,7 @@ struct SessionScreen: View {
   /// What a turn needs now: Retry once it failed.
   private var canRetry: Bool {
     guard let session = model.session, !session.status.isRunning, model.host.state.isConnected else { return false }
-    return session.status == .failed || session.error != nil || model.endsInError
+    return session.status == .failed || session.error != nil || model.endsInError || model.retryNotice != nil
   }
 
   /// The menu at the title: where the session belongs and what its turn needs, its name and place in
@@ -1730,7 +1859,8 @@ struct SessionScreen: View {
         items.append(.row(retry.actionTitle, icon: .refresh) { model.retryBotWork(retry) })
       }
     } else if canRetry {
-      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry() })
+      let failure = model.retryTarget
+      items.append(.row(String(localized: "Retry"), icon: .refresh) { model.retry(failure) })
     }
     if model.session?.status.isRunning == true {
       items.append(.row(String(localized: "Stop"), icon: .stop) { model.stop() })
@@ -2812,14 +2942,27 @@ private struct SessionListScrollModifier: ViewModifier {
   let keyboard: KeyboardInsetObserver
   let scrollToEnd: (Bool, Bool) -> Void
   let reachUp: () -> Void
+  let finishedScrolling: () -> Void
   let rested: () -> Void
 
   @Environment(\.botHeader) private var botHeader
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) {
-        listScroller.drag.moved = botHeader.map { header in { header.dragged($0, began: $1) } }
+      // Like a history prepend, a split reply needs its cells in the insertion
+      // transaction. A later layout already misses the first frame of the new row.
+      .transaction(value: model.rowCount) { transaction in
+        guard listScroller.watchingEnd, scrollState.following, !scrollState.dragging, !scrollState.hurried else {
+          return
+        }
+        transaction.animation = .linear(duration: 0)
+      }
+      .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) { [scrollState] in
+        listScroller.drag.cancelled = { [weak scrollState] in scrollState?.cancelMotion() }
+        listScroller.drag.moved = { [weak scrollState, botHeader] y, began in
+          scrollState?.panned(y, began: began)
+          botHeader?.dragged(y, began: began)
+        }
       }
       // One rounded reading for both the distance to the end and the outline: to 2 pt within 160 pt of
       // the end, to 12 pt further up, so most scrolling changes nothing.
@@ -2835,11 +2978,39 @@ private struct SessionListScrollModifier: ViewModifier {
         let new = CGFloat(scroll.toEnd)
         let oldToEnd = CGFloat(old.toEnd)
         if (new > 120) != scrollState.farFromEnd { scrollState.farFromEnd = new > 120 }
+        let taken = !scrollState.dragging && !scrollState.hurried && listScroller.isTakenElsewhere
+        // A fling can cross several pages after the finger lifts. Count only motion of the list
+        // itself, excluding height changes as rows are inserted or measured.
+        #if DEBUG
+          let driven = taken || SessionBench.shared.driving
+        #else
+          let driven = taken
+        #endif
+        let coasting = scrollState.phase == .decelerating && !scrollState.following
+        let coastingUp = coasting && scrollState.motion != .later && scrollState.motion != .reachedEnd
+        // A second swipe cancels the growth observer even if it starts at the end.
+        // At release the bounce can already be moving away from the end.
+        let approachingEnd = new < oldToEnd && scroll.offset > old.offset
+        if scrollState.motion == .later, !scrollState.hurried, new <= 2,
+          scrollState.following || approachingEnd, listScroller.coastingAtEnd
+        {
+          // Remember the actual return until idle. A new pan cancels it like any other motion.
+          scrollState.motion = .reachedEnd
+          scrollState.watchEndGrowth(listScroller)
+        } else if driven || (coastingUp && !listScroller.waitingAtTop) {
+          if scroll.movedUp(since: old) {
+            scrollState.motion = .earlier
+          } else if driven && scroll.offset > old.offset && new < oldToEnd {
+            scrollState.motion = .later
+          }
+        }
         // Following stops on the user's own drag up, never on new output.
-        if scrollState.dragging && new > oldToEnd + 2 && scrollState.following {
+        if (scrollState.dragging || scrollState.phase == .decelerating) && scrollState.motion == .earlier
+          && new > 2 && scrollState.following && !listScroller.fitsViewport
+        {
           scrollState.follow(false)
         } else if scrollState.following && !scrollState.dragging && scrollState.landed && new > oldToEnd + 2
-          && listScroller.isTakenElsewhere && scroll.movedUp(since: old)
+          && taken && scroll.movedUp(since: old)
         {
           // A tap on the status bar, or VoiceOver, takes the thread up without a drag.
           scrollState.follow(false)
@@ -2847,7 +3018,6 @@ private struct SessionListScrollModifier: ViewModifier {
           // A row that grew once drawn, as a card that reads its state, keeps the end in view.
           scrollToEnd(false, true)
         }
-        if new < 40 { scrollState.follow(true) }
         track.setFollowing(scrollState.following)
         track.apply(scroll)
         reachUp()
@@ -2881,6 +3051,7 @@ private struct SessionListScrollModifier: ViewModifier {
           }
         }
         scrollState.phase = phase
+        if phase == .idle { finishedScrolling() }
         model.isScrolling = phase == .interacting || phase == .decelerating
         if phase == .idle {
           keyboard.reconcileIfNeeded()
@@ -2892,6 +3063,7 @@ private struct SessionListScrollModifier: ViewModifier {
         .onChange(of: SessionBench.shared.driving) { _, driving in
           scrollState.dragging = driving
           track.setScrolling(driving)
+          if !driving { finishedScrolling() }
         }
       #endif
   }

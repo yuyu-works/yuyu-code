@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -10,6 +10,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
+import { FailedTurnRetry, retryTurnId } from '@shared/continue-turn'
 import { isLeftBotChat } from '@shared/bots'
 import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
@@ -42,21 +43,28 @@ function useFailedTurnRetry(sessionId: string, entryId: string) {
   const retryable = useThreadsStore((s) =>
     readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
   )
-  const content = kept ? null : retryable
-  const inFlight = useRef(false)
+  const last = useSessionsStore((s) => {
+    const summary = s.byId[sessionId]
+    return summary?.supportsTargetedRetry ? summary.lastTurn : undefined
+  })
+  const turnId = useThreadsStore((s) =>
+    retryTurnId(s.replicas[sessionId]?.state?.byId[entryId], last),
+  )
+  const content = kept || !turnId ? null : retryable
+  const [attempt] = useState(() => new FailedTurnRetry())
   const [retrying, setRetrying] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (pageIsKept(sessionId) || !content || inFlight.current) return
-    inFlight.current = true
-    setRetrying(true)
+    if (pageIsKept(sessionId) || !content || !turnId) return
+    const summary = useSessionsStore.getState().byId[sessionId]
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    const current = failedTurnRetryContent(replica, entryId, summary?.worktree)
+    if (!current || isLeftBotChat(summary)) return
+    const failure = { noticeId: entryId, turnId }
     setFailed(null)
-    // Hold after success until the turn starts and the replica removes these actions.
-    retrySession(sessionId, { content, switchAgent }).catch((e: unknown) => {
-      inFlight.current = false
-      setFailed(errorMessage(e))
-      setRetrying(false)
-    })
+    attempt
+      .run(() => retrySession(sessionId, { content: current, switchAgent, failure }), setRetrying)
+      .catch((e: unknown) => setFailed(errorMessage(e)))
   }
   return { content, hasRetry: retryable !== null, retrying, failed, retry }
 }

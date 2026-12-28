@@ -2712,7 +2712,8 @@ function ComposerInner({
         sessionId,
         target ? { switchAgent: { ...target, ...(language ? { language } : {}) } } : undefined,
       )
-        .then(() => {
+        .then((result) => {
+          if (result === 'skipped') return endContinue(sessionId)
           if (target) setProviderSwitch(null)
           providerDown.clear()
         })
