@@ -35,6 +35,13 @@ enum BackgroundResponder {
     return (known, store, account)
   }
 
+  @MainActor
+  static func replyOwner(_ host: KnownHost, account: AccountModel) -> PushNotice.ReplyOwner? {
+    let id = account.signedInId.value
+    guard !host.wasRemoved, !host.belongsElsewhere(signedIn: id) else { return nil }
+    return PushNotice.ReplyOwner(account: id, instance: account.instance.id, host: host.id)
+  }
+
   /// Resolve the recipient before the first suspension, including when there is no scene yet.
   @MainActor
   struct Answer {
@@ -43,7 +50,10 @@ enum BackgroundResponder {
     fileprivate let known: KnownHost
     fileprivate let account: AccountModel
 
-    init(_ signingHostId: String, in model: NotificationsModel, action: NotificationAnswerScope.Action) throws {
+    init(
+      _ signingHostId: String, in model: NotificationsModel, action: NotificationAnswerScope.Action,
+      captureOwner: (PushNotice.ReplyOwner?) -> Void = { _ in }
+    ) throws {
       let store: KnownHostStore
       let app = model.app
       self.app = app
@@ -57,6 +67,7 @@ enum BackgroundResponder {
       } else {
         (known, store, account) = try BackgroundResponder.standaloneHost(signingHostId)
       }
+      captureOwner(BackgroundResponder.replyOwner(known, account: account))
       let unlockKey = AppLock.unlockKey
       let allowKey = AppLock.allowKey
       let scope = NotificationAnswerScope(
@@ -93,6 +104,7 @@ enum BackgroundResponder {
     app: AppModel?,
     timeout: Duration,
     answer: Answer? = nil,
+    captureStandaloneOwner: (PushNotice.ReplyOwner?) -> Void = { _ in },
     operation: @escaping @Sendable (HostClient, RemoteChannel?, CheckHost) async throws -> T
   ) async throws -> T {
     let channel: RemoteChannel
@@ -136,6 +148,7 @@ enum BackgroundResponder {
     } else {
       let (known, store, standalone) = try standaloneHost(signingHostId)
       account = standalone
+      captureStandaloneOwner(replyOwner(known, account: standalone))
       let servers = InstanceStore(officialOrigin: CloudServices.current.account.absoluteString)
       let server = servers.activeInstance
       let signedIn = standalone.signedInId.value
@@ -170,12 +183,15 @@ enum BackgroundResponder {
   @MainActor
   static func sendMessage<T: Sendable>(
     signingHostId: String, app: AppModel?, timeout: Duration, to scope: String,
+    captureStandaloneOwner: (PushNotice.ReplyOwner?) -> Void = { _ in },
     operation: @escaping @Sendable (HostClient, _ requestId: String) async throws -> T
   ) async throws -> T {
     let requestId = UUID().uuidString.lowercased()
     let went = WentOut()
     do {
-      return try await withHostClient(signingHostId: signingHostId, app: app, timeout: timeout) {
+      return try await withHostClient(
+        signingHostId: signingHostId, app: app, timeout: timeout, captureStandaloneOwner: captureStandaloneOwner
+      ) {
         client, _, checkHost in
         // Any answer, a refusal too, says the host is reached.
         _ = try? await client.checkSend(requestId, to: scope)

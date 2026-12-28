@@ -78,6 +78,27 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// What was typed as an answer that wasn't used, on the notification that says so. Only the person
   /// takes that one away: the text is nowhere else.
   public var typed: String?
+  private var replyOwner: ReplyOwner?
+
+  /// The pairing key identifies the computer independently of its notification signer.
+  public struct ReplyOwner: Codable, Hashable, Sendable {
+    private let account: String
+    private let instance: String
+    private let host: String
+
+    public init?(account: String?, instance: String, host: String) {
+      guard let account, !account.isEmpty, !instance.isEmpty, !host.isEmpty else { return nil }
+      self.account = account
+      self.instance = instance
+      self.host = host
+    }
+  }
+
+  public func replyText(for owner: ReplyOwner?) -> String? {
+    guard let owner, replyOwner == owner else { return nil }
+    return typed
+  }
+
   /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
   public var requestText: String?
 
@@ -312,13 +333,14 @@ public struct PushNotice: Codable, Hashable, Sendable {
 
   /// The notice of the notification that says an answer wasn't used: it opens the same session and
   /// offers no answers itself. `typed` is what was written, kept until it is opened.
-  public func unanswered(typed: String? = nil) -> PushNotice {
+  public func unanswered(typed: String? = nil, owner: ReplyOwner? = nil) -> PushNotice {
     var notice = self
     notice.allow = nil
     notice.deny = nil
     notice.quickOptionIds = nil
     notice.allowsTextReply = nil
     notice.typed = typed
+    notice.replyOwner = typed == nil ? nil : owner
     return notice
   }
 

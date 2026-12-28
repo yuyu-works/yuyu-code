@@ -1,5 +1,5 @@
 /// Coalesces rapid switch edits for one plugin property and sends them serially until the server
-/// matches the latest choice, reverting to the last confirmed value when a save fails.
+/// matches the latest choice, reverting only when the host explicitly refuses a save.
 public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
   public enum Step: Equatable, Sendable {
     case send(Value)
@@ -13,6 +13,9 @@ public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
   public private(set) var running = false
   public private(set) var error: String?
 
+  public private(set) var uncertain = false
+  public var needsReadBack: Bool { uncertain && !dirty }
+
   public init() {}
 
   /// The value the UI should show: the latest queued choice while saving, otherwise `stored`.
@@ -22,7 +25,7 @@ public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
 
   /// Records `next` against `stored`. Returns `true` when the caller should start draining.
   public mutating func enqueue(stored: Value, next: Value) -> Bool {
-    if !running {
+    if !running && !uncertain {
       if stored == next {
         error = nil
         return false
@@ -31,7 +34,7 @@ public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
     }
     pending = next
     dirty = true
-    error = nil
+    if !uncertain { error = nil }
     if running { return false }
     running = true
     return true
@@ -51,6 +54,23 @@ public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
   /// Updates the confirmed baseline after the server accepted `saved`.
   public mutating func markSaved(_ saved: Value) {
     confirmed = saved
+    uncertain = false
+    error = nil
+  }
+
+  /// A lost receipt invalidates the baseline even if the next edit restores the old value.
+  public mutating func markUncertain(_ failure: String) {
+    confirmed = nil
+    uncertain = true
+    error = failure
+  }
+
+  /// Never settle a choice made while the read was in flight.
+  public mutating func readBack(_ stored: Value) {
+    guard needsReadBack else { return }
+    confirmed = stored
+    uncertain = false
+    if stored == pending { error = nil }
   }
 
   /// Ends draining and clears `pending`, so `effective(_:)` falls back to the last confirmed
@@ -67,6 +87,10 @@ public struct PluginSwitchQueue<Value: Equatable & Sendable>: Sendable {
     confirmed = nil
     dirty = false
     running = false
+    if uncertain {
+      error = failure ?? error
+      return keepingErrorInQueue ? nil : error
+    }
     if keepingErrorInQueue {
       error = failure
       return nil

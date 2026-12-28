@@ -201,7 +201,10 @@ extension NotificationsModel {
     ) {
       return await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."))
     }
-    let target = Result { try BackgroundResponder.Answer(notice.host, in: self, action: .text) }
+    var owner: PushNotice.ReplyOwner?
+    let target = Result {
+      try BackgroundResponder.Answer(notice.host, in: self, action: .text) { owner = $0 }
+    }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
     defer { UIApplication.shared.endBackgroundTask(background) }
 
@@ -228,7 +231,8 @@ extension NotificationsModel {
         notice, sessionId: sessionId, feedbackShownAt: outcomeShownAt, previousWaitingCount: previousCount)
     } catch is InlineApprovalRejected, is AppLock.ExternalActionLocked {
       syncLiveActivitiesNow(force: true)
-      await couldNotAnswer(notice, because: String(localized: "Open Kettu to allow this request."), typed: typed)
+      await couldNotAnswer(
+        notice, because: String(localized: "Open Kettu to allow this request."), typed: typed, owner: owner)
     } catch let error as HostRequestError where error.isRequestGone {
       host(signedAs: notice.host)?.requestsMayDiffer(sessionId)
       await showFeedbackIfActive(
@@ -239,7 +243,7 @@ extension NotificationsModel {
       await couldNotAnswer(
         notice, title: String(localized: "Already answered or withdrawn"),
         because: String(localized: "This request was already answered or withdrawn."),
-        typed: typed)
+        typed: typed, owner: owner)
       await finishAnswered(
         notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount)
     } catch {
@@ -249,11 +253,12 @@ extension NotificationsModel {
       if PendingSend.mayHaveArrived(error) {
         return await couldNotAnswer(
           notice, title: String(localized: "Your answer may have arrived"),
-          because: String(localized: "Check the conversation before you send it again.", table: "Yuyu"), typed: typed)
+          because: String(localized: "Check the conversation before you send it again.", table: "Yuyu"), typed: typed,
+          owner: owner)
       }
       await couldNotAnswer(
         notice, because: String(localized: "\(notice.hostName) didn't get your answer. Open the request to answer it."),
-        typed: typed)
+        typed: typed, owner: owner)
     }
   }
 
@@ -266,11 +271,18 @@ extension NotificationsModel {
         notice, title: String(localized: "Your reply wasn't sent"),
         because: String(localized: "Open Kettu to allow this request."))
     }
+    let app = self.app
+    var owner = app.flatMap { app in
+      app.knownHosts.notificationHosts?.first(where: { $0.signingId == notice.host }).flatMap {
+        BackgroundResponder.replyOwner($0, account: app.account)
+      }
+    }
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a Bot")
     defer { UIApplication.shared.endBackgroundTask(background) }
     do {
       try await BackgroundResponder.sendMessage(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit, to: sessionId
+        signingHostId: notice.host, app: app, timeout: Self.answerLimit, to: sessionId,
+        captureStandaloneOwner: { owner = $0 }
       ) { client, requestId in
         _ = try await client.queue(sessionId, content: [.text(text)], requestId: requestId)
       }
@@ -284,12 +296,13 @@ extension NotificationsModel {
       if PendingSend.mayHaveArrived(error) {
         return await couldNotAnswer(
           notice, title: String(localized: "Your reply may have arrived"),
-          because: String(localized: "Check the conversation before you send it again.", table: "Yuyu"), typed: text)
+          because: String(localized: "Check the conversation before you send it again.", table: "Yuyu"), typed: text,
+          owner: owner)
       }
       await couldNotAnswer(
         notice, title: String(localized: "Your reply wasn't sent"),
         because: String(localized: "\(notice.hostName) didn't get your answer. Open the request to answer it."),
-        typed: text)
+        typed: text, owner: owner)
     }
   }
 
@@ -416,10 +429,10 @@ extension NotificationsModel {
 
   private func couldNotAnswer(
     _ notice: PushNotice, title: String = String(localized: "Your answer wasn't sent"), because text: String,
-    typed: String? = nil
+    typed: String? = nil, owner: PushNotice.ReplyOwner? = nil
   ) async {
     // Tapping it opens the request; it offers no answers itself.
-    let opened = notice.unanswered(typed: typed)
+    let opened = notice.unanswered(typed: owner == nil ? nil : typed, owner: owner)
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = text
@@ -434,8 +447,8 @@ extension NotificationsModel {
   /// when nothing is there; else the notification, which iOS took away with the tap, comes back
   /// without a sound, as the text is nowhere else.
   func open(_ notice: PushNotice, from request: UNNotificationRequest) async {
-    if request.trigger == nil, request.identifier == notice.unansweredId, let typed = notice.typed,
-      await !putInComposer(typed, of: notice),
+    if request.trigger == nil, request.identifier == notice.unansweredId, notice.typed != nil,
+      await !putInComposer(notice),
       let content = request.content.mutableCopy() as? UNMutableNotificationContent
     {
       content.sound = nil
@@ -445,12 +458,17 @@ extension NotificationsModel {
     await open(notice)
   }
 
-  /// False when the composer holds something already, which stays as it is.
-  private func putInComposer(_ text: String, of notice: PushNotice) async -> Bool {
+  /// Recheck ownership after scene attachment, immediately before touching the draft.
+  private func putInComposer(_ notice: PushNotice) async -> Bool {
     let app = await attachedApp()
     guard !app.lock.locked, !app.lock.unlocking,
-      let sessionId = notice.sessionId, let model = host(signedAs: notice.host)?.session(sessionId),
-      model.draft.isEmpty, !model.hasDraftContent
+      let host = host(signedAs: notice.host),
+      let known = app.knownHosts.notificationHosts?.first(where: { $0.id == host.id && $0.signingId == notice.host }),
+      let text = notice.replyText(for: BackgroundResponder.replyOwner(known, account: app.account)),
+      let sessionId = notice.sessionId
+    else { return false }
+    let model = host.session(sessionId)
+    guard model.draft.isEmpty, !model.hasDraftContent
     else { return false }
     model.draft = text
     return true

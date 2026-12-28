@@ -597,7 +597,11 @@ struct NewSessionView: View {
   /// on the computer the page leaves goes; what another one still holds stays there.
   private func switchHost(to next: HostModel) {
     let harness = agent.map(AgentMark.harness)
-    if holder == nil, !appliedShares.isEmpty || drafts?.shareKeys.isEmpty == false {
+    if holder == nil,
+      SessionDraft.keepOnHostSwitch(
+        hasAppliedShares: !appliedShares.isEmpty, hasShareKeys: drafts?.shareKeys.isEmpty == false,
+        hasSharedFile: drafts?.items.contains(where: { $0.sharedFile != nil }) == true)
+    {
       keepDraft()
       releaseDeferredShare()
       awaitingPlacement = nil

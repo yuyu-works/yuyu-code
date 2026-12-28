@@ -162,6 +162,11 @@ public struct SessionDraft: Codable, Hashable, Sendable {
 
   public var hasSharedFiles: Bool { !localFiles.isEmpty }
 
+  /// Older shares have a local file but no placement record or share key.
+  public static func keepOnHostSwitch(hasAppliedShares: Bool, hasShareKeys: Bool, hasSharedFile: Bool) -> Bool {
+    hasAppliedShares || hasShareKeys || hasSharedFile
+  }
+
   /// A held message must never be replayed with only part of its original content.
   public func restoring(for accountId: String?) -> SessionDraft {
     var draft = self

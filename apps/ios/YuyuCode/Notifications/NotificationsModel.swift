@@ -675,7 +675,7 @@ final class NotificationsModel {
       let opener = PushOpener.shared()
       for item in delivered {
         let request = item.request
-        guard let notice = Self.notice(of: request.content, opener: opener) else { continue }
+        guard let notice = Self.notice(of: request.content, opener: opener), notice.typed == nil else { continue }
         guard let host = host(signedAs: notice.host) else {
           // An unreadable pairing file is not evidence that the host was removed.
           if app?.knownHosts.readout.opened == true { stale.append(request.identifier) }

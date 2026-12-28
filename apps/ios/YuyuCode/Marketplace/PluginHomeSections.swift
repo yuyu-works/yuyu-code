@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // 插件在 Marketplace 中的单一家园核心区块（拆分为独立非泛型子 View，避免 Release 编译时 TypeDecoder 栈溢出）：
 // 开发版重载、挂起更新与跳过同名提示、设置与密钥抽屉、通知渠道、Bot 渠道及直达 Bots 入口、
@@ -423,7 +423,9 @@ private struct PluginChannelGroup: View {
       Text(verbatim: channel.shownTitle(locale: locale))
     } footer: {
       FormFootnoteMark {
-        if let desc = channel.shownDescription(locale: locale) {
+        if let failure = model.channelError(for: plugin.id, channel: channel.id) {
+          Text(verbatim: failure).foregroundStyle(Palette.danger)
+        } else if let desc = channel.shownDescription(locale: locale) {
           Text(verbatim: desc)
         } else {
           Text("Choose which Kettu notifications this channel delivers.")

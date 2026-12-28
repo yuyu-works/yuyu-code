@@ -127,12 +127,17 @@ extension MarketplaceModel {
     return pluginToolAgentQueues[plugin.id]?.effective(stored) ?? stored
   }
 
+  func channelError(for pluginId: String, channel: String) -> String? {
+    let queue = pluginChannelQueues[Self.channelQueueKey(pluginId, channel)]
+    return queue?.uncertain == true ? queue?.error : nil
+  }
+
   func toolAgentsError(for pluginId: String) -> String? {
     pluginToolAgentQueues[pluginId]?.error
   }
 
   func clearToolAgentsError(for pluginId: String) {
-    if pluginToolAgentQueues[pluginId]?.running == false {
+    if let queue = pluginToolAgentQueues[pluginId], !queue.running, !queue.uncertain {
       pluginToolAgentQueues[pluginId] = nil
     }
   }
@@ -145,6 +150,21 @@ extension MarketplaceModel {
   func toolAgentsDrawerClosed(for pluginId: String) {
     openToolAgentsDrawers.remove(pluginId)
     clearToolAgentsError(for: pluginId)
+  }
+
+  private func readPluginAfterFailure(_ id: String) async -> InstalledYuyuPlugin? {
+    await runPluginSerial(id) {
+      guard let plugin = try? await self.host.client.plugins().first(where: { $0.id == id }),
+        self.kettuPlugins.plugin(id) != nil
+      else { return nil }
+      self.kettuPlugins.keep(plugin)
+      return plugin
+    }
+  }
+
+  private func missingPluginReceipt(_ error: Error) -> Bool {
+    guard let request = error as? HostRequestError else { return true }
+    return request.code == "offline" || PendingSend.mayHaveArrived(request)
   }
 
   /// 更新插件某个通知渠道订阅的系统事件种类列表；连续点击时按顺序合并提交，失败时退回已确认状态。
@@ -198,7 +218,14 @@ extension MarketplaceModel {
           pluginChannelQueues[queueKey] = nil
           return
         case .failure(let error):
-          failure = String(localized: "Couldn't update notifications for \(name): \(error.localizedDescription)")
+          let message = String(localized: "Couldn't update notifications for \(name): \(error.localizedDescription)")
+          failure = message
+          if missingPluginReceipt(error) { pluginChannelQueues[queueKey]?.markUncertain(message) }
+          if pluginChannelQueues[queueKey]?.needsReadBack == true, let plugin = await readPluginAfterFailure(pluginId) {
+            pluginChannelQueues[queueKey]?.readBack(
+              PluginSwitchQueue<[String]>.normalizeChannelKinds(plugin.channelKinds?[channel] ?? []))
+            failure = pluginChannelQueues[queueKey]?.error
+          }
         }
       }
     }
@@ -227,7 +254,9 @@ extension MarketplaceModel {
       case .done:
         let keepingError = openToolAgentsDrawers.contains(pluginId)
         let toastFailure = pluginToolAgentQueues[pluginId]?.finish(error: failure, keepingErrorInQueue: keepingError)
-        if !keepingError || failure == nil { pluginToolAgentQueues[pluginId] = nil }
+        if (!keepingError || failure == nil) && pluginToolAgentQueues[pluginId]?.uncertain != true {
+          pluginToolAgentQueues[pluginId] = nil
+        }
         if let toastFailure { show(toastFailure, ok: false) }
         return
       case .send(let target):
@@ -250,7 +279,14 @@ extension MarketplaceModel {
           pluginToolAgentQueues[pluginId] = nil
           return
         case .failure(let error):
-          failure = String(localized: "Couldn't update tool agents for \(name): \(error.localizedDescription)")
+          let message = String(localized: "Couldn't update tool agents for \(name): \(error.localizedDescription)")
+          failure = message
+          if missingPluginReceipt(error) { pluginToolAgentQueues[pluginId]?.markUncertain(message) }
+          if pluginToolAgentQueues[pluginId]?.needsReadBack == true, let plugin = await readPluginAfterFailure(pluginId)
+          {
+            pluginToolAgentQueues[pluginId]?.readBack(plugin.toolAgents ?? .all)
+            failure = pluginToolAgentQueues[pluginId]?.error
+          }
         }
       }
     }

@@ -107,7 +107,7 @@ final class HostModel: Identifiable {
   /// Bots pinned on this host (`BotGroupsState.pins`), kept beside the Bots' definitions.
   private(set) var botPins: [String: BotPin] = [:]
   /// True when the host advertises global sidebar pin support (`NoProject.sidebarPins == true`).
-  var supportsSidebarPins: Bool { noProject?.supportsSidebarPins == true }
+  var supportsSidebarPins: Bool { connectionRecovery.supportsSidebarPins }
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -239,7 +239,7 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var sessionsRefreshPending = false
   @ObservationIgnored private var sessionsRefreshForceFull = false
   /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
-  @ObservationIgnored private var connectionRecovery = HostConnectionRecovery()
+  private var connectionRecovery = HostConnectionRecovery()
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
   @ObservationIgnored private var pendingReleaseThreads = false
   /// Background sign-in for a previously paired computer.
@@ -1366,10 +1366,15 @@ final class HostModel: Identifiable {
   func pinSession(_ id: String, to scope: PinScope?, failed: @escaping () -> Void = {}) {
     let appliedAt = scope != nil ? clock.hostMs() : nil
     let previous = cache.setSessionPin(id, pinnedAt: appliedAt, pinScope: scope)
-    let supportsSidebar = supportsSidebarPins
     Task {
       do {
-        try await client.pin(id, pinned: scope != nil, scope: scope, sidebarPins: supportsSidebar)
+        let supported = supportsSidebarPins
+        let legacyScratch = !supported && summary(id)?.scratch == true
+        if legacyScratch && scope == .project {
+          throw HostRequestError(code: "unsupported", message: "Host does not support No project pins.")
+        }
+        try await client.pin(
+          id, pinned: scope != nil, scope: legacyScratch && scope == .global ? nil : scope, sidebarPins: supported)
         saveLists()
       } catch {
         if let previous {
@@ -1388,11 +1393,10 @@ final class HostModel: Identifiable {
   func pinTask(_ id: String, to scope: PinScope?, failed: @escaping () -> Void = {}) {
     let appliedAt = scope != nil ? clock.hostMs() : nil
     let previous = cache.setTaskPin(id, pinnedAt: appliedAt, pinScope: scope)
-    let supportsSidebar = supportsSidebarPins
     Task {
       do {
         let updated = try await client.updateTask(
-          id, pinned: scope != nil, pinScope: scope, sidebarPins: supportsSidebar)
+          id, pinned: scope != nil, pinScope: scope, sidebarPins: supportsSidebarPins)
         cache.apply(.taskChanged(updated.summary))
         saveLists()
       } catch {
@@ -1412,10 +1416,9 @@ final class HostModel: Identifiable {
   func pinProject(_ path: String?, to scope: PinScope?, failed: @escaping () -> Void = {}) {
     let appliedAt = scope != nil ? clock.hostMs() : nil
     let previous = cache.setProjectPin(path, pinnedAt: appliedAt, pinScope: scope)
-    let supportsSidebar = supportsSidebarPins
     Task {
       do {
-        try await client.pinProject(path, pinned: scope != nil, scope: scope, sidebarPins: supportsSidebar)
+        try await client.pinProject(path, pinned: scope != nil, scope: scope, sidebarPins: supportsSidebarPins)
         saveLists()
       } catch {
         if let previous {
@@ -1442,7 +1445,7 @@ final class HostModel: Identifiable {
     let previous = cache.setBotPin(botId, pin: nextPin)
     Task {
       do {
-        try await client.pinBot(botId, pinned: scope != nil, scope: scope, sidebarPins: true)
+        try await client.pinBot(botId, pinned: scope != nil, scope: scope, sidebarPins: supportsSidebarPins)
         saveLists()
       } catch {
         withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy(duration: 0.28)) {
@@ -1473,13 +1476,13 @@ final class HostModel: Identifiable {
 
   /// Unarchives a session, and when `restorePin` is given restores the pin it carried before archiving.
   func unarchive(_ id: String, restorePin: PinScope? = nil) {
-    let supportsSidebar = supportsSidebarPins
     let scratch = summary(id)?.scratch ?? false
     run {
       try await self.client.unarchive(id)
       guard let restorePin else { return }
+      let supportsSidebar = self.supportsSidebarPins
       if restorePin == .sidebar && !supportsSidebar { return }
-      let scope: PinScope? = (scratch && restorePin == .project && !supportsSidebar) ? .global : restorePin
+      let scope: PinScope? = scratch && !supportsSidebar ? nil : restorePin
       try await self.client.pin(id, pinned: true, scope: scope, sidebarPins: supportsSidebar)
     }
   }
@@ -1506,7 +1509,6 @@ final class HostModel: Identifiable {
 
   /// Unarchives a workflow task and restores its previous pin place when given.
   func unarchiveTask(_ id: String, restorePin: PinScope? = nil) {
-    let supportsSidebar = supportsSidebarPins
     run {
       let restored = try await self.client.updateTask(id, archived: false)
       self.cache.apply(.taskChanged(restored.summary))
@@ -1514,6 +1516,7 @@ final class HostModel: Identifiable {
         self.saveLists()
         return
       }
+      let supportsSidebar = self.supportsSidebarPins
       if restorePin == .sidebar && !supportsSidebar {
         self.saveLists()
         return
@@ -2578,6 +2581,7 @@ final class HostModel: Identifiable {
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
         } else {
+          refreshSidebarPins()
           scheduleSessionsRefresh(forceFull: false)
           if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
           if botOrderUnsent { settleBotOrder() }
@@ -2611,8 +2615,10 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
+        refreshSidebarPins()
         screens.resumed()
         scheduleSessionsRefresh(forceFull: false)
       }
@@ -2761,7 +2767,12 @@ final class HostModel: Identifiable {
         case .botOrderChanged:
           if botOrderUnsent { settleBotOrder() }
         // It carries all of them.
-        case .projectsChanged: gaps[.projects] = nil
+        case .projectsChanged(_, let noProject):
+          gaps[.projects] = nil
+          if let noProject {
+            connectionRecovery.recordSidebarPins(
+              noProject.supportsSidebarPins, revision: connectionRecovery.pinRevision)
+          }
         default: break
         }
       }
@@ -3005,6 +3016,17 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Resumes and route changes can skip the full list reload.
+  private func refreshSidebarPins() {
+    let revision = connectionRecovery.pinRevision
+    Task { [weak self] in
+      guard let self, revision == connectionRecovery.pinRevision,
+        let value = try? await client.noProject()
+      else { return }
+      connectionRecovery.recordSidebarPins(value.supportsSidebarPins, revision: revision)
+    }
+  }
+
   private func cancelSessionsRefresh() {
     sessionsRefreshTask?.cancel()
     sessionsRefreshTask = nil
@@ -3165,6 +3187,7 @@ final class HostModel: Identifiable {
     async let targetsList = try? client.botTargets()
     let settingsAskedAt = settingsRevision
     async let hostSettings = try? client.cloudAndAgentOrder()
+    let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
     async let inboxList = try? client.agentInboxList(status: .all)
     async let providersList = try? client.listProviders()
@@ -3201,10 +3224,14 @@ final class HostModel: Identifiable {
       setCloudEnabled(settings.cloudEnabled)
       agentOrder = settings.agentOrder
     }
-    if let noProject { cache.load(noProject: noProject) }
-    if cache.noProject?.supportsSidebarPins == true, let botGroups = try? await client.botGroups() {
+    if let noProject, connectionRecovery.recordSidebarPins(noProject.supportsSidebarPins, revision: pinRevision) {
+      cache.load(noProject: noProject)
+    }
+    if supportsSidebarPins {
+      let groupsRevision = connectionRecovery.pinRevision
+      let botGroups = try? await client.botGroups()
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-      cache.load(botPins: botGroups.pins)
+      if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
     if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
     if let loadedProviders { providers = loadedProviders }
