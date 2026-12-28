@@ -51,6 +51,9 @@ const MAX_CLIENT_FIELD = 64
 /** The hello's feature of a desktop app, whose main runs the browser calls of the turns it sends. */
 export const BROWSER_FEATURE = 'browser'
 
+/** The host accepts paired phones' selections of existing desktop tabs. */
+export const BROWSER_SELECT_TAB_FEATURE = 'browser-select-tab'
+
 /**
  * The hello's feature of a client that reads an image the host keeps in its thread store by its
  * hash, asking `sessions.blob` for the bytes as it shows it. Others get the bytes in the thread.

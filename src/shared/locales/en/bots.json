@@ -506,7 +506,7 @@
     "paletteLabel": "Color palette",
     "uploadTitle": "Upload custom square avatar",
     "uploadButton": "Choose image",
-    "uploadHint": "PNG, JPG or WebP, automatically cropped to square and compressed to ≤64 KB.",
+    "uploadHint": "One PNG, JPG or WebP, cropped square and compressed to ≤64 KB. For an avatar that changes with status, pick a preset or pack in {{tab}}. Get packs from Marketplace.",
     "uploadTooLarge": "Image could not be compressed under 64 KB.",
     "presets": {
       "whale": "Origami Whale",
@@ -692,6 +692,10 @@
     "wantsMigrateProject": "migrate a folder grant to a project grant",
     "addedLine": "Added to grants: <b>{{name}}</b> ({{level}})",
     "promotedLine": "Added as project & authorized: <b>{{name}}</b> ({{level}})",
+    "registrationIncomplete": "The grant for {{name}} ({{level}}) was saved. Project registration and current folder access are unconfirmed.",
+    "registrationAvailable": "Couldn’t confirm project registration. The Bot can still access {{name}} ({{level}}). Try adding the project again.",
+    "registrationUnavailable": "Couldn’t confirm project registration. The Bot can’t access {{name}} yet. Try adding the project again.",
+    "registrationArchived": "“{{name}}” is archived. To show it in the sidebar, restore it from Archived projects in Settings.",
     "unregisteredLine": "Removed from sidebar: <b>{{name}}</b>",
     "migratedLine": "Migrated to project grant: <b>{{name}}</b> ({{level}})",
     "onceLine": "Allowed just this once: <b>{{name}}</b> ({{level}})",
@@ -1152,6 +1156,8 @@
     "moveConfirm": "Move",
     "movedToast": "{{name}} now lives on {{host}}.",
     "backToChat": "Back to chat",
+    "botSettings": "Bot settings",
+    "manageBot": "Manage Bot",
     "agentAndModel": "Agent and model",
     "chatsGroup": "Chats",
     "chatAgentHint": "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its tray",
@@ -1408,6 +1414,7 @@
     "keepAsking": "Keep asking me"
   },
   "state": {
+    "agentUnavailable": "The current agent or model is unavailable",
     "pausedTitle": "{{name}} is paused",
     "pausedBody": "It takes no new work until you resume it.",
     "pausedBodyActive_one": "It takes no new work; the {{count}} job in hand finishes as usual.",

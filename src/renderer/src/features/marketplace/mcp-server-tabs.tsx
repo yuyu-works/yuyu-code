@@ -54,7 +54,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { changeServer, goesTo, setServerAgents } from './actions'
+import { changeServer, goesTo, setServerAgents, setServerProjects } from './actions'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
 import { startVisiblePoll, useAgentName, useMcpToolChanges } from './hooks'
 import { McpSignIn } from './mcp-sign-in'
@@ -222,12 +222,7 @@ export function McpProjectsChoice({ server }: { server: MarketServer }) {
   )
   const mode: ProjectsMode = server.projects?.mode ?? 'all'
   const paths = server.projects?.paths ?? []
-  const save = (next: McpProjects | null) =>
-    void changeServer(scope, server.id, (current) => {
-      const rest = { ...current }
-      delete rest.projects
-      return next ? { ...rest, projects: next } : rest
-    })
+  const save = (next: McpProjects | null) => void setServerProjects(scope, server, next)
   return (
     <div className="k-mcp-projects">
       <SegmentedControl<ProjectsMode>
