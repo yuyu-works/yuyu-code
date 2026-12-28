@@ -86,6 +86,21 @@ async function connected(enabled = true, taskResult = null) {
   return { store, client, securityLock, accountSession, prompts, sent, entry, allow };
 }
 
+test('a local offline cancellation at the first frame rejects the stale transcript approval', async () => {
+  const { store, sent } = await connected(false);
+  const permission = { requestId: 'p', sessionId: 's', toolKind: 'read', title: 'cat file', filePath: 'file',
+    rawInput: 'cat file', options: [{ optionId: 'one', kind: 'allow_once' }] };
+  store.threads['h1/s'].entries = [{ id: 'e', kind: 'permission', permission }];
+  store.connections.get('h1').send = async (_raw, _upload, _onRaw, canSend) => {
+    assert.equal(canSend(false, false), true);
+    permission.commandInput = JSON.stringify({ command: 'cat file', cwd: '/demo/sub' });
+    assert.equal(canSend(false, true), false);
+    throw new Error('offline');
+  };
+  await assert.rejects(store.resolvePermission('h1/s', 'p', 'one'), HostRequestNotStarted);
+  assert.deepEqual(sent, []);
+});
+
 for (const enabled of [true, false]) {
   for (const [toolKind, command] of [['read', 'cat file'], ['search', 'rg term']]) {
     test(`a queued ${toolKind} approval needs a fresh review when a directory appears (verification ${enabled})`, async () => {

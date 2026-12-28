@@ -9829,8 +9829,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return { status: 'answered' };
     } catch (error) {
       if (error instanceof AnswerNotShown) throw error as Error;
-      if (requestKind === 'permission' && !batchCurrent && error instanceof HostRequestNotStarted) {
-        return { status: 'failed', notStarted: true, error: error.message };
+      if (requestKind === 'permission' && !batchCurrent && (error instanceof HostRequestNotStarted ||
+        (reviewGuard && isUnsentHostRequest(error as Error)))) {
+        return { status: 'failed', notStarted: true, error: (error as Error).message };
       }
       if (requestKind === 'mcp_ask' && error instanceof HostRequestNotStarted) {
         return { status: 'failed', verificationFailed: true, error: error.message };
@@ -9863,8 +9864,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               return { status: 'answered' };
             } catch (fallbackErr) {
               if (fallbackErr instanceof AnswerNotShown) throw fallbackErr as Error;
-              if (requestKind === 'permission' && fallbackErr instanceof HostRequestNotStarted) {
-                return { status: 'failed', notStarted: true, error: fallbackErr.message };
+              if (requestKind === 'permission' && (fallbackErr instanceof HostRequestNotStarted ||
+                (reviewGuard && isUnsentHostRequest(fallbackErr as Error)))) {
+                return { status: 'failed', notStarted: true, error: (fallbackErr as Error).message };
               }
               const fbCode = (fallbackErr as HostCallError)?.code;
               if (fbCode === 'not_found') {
