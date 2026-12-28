@@ -385,7 +385,7 @@ fun BoardPanelScreen(
                                             runCatching {
                                                 host.client.stopTask(sessionRef.sessionId, task.id)
                                                 sessionModel.reloadSnapshot()
-                                                app.showToast(YuyuStrings.t("Stopped"))
+                                                app.showToast(YuyuStrings.t("Stop requested"))
                                             }.onFailure { err ->
                                                 app.showToast(err.message ?: YuyuStrings.t("Could not stop task"))
                                             }

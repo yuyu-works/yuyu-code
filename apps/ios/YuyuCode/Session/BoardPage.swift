@@ -383,6 +383,7 @@ private struct StopTask: View {
       stopping = true
       Task {
         defer { stopping = false }
+        guard session.boardWork.liveTask(task.id)?.status == .running else { return }
         do {
           try await session.host.client.stopTask(session.id, taskId: task.id)
         } catch {
@@ -407,29 +408,36 @@ struct BackgroundTaskPage: View {
   @State private var copied = false
   @State private var failure: String?
 
-  private var task: YuyuKit.BackgroundTask? { session.session?.background?.first { $0.id == taskId } }
-
   var body: some View {
-    Group {
+    let work = session.boardWork
+    let task = work.liveTask(taskId)
+    return Group {
       if let task {
         content(task)
+      } else if work.refreshing {
+        Text("Updating…")
+      } else if !work.live {
+        Text("Reconnect to update the board.", tableName: "Yuyu")
       } else {
         ContentUnavailableView("This command is gone", image: .terminal)
       }
     }
-    .task(id: task?.status == .running) {
-      repeat {
+    .task(id: task?.status) {
+      guard let status = task?.status else { return }
+      while !Task.isCancelled && session.boardWork.liveTask(taskId)?.status == status {
         do {
           let read = try await session.host.client.taskOutput(session.id, taskId: taskId)
+          guard !Task.isCancelled, session.boardWork.liveTask(taskId)?.status == status else { return }
           output = read.output
           truncated = read.truncated
           error = nil
         } catch {
+          guard !Task.isCancelled, session.boardWork.liveTask(taskId)?.status == status else { return }
           self.error = error.localizedDescription
         }
-        guard task?.status == .running else { return }
+        guard status == .running else { return }
         try? await Task.sleep(for: .seconds(2))
-      } while !Task.isCancelled
+      }
     }
   }
 
@@ -517,6 +525,7 @@ struct BackgroundTaskPage: View {
             stopping = true
             Task {
               defer { stopping = false }
+              guard session.boardWork.liveTask(taskId)?.status == .running else { return }
               do {
                 try await session.host.client.stopTask(session.id, taskId: taskId)
               } catch {
@@ -524,7 +533,7 @@ struct BackgroundTaskPage: View {
               }
             }
           }
-          .disabled(stopping || !session.host.state.isConnected)
+          .disabled(stopping || session.boardWork.liveTask(taskId)?.status != .running)
           .accessibilityLabel(Text("Stop \(command)"))
         }
       }

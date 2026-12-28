@@ -10,6 +10,25 @@ class SessionBoardWorkTest {
     private val task = BackgroundTask("t", "shell", "Build")
 
     @Test
+    fun clearedHostReportOverridesStaleDescendants() {
+        val rows = listOf(agent("a"), agent("b", "a").copy(status = SessionStatus.STARTING))
+        fun work(fields: String, extra: List<SessionSummary> = emptyList()): SessionBoardWork {
+            val root = ModelJson.decodeFromString<SessionSummary>(
+                """{"id":"p","agentId":"a","projectPath":"/p","status":"ready","origin":"user"$fields}""",
+            )
+            return sessionBoardWork("p", rows + root + extra, listOf(task.copy(status = BackgroundTask.Status.STOPPED)), true)
+        }
+        assertEquals(2, work("").agentCount)
+        val cleared = work(""","stillRunning":null""")
+        assertEquals(false, cleared.hasWork)
+        assertEquals(emptyList<SessionSummary>(), cleared.runningAgents)
+        assertEquals(0, work(""","stillRunning":{"commands":1,"subagents":0}""").agentCount)
+        val waiting = work(""","stillRunning":{"subagents":1}""", listOf(agent("ask").copy(permissionCount = 1)))
+        assertEquals(listOf("ask"), waiting.waitingAgents.map { it.id })
+        assertEquals(false, waiting.hasWork)
+    }
+
+    @Test
     fun currentThreadAndReconnect() {
         val sessions = listOf(agent("p", "other").copy(status = SessionStatus.READY), agent("a"))
         fun work(id: String, tasks: List<BackgroundTask>, live: Boolean = true) =

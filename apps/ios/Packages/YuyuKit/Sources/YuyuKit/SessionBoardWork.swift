@@ -16,6 +16,12 @@ public struct SessionBoardWork {
   public var lastCount: Int { agentCount + taskCount }
   public var runningCount: Int { live ? lastCount : 0 }
 
+  /// A detail page can read output or offer actions only from the current snapshot.
+  public func liveTask(_ id: String) -> BackgroundTask? {
+    guard live else { return nil }
+    return boardTasks.first { $0.id == id } ?? finishedTasks.first { $0.id == id }
+  }
+
   public init(
     id: String, summaries: [String: SessionSummary], index: HomeTreeIndex,
     tasks: [BackgroundTask], live: Bool, hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
@@ -44,7 +50,6 @@ public struct SessionBoardWork {
         }
       }
     }
-    runningAgents = active
     waitingAgents = waiting
     endedAgents = ended.sorted { $0.updatedAt > $1.updatedAt }
     let latest = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next }).values
@@ -55,7 +60,12 @@ public struct SessionBoardWork {
     }
     func count(_ value: Int?) -> Int { min(1_000_000, max(0, value ?? 0)) }
     let reported = count(still?.subagents)
-    let agents = max(active.count, reported - approvals.count, min(reported, workers))
+    // Older hosts omit the field. Sub-agent roots never report their own totals.
+    let agents =
+      still == nil || summaries[id]?.origin == .subagent
+      ? active.count : max(reported - approvals.count, min(reported, workers))
+    // If the host counts fewer workers, the flags cannot tell which rows are stale.
+    runningAgents = active.count <= agents ? active : []
     agentCount = agents
     boardTasks = latest.filter { $0.status == .running }.sorted { $0.startedAt > $1.startedAt }
     var scheduled = 0

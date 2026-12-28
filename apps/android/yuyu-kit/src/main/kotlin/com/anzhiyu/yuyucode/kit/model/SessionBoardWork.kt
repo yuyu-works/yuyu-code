@@ -58,11 +58,17 @@ fun sessionBoardWork(
     }
     val latest = tasks.associateBy { it.id }.values
     // The host reports the larger of two counts. Only the tree includes waiting agents.
-    val still = summaries[id]?.stillRunning ?: StillRunning()
+    val root = summaries[id]
+    val still = root?.stillRunning ?: StillRunning()
     val workers = swarmMembers.count {
         it.role != SwarmMemberRole.COORDINATOR && it.state == SwarmMemberState.WORKING && it.sessionId !in approvals
     }
-    val agents = maxOf(active.size, still.subagents - approvals.size, minOf(still.subagents, workers))
+    // Older hosts omit the field. Sub-agent roots never report their own totals.
+    val agents = if (root?.stillRunning == null || root.origin == SessionOrigin.SUBAGENT) {
+        active.size
+    } else {
+        maxOf(still.subagents - approvals.size, minOf(still.subagents, workers))
+    }
     val boardTasks = latest.filter { it.status == BackgroundTask.Status.RUNNING }.sortedByDescending { it.startedAt }
     var scheduled = 0
     var monitors = 0
@@ -81,7 +87,8 @@ fun sessionBoardWork(
     val taskCount = maxOf(commands, still.commands + still.workflows) +
         maxOf(monitors, still.monitors) + maxOf(scheduled, still.scheduled)
     return SessionBoardWork(
-        runningAgents = active,
+        // If the host counts fewer workers, the flags cannot tell which rows are stale.
+        runningAgents = if (active.size <= agents) active else emptyList(),
         waitingAgents = waiting,
         endedAgents = ended.sortedByDescending { it.updatedAt },
         boardTasks = boardTasks,

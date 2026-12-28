@@ -16,6 +16,50 @@ import Testing
 
   private let task = BackgroundTask(id: "t", kind: "shell", title: "Build", status: .running, startedAt: 1)
 
+  @Test func clearedHostReportOverridesStaleDescendants() throws {
+    func work(_ fields: String, waiting: Bool = false) throws -> SessionBoardWork {
+      let root = try JSONDecoder().decode(
+        SessionSummary.self,
+        from: Data(
+          """
+          {"id":"p","agentId":"a","projectPath":"/p","scratch":false,"status":"ready","attention":"none",
+           "permissionCount":0,"createdAt":1,"updatedAt":2,"origin":"user","missing":false\(fields)}
+          """.utf8))
+      var rows = try ["p": root, "a": child("a"), "b": child("b", parent: "a", status: "starting")]
+      if waiting { rows["ask"] = try child("ask", status: "awaiting_permission") }
+      var stopped = task
+      stopped.status = .stopped
+      return SessionBoardWork(
+        id: "p", summaries: rows, index: HomeTreeBuilder.build(summaries: rows, tasks: [:], projects: []).index,
+        tasks: [stopped], live: true)
+    }
+    #expect(try work("").agentCount == 2)
+    let cleared = try work(#","stillRunning":null"#)
+    #expect(!cleared.hasWork)
+    #expect(cleared.runningAgents.isEmpty)
+    #expect(try work(#","stillRunning":{"commands":1,"subagents":0}"#).agentCount == 0)
+    let waiting = try work(#","stillRunning":{"subagents":1}"#, waiting: true)
+    #expect(waiting.waitingAgents.map(\.id) == ["ask"])
+    #expect(!waiting.hasWork)
+  }
+
+  @Test func detailFollowsLastUpdateAndRequiresFreshSnapshot() {
+    func work(_ tasks: [BackgroundTask], live: Bool = true, awaiting: Bool = false) -> SessionBoardWork {
+      SessionBoardWork(
+        id: "p", summaries: [:], index: HomeTreeIndex(), tasks: tasks, live: live, awaitingSnapshot: awaiting)
+    }
+    var stopped = task
+    stopped.status = .stopped
+    stopped.title = "Stopped build"
+    let done = work([task, stopped])
+    #expect(done.liveTask("t")?.status == .stopped)
+    #expect(done.liveTask("t")?.title == done.finishedTasks.first?.title)
+    #expect(work([task], live: false).liveTask("t") == nil)
+    #expect(work([task], awaiting: true).liveTask("t") == nil)
+    #expect(work([]).liveTask("t") == nil)
+    #expect(work([stopped, task]).liveTask("t")?.status == .running)
+  }
+
   @Test func currentThreadAndReconnect() throws {
     let a = try child("a")
     let p = try child("p", parent: "other", status: "ready")
