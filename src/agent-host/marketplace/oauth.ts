@@ -19,7 +19,7 @@ import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { hostFetch } from '../network'
 import { renderOAuthLanding, type OAuthLandingKind } from './oauth-landing'
-import { LocalizedError } from '../localized-error'
+import { SignInError, signInError } from './sign-in-error'
 import {
   assertMcpUrl,
   createGuardedOAuthFetch,
@@ -325,10 +325,7 @@ export async function probe(
     }
   }
   if (!response.ok) {
-    throw new LocalizedError({
-      key: 'marketConnect.serverStatus',
-      params: { status: response.status },
-    })
+    throw new SignInError('marketConnect.serverStatus', response.status)
   }
   const session = response.headers.get('mcp-session-id')
   if (session) {
@@ -433,17 +430,6 @@ function sendLanding(
   })
 }
 
-function sanitizeLandingError(error: unknown): string {
-  const err = error as { message?: string; errorCode?: string; name?: string } | null
-  const message = typeof err?.message === 'string' ? err.message.trim() : ''
-  const code = typeof err?.errorCode === 'string' ? err.errorCode.trim() : ''
-  const raw =
-    message && code && !message.includes(code)
-      ? `${code}: ${message}`
-      : message || code || (error instanceof Error ? error.name : String(error ?? ''))
-  return raw.replace(/\s+/g, ' ').trim().slice(0, 260)
-}
-
 /**
  * Waits for the service to send the browser back to a loopback port, for one sign-in.
  * When an authorization code arrives, holds the HTTP response open until token exchange finishes
@@ -495,22 +481,19 @@ async function callback(context: LandingContext): Promise<{
     settled = true
     if (error || !code) {
       const denied = error === 'access_denied'
-      const reason = (url.searchParams.get('error_description') ?? error ?? 'no code').slice(0, 300)
+      const failure = new SignInError(
+        denied ? 'marketConnect.denied' : 'marketConnect.refused',
+        undefined,
+        error,
+      )
       void sendLanding(
         res,
         200,
         denied ? 'cancelled' : 'failed',
         context,
-        denied ? undefined : reason,
+        denied ? undefined : failure.log,
       )
-      reject(
-        denied
-          ? new LocalizedError({ key: 'marketConnect.denied' })
-          : new LocalizedError({
-              key: 'marketConnect.refused',
-              params: { reason },
-            }),
-      )
+      reject(failure)
       return
     }
     // Hold the response until browserLogin finishes exchanging the authorization code.
@@ -595,9 +578,9 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
     allowLocalFetch,
   )
   const metadata = info.authorizationServerMetadata
-  if (!metadata) throw new LocalizedError({ key: 'marketConnect.noAuthServer' })
+  if (!metadata) throw new SignInError('marketConnect.noAuthServer')
   if (!metadata.code_challenge_methods_supported?.includes('S256')) {
-    throw new LocalizedError({ key: 'marketConnect.noPkce' })
+    throw new SignInError('marketConnect.noPkce')
   }
   const resource = resourceFor(sdk, options.url, info.resourceMetadata?.resource)
   const scope = options.probe.scope ?? info.resourceMetadata?.scopes_supported?.join(' ')
@@ -616,30 +599,11 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
       application_type: 'native',
     }
     let registrationStatus: number | undefined
-    let registrationHost: string | undefined
-    let registrationHasOAuthDescription = false
-    const registerFetch = registrationFetch((async (
-      input: Parameters<Fetch>[0],
-      init?: RequestInit,
-    ) => {
-      const target = input instanceof Request ? input.url : String(input)
-      registrationHost = URL.parse(target)?.host ?? undefined
+    const registerFetch = registrationFetch(async (input, init) => {
       const response = await fetchFn(input, init)
       registrationStatus = response.status
-      if (response.status === 403) {
-        try {
-          const parsed = JSON.parse(await response.clone().text()) as unknown
-          registrationHasOAuthDescription =
-            isRecord(parsed) &&
-            typeof parsed.error === 'string' &&
-            typeof parsed.error_description === 'string' &&
-            parsed.error_description.trim().length > 0
-        } catch {
-          registrationHasOAuthDescription = false
-        }
-      }
       return response
-    }) as Fetch)
+    })
     let registered: Awaited<ReturnType<typeof sdk.registerClient>>
     try {
       registered = await sdk.registerClient(info.authorizationServerUrl, {
@@ -649,17 +613,10 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
         fetchFn: registerFetch,
       })
     } catch (error) {
-      if (registrationStatus === 403 && !registrationHasOAuthDescription) {
-        throw new LocalizedError({
-          key: 'marketConnect.registrationForbidden',
-          params: {
-            host:
-              registrationHost ??
-              URL.parse(metadata.registration_endpoint ?? info.authorizationServerUrl)?.host ??
-              info.authorizationServerUrl,
-          },
-        })
-      }
+      if (registrationStatus === 403)
+        throw new SignInError('marketConnect.registrationForbidden', registrationStatus)
+      if (registrationStatus && registrationStatus >= 400)
+        throw signInError(error, registrationStatus)
       throw error
     }
     const client: OAuthClientInformationMixed = {
@@ -680,17 +637,14 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
     let timer: ReturnType<typeof setTimeout> | null = null
     const done = (async (): Promise<SignIn> => {
       const timeout = new Promise<never>((_, fail) => {
-        timer = setTimeout(
-          () => fail(new LocalizedError({ key: 'marketConnect.timedOut' })),
-          timeoutMs,
-        )
+        timer = setTimeout(() => fail(new SignInError('marketConnect.timedOut')), timeoutMs)
       })
       try {
         let code: string
         try {
           code = await Promise.race([back.code(state), timeout])
         } catch (error) {
-          if (error instanceof LocalizedError) {
+          if (error instanceof SignInError) {
             if (error.key === 'marketConnect.denied') {
               options.onCallbackSettled?.('cancelled')
             } else if (error.key === 'marketConnect.refused') {
@@ -700,6 +654,7 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
           throw error
         }
         let tokens: OAuthTokens
+        let exchangeStatus: number | undefined
         try {
           tokens = await sdk.exchangeAuthorization(info.authorizationServerUrl, {
             metadata,
@@ -708,12 +663,17 @@ export async function browserLogin(options: BrowserOptions): Promise<BrowserLogi
             codeVerifier: started.codeVerifier,
             redirectUri: back.redirectUrl,
             resource,
-            fetchFn,
+            fetchFn: async (input, init) => {
+              const response = await fetchFn(input, init)
+              exchangeStatus = response.status
+              return response
+            },
           })
         } catch (error) {
-          await back.answer(502, 'failed', sanitizeLandingError(error))
+          const failure = signInError(error, exchangeStatus)
+          await back.answer(502, 'failed', failure.log)
           options.onCallbackSettled?.('failed')
-          throw error
+          throw failure
         }
         const sign: SignIn = {
           v: 1,
@@ -772,20 +732,15 @@ async function formPost(
   fetcher: Fetch,
   url: string,
   form: Record<string, string>,
-): Promise<Record<string, unknown>> {
+): Promise<{ body: Record<string, unknown>; status: number }> {
   const response = await fetcher(url, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(form),
   })
   const body = (await response.json().catch(() => null)) as unknown
-  if (!isRecord(body)) {
-    throw new LocalizedError({
-      key: 'marketConnect.hostStatus',
-      params: { host: new URL(url).host, status: response.status },
-    })
-  }
-  return body
+  if (!isRecord(body)) throw new SignInError('marketConnect.serverStatus', response.status)
+  return { body, status: response.status }
 }
 
 /**
@@ -805,14 +760,14 @@ export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> 
   const issuer = resourceMetadata.authorization_servers?.[0]
   if (issuer) parseMcpUrl(issuer, allowLocalFetch, 'OAuth authorization server')
   const clientId = issuer ? DEVICE_CLIENTS[issuer] : undefined
-  if (!issuer || !clientId) throw new LocalizedError({ key: 'marketConnect.noApp' })
+  if (!issuer || !clientId) throw new SignInError('marketConnect.noApp')
   const metadata = (await sdk.discoverAuthorizationServerMetadata(issuer, { fetchFn })) as
     (AuthorizationServerMetadata & { device_authorization_endpoint?: string }) | undefined
   const deviceEndpoint = metadata?.device_authorization_endpoint
-  if (!metadata || !deviceEndpoint) throw new LocalizedError({ key: 'marketConnect.noDevice' })
+  if (!metadata || !deviceEndpoint) throw new SignInError('marketConnect.noDevice')
   validateAuthMetadata(metadata, allowLocalFetch)
   const scope = resourceMetadata.scopes_supported?.join(' ')
-  const started = await formPost(fetchFn, deviceEndpoint, {
+  const { body: started, status: startStatus } = await formPost(fetchFn, deviceEndpoint, {
     client_id: clientId,
     ...(scope ? { scope } : {}),
   })
@@ -820,11 +775,10 @@ export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> 
   const userCode = text(started.user_code)
   const verificationUri = text(started.verification_uri)
   if (!deviceCode || !userCode || !verificationUri) {
-    const reason = text(started.error_description) ?? text(started.error)
-    throw new LocalizedError(
-      reason
-        ? { key: 'marketConnect.deviceNotStarted', params: { reason } }
-        : { key: 'marketConnect.deviceNoCode' },
+    throw new SignInError(
+      started.error ? 'marketConnect.deviceNotStarted' : 'marketConnect.deviceNoCode',
+      startStatus,
+      started.error,
     )
   }
   parseMcpUrl(verificationUri, allowLocalFetch, 'OAuth verification URI')
@@ -837,9 +791,9 @@ export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> 
       await sleep(interval)
       if (cancelled) throw new LoginCancelled()
       if (options.now() >= expiresAt) {
-        throw new LocalizedError({ key: 'marketConnect.codeExpired' })
+        throw new SignInError('marketConnect.codeExpired')
       }
-      const answer = await formPost(fetchFn, metadata.token_endpoint, {
+      const { body: answer, status } = await formPost(fetchFn, metadata.token_endpoint, {
         client_id: clientId,
         device_code: deviceCode,
         grant_type: DEVICE_GRANT,
@@ -851,16 +805,12 @@ export async function deviceLogin(options: DeviceOptions): Promise<DeviceLogin> 
         interval += 5_000
         continue
       }
-      if (error === 'expired_token') throw new LocalizedError({ key: 'marketConnect.codeExpired' })
-      if (error === 'access_denied') throw new LocalizedError({ key: 'marketConnect.denied' })
-      if (error) {
-        throw new LocalizedError({
-          key: 'marketConnect.refused',
-          params: { reason: text(answer.error_description) ?? error },
-        })
-      }
+      if (error === 'expired_token')
+        throw new SignInError('marketConnect.codeExpired', status, error)
+      if (error === 'access_denied') throw new SignInError('marketConnect.denied', status, error)
+      if (error) throw new SignInError('marketConnect.refused', status, error)
       const access = text(answer.access_token)
-      if (!access) throw new LocalizedError({ key: 'marketConnect.noToken' })
+      if (!access) throw new SignInError('marketConnect.noToken', status)
       const tokens = keptTokens(
         {
           access_token: access,
@@ -916,7 +866,7 @@ async function accountOf(issuer: string, token: string, fetcher: Fetch): Promise
 }
 
 /** A renewal the service refused, or a sign-in with nothing to renew with: it must be done again. */
-export class RenewalRefused extends LocalizedError {}
+export class RenewalRefused extends SignInError {}
 
 // The token endpoint's errors that say nothing about the refresh token, so it is tried again later.
 const PASSING_ERRORS: ReadonlySet<string> = new Set([
@@ -925,27 +875,12 @@ const PASSING_ERRORS: ReadonlySet<string> = new Set([
   'too_many_requests',
 ])
 
-interface OAuthErrorPayload {
-  code: string
-  description?: string
-}
-
-async function readOAuthErrorPayload(response: Response): Promise<OAuthErrorPayload | null> {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(await response.clone().text())
-  } catch {
-    return null
-  }
-  if (!isRecord(parsed)) return null
-  const code = text(parsed.error)?.trim()
-  if (!code) return null
-  const description = text(parsed.error_description)?.trim()
-  return { code, ...(description ? { description } : {}) }
-}
-
-function formatOAuthError(code: string, description?: string): string {
-  return description ? `${code} (${description})` : code
+async function readOAuthErrorCode(response: Response): Promise<string | undefined> {
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null)
+  return isRecord(body) ? text(body.error)?.trim() : undefined
 }
 
 /**
@@ -961,7 +896,7 @@ export async function renew(
 ): Promise<SignIn> {
   const refresh = sign.tokens?.refresh
   if (!refresh || !sign.issuer || !sign.client)
-    throw new RenewalRefused({ key: 'marketConnect.renewExpired' })
+    throw new RenewalRefused('marketConnect.renewExpired')
   const allowLocalFetch = options.allowLocalFetch ?? false
   parseMcpUrl(sign.url, allowLocalFetch, 'MCP endpoint')
   parseMcpUrl(sign.issuer, allowLocalFetch, 'OAuth authorization server')
@@ -969,27 +904,21 @@ export async function renew(
   const sdk = await loadAuth()
   const metadata = await sdk.discoverAuthorizationServerMetadata(sign.issuer, { fetchFn: guarded })
   // Without it the SDK would guess the token endpoint; every sign-in had metadata when it was made.
-  if (!metadata) throw new LocalizedError({ key: 'marketConnect.noMetadata' })
+  if (!metadata) throw new SignInError('marketConnect.noMetadata')
   validateAuthMetadata(metadata, allowLocalFetch)
-  const captured: { error: OAuthErrorPayload | null } = { error: null }
-  const tokenFetch: Fetch = (async (input: Parameters<Fetch>[0], init?: RequestInit) => {
+  let status: number | undefined
+  let oauthCode: string | undefined
+  const tokenFetch: Fetch = async (input, init) => {
     const response = await guarded(input, init)
-    const oauthError = await readOAuthErrorPayload(response)
-    if (oauthError) {
-      captured.error = oauthError
-      // Some OAuth token endpoints (such as GitHub) return HTTP 200 with a JSON `{ error }` body.
-      // Reject before the SDK tries to parse it as a token payload and loses the OAuth error code.
-      if (response.ok) {
-        void response.body?.cancel()
-        const error = new Error(
-          formatOAuthError(oauthError.code, oauthError.description),
-        ) as Error & { errorCode: string }
-        error.errorCode = oauthError.code
-        throw error
-      }
+    status = response.status
+    oauthCode = await readOAuthErrorCode(response)
+    // Some token endpoints return HTTP 200 with an OAuth error.
+    if (oauthCode && response.ok) {
+      void response.body?.cancel()
+      throw new SignInError('marketConnect.refused', status, oauthCode)
     }
     return response
-  }) as Fetch
+  }
   let tokens: OAuthTokens
   try {
     tokens = await sdk.refreshAuthorization(sign.issuer, {
@@ -1000,24 +929,12 @@ export async function renew(
       fetchFn: tokenFetch,
     })
   } catch (error) {
-    const tokenError = captured.error
-    const { message, errorCode } = error as { message?: string; errorCode?: unknown }
-    const code = tokenError?.code ?? (typeof errorCode === 'string' ? errorCode : undefined)
-    const description = tokenError ? tokenError.description : message?.trim() || undefined
-    if (code && !PASSING_ERRORS.has(code)) {
-      throw new RenewalRefused({
-        key: 'marketConnect.renewRefused',
-        params: { reason: formatOAuthError(code, description) },
-      })
+    const code = oauthCode ?? (error as { errorCode?: unknown } | null)?.errorCode
+    if (typeof code === 'string' && code && !PASSING_ERRORS.has(code)) {
+      throw new RenewalRefused('marketConnect.renewRefused', status, code)
     }
-    if (tokenError) {
-      const transient = new Error(
-        formatOAuthError(tokenError.code, tokenError.description),
-      ) as Error & { errorCode: string }
-      transient.errorCode = tokenError.code
-      throw transient
-    }
-    throw error
+    if (code) throw new SignInError('marketConnect.failed', status, code)
+    throw signInError(error, status)
   }
   return { ...sign, savedAt: now(), tokens: keptTokens(tokens, now()) }
 }

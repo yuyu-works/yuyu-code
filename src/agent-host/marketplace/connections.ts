@@ -16,7 +16,8 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
 import type { LogFn } from '../storage'
-import { LocalizedError, logText } from '../localized-error'
+import { logText } from '../localized-error'
+import { SignInError, signInError, renewalMessage } from './sign-in-error'
 import { allowsLocalMcpFetch, defaultPublicFetch } from './mcp-fetch'
 import {
   browserLogin,
@@ -90,12 +91,6 @@ type OAuthServer = MarketServer & { spec: Extract<McpSpec, { type: 'http' }> & {
 
 function oauthServer(server: MarketServer | undefined): OAuthServer | null {
   return server && server.spec.type === 'http' && server.spec.oauth ? (server as OAuthServer) : null
-}
-
-/** Why a renewal failed, in a line for the log. */
-function failure(error: unknown): string {
-  const { message, errorCode } = error as { message?: string; errorCode?: string }
-  return message || errorCode || 'unknown error'
 }
 
 export class MarketConnectionsService {
@@ -181,7 +176,7 @@ export class MarketConnectionsService {
         parsed !== null && (parsed.protocol === 'http:' || !isPublicHost(parsed.hostname))
       return await detectSignIn(url, headers, this.fetcherFor(allowLocalFetch), { allowLocalFetch })
     } catch (error) {
-      throw new HostError('unavailable', (error as Error).message)
+      throw new HostError('unavailable', signInError(error).message)
     }
   }
 
@@ -221,7 +216,7 @@ export class MarketConnectionsService {
       return start
     } catch (error) {
       if (!this.logins.delete(loginId)) throw cancelledStart(held.superseded)
-      const message = (error as Error).message
+      const message = signInError(error).message
       this.deps.changed(serverId, this.connection(server))
       throw new HostError('unavailable', message)
     }
@@ -243,7 +238,13 @@ export class MarketConnectionsService {
         ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
       })
     } else {
-      const asked = await probe(url, this.deps.headers(server), fetcher, { allowLocalFetch })
+      let headers: Record<string, string>
+      try {
+        headers = this.deps.headers(server)
+      } catch {
+        throw new SignInError('marketConnect.settings')
+      }
+      const asked = await probe(url, headers, fetcher, { allowLocalFetch })
       if (!this.logins.has(loginId)) throw cancelledStart()
       if (asked.kind === 'open') return { loginId, kind: 'open' }
       login = await browserLogin({
@@ -295,7 +296,10 @@ export class MarketConnectionsService {
     try {
       return (await this.deps.openBrowser(url)) === true
     } catch (error) {
-      this.deps.log('warn', `Could not open sign-in URL in host browser: ${failure(error)}`)
+      this.deps.log(
+        'warn',
+        `Could not open sign-in URL in host browser: ${logText(signInError(error))}`,
+      )
       return false
     }
   }
@@ -387,11 +391,10 @@ export class MarketConnectionsService {
       if (this.signs.get(serverId) === sign) this.save(serverId, next)
     } catch (error) {
       if (this.signs.get(serverId) !== sign) return
-      const reason = failure(error)
-      const logged = error instanceof LocalizedError ? error.log : reason
+      const logged = logText(signInError(error))
       if (error instanceof RenewalRefused) {
         this.deps.log('warn', `The token for ${serverId} could not be renewed: ${logged}`)
-        this.save(serverId, { ...sign, savedAt: this.stamp(), reconnect: reason })
+        this.save(serverId, { ...sign, savedAt: this.stamp(), reconnect: logged })
       } else {
         this.retryAt.set(serverId, this.now() + RENEW_RETRY_MS)
         this.deps.log('warn', `Renewing the token for ${serverId} failed; trying again: ${logged}`)
@@ -414,12 +417,9 @@ export class MarketConnectionsService {
   private reportLoginError(held: ActiveLogin, loginId: string, error?: unknown): void {
     const { serverId, superseded } = held
     const cancelled = error === undefined || isCancelled(error)
-    const message = cancelled
-      ? t('marketConnect.landing.headingCancelled')
-      : (error as Error).message
-    if (!cancelled) {
-      this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(error)}`)
-    }
+    const failure = cancelled ? null : signInError(error)
+    const message = failure?.message ?? t('marketConnect.landing.headingCancelled')
+    if (failure) this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(failure)}`)
     // Older clients treat "connected" as success even with an error. Report this attempt's
     // result without borrowing or clearing a previously saved connection.
     const connection: MarketConnection = { state: 'error', message }
@@ -449,7 +449,7 @@ export class MarketConnectionsService {
   private connection(server: MarketServer): MarketConnection {
     const found = oauthServer(server)
     const sign = found ? this.current(found) : null
-    if (sign?.reconnect) return { state: 'needs-reconnect', reason: sign.reconnect }
+    if (sign?.reconnect) return { state: 'needs-reconnect', reason: renewalMessage(sign.reconnect) }
     if (sign) return { state: 'connected', account: sign.account }
     return { state: 'disconnected' }
   }
