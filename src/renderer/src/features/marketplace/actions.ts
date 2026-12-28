@@ -32,7 +32,6 @@ import {
 } from '@shared/marketplace'
 import type { AgentId } from '@shared/thread'
 import { listingIdOf } from '@shared/market-community'
-import { randomId } from '@shared/random-id'
 import type { MarketInspectItem } from '@shared/market-inspect'
 import type { BatchUpdateOutcome } from '@shared/marketplace-updates'
 import type { McpProjects } from '@shared/mcp-insight'
@@ -46,12 +45,13 @@ import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
-import { errorCode, errorMessage } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import {
   busyKey,
   setBusy,
   setConnectFlow,
+  cancelLoginWait,
   waitForLogin,
   type ConnectFlow,
 } from '@renderer/stores/marketplace'
@@ -845,46 +845,8 @@ export function connectionProblem(connection: MarketConnection): string | null {
   return null
 }
 
-async function installForConnect(scope: HostScope, server: MarketServer): Promise<string | null> {
-  const installId = randomId()
-  const put = [server]
-  try {
-    await scope.useSettingsStore.getState().update({ marketplace: { mcpEdit: { put, installId } } })
-    return installId
-  } catch (e) {
-    // Only negotiate compatibility at install time. Never retry a guarded removal by ID alone.
-    if (!/Unknown setting "marketplace\.mcpEdit(\.installId)?"/.test(errorMessage(e))) throw e
-    await editServers(scope, { put })
-    return null
-  }
-}
-
-/** The settings owner checks whether this login still owns the install at removal time. */
-async function dropFresh(scope: HostScope, flow: ConnectFlow, title: string): Promise<void> {
-  const { serverId, installId } = flow
-  if (installId === undefined) return
-  try {
-    // Only the host can order a rollback after another window's pending sign-in claim.
-    if (installId === null) await editServers(scope, { remove: [serverId] })
-    else await scope.request('market.cancelConnect', { serverId, installId })
-  } catch (e) {
-    const server = keptServers(scope).find((s) => s.id === serverId)
-    const name = server ? serverTitle(scope, server) : title
-    warn(t('toast.changeFailed', { name, error: errorMessage(e) }))
-  }
-}
-
-/** Another client can take over the install without changing this window's flow. */
-async function failConnect(
-  scope: HostScope,
-  flow: ConnectFlow,
-  title: string,
-  error: string,
-  superseded = false,
-): Promise<void> {
+function failConnect(scope: HostScope, flow: ConnectFlow, error: string): void {
   const { serverId } = flow
-  if (flowOf(scope, serverId) !== flow) return
-  if (flow.fresh && !superseded) await dropFresh(scope, flow, title)
   if (flowOf(scope, serverId) !== flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
@@ -893,6 +855,7 @@ async function failConnect(
     start: null,
     error,
   })
+  flow.onSignInIncomplete?.()
 }
 
 /** 当前运行环境是否为独立 Web 客户端（无本地桌面主进程）。 */
@@ -913,9 +876,7 @@ export function opensBrowserOnHost(scope: Pick<HostScope, 'hostId'>, spec?: McpS
  * Connects a server that signs in with OAuth. A catalog server is installed for `agents` first,
  * since connecting is installing; a kept one only signs in again. The browser page opens at once
  * (locally for this desktop, or on the target host when connecting remotely); the device code
- * shows in the popover. A Connect that fails, is cancelled or takes longer than five minutes takes
- * a server it added out again unless another sign-in took over. A caller that signs in on several
- * computers says its own toast.
+ * shows in the popover. Ending sign-in leaves the saved server available for a retry.
  * Answers whether the server ended connected.
  */
 export async function connectServer(
@@ -939,17 +900,20 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, starting)
   if (starting.fresh && 'publisher' in server) {
     const others = kept.filter((s) => s.id !== serverId)
-    let installId: string | null
     try {
-      installId = await installForConnect(scope, {
-        id: serverId,
-        name: nameOf(server, others),
-        title: server.title,
-        source: sourceOf(server),
-        version: server.version,
-        spec: server.spec,
-        agents: scope.forBot ? [] : agents,
-        on: true,
+      await editServers(scope, {
+        put: [
+          {
+            id: serverId,
+            name: nameOf(server, others),
+            title: server.title,
+            source: sourceOf(server),
+            version: server.version,
+            spec: server.spec,
+            agents: scope.forBot ? [] : agents,
+            on: true,
+          },
+        ],
       })
     } catch (e) {
       if (flowOf(scope, serverId) !== starting) return false
@@ -962,24 +926,35 @@ export async function connectServer(
       })
       return false
     }
-    // Cancelled while it was saved: the cancel found nothing to take out yet.
+    const onSignInIncomplete = (name = server.title) => {
+      if (
+        options.silentToast ||
+        scope.useMarketplaceStore.getState().connections?.[serverId]?.state === 'connected'
+      )
+        return
+      toast(t('toast.addedNotSignedIn', { name }), {
+        label: t('connection.remove'),
+        onClick: () =>
+          void uninstallServer(scope, serverId).catch((e: unknown) => warn(errorMessage(e))),
+      })
+    }
+    // The user may have cancelled while settings were being saved.
     if (flowOf(scope, serverId) !== starting) {
-      if (!flowOf(scope, serverId)) await dropFresh(scope, { ...starting, installId }, server.title)
+      if (!flowOf(scope, serverId)) onSignInIncomplete()
       return false
     }
-    starting = { ...starting, installId }
+    starting = { ...starting, onSignInIncomplete }
     setConnectFlow(scope.useMarketplaceStore, serverId, starting)
   }
 
   let start: ConnectStart
   try {
-    start = await scope.request('market.connect', {
-      serverId,
-      ...(openOnHost ? { openOnHost: true } : {}),
-      ...(starting.installId ? { installId: starting.installId } : {}),
-    })
+    start = await scope.request(
+      'market.connect',
+      openOnHost ? { serverId, openOnHost: true } : { serverId },
+    )
   } catch (e) {
-    await failConnect(scope, starting, server.title, errorMessage(e), errorCode(e) === 'conflict')
+    failConnect(scope, starting, errorMessage(e))
     return false
   }
   const flow = flowOf(scope, serverId)
@@ -988,7 +963,8 @@ export async function connectServer(
     cancelLogin(scope, start.loginId)
     return false
   }
-  const end = await waitForLogin(scope.useMarketplaceStore, flow, start, LOGIN_TIMEOUT_MS, () => {
+  setConnectFlow(scope.useMarketplaceStore, serverId, { ...flow, phase: 'waiting', start })
+  const end = await waitForLogin(start.loginId, LOGIN_TIMEOUT_MS, () => {
     if (start.kind === 'browser' && !openOnHost) openPage(start.url)
   })
   // Cancelled, or another Connect began meanwhile.
@@ -996,13 +972,12 @@ export async function connectServer(
   if (waiting?.start?.loginId !== start.loginId) return false
   if (!end) {
     cancelLogin(scope, start.loginId)
-    await failConnect(scope, waiting, server.title, t('connect.timedOut'))
+    failConnect(scope, waiting, t('connect.timedOut'))
     return false
   }
   if (end.error !== undefined || end.connection.state !== 'connected') {
     const why = end.error ?? connectionProblem(end.connection) ?? t('connect.notConnected')
-    const superseded = end.connection.state === 'error' && end.connection.superseded
-    await failConnect(scope, waiting, server.title, why, superseded)
+    failConnect(scope, waiting, why)
     return false
   }
   const added = !kept.some((s) => s.id === serverId)
@@ -1014,7 +989,7 @@ export async function connectServer(
     } catch (e) {
       const latest = flowOf(scope, serverId)
       if (latest?.start?.loginId !== start.loginId) return false
-      await failConnect(scope, latest, server.title, errorMessage(e))
+      failConnect(scope, latest, errorMessage(e))
       return false
     }
     if (flowOf(scope, serverId)?.start?.loginId !== start.loginId) return false
@@ -1073,7 +1048,7 @@ function cancelLogin(scope: HostScope, loginId: string): void {
     .catch((e: unknown) => console.warn(`Could not cancel a sign-in: ${errorMessage(e)}`))
 }
 
-/** Stops a Connect under way; a server it added goes again. */
+/** Stops just this sign-in. */
 export async function cancelConnect(
   scope: HostScope,
   serverId: string,
@@ -1082,9 +1057,11 @@ export async function cancelConnect(
   const flow = flowOf(scope, serverId)
   if (!flow) return
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  flow.finish?.(null)
-  if (flow.start) cancelLogin(scope, flow.start.loginId)
-  if (flow.fresh) await dropFresh(scope, flow, title)
+  if (flow.start) {
+    cancelLoginWait(flow.start.loginId)
+    cancelLogin(scope, flow.start.loginId)
+  }
+  flow.onSignInIncomplete?.(title)
 }
 
 /** Forgets a Connect that failed, once its popover closes. */

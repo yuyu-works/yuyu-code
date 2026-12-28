@@ -18689,6 +18689,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
     if (!this.hasMcpInstall(change)) return;
+    if (change.previous === null) {
+      this.finishMcpInstall(change);
+      return;
+    }
     change.restorePending = true;
     if (change.restoring) return change.restoring;
     if (this.isAppLocked()) throw new Error(marketControls(this.effectiveAppLanguage()).restoreFailed);

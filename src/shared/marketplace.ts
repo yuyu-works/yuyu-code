@@ -59,21 +59,8 @@ export type MarketConnection =
   | { state: 'connected'; account: string | null }
   | { state: 'disconnected' } // never connected, or disconnected by the user
   | { state: 'needs-reconnect'; reason: string } // the token expired and could not be renewed
-  // A replacement sign-in still needs the server the first client installed.
   | { state: 'error'; message: string; superseded?: true }
-/** A snapshot can include a pending sign-in before there is a saved connection. */
-export type MarketConnections = Record<string, MarketConnection & { connecting?: true }>
-
-export interface MarketConnectParams {
-  serverId: string
-  openOnHost?: boolean
-  /** Identifies the edit that first installed the server, before a login ID exists. */
-  installId?: string
-}
-
-export function isMarketInstallId(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
-}
+export type MarketConnections = Record<string, MarketConnection>
 
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */
 export type ConnectStart =

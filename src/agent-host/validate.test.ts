@@ -723,10 +723,6 @@ describe('createValidators', () => {
   })
 
   it('checks the connection methods: servers Kettu keeps and logins of Connect', () => {
-    const installId = '00000000-0000-4000-8000-000000000001'
-    const fresh = { serverId: 'app.linear/linear', installId }
-    expect(posix['market.connect'](fresh)).toEqual(fresh)
-    rejects(() => posix['market.connect']({ ...fresh, installId: 'bad' }))
     expect(posix['market.connect']({ serverId: 'app.linear/linear' })).toEqual({
       serverId: 'app.linear/linear',
     })
@@ -758,11 +754,6 @@ describe('createValidators', () => {
       posix['market.cancelConnect']({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' }),
     ).toEqual({ loginId: '0f8fad5b-d9cb-469f-a165-70867728950e' })
     rejects(() => posix['market.cancelConnect']({ loginId: 'anything' }))
-    expect(posix['market.cancelConnect'](fresh)).toEqual(fresh)
-    rejects(() => posix['market.cancelConnect']({ serverId: fresh.serverId }))
-    rejects(() => posix['market.cancelConnect']({ ...fresh, installId: 'bad' }))
-    rejects(() => posix['market.cancelConnect']({ ...fresh, serverId: 'bad' }))
-    rejects(() => posix['market.cancelConnect']({ ...fresh, loginId: installId }))
     expect(posix['market.connections'](undefined)).toBeUndefined()
     rejects(() => posix['market.connections']({ serverId: 'x' }))
   })

@@ -5,8 +5,6 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
-import type { HostToMain } from '@shared/host-control'
-import { flowAnswer, PACE_WINDOW, PacedPort } from '@shared/paced-port'
 import { resolveLocale, type Locale } from '@shared/locale'
 import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { toggleServerForProject } from '@shared/project-mcp-view'
@@ -55,9 +53,6 @@ import {
 } from './sync/provider'
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
-import { answerSettingsCall } from './settings-call'
-import { mainStateKey } from '../agent-host/main-states'
-import { MarketConnectionsService } from '../agent-host/marketplace/connections'
 import { SettingsStore } from './settings'
 import { applySettingsChange } from './settings-call'
 import { inWriteTurn } from './atomic-write'
@@ -2030,172 +2025,6 @@ describe('edits to the servers and skills Kettu keeps', () => {
     on: true,
   })
   const names = (list: { name: string }[]) => list.map((item) => item.name)
-
-  it.each([
-    ['starting', 'takeover'],
-    ['waiting', 'takeover'],
-    ['starting', 'disconnect'],
-    ['waiting', 'disconnect'],
-    ['starting', 'queued takeover'],
-    ['waiting', 'queued takeover'],
-    ['starting', 'queued disconnect'],
-    ['waiting', 'queued disconnect'],
-    ['starting', 'exclusive'],
-    ['waiting', 'exclusive'],
-  ])('checks fresh install ownership when the rollback arrives (%s, %s)', async (phase, action) => {
-    const settings = await SettingsStore.load(dir)
-    const item = server('notes', 'notes', {
-      spec: {
-        type: 'http',
-        transport: 'streamable-http',
-        url: 'https://notes.example/mcp',
-        headers: [],
-        oauth: { flow: 'browser' },
-      },
-    })
-    const installId = '00000000-0000-4000-8000-000000000001'
-    const servers = () => settings.get().marketplace.mcp
-    const probe = Promise.withResolvers<Response>()
-    const probing = Promise.withResolvers<void>()
-    const receipts: string[] = []
-    const cancelled: string[] = []
-    const marks: unknown[] = []
-    const paced = new PacedPort((message) => marks.push(message))
-    const calls = new Map<number, PromiseWithResolvers<void>>()
-    const lane = paced.lane(
-      (message) => {
-        const sent = message as HostToMain
-        if (sent.type !== 'host:settings-call') return
-        const pending = calls.get(sent.callId)!
-        calls.delete(sent.callId)
-        void answerSettingsCall(sent.call, { settings, desktop: true, facts: () => ({}) }).then(
-          (answer) => {
-            if ('error' in answer) pending.reject(new Error(answer.error))
-            else pending.resolve()
-          },
-          pending.reject,
-        )
-      },
-      { key: mainStateKey },
-    )
-    let callId = 0
-    const service = new MarketConnectionsService({
-      servers,
-      log: () => {},
-      headers: () => ({}),
-      keep: () => {},
-      changed: (_, state, loginId) => {
-        if (loginId && state.state === 'connected') receipts.push(loginId)
-        if (loginId && state.state === 'error') cancelled.push(loginId)
-      },
-      fetch: (async () => {
-        probing.resolve()
-        return probe.promise
-      }) as typeof fetch,
-      installCall: (call) => {
-        const pending = Promise.withResolvers<void>()
-        calls.set(++callId, pending)
-        lane.send({ type: 'host:settings-call', callId, call })
-        return pending.promise
-      },
-    })
-    settings.update({ marketplace: { mcpEdit: { put: [item], installId } } })
-    const first = service.connect(item.id, { installId })
-    await probing.promise
-    if (phase === 'waiting') probe.resolve(Response.json({}))
-    const start = phase === 'starting' ? null : await first
-    const queued = action.startsWith('queued')
-    const disconnect = action.endsWith('disconnect')
-    if (queued) {
-      // The first claim took one slot. Hold the next claim while the window can still cancel.
-      for (let i = 1; i < PACE_WINDOW; i++) lane.send({ type: 'host:main-ping' })
-    }
-    if (disconnect) service.disconnect(item.id)
-    const next = action === 'exclusive' ? null : service.connect(item.id)
-    if (start) service.cancel(start.loginId)
-    const rollback = service.rollbackInstall(item.id, installId)
-    const pending = calls.size
-    if (queued) {
-      // Even a direct edit from a window cannot bypass the pending claim.
-      settings.update({ marketplace: { mcpEdit: { remove: [item.id], installId } } })
-    }
-    for (const mark of marks) paced.take(flowAnswer(mark))
-    if (!start) {
-      probe.resolve(Response.json({}))
-      if (next) {
-        const code = disconnect ? 'unavailable' : 'conflict'
-        await expect(first).rejects.toMatchObject({ code })
-      } else {
-        service.cancel((await first).loginId)
-      }
-    }
-    const replacement = await next
-    await rollback
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(receipts).toEqual(replacement ? [replacement.loginId] : [])
-    if (start) expect(cancelled).toEqual([start.loginId])
-    if (queued) expect(pending).toBe(1)
-    expect(calls.size).toBe(0)
-    expect(names(servers())).toEqual(replacement ? ['notes'] : [])
-    await settings.flush()
-  })
-
-  it.each(['changed', 'restored', 'unrelated'])(
-    'rechecks the original server on MCP install rollback (%s)',
-    async (edit) => {
-      const store = await SettingsStore.load(dir)
-      const item = server('notes')
-      const installId = '00000000-0000-4000-8000-000000000001'
-      const projects = { mode: 'only' as const, paths: [resolve('/work/notes')] }
-      if (edit === 'restored') {
-        // Another window can edit and restore the server as soon as the install is published.
-        const stop = store.onChange(() => {
-          stop()
-          store.update({ marketplace: { mcpEdit: { put: [{ ...item, projects }] } } })
-          store.update({ marketplace: { mcpEdit: { put: [item] } } })
-        })
-      }
-      store.update({ marketplace: { mcpEdit: { put: [item], installId } } })
-      store.claimMcpInstall(item.id, installId)
-      if (edit === 'unrelated') {
-        store.update({ marketplace: { mcpEdit: { put: [server('other')] } } })
-      }
-      const answer = await answerSettingsCall(
-        { kind: 'mcpRollback', serverId: item.id, installId },
-        {
-          settings: store,
-          desktop: true,
-          facts: () => ({}),
-          beforeChange: () => {
-            // A scope writer can update the current file during preflight without calling replace.
-            if (edit === 'changed') store.get().marketplace.mcp[0]!.projects = projects
-          },
-        },
-      )
-      expect(answer).not.toHaveProperty('error')
-      await store.flush()
-      const kept = store.get().marketplace.mcp
-      expect(names(kept)).toEqual([edit === 'unrelated' ? 'other' : 'notes'])
-      expect(kept[0]?.projects).toEqual(edit === 'changed' ? projects : undefined)
-    },
-  )
-
-  it('only accepts an install ID on a single server edit and never rolls back a reinstall', async () => {
-    const store = await SettingsStore.load(dir)
-    const item = server('notes')
-    const installId = '00000000-0000-4000-8000-000000000001'
-    const remove = [item.id]
-    const put = [item]
-    expect(() => store.update({ marketplace: { mcpEdit: { put, installId: 'bad' } } })).toThrow()
-    expect(() => store.update({ marketplace: { mcpEdit: { put, remove, installId } } })).toThrow()
-    expect(() => store.update({ marketplace: { mcp: [], mcpEdit: { put, installId } } })).toThrow()
-    store.update({ marketplace: { mcpEdit: { put, installId } } })
-    store.update({ marketplace: { mcpEdit: { remove } } })
-    store.update({ marketplace: { mcpEdit: { put } } })
-    store.update({ marketplace: { mcpEdit: { remove, installId } } }, { fromAgentHost: true })
-    expect(names(store.get().marketplace.mcp)).toEqual(['notes'])
-    await store.flush()
-  })
 
   it('adds each server to the list the host holds, not the one its sender read', async () => {
     const store = await SettingsStore.load(dir)

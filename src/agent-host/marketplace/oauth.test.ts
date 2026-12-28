@@ -877,6 +877,34 @@ describe('deviceLogin', () => {
     return { service, server, changed, keep }
   }
 
+  it('never saves a cancelled browser result or cancels an already saved result', async () => {
+    const { fetcher } = fakeFetch({ [`POST ${GITHUB_MCP}`]: () => json({}) })
+    const { service, server, changed, keep } = signIns('browser', fetcher)
+    service.disconnect(server.id)
+    changed.mockClear()
+    keep.mockClear()
+    const first = await service.connect(server.id)
+    service.cancel(first.loginId)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(keep).not.toHaveBeenCalled()
+    expect(service.access(server)).toBeNull()
+    expect(changed.mock.calls).toEqual([
+      [
+        server.id,
+        { state: 'error', message: expect.stringMatching(/cancelled/i) },
+        first.loginId,
+        expect.any(String),
+      ],
+      [server.id, { state: 'disconnected' }],
+    ])
+    const next = await service.connect(server.id)
+    await new Promise((resolve) => setImmediate(resolve))
+    service.cancel(next.loginId)
+    expect(keep).toHaveBeenCalledTimes(1)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(service.access(server)).toBe('open')
+  })
+
   it('reports a replaced sign-in as cancelled even when the server is already connected', async () => {
     const { fetcher } = github([{ access_token: 'gho_token' }])
     const firstPoll = Promise.withResolvers<void>()
@@ -898,6 +926,7 @@ describe('deviceLogin', () => {
         first.loginId,
         cancelled,
       ],
+      [server.id, { state: 'connected', account: null }],
     ])
     expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
     expect(keep).not.toHaveBeenCalled()
@@ -906,7 +935,8 @@ describe('deviceLogin', () => {
     await new Promise((resolve) => setImmediate(resolve))
     firstPoll.resolve()
     await new Promise((resolve) => setImmediate(resolve))
-    expect(changed).toHaveBeenCalledTimes(2)
+    service.cancel(next.loginId)
+    expect(changed).toHaveBeenCalledTimes(3)
     expect(changed).toHaveBeenLastCalledWith(
       server.id,
       { state: 'connected', account: 'octocat' },
@@ -935,7 +965,9 @@ describe('deviceLogin', () => {
         first.loginId,
         cancelled,
       ],
+      [server.id, { state: 'connected', account: null }],
       [server.id, { state: 'error', message: denied }, next.loginId, denied],
+      [server.id, { state: 'connected', account: null }],
     ])
     expect(service.view()[server.id]).toEqual({ state: 'connected', account: null })
     expect(keep).not.toHaveBeenCalled()
@@ -956,6 +988,7 @@ describe('deviceLogin', () => {
         first.loginId,
         cancelled,
       ],
+      [server.id, { state: 'connected', account: null }],
       [server.id, { state: 'connected', account: null }, next.loginId],
     ])
     expect(keep).toHaveBeenCalledTimes(1)

@@ -15676,179 +15676,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
-    async function freshInstallFixture(phase: string, legacy = false) {
-      const market = await import('./marketplace')
-      const actions = await import('@renderer/features/marketplace/actions')
-      const { applyListEdit } = await import('@shared/settings')
-      const server = makeOAuthCatalogServer()
-      const serverId = server.id
-      const marketplace = { mcp: [] as import('@shared/marketplace').MarketServer[] }
-      let owner: string | undefined
-      const update = vi.fn(async (patch: import('@shared/settings').SettingsPatch) => {
-        const edit = patch.marketplace?.mcpEdit
-        if (!edit) return
-        if (legacy && edit.installId) {
-          throw new Error('Unknown setting "marketplace.mcpEdit.installId"')
-        }
-        if (edit.put) owner = edit.installId
-        if (edit.remove && edit.installId && edit.installId !== owner) return
-        marketplace.mcp = applyListEdit(marketplace.mcp, edit)
-      })
-      const client = () => {
-        const start = deferred<import('@shared/marketplace').ConnectStart>()
-        const request = vi.fn((method: string, params?: { installId?: string }) => {
-          if (method === 'market.connect') {
-            if (params?.installId !== owner) owner = undefined
-            return start.promise
-          }
-          if (method === 'market.cancelConnect' && params?.installId) {
-            const edit = { remove: [serverId], installId: params.installId }
-            return update({ marketplace: { mcpEdit: edit } })
-          }
-          if (method === 'market.connections') return Promise.resolve({})
-          return Promise.resolve(undefined)
-        })
-        const store = market.createMarketplaceStore(
-          request as unknown as import('@renderer/lib/host').HostRequest,
-          vi.fn().mockResolvedValue({}),
-        )
-        const scope = {
-          hostId: 'remote',
-          request,
-          useMarketplaceStore: store,
-          useSettingsStore: { getState: () => ({ settings: { marketplace }, update }) },
-        } as unknown as import('./host-scope').HostScope
-        return {
-          start,
-          request,
-          store,
-          connect: () => actions.connectServer(scope, server, 'all', { silentToast: true }),
-          cancel: () => actions.cancelConnect(scope, serverId, server.title),
-        }
-      }
-      const first = client()
-      const next = client()
-      type Result = Omit<import('./marketplace').ConnectionEvent, 'type' | 'serverId'>
-      const broadcast = (result: Result) => {
-        const event = { type: 'market.connectionChanged', serverId, ...result } as const
-        for (const { store } of [first, next]) {
-          market.marketConnectionChanged(event, store)
-        }
-      }
-      const installing = first.connect()
-      await flushMicrotasks()
-      if (legacy) await flushMicrotasks()
-      if (phase === 'waiting') {
-        first.start.resolve({ loginId: 'first', kind: 'open' })
-        await flushMicrotasks()
-      }
-      expect(first.store.getState().connecting[serverId]).toMatchObject({ phase, fresh: true })
-      expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
-      return { first, next, installing, serverId, marketplace, update, broadcast }
-    }
-
-    it.each(['starting', 'waiting'])(
-      'keeps a fresh install when another client takes over while %s',
-      async (phase) => {
-        const { first, next, installing, serverId, marketplace, update, broadcast } =
-          await freshInstallFixture(phase)
-        const replacement = next.connect()
-        const error = 'Cancelled'
-        if (phase === 'starting') {
-          first.start.reject(Object.assign(new Error(error), { code: 'conflict' }))
-        } else {
-          broadcast({
-            loginId: 'first',
-            error,
-            connection: { state: 'error', message: error, superseded: true },
-          })
-        }
-        next.start.resolve({ loginId: 'next', kind: 'open' })
-        expect(await installing).toBe(false)
-        expect(first.store.getState().connecting[serverId]).toMatchObject({
-          phase: 'failed',
-          error,
-        })
-        await first.cancel()
-        expect(update).toHaveBeenCalledTimes(1)
-        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
-        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
-        expect(await replacement).toBe(true)
-        expect(next.request).toHaveBeenCalledWith('market.checkMcp', { serverId })
-      },
-    )
-
-    it.each(['starting', 'waiting'])(
-      'keeps a fresh install when cancelled before the takeover reaches the %s client',
-      async (phase) => {
-        const { first, next, installing, serverId, marketplace, update, broadcast } =
-          await freshInstallFixture(phase)
-        const replacement = next.connect()
-        await first.cancel()
-        const installId = update.mock.calls[0]![0].marketplace!.mcpEdit!.installId
-        expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { serverId, installId })
-        if (phase === 'starting') {
-          first.start.reject(Object.assign(new Error('Cancelled'), { code: 'conflict' }))
-        } else {
-          broadcast({
-            loginId: 'first',
-            connection: { state: 'error', message: 'Cancelled', superseded: true },
-            error: 'Cancelled',
-          })
-        }
-        expect(await installing).toBe(false)
-        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
-        next.start.resolve({ loginId: 'next', kind: 'open' })
-        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
-        expect(await replacement).toBe(true)
-        expect(next.request).toHaveBeenCalledWith('market.checkMcp', { serverId })
-      },
-    )
-
-    it.each(['starting', 'waiting'])(
-      'keeps a fresh install when a new login precedes delayed %s disconnect cleanup',
-      async (phase) => {
-        const { first, next, installing, serverId, marketplace, broadcast } =
-          await freshInstallFixture(phase)
-        broadcast({ connection: { state: 'disconnected' } })
-        const replacement = next.connect()
-        if (phase === 'starting') {
-          first.start.reject(Object.assign(new Error('Cancelled'), { code: 'unavailable' }))
-        } else {
-          broadcast({
-            loginId: 'first',
-            connection: { state: 'error', message: 'Cancelled' },
-            error: 'Cancelled',
-          })
-        }
-        expect(await installing).toBe(false)
-        expect(marketplace.mcp.map((s) => s.id)).toEqual([serverId])
-        next.start.resolve({ loginId: 'next', kind: 'open' })
-        broadcast({ loginId: 'next', connection: { state: 'connected', account: null } })
-        expect(await replacement).toBe(true)
-      },
-    )
-
-    it('still rolls back a fresh install on a host without install IDs', async () => {
-      const { first, installing, marketplace } = await freshInstallFixture('waiting', true)
-      await first.cancel()
-      expect(await installing).toBe(false)
-      expect(marketplace.mcp).toEqual([])
-      expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { loginId: 'first' })
-    })
-
-    it.each(['starting', 'waiting'])(
-      'removes an exclusive fresh install on explicit cancellation while %s',
-      async (phase) => {
-        const { first, installing, marketplace } = await freshInstallFixture(phase)
-        await first.cancel()
-        if (phase === 'starting') first.start.resolve({ loginId: 'first', kind: 'open' })
-        expect(await installing).toBe(false)
-        expect(marketplace.mcp).toEqual([])
-        expect(first.request).toHaveBeenCalledWith('market.cancelConnect', { loginId: 'first' })
-      },
-    )
-
     async function reconnectFixture() {
       const market = await import('./marketplace')
       const actions = await import('@renderer/features/marketplace/actions')
@@ -16068,9 +15895,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             targets: [],
           }),
         ).toBe('remote-7554')
-        expect(connectParams).toEqual([
-          { serverId: server.id, openOnHost: true, installId: expect.any(String) },
-        ])
+        expect(connectParams).toEqual([{ serverId: server.id, openOnHost: true }])
 
         // Host starts browser OAuth -> dialog shows browser waiting view.
         connectDeferred.resolve({
@@ -16136,8 +15961,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
-    it('rolls back fresh server and enters failed state on OAuth error, needs-reconnect, or timeout from connections === null', async () => {
-      vi.doMock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+    it('keeps fresh servers until explicit removal after OAuth error, timeout or cancellation', async () => {
+      const toast = vi.fn()
+      vi.doMock('@renderer/components/ui/toast', () => ({ toast }))
       try {
         const { create } = await import('zustand')
         const { DEFAULT_SETTINGS, applyListEdit } = await import('@shared/settings')
@@ -16159,10 +15985,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             })
           }
           if (method === 'market.cancelConnect') {
-            if (typeof params?.installId === 'string') {
-              const edit = { remove: [server.id], installId: params.installId }
-              return remoteSettingsStore.getState().update({ marketplace: { mcpEdit: edit } })
-            }
             cancelledLogins.push(String(params?.loginId))
             return Promise.resolve(undefined)
           }
@@ -16199,6 +16021,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           useSettingsStore: remoteSettingsStore,
         } as unknown as import('./host-scope').HostScope
 
+        const removeFromNotice = async () => {
+          expect(remoteSettingsStore.getState().settings.marketplace.mcp).toHaveLength(1)
+          expect(toast).toHaveBeenCalledTimes(1)
+          const [message, action] = toast.mock.calls[0]!
+          expect(message).toMatch(/Not signed in yet|还没登录|addedNotSignedIn/)
+          expect(action.label).toMatch(/Remove|移除|remove/)
+          action.onClick()
+          await flushMicrotasks()
+          expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+          toast.mockClear()
+        }
+
         // 1. OAuth error event while connections is null.
         const errRun = actionsMod.connectServer(remoteScope, server, 'all')
         await flushMicrotasks()
@@ -16215,8 +16049,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           remoteMarketStore,
         )
         expect(await errRun).toBe(false)
-        // Fresh server is removed again, connection records the error, and dialog shows failed view.
-        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        await removeFromNotice()
         expect(remoteMarketStore.getState().connections).toEqual({
           [server.id]: { state: 'error', message: 'Access denied' },
         })
@@ -16246,19 +16079,19 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           remoteMarketStore,
         )
         expect(await reconnectRun).toBe(false)
-        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        await removeFromNotice()
         expect(remoteMarketStore.getState().connecting[server.id]).toMatchObject({
           phase: 'failed',
           error: 'Token revoked',
         })
 
-        // 3. Retry times out after 5 minutes -> cancels login on host, drops fresh server, shows failed.
+        // 3. Retry times out after 5 minutes -> cancels login on host, shows failed.
         const timeoutRun = actionsMod.connectServer(remoteScope, server, 'all')
         await flushMicrotasks()
         await vi.advanceTimersByTimeAsync(5 * 60_000)
         expect(await timeoutRun).toBe(false)
         expect(cancelledLogins).toEqual(['login-fail-3'])
-        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+        await removeFromNotice()
         const timedOutFlow = remoteMarketStore.getState().connecting[server.id] ?? null
         expect(timedOutFlow?.phase).toBe('failed')
         expect(timedOutFlow?.error).toBeTruthy()
@@ -16272,6 +16105,37 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             connection: remoteMarketStore.getState().connections?.[server.id] ?? null,
           }),
         ).toBe('oauth')
+
+        const cancelled = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        await actionsMod.cancelConnect(remoteScope, server.id, server.title)
+        expect(await cancelled).toBe(false)
+        await removeFromNotice()
+
+        const silent = actionsMod.connectServer(remoteScope, server, 'all', { silentToast: true })
+        await flushMicrotasks()
+        await actionsMod.cancelConnect(remoteScope, server.id, server.title)
+        expect(await silent).toBe(false)
+        expect(toast).not.toHaveBeenCalled()
+        await actionsMod.uninstallServer(remoteScope, server.id, { quiet: true })
+
+        const waiting = actionsMod.connectServer(remoteScope, server, 'all')
+        await flushMicrotasks()
+        const connected = { state: 'connected', account: 'other' } as const
+        marketMod.marketConnectionChanged(
+          {
+            type: 'market.connectionChanged',
+            serverId: server.id,
+            loginId: 'other',
+            connection: connected,
+          },
+          remoteMarketStore,
+        )
+        await actionsMod.cancelConnect(remoteScope, server.id, server.title)
+        expect(await waiting).toBe(false)
+        expect(remoteSettingsStore.getState().settings.marketplace.mcp).toHaveLength(1)
+        expect(remoteMarketStore.getState().connections?.[server.id]).toEqual(connected)
+        expect(toast).not.toHaveBeenCalled()
 
         // Multi-host state helpers keep agents at 'all' after the first host installs and pick the right ready host.
         const multiSignIn: import('@renderer/features/marketplace/install-dialog-state').McpInstallSignInState =

@@ -237,7 +237,6 @@ import {
 import type { PairingCode, PairingCodes } from './pairing'
 import { StatePacer } from './state-pacer'
 import { SessionTitles } from './titles'
-import { LegacyMcpInstalls } from './legacy-mcp-installs'
 import { UploadCounts, UploadError, Uploads } from './uploads'
 
 // Only the opted-in code pairing session can undo its own first grant.
@@ -2022,10 +2021,6 @@ class DeviceSession {
     { kind: NotedKind; sessionId: unknown; title: string | null }
   >()
   private readonly titles = new SessionTitles()
-  private readonly mcpInstalls = new LegacyMcpInstalls(
-    () => this.ask('market.connections', undefined),
-    (serverId, installId) => this.ask('market.cancelConnect', { serverId, installId }),
-  )
   private readonly uploads: Uploads
   private readonly downloads: Downloads
   private readonly forwards: HostForwards
@@ -2639,7 +2634,6 @@ class DeviceSession {
 
   /** Something of the host its owner hears, beside the agent host's events. */
   adminEvent(event: HostAdminEvent): void {
-    if (event.type === 'settings.changed') this.mcpInstalls.observe(event.settings)
     if (this.live && this.role === 'owner') this.send({ type: 'event', event })
   }
 
@@ -3076,24 +3070,21 @@ class DeviceSession {
     // A dispatched attach can commit without its reply reaching the initiator.
     // From here the original pairing can no longer be abandoned.
     if (method === 'account.attach') this.finishPairing()
-    const ask = (name: HostAdminMethod, input: unknown) => run(this.device.id, name, input)
-    const pending =
-      method === 'settings.update' || method === 'settings.get'
-        ? this.mcpInstalls.settings(method, params, ask)
-        : ask(method, params)
-    const answer = await pending.catch((error: unknown): AdminAnswer => {
-      const detail = (error instanceof Error ? error.message : String(error))
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 240)
-      this.server.options.log(
-        'warn',
-        `Device ${this.device.id}'s ${method} failed before answering: ${detail || 'unknown error'}`,
-      )
-      return {
-        error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
-      }
-    })
+    const answer = await run(this.device.id, method, params).catch(
+      (error: unknown): AdminAnswer => {
+        const detail = (error instanceof Error ? error.message : String(error))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 240)
+        this.server.options.log(
+          'warn',
+          `Device ${this.device.id}'s ${method} failed before answering: ${detail || 'unknown error'}`,
+        )
+        return {
+          error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
+        }
+      },
+    )
     if ('error' in answer) {
       const detail = (answer.error.log ?? answer.error.message)
         .replace(/\s+/g, ' ')
@@ -3179,10 +3170,6 @@ class DeviceSession {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
     let outgoing: object = request
-    if (method === 'market.connect') {
-      const tagged = this.mcpInstalls.connect(id, params)
-      if (tagged) outgoing = { ...request, params: tagged }
-    }
     if (method === 'sessions.show' && typeof id === 'number') {
       const shown = parseShownSessions(params)
       const pending = this.pendingRequests.get(id)
@@ -3727,9 +3714,8 @@ class DeviceSession {
     if (typeof data !== 'object' || data === null) return
     const { type, id, result } = data as Record<string, unknown>
     this.titles.received(data as Record<string, unknown>)
-    const request = typeof id === 'number' ? this.pendingRequests.get(id) : undefined
-    if (type === 'event' || request?.method === 'market.connect') this.mcpInstalls.received(data)
     if (type === 'response' && typeof id === 'number') {
+      const request = this.pendingRequests.get(id)
       if (request) this.states.answering(request.method, result)
       const show = request?.show
       if (show && show.order > this.confirmedShow) {

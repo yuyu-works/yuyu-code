@@ -644,28 +644,6 @@ export class SettingsStore {
     return this.unread ? null : this.current.marketplace.mcp
   }
 
-  // Only the first install can be rolled back. A later sign-in (including one from an
-  // older client) permanently retires that right, even if it subsequently disconnects.
-  private readonly mcpInstalls = new Map<
-    string,
-    { id: string; started: boolean; original: MarketServer }
-  >()
-
-  private checkMcpInstall(serverId: string): string | undefined {
-    const install = this.mcpInstalls.get(serverId)
-    if (!install) return
-    const current = this.current.marketplace.mcp.find((item) => item.id === serverId)
-    if (isDeepStrictEqual(current, install.original)) return install.id
-    this.mcpInstalls.delete(serverId)
-  }
-
-  claimMcpInstall(serverId: string, installId?: string): void {
-    const install = this.mcpInstalls.get(serverId)
-    if (!install) return
-    if (install.started || install.id !== installId) this.mcpInstalls.delete(serverId)
-    else install.started = true
-  }
-
   /**
    * Reads settings.json again after it could not be read. Once it does, its settings replace the
    * stand-ins, with what was changed of them, and changes are saved again.
@@ -707,22 +685,12 @@ export class SettingsStore {
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
-  update(patch: unknown, options: MergeOptions & { fromAgentHost?: boolean } = {}): SettingsFile {
+  update(patch: unknown, options: MergeOptions = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     if (checked.marketplace?.mcpProjects) {
       throw new SettingsError('Project scope edits need write confirmation')
     }
     const merged = mergeSettings(this.current, checked, options)
-    const edit = checked.marketplace?.mcpEdit
-    const removed = edit?.remove?.[0]
-    // A direct window edit can overtake a claim still on its way from the agent host.
-    if (
-      edit?.installId &&
-      removed !== undefined &&
-      (!options.fromAgentHost || this.checkMcpInstall(removed) !== edit.installId)
-    ) {
-      return this.current
-    }
     let edited = false
     if (this.recovery) {
       for (const key of Object.keys(this.recovery)) {
@@ -751,18 +719,6 @@ export class SettingsStore {
     // Choosing the default is a choice too, though nothing changes by it.
     const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
     for (const key of chosen) this.unset.delete(key)
-    const added = edit?.put?.[0]
-    if (added && edit?.installId && !before.marketplace.mcp.some((item) => item.id === added.id)) {
-      // Capture the normalized server before listeners can edit it during publication.
-      const installed = merged.marketplace.mcp.find((item) => item.id === added.id)
-      if (installed) {
-        this.mcpInstalls.set(added.id, {
-          id: edit.installId,
-          started: false,
-          original: structuredClone(installed),
-        })
-      }
-    }
     const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
@@ -981,10 +937,6 @@ export class SettingsStore {
   }
 
   private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
-    // Some writers publish directly. Retire ownership before a later edit can restore the value.
-    if (changed.has('marketplace')) {
-      for (const id of this.mcpInstalls.keys()) this.checkMcpInstall(id)
-    }
     for (const listener of this.listeners) {
       try {
         listener(settings, changed)

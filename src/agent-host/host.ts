@@ -2480,9 +2480,6 @@ export class AgentHost {
     this.marketConnections = new MarketConnectionsService({
       log,
       servers: () => this.settings.marketplace.mcp,
-      installCall: async (call) => {
-        await this.settingsCall(call)
-      },
       headers: (server) => {
         const env = this.env.agentEnv()
         const headers = serverHeaders(server, this.marketKeys, { env, platform })
@@ -11969,8 +11966,11 @@ export class AgentHost {
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
       'market.mcpChecks': () => this.mcpChecks(),
-      'market.connect': ({ serverId, ...options }) =>
-        this.marketConnections.connect(serverId, options),
+      'market.connect': ({ serverId, openOnHost }) =>
+        this.marketConnections.connect(
+          serverId,
+          openOnHost === undefined ? undefined : { openOnHost },
+        ),
       'market.openConnect': ({ loginId }) => this.marketConnections.openConnect(loginId),
       'market.detectSignIn': async ({ url, headers }) => ({
         oauth: await this.marketConnections.detect(
@@ -11978,10 +11978,7 @@ export class AgentHost {
           Object.fromEntries(headers.map((header) => [header.name, header.value])),
         ),
       }),
-      'market.cancelConnect': (params) =>
-        'loginId' in params
-          ? this.marketConnections.cancel(params.loginId)
-          : this.marketConnections.rollbackInstall(params.serverId, params.installId),
+      'market.cancelConnect': ({ loginId }) => this.marketConnections.cancel(loginId),
       'market.disconnect': ({ serverId }) => this.marketConnections.disconnect(serverId),
       'market.connections': () => this.marketConnections.view(),
       'market.mcpInsight': ({ serverId }) => this.mcpInsight(serverId),

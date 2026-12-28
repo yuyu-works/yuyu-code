@@ -2,7 +2,6 @@
 // main or the daemon: a read, or a change that goes through the same checks as the Settings page.
 
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
-import { isMarketInstallId } from '@shared/marketplace'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
 import type { SettingsFile } from '@shared/settings'
 import type { MarketKeys } from './market-keys'
@@ -55,42 +54,13 @@ export async function answerSettingsCall(
     !isRecord(call) ||
     (call.kind !== 'read' &&
       call.kind !== 'change' &&
-      call.kind !== 'mcpConnect' &&
-      call.kind !== 'mcpRollback' &&
       call.kind !== 'addAgent' &&
       call.kind !== 'confirmPluginKeys')
   ) {
     return { error: 'Not a settings call.' }
   }
   let addedAgentId: AgentId | undefined
-  if (call.kind === 'mcpConnect') {
-    const { serverId, installId } = call
-    if (
-      typeof serverId !== 'string' ||
-      (installId !== undefined && !isMarketInstallId(installId)) ||
-      !('claimMcpInstall' in owner.settings) ||
-      typeof owner.settings.claimMcpInstall !== 'function' ||
-      !owner.settings.get().marketplace.mcp.some((server) => server.id === serverId)
-    ) {
-      return { error: 'Expected an installed MCP server.' }
-    }
-    owner.settings.claimMcpInstall(serverId, installId)
-    return { result: { file: owner.settings.get(), desktop: owner.desktop, facts: {} } }
-  }
-  if (call.kind === 'mcpRollback') {
-    const { serverId, installId } = call
-    if (typeof serverId !== 'string' || !isMarketInstallId(installId)) {
-      return { error: 'Invalid MCP install rollback.' }
-    }
-    const patch = { marketplace: { mcpEdit: { remove: [serverId], installId } } }
-    try {
-      await owner.beforeChange?.(patch, { plugins: false })
-      owner.settings.update(patch, { fromAgentHost: true })
-    } catch (error) {
-      return { error: (error as Error).message }
-    }
-    owner.changed?.(patch)
-  } else if (call.kind === 'confirmPluginKeys') {
+  if (call.kind === 'confirmPluginKeys') {
     const { serverId, now } = call
     const confirm = owner.settings.confirmMcpKeys?.bind(owner.settings)
     if (

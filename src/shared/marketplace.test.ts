@@ -1,15 +1,5 @@
-import { describe, expect, expectTypeOf, it } from 'vitest'
-import type { HostParams, HostResult } from './agent-host'
-import { displayTitle, type ConnectStart, type MarketConnectParams } from './marketplace'
-
-it('supports cancelling a server sign-in before and after a login ID is issued', () => {
-  expectTypeOf<HostParams<'market.connect'>>().toEqualTypeOf<MarketConnectParams>()
-  expectTypeOf<HostResult<'market.connect'>>().toEqualTypeOf<ConnectStart>()
-  expectTypeOf<HostParams<'market.cancelConnect'>>().toEqualTypeOf<
-    { loginId: string } | { serverId: string; installId: string }
-  >()
-  expectTypeOf<HostResult<'market.cancelConnect'>>().toEqualTypeOf<void>()
-})
+import { describe, expect, it } from 'vitest'
+import { displayTitle } from './marketplace'
 
 describe('displayTitle', () => {
   it('formats common technical acronyms and brand slugs cleanly', () => {

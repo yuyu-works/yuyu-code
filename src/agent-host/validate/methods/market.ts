@@ -64,7 +64,6 @@ import { MAX_TOOLS_OFF, type McpShownTool } from '@shared/mcp-insight'
 import {
   skillRepositoryId,
   skillNameProblem,
-  isMarketInstallId,
   type ExternalSkillConflictStrategy,
 } from '@shared/marketplace'
 import { type AgentId, isAgentId } from '@shared/thread'
@@ -217,14 +216,9 @@ export function marketValidators(
     'market.connect': (params) => {
       const o = fields(params)
       const openOnHost = optionalFlag(o, 'openOnHost')
-      const { installId } = o
-      if (installId !== undefined && !isMarketInstallId(installId)) {
-        throw invalidParams('Invalid MCP install ID')
-      }
       return {
         serverId: marketServerId(o),
         ...(openOnHost === undefined ? {} : { openOnHost }),
-        ...(installId === undefined ? {} : { installId }),
       }
     },
     'market.openConnect': (params) => {
@@ -237,14 +231,7 @@ export function marketValidators(
       return { url: serverUrl(o), headers: probeHeaders(o.headers) }
     },
     'market.cancelConnect': (params) => {
-      const o = fields(params)
-      if (o.installId !== undefined) {
-        if (o.loginId !== undefined || !isMarketInstallId(o.installId)) {
-          throw invalidParams('Invalid MCP install rollback')
-        }
-        return { serverId: marketServerId(o), installId: o.installId }
-      }
-      const loginId = string(o, 'loginId', ID_CHARS)
+      const loginId = string(fields(params), 'loginId', ID_CHARS)
       if (!/^[0-9a-f-]{36}$/.test(loginId)) throw invalidParams('loginId is not a login of Connect')
       return { loginId }
     },

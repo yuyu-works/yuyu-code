@@ -3,10 +3,8 @@
 // No token leaves this module except toward the server it was issued for, through the proxy.
 
 import { randomUUID } from 'node:crypto'
-import type { SettingsCall } from '@shared/host-control'
 import type {
   ConnectStart,
-  MarketConnectParams,
   MarketConnection,
   MarketConnections,
   MarketServer,
@@ -43,14 +41,10 @@ const RENEW_RETRY_MS = 30_000
 /** How a server reaches its agents: directly, through the proxy with a token, or not at all. */
 export type Access = 'open' | 'proxy' | null
 
-type InstallCall = Extract<SettingsCall, { kind: 'mcpConnect' | 'mcpRollback' }>
-
 export interface ConnectionsDeps {
   log: LogFn
   /** The servers the settings keep. */
   servers(): readonly MarketServer[]
-  /** The settings owner handles both sign-in claims and conditional removals. */
-  installCall?(call: InstallCall): Promise<void>
   /**
    * The probe sends the same headers as agents. Throws before the probe when a required value
    * is missing or saved keys await confirmation for this address.
@@ -110,9 +104,7 @@ export class MarketConnectionsService {
   private readonly confirmed = new Map<string, number>()
   /** Sign-ins cleared here that main may not have dropped yet, by when. */
   private readonly cleared = new Map<string, number>()
-  private readonly errors = new Map<string, string>()
   private readonly logins = new Map<string, ActiveLogin>()
-  private readonly installEdits = new Map<string, Promise<void>>()
   private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
   private readonly retryAt = new Map<string, number>()
@@ -169,11 +161,6 @@ export class MarketConnectionsService {
     for (const server of this.deps.servers()) {
       if (oauthServer(server)) out[server.id] = this.connection(server)
     }
-    // A window can already need the server while its settings claim is still pending.
-    for (const { serverId } of this.logins.values()) {
-      const connection = out[serverId]
-      if (connection && connection.state !== 'connected') connection.connecting = true
-    }
     return out
   }
 
@@ -198,39 +185,10 @@ export class MarketConnectionsService {
     }
   }
 
-  // A window can cancel before it hears about a takeover, even while the claim is still
-  // queued on the port to main. Order only settings edits, never the probe or login itself.
-  private editInstall(serverId: string, call: InstallCall): Promise<void> | undefined {
-    const send = this.deps.installCall
-    if (!send) return
-    const previous = this.installEdits.get(serverId)
-    const run = () => send(call)
-    const edit = previous ? previous.then(run, run) : run()
-    this.installEdits.set(serverId, edit)
-    const clear = () => {
-      if (this.installEdits.get(serverId) === edit) this.installEdits.delete(serverId)
-    }
-    void edit.then(clear, clear)
-    return edit
-  }
-
-  async rollbackInstall(serverId: string, installId: string): Promise<void> {
-    await this.editInstall(serverId, { kind: 'mcpRollback', serverId, installId })
-  }
-
   /** Starts signing in to a server of the settings; a sign-in already on its way for it ends. */
-  async connect(
-    serverId: string,
-    options?: Omit<MarketConnectParams, 'serverId'>,
-  ): Promise<ConnectStart> {
+  async connect(serverId: string, options?: { openOnHost?: boolean }): Promise<ConnectStart> {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
-    // Queue the claim before cancellation can trigger the previous window's rollback.
-    const claim = this.editInstall(serverId, {
-      kind: 'mcpConnect',
-      serverId,
-      installId: options?.installId,
-    })
     for (const [loginId, held] of this.logins) {
       if (held.serverId !== serverId) continue
       held.superseded = true
@@ -243,7 +201,7 @@ export class MarketConnectionsService {
     this.logins.set(loginId, held)
     try {
       const start = await Promise.race([
-        this.startLogin(server, loginId, options?.openOnHost === true, claim),
+        this.startLogin(server, loginId, options?.openOnHost === true),
         cancelled.promise,
       ])
       if (!this.logins.has(loginId)) throw cancelledStart()
@@ -264,7 +222,6 @@ export class MarketConnectionsService {
     } catch (error) {
       if (!this.logins.delete(loginId)) throw cancelledStart(held.superseded)
       const message = (error as Error).message
-      this.errors.set(serverId, message)
       this.deps.changed(serverId, this.connection(server))
       throw new HostError('unavailable', message)
     }
@@ -274,12 +231,7 @@ export class MarketConnectionsService {
     server: OAuthServer,
     loginId: string,
     openOnHost: boolean,
-    claim?: Promise<void>,
   ): Promise<ConnectStart> {
-    if (claim) {
-      await claim
-      if (!this.logins.has(loginId)) throw cancelledStart()
-    }
     const allowLocalFetch = allowsLocalMcpFetch(server)
     const fetcher = this.fetcherFor(allowLocalFetch)
     const { url } = server.spec
@@ -364,7 +316,6 @@ export class MarketConnectionsService {
       if (held.serverId === serverId) this.cancel(loginId)
     }
     this.signs.delete(serverId)
-    this.errors.delete(serverId)
     this.cleared.set(serverId, this.stamp())
     this.deps.keep(serverId, null)
     const server = this.deps.servers().find((item) => item.id === serverId)
@@ -468,20 +419,21 @@ export class MarketConnectionsService {
       : (error as Error).message
     if (!cancelled) {
       this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(error)}`)
-      this.errors.set(serverId, message)
     }
     // Older clients treat "connected" as success even with an error. Report this attempt's
     // result without borrowing or clearing a previously saved connection.
     const connection: MarketConnection = { state: 'error', message }
     if (superseded) connection.superseded = true
     this.deps.changed(serverId, connection, loginId, message)
+    // The attempt ended. Publish the saved account separately, including to older clients.
+    const server = this.deps.servers().find((item) => item.id === serverId)
+    this.deps.changed(serverId, server ? this.connection(server) : { state: 'disconnected' })
   }
 
   /** Keeps a sign-in here and with main, and tells the clients. */
   private save(serverId: string, sign: SignIn, loginId?: string): void {
     this.signs.set(serverId, sign)
     this.retryAt.delete(serverId)
-    this.errors.delete(serverId)
     this.cleared.delete(serverId)
     this.deps.keep(serverId, JSON.stringify(sign))
     const server = this.deps.servers().find((item) => item.id === serverId)
@@ -499,8 +451,7 @@ export class MarketConnectionsService {
     const sign = found ? this.current(found) : null
     if (sign?.reconnect) return { state: 'needs-reconnect', reason: sign.reconnect }
     if (sign) return { state: 'connected', account: sign.account }
-    const error = this.errors.get(server.id)
-    return error ? { state: 'error', message: error } : { state: 'disconnected' }
+    return { state: 'disconnected' }
   }
 
   /** A time for a change, later than every change before it. */

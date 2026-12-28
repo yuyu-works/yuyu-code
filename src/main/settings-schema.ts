@@ -169,7 +169,6 @@ import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
-  isMarketInstallId,
   MARKET_NAME,
   MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
@@ -2037,9 +2036,7 @@ function checkMarketEdit<T extends { id: string; name: string }>(
   kind: string,
 ): ListEdit<T> | string {
   if (!isRecord(raw)) return `"${path}" must be an object`
-  const keys = ['put', 'remove']
-  if (kind === 'server') keys.push('installId')
-  const extra = extraKey(raw, keys, path, true)
+  const extra = extraKey(raw, ['put', 'remove'], path, true)
   if (extra) return extra
   const checked: ListEdit<T> = {}
   if (raw.put !== undefined) {
@@ -2090,8 +2087,6 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const serverArgs = [MAX_MARKET_SERVERS, parseMarketServer, 'server'] as const
-  const skillArgs = [MAX_MARKET_SKILLS, parseMarketSkill, 'skill'] as const
   const extra = extraKey(
     value,
     ['mcp', 'skills', 'mcpEdit', 'mcpProjects', 'skillsEdit', 'disabledBuiltinSkills'],
@@ -2145,31 +2140,46 @@ function checkMarketplace(
     checked.mcpProjects = edits
   }
   if (value.mcp !== undefined) {
-    const mcp = checkMarketList(value.mcp, `${path}.mcp`, ...serverArgs)
+    const mcp = checkMarketList(
+      value.mcp,
+      `${path}.mcp`,
+      MAX_MARKET_SERVERS,
+      parseMarketServer,
+      'server',
+    )
     if (typeof mcp === 'string') return mcp
     checked.mcp = mcp
   }
   if (value.skills !== undefined) {
-    const skills = checkMarketList(value.skills, `${path}.skills`, ...skillArgs)
+    const skills = checkMarketList(
+      value.skills,
+      `${path}.skills`,
+      MAX_MARKET_SKILLS,
+      parseMarketSkill,
+      'skill',
+    )
     if (typeof skills === 'string') return skills
     checked.skills = skills
   }
   if (value.mcpEdit !== undefined) {
-    const edit = checkMarketEdit(value.mcpEdit, `${path}.mcpEdit`, ...serverArgs)
+    const edit = checkMarketEdit(
+      value.mcpEdit,
+      `${path}.mcpEdit`,
+      MAX_MARKET_SERVERS,
+      parseMarketServer,
+      'server',
+    )
     if (typeof edit === 'string') return edit
-    if (isRecord(value.mcpEdit) && value.mcpEdit.installId !== undefined) {
-      if (
-        !isMarketInstallId(value.mcpEdit.installId) ||
-        (edit.put?.length ?? 0) + (edit.remove?.length ?? 0) !== 1
-      ) {
-        return `"${path}.mcpEdit.installId" must identify a single server install or rollback`
-      }
-      edit.installId = value.mcpEdit.installId
-    }
     checked.mcpEdit = edit
   }
   if (value.skillsEdit !== undefined) {
-    const edit = checkMarketEdit(value.skillsEdit, `${path}.skillsEdit`, ...skillArgs)
+    const edit = checkMarketEdit(
+      value.skillsEdit,
+      `${path}.skillsEdit`,
+      MAX_MARKET_SKILLS,
+      parseMarketSkill,
+      'skill',
+    )
     if (typeof edit === 'string') return edit
     checked.skillsEdit = edit
   }
@@ -2796,12 +2806,6 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else {
       problems.push(`Unknown setting "${section}"`)
     }
-  }
-  if (
-    checked.marketplace?.mcpEdit?.installId &&
-    (Object.keys(raw).length !== 1 || Object.keys(checked.marketplace).length !== 1)
-  ) {
-    problems.push('An MCP install or rollback must be sent on its own')
   }
   if (problems.length > 0) throw new SettingsError(problems.join('; '))
   return { ...(raw as SettingsPatch), ...checked }

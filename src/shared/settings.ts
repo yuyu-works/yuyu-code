@@ -1561,8 +1561,6 @@ export function stepZoom(zoom: ZoomLevel, step: ZoomStep): ZoomLevel {
 export interface ListEdit<T> {
   put?: T[]
   remove?: string[]
-  /** Pairs a first-time MCP install with its conditional rollback. Never stored on the server. */
-  installId?: T extends MarketServer ? string : never
 }
 
 export function applyListEdit<T extends { id: string }>(
