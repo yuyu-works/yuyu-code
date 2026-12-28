@@ -218,11 +218,13 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile = (command, args, opts, callback) => execFile(command, args, opts, callback),
+    runFile: customRunner,
     maxConcurrency,
     ready,
   }: CreateExecOptions = {},
 ): ExecRunner {
+  const runFile: ExecFileFn =
+    customRunner ?? ((command, args, opts, callback) => execFile(command, args, opts, callback))
   const explicitLimit =
     typeof maxConcurrency === 'number' && Number.isFinite(maxConcurrency) && maxConcurrency >= 1
       ? Math.trunc(maxConcurrency)
@@ -413,7 +415,7 @@ export function createExec(
             baseEnv,
             options.cwd,
             options.env,
-            command,
+            customRunner ? undefined : command,
             options.timeoutMs,
             options.signal,
           )

@@ -237,6 +237,7 @@ export function appendGitConfig(
 
 export interface ParsedGitConfig {
   filterNames: Set<string>
+  processFilters: Set<string>
   includePaths: string[]
   submodulePaths: string[]
   objectFormatSha256: boolean
@@ -255,12 +256,14 @@ export function parseGitConfigText(
   options?: { collectSubmodulePaths?: boolean },
 ): ParsedGitConfig {
   const filterNames = new Set<string>()
+  const processFilters = new Set<string>()
   const includePaths: string[] = []
   const submodulePaths: string[] = []
   const collectSubmodules = options?.collectSubmodulePaths === true
   let objectFormatSha256 = false
 
   let section = ''
+  let filter = ''
   let i = 0
   const len = content.length
 
@@ -355,6 +358,7 @@ export function parseGitConfigText(
 
     if (i < len && content[i] === ']') i++
     section = sec
+    filter = ''
     if (
       section === 'filter' &&
       subsection !== null &&
@@ -363,6 +367,7 @@ export function parseGitConfigText(
       !subsection.includes('\0')
     ) {
       filterNames.add(subsection)
+      filter = subsection
     }
   }
 
@@ -396,6 +401,7 @@ export function parseGitConfigText(
       i++
     }
     const key = content.slice(keyStart, i).toLowerCase()
+    if (filter && key === 'process') processFilters.add(filter)
     skipHorizontalWhitespace()
     if (i < len && content[i] === '=') {
       i++
@@ -418,7 +424,7 @@ export function parseGitConfigText(
     }
   }
 
-  return { filterNames, includePaths, submodulePaths, objectFormatSha256 }
+  return { filterNames, processFilters, includePaths, submodulePaths, objectFormatSha256 }
 }
 
 /**
@@ -643,6 +649,7 @@ interface FilterCacheEntry {
   watchPaths: string[]
   signature: string
   filterNames: string[]
+  processFilters: Set<string>
 }
 
 const repoFilterCache = new Map<string, FilterCacheEntry>()
@@ -678,16 +685,25 @@ export function discoverRepoLocalFilterNames(
   explicitGitDir: string | undefined,
   explicitIndexFile?: string,
 ): string[] {
+  return discoverFilters(cwd, explicitGitDir, explicitIndexFile).filterNames
+}
+
+function discoverFilters(
+  cwd: string | undefined,
+  explicitGitDir: string | undefined,
+  explicitIndexFile?: string,
+): Pick<FilterCacheEntry, 'filterNames' | 'processFilters'> {
   const dirs = resolveGitDirsSync(cwd, explicitGitDir)
-  if (!dirs) return []
+  if (!dirs) return { filterNames: [], processFilters: new Set() }
 
   const cacheKey = `${dirs.repoRoot ?? ''}\0${dirs.gitDir}\0${dirs.commonDir}\0${explicitIndexFile ?? ''}`
   const cached = repoFilterCache.get(cacheKey)
   if (cached && computeSignatureSync(cached.watchPaths) === cached.signature) {
-    return cached.filterNames
+    return cached
   }
 
   const filterNames = new Set<string>()
+  const processFilters = new Set<string>()
   const visitedConfigs = new Set<string>()
   const visitedRepos = new Set<string>()
   const watchSet = new Set<string>()
@@ -717,6 +733,7 @@ export function discoverRepoLocalFilterNames(
       const parsed = parseGitConfigText(text)
       if (parsed.objectFormatSha256) sawSha256 = true
       for (const name of parsed.filterNames) filterNames.add(name)
+      for (const name of parsed.processFilters) processFilters.add(name)
       for (const inc of parsed.includePaths) {
         enqueueConfig(resolveIncludeTarget(inc, file), depth + 1)
       }
@@ -791,9 +808,13 @@ export function discoverRepoLocalFilterNames(
   }
 
   const watchPaths = [...watchSet]
-  const result = [...filterNames]
-  const signature = computeSignatureSync(watchPaths)
-  setCacheEntry(cacheKey, { watchPaths, signature, filterNames: result })
+  const result = {
+    watchPaths,
+    signature: computeSignatureSync(watchPaths),
+    filterNames: [...filterNames],
+    processFilters,
+  }
+  setCacheEntry(cacheKey, result)
   return result
 }
 
@@ -864,7 +885,7 @@ export function hardenGitExec(
   env: NodeJS.ProcessEnv,
   cwd: string | undefined,
   callerEnv: NodeJS.ProcessEnv | undefined,
-  command: string,
+  command: string | undefined,
   timeout: number,
   signal?: AbortSignal,
 ): HardenedGitExec | Promise<HardenedGitExec | null> {
@@ -899,16 +920,17 @@ export function hardenGitExec(
     configOverrides.push(['core.sshCommand', ''], ['core.askPass', ''])
   }
 
-  const filterNames = discoverRepoLocalFilterNames(
+  const { filterNames, processFilters } = discoverFilters(
     parsed.effectiveCwd,
     parsed.explicitGitDir,
     parsed.explicitIndexFile,
   )
+  // Even an empty process entry masks the user's clean and smudge drivers.
+  for (const name of processFilters) configOverrides.push([`filter.${name}.process`, ''])
   for (const name of filterNames) {
     configOverrides.push(
       [`filter.${name}.clean`, ''],
       [`filter.${name}.smudge`, ''],
-      [`filter.${name}.process`, ''],
       [`filter.${name}.required`, 'false'],
     )
   }
@@ -934,7 +956,7 @@ export function hardenGitExec(
     }
   }
 
-  if (!needsCredentials && !signing && filterNames.length === 0)
+  if (!command || (!needsCredentials && !signing && filterNames.length === 0))
     return { args: hardenedArgs, env: hardenedEnv }
   return trustedPrograms(command, parsed.effectiveCwd, env, timeout, signal).then((entries) => {
     if (!entries) return null
