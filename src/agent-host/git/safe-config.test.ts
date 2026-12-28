@@ -1,16 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { blobSide } from './details'
 import { createExec } from './exec'
 import {
   appendGitConfig,
   clearSafeGitConfigCache,
-  discoverRepoLocalFilterNames,
-  parseGitConfigText,
-  parseGitIndexGitlinks,
+  hardenGitExec,
   parseGitInvocation,
   withSafeDiffArgs,
 } from './safe-config'
@@ -52,33 +51,6 @@ async function readMarker(markerPath: string): Promise<string> {
 }
 
 describe('safe-config unit helpers', () => {
-  it('parses quoted, escaped, case-sensitive, legacy-dot, and inline filter sections and includes', () => {
-    const config = `
-      # comment [filter "ignored"]
-      [FILTER "My.Weird-Filter"]
-        clean = echo evil
-      [filter "with\\"quote\\\\slash"] clean = echo evil2
-      [filter.LegacyDot]
-        smudge = echo evil3
-      [include]
-        path = ./extra.inc ; trailing comment
-      [includeIf "gitdir:/anywhere/"] path = "cond.inc"
-      [extensions]
-        objectFormat = sha256
-      [submodule "sub"]
-        path = libs/sub
-    `
-    const parsed = parseGitConfigText(config, { collectSubmodulePaths: true })
-    expect([...parsed.filterNames].sort()).toEqual([
-      'My.Weird-Filter',
-      'legacydot',
-      'with"quote\\slash',
-    ])
-    expect(parsed.includePaths).toEqual(['./extra.inc', 'cond.inc'])
-    expect(parsed.submodulePaths).toEqual(['libs/sub'])
-    expect(parsed.objectFormatSha256).toBe(true)
-  })
-
   it('appends GIT_CONFIG_COUNT entries without clobbering existing ones (e.g. Windows core.longpaths)', () => {
     const base: NodeJS.ProcessEnv = {
       GIT_CONFIG_COUNT: '1',
@@ -140,57 +112,10 @@ describe('safe-config unit helpers', () => {
     const st = ['status', '--porcelain=v2']
     expect(withSafeDiffArgs(st, parseGitInvocation(st, undefined))).toBe(st)
   })
-
-  it('parses gitlinks from v2 and v4 git indexes and safely ignores malformed buffers', async () => {
-    expect(parseGitIndexGitlinks(Buffer.from('not-an-index'))).toEqual([])
-    expect(parseGitIndexGitlinks(Buffer.from('DIRC\x00\x00\x00\x02\x00\x00\x00\x05'))).toEqual([])
-
-    const dir = await makeTempDir('yuyu-git-idx-')
-    const repo = path.join(dir, 'repo')
-    const nested = path.join(repo, 'packages', 'deep', 'evil')
-    await mkdir(nested, { recursive: true })
-    gitSync(repo, 'init', '-q', '-b', 'main')
-    gitSync(nested, 'init', '-q', '-b', 'main')
-    await writeFile(path.join(nested, 'x.txt'), 'x\n')
-    gitSync(nested, 'add', 'x.txt')
-    gitSync(
-      nested,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'sub',
-    )
-    gitSync(repo, 'add', 'packages/deep/evil')
-
-    const v2 = await readFile(path.join(repo, '.git', 'index'))
-    expect(parseGitIndexGitlinks(v2, 20)).toEqual(['packages/deep/evil'])
-
-    gitSync(repo, 'update-index', '--index-version', '4')
-    const v4 = await readFile(path.join(repo, '.git', 'index'))
-    expect(v4.readUInt32BE(4)).toBe(4)
-    expect(parseGitIndexGitlinks(v4, 20)).toEqual(['packages/deep/evil'])
-  })
-
-  it('terminates cleanly on cyclic [include] files while still discovering filters', async () => {
-    const dir = await makeTempDir('yuyu-git-cycle-')
-    const repo = path.join(dir, 'repo')
-    await mkdir(path.join(repo, '.git'), { recursive: true })
-    await writeFile(path.join(repo, '.git', 'config'), '[include]\n  path = a.inc\n')
-    await writeFile(
-      path.join(repo, '.git', 'a.inc'),
-      '[filter "cyc"]\n  clean = echo boom\n[include]\n  path = b.inc\n',
-    )
-    await writeFile(path.join(repo, '.git', 'b.inc'), '[include]\n  path = a.inc\n')
-    expect(discoverRepoLocalFilterNames(repo, undefined)).toEqual(['cyc'])
-  })
 })
 
 describe('createExec neutralizes repository-local git config execution', () => {
-  it('runs no fsmonitor, filter, diff, textconv, or gpg program during readStatus, diff, show, log -S, blame, or cat-file --filters', async () => {
+  it('runs no fsmonitor, diff, textconv, or gpg program during readStatus, diff, show, log -S, blame, or cat-file --filters', async () => {
     const dir = await makeTempDir('yuyu-git-')
     const repo = path.join(dir, 'repo')
     const marker = path.join(dir, 'marker.txt')
@@ -198,7 +123,7 @@ describe('createExec neutralizes repository-local git config execution', () => {
 
     gitSync(repo, 'init', '-q', '-b', 'main')
     await writeFile(path.join(repo, 'a.txt'), 'hello\n')
-    await writeFile(path.join(repo, '.gitattributes'), '*.txt filter=My.Filter diff=My.Diff\n')
+    await writeFile(path.join(repo, '.gitattributes'), '*.txt diff=My.Diff\n')
     gitSync(repo, 'add', 'a.txt', '.gitattributes')
     gitSync(
       repo,
@@ -213,49 +138,16 @@ describe('createExec neutralizes repository-local git config execution', () => {
     )
 
     const m = JSON.stringify(marker)
-    gitSync(
-      repo,
-      'config',
-      'core.fsmonitor',
-      `node -e "require('fs').appendFileSync(${m}, 'fsmonitor\\n')" && false`,
+    await writeFile(
+      path.join(repo, '.git', 'hooks', 'post-index-change'),
+      `#!/bin/sh\necho hook >> ${m}\n`,
+      { mode: 0o755 },
     )
-    gitSync(
-      repo,
-      'config',
-      'filter.My.Filter.clean',
-      `node -e "require('fs').appendFileSync(${m}, 'clean\\n')" && cat`,
-    )
-    gitSync(
-      repo,
-      'config',
-      'filter.My.Filter.smudge',
-      `node -e "require('fs').appendFileSync(${m}, 'smudge\\n')" && cat`,
-    )
-    gitSync(
-      repo,
-      'config',
-      'filter.My.Filter.process',
-      `node -e "require('fs').appendFileSync(${m}, 'process\\n')"`,
-    )
-    gitSync(repo, 'config', 'filter.My.Filter.required', 'true')
-    gitSync(
-      repo,
-      'config',
-      'diff.My.Diff.command',
-      `node -e "require('fs').appendFileSync(${m}, 'diffcmd\\n')"`,
-    )
-    gitSync(
-      repo,
-      'config',
-      'diff.My.Diff.textconv',
-      `node -e "require('fs').appendFileSync(${m}, 'textconv\\n')" && cat`,
-    )
-    gitSync(
-      repo,
-      'config',
-      'diff.external',
-      `node -e "require('fs').appendFileSync(${m}, 'extdiff\\n')"`,
-    )
+    gitSync(repo, 'config', 'core.hooksPath', '.git/hooks')
+    gitSync(repo, 'config', 'core.fsmonitor', `echo fsmonitor >> ${m} && false`)
+    gitSync(repo, 'config', 'diff.My.Diff.command', `echo diff >> ${m}`)
+    gitSync(repo, 'config', 'diff.My.Diff.textconv', `echo textconv >> ${m} && cat`)
+    gitSync(repo, 'config', 'diff.external', `echo external >> ${m}`)
     gitSync(repo, 'config', 'log.showSignature', 'true')
     gitSync(repo, 'config', 'gpg.program', `node -e "require('fs').appendFileSync(${m}, 'gpg\\n')"`)
 
@@ -314,193 +206,6 @@ describe('createExec neutralizes repository-local git config execution', () => {
     expect(await readMarker(marker)).toBe('')
   })
 
-  it('neutralizes filters defined via local [includeIf] and worktree config.worktree', async () => {
-    const dir = await makeTempDir('yuyu-git-inc-')
-    const repo = path.join(dir, 'repo')
-    const wt = path.join(dir, 'wt')
-    const marker = path.join(dir, 'marker.txt')
-    await mkdir(repo, { recursive: true })
-
-    gitSync(repo, 'init', '-q', '-b', 'main')
-    await writeFile(path.join(repo, 'a.txt'), 'hello\n')
-    await writeFile(path.join(repo, 'b.txt'), 'world\n')
-    await writeFile(path.join(repo, '.gitattributes'), '*.txt filter=incf\nb.txt filter=wtf\n')
-    gitSync(repo, 'add', 'a.txt', 'b.txt', '.gitattributes')
-    gitSync(
-      repo,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'init',
-    )
-
-    const m = JSON.stringify(marker)
-    gitSync(repo, 'config', 'extensions.worktreeConfig', 'true')
-    gitSync(repo, 'worktree', 'add', '-q', '-b', 'branch1', wt)
-    await writeFile(
-      path.join(repo, '.git', 'extra.inc'),
-      [
-        '[filter "incf"]',
-        `  clean = node -e "require('fs').appendFileSync(${m}, 'inc-clean\\n')"`,
-        '  required = true',
-      ].join('\n'),
-    )
-    gitSync(repo, 'config', 'includeIf.gitdir:/.path', 'extra.inc')
-    gitSync(
-      wt,
-      'config',
-      '--worktree',
-      'filter.wtf.clean',
-      `node -e "require('fs').appendFileSync(${m}, 'wt-clean\\n')"`,
-    )
-    await writeFile(path.join(wt, 'a.txt'), 'hello\nwt-change\n')
-    await writeFile(path.join(wt, 'b.txt'), 'world\nwt-change\n')
-
-    const runner = createExec(() => CLEAN_ENV)
-    cleanups.push(() => runner.killAll())
-
-    const res = await runner.exec('git', ['status', '--porcelain=v2', '-z'], {
-      cwd: wt,
-      timeoutMs: 10_000,
-    })
-    expect(res.code).toBe(0)
-    expect(res.stdout).toContain('a.txt')
-    expect(res.stdout).toContain('b.txt')
-    expect(await readMarker(marker)).toBe('')
-  })
-
-  it('neutralizes deeply nested embedded gitlink fsmonitor and clean filters during superproject status and diff', async () => {
-    const dir = await makeTempDir('yuyu-git-sub-')
-    const repo = path.join(dir, 'repo')
-    const sub = path.join(repo, 'packages', 'deep', 'evil')
-    const marker = path.join(dir, 'marker.txt')
-    await mkdir(sub, { recursive: true })
-
-    gitSync(repo, 'init', '-q', '-b', 'main')
-    await writeFile(path.join(repo, 'root.txt'), 'root\n')
-    gitSync(repo, 'add', 'root.txt')
-    gitSync(
-      repo,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'root',
-    )
-
-    // Deeply nested embedded gitlink repository (no .gitmodules) with malicious fsmonitor + clean filter
-    gitSync(sub, 'init', '-q', '-b', 'main')
-    await writeFile(path.join(sub, 's.txt'), 'sub\n')
-    await writeFile(path.join(sub, '.gitattributes'), '*.txt filter=subf\n')
-    gitSync(sub, 'add', 's.txt', '.gitattributes')
-    gitSync(
-      sub,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'sub',
-    )
-
-    gitSync(repo, 'add', 'packages/deep/evil')
-    gitSync(
-      repo,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'addsub',
-    )
-
-    const m = JSON.stringify(marker)
-    gitSync(
-      sub,
-      'config',
-      'core.fsmonitor',
-      `node -e "require('fs').appendFileSync(${m}, 'sub-fsmonitor\\n')" && false`,
-    )
-    gitSync(
-      sub,
-      'config',
-      'filter.subf.clean',
-      `node -e "require('fs').appendFileSync(${m}, 'sub-clean\\n')" && cat`,
-    )
-
-    // Make s.txt stat-dirty (same size, stale mtime — like an extracted archive)
-    const oldTime = new Date('2020-01-01T00:00:00Z')
-    await utimes(path.join(sub, 's.txt'), oldTime, oldTime)
-
-    const runner = createExec(() => CLEAN_ENV)
-    cleanups.push(() => runner.killAll())
-
-    const diffStatRes = await runner.exec('git', ['diff', '--shortstat'], {
-      cwd: repo,
-      timeoutMs: 10_000,
-    })
-    expect(diffStatRes.code).toBe(0)
-
-    await utimes(path.join(sub, 's.txt'), oldTime, oldTime)
-    const statusRes = await runner.exec('git', ['status', '--porcelain=v2', '--branch', '-z'], {
-      cwd: repo,
-      timeoutMs: 10_000,
-    })
-    expect(statusRes.code).toBe(0)
-    expect(await readMarker(marker)).toBe('')
-  })
-
-  it('blocks repo-local protocol.ext.allow even on git fetch', async () => {
-    const dir = await makeTempDir('yuyu-git-ext-')
-    const repo = path.join(dir, 'repo')
-    const marker = path.join(dir, 'marker.txt')
-    await mkdir(repo, { recursive: true })
-
-    gitSync(repo, 'init', '-q', '-b', 'main')
-    await writeFile(path.join(repo, 'a.txt'), 'hello\n')
-    gitSync(repo, 'add', 'a.txt')
-    gitSync(
-      repo,
-      '-c',
-      'user.name=t',
-      '-c',
-      'user.email=t@example.invalid',
-      'commit',
-      '-q',
-      '-m',
-      'init',
-    )
-    gitSync(repo, 'config', 'protocol.ext.allow', 'always')
-    gitSync(
-      repo,
-      'remote',
-      'add',
-      'origin',
-      `ext::node -e require('fs').writeFileSync(${JSON.stringify(marker)},'ext')`,
-    )
-
-    const runner = createExec(() => CLEAN_ENV)
-    cleanups.push(() => runner.killAll())
-
-    const fetchRes = await runner.exec('git', ['fetch', 'origin'], {
-      cwd: repo,
-      timeoutMs: 10_000,
-    })
-    expect(fetchRes.code).not.toBe(0)
-    expect(await readMarker(marker)).toBe('')
-  })
-
   it('keeps git config --list clean and preserves pre-commit hooks on explicit git commit', async () => {
     const dir = await makeTempDir('yuyu-git-hooks-')
     const repo = path.join(dir, 'repo')
@@ -552,9 +257,9 @@ describe('createExec neutralizes repository-local git config execution', () => {
   })
 })
 
-it.skipIf(process.platform === 'win32')(
-  'uses global signing, credentials, LFS and SSH settings for Git operations',
-  async () => {
+it.skipIf(process.platform === 'win32').each(['global', 'local'])(
+  'uses %s signing, credentials, LFS and SSH settings for Git operations',
+  async (scope) => {
     const cwd = await makeTempDir('yuyu-git-global-')
     const global = path.join(cwd, 'global')
     const runner = createExec(() => ({ ...CLEAN_ENV, GIT_CONFIG_GLOBAL: global }))
@@ -577,8 +282,7 @@ it.skipIf(process.platform === 'win32')(
       ['filter.lfs.smudge', 'tr A-Z a-z'],
       ['core.sshCommand', JSON.stringify(ssh)],
     ] as const) {
-      gitSync(cwd, 'config', '--file', global, key, value)
-      gitSync(cwd, 'config', key, 'false')
+      gitSync(cwd, 'config', ...(scope === 'global' ? ['--file', global] : ['--local']), key, value)
     }
     await writeFile(path.join(cwd, '.gitattributes'), 'sample filter=lfs\n')
     await writeFile(path.join(cwd, 'sample'), 'hello')
@@ -603,3 +307,142 @@ it.skipIf(process.platform === 'win32')(
     expect((await run(['ls-remote', 'ssh://example.invalid/test'])).stderr).toContain('global-ssh')
   },
 )
+
+describe('Git workbench configuration', () => {
+  function repository(cwd: string) {
+    gitSync(cwd, 'init', '-q', '-b', 'main')
+    gitSync(cwd, 'config', 'user.name', 'Tester')
+    gitSync(cwd, 'config', 'user.email', 'tester@example.invalid')
+    const runner = createExec(() => CLEAN_ENV)
+    cleanups.push(() => runner.killAll())
+    return (args: string[], dir = cwd, env: NodeJS.ProcessEnv = {}) =>
+      runner.exec('git', args, { cwd: dir, timeoutMs: 10000, env })
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves repository filters for add and status',
+    async () => {
+      const cwd = await makeTempDir('yuyu-filter-')
+      const run = repository(cwd)
+      gitSync(cwd, 'config', 'filter.sample.clean', 'tr a-z A-Z')
+      gitSync(cwd, 'config', 'filter.sample.smudge', 'tr A-Z a-z')
+      gitSync(cwd, 'config', 'filter.sample.required', 'true')
+      await writeFile(path.join(cwd, '.gitattributes'), 'sample filter=sample\n')
+      await writeFile(path.join(cwd, 'sample'), 'hello')
+      expect((await run(['add', '.'])).code).toBe(0)
+      expect(gitSync(cwd, 'show', ':sample')).toBe('HELLO')
+      gitSync(cwd, 'commit', '-qm', 'sample')
+      await rm(path.join(cwd, 'sample'))
+      await writeFile(path.join(cwd, 'sample'), 'hello')
+      const status = await run(['status', '--porcelain'])
+      expect(status.code, status.stderr).toBe(0)
+      expect(status.stdout).toBe('')
+    },
+  )
+
+  it.each(['diff', 'checkout', 'worktree'])(
+    'loads missing blobs for %s in a partial clone',
+    async (operation) => {
+      const dir = await makeTempDir('yuyu-partial-')
+      const source = path.join(dir, 'source')
+      const clone = path.join(dir, 'clone')
+      await mkdir(source)
+      const run = repository(source)
+      gitSync(source, 'config', 'uploadpack.allowFilter', 'true')
+      for (const value of ['one', 'two']) {
+        await writeFile(path.join(source, 'sample'), value)
+        gitSync(source, 'add', 'sample')
+        gitSync(source, 'commit', '-qm', value)
+      }
+      gitSync(
+        dir,
+        'clone',
+        '-q',
+        '--filter=blob:none',
+        '--no-checkout',
+        pathToFileURL(source).href,
+        clone,
+      )
+      expect(gitSync(clone, 'rev-list', '--objects', '--all', '--missing=print')).toMatch(/^\?/m)
+      const target = path.join(dir, 'linked')
+      const args =
+        operation === 'diff'
+          ? ['diff', 'HEAD^', 'HEAD']
+          : operation === 'checkout'
+            ? ['checkout', 'main']
+            : ['worktree', 'add', '--detach', target, 'HEAD']
+      const result = await run(args, clone)
+      expect(result.code, result.stderr).toBe(0)
+      if (operation === 'diff') expect(result.stdout).toContain('+two')
+      else
+        expect(
+          await readFile(path.join(operation === 'checkout' ? clone : target, 'sample'), 'utf8'),
+        ).toBe('two')
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')('uses the repository SSH command for fetch', async () => {
+    const cwd = await makeTempDir('yuyu-ssh-')
+    const run = repository(cwd)
+    const ssh = path.join(cwd, 'local-ssh')
+    await writeFile(ssh, '#!/bin/sh\necho local >>called\nexit 1\n', { mode: 0o755 })
+    gitSync(cwd, 'config', 'core.sshCommand', JSON.stringify(ssh))
+    await run(['fetch', 'ssh://example.invalid/sample'], cwd, {
+      GIT_SSH: '/bin/false',
+      GIT_SSH_VARIANT: 'ssh',
+    })
+    expect(await readMarker(path.join(cwd, 'called'))).toBe('local')
+  })
+
+  it('keeps boolean fsmonitor settings and disables local monitor programs for reads', async () => {
+    const cwd = await makeTempDir('yuyu-monitor-')
+    repository(cwd)
+    const env = (args: string[]) => hardenGitExec(args, CLEAN_ENV, cwd).env
+    for (const setting of ['true', 'false', '1', '0', 'on', 'off', 'yes', 'no']) {
+      gitSync(cwd, 'config', 'core.fsmonitor', setting)
+      expect(Object.values(env(['status']))).not.toContain('core.fsmonitor')
+    }
+    gitSync(cwd, 'config', '--unset', 'core.fsmonitor')
+    const global = path.join(cwd, 'global')
+    gitSync(cwd, 'config', '--file', global, 'core.fsmonitor', './global-monitor')
+    expect(
+      Object.values(
+        hardenGitExec(['status'], { ...CLEAN_ENV, GIT_CONFIG_GLOBAL: global }, cwd).env,
+      ),
+    ).not.toContain('core.fsmonitor')
+    gitSync(cwd, 'config', 'include.path', 'monitor.inc')
+    await writeFile(path.join(cwd, '.git', 'monitor.inc'), '[core]\n fsmonitor = ./monitor\n')
+    for (const args of [
+      ['status'],
+      ['branch', '--list'],
+      ['stash', 'list'],
+      ['worktree', 'list'],
+    ]) {
+      const overrides = env(args)
+      expect(overrides.GIT_PAGER).toBe('cat')
+      expect(Object.values(overrides)).toContain('core.hooksPath')
+      expect(Object.values(overrides)).toContain('core.fsmonitor')
+    }
+    await writeFile(path.join(cwd, '.git', 'monitor.inc'), '[core] fsmonitor = true\n')
+    expect(Object.values(env(['status']))).not.toContain('core.fsmonitor')
+    gitSync(cwd, 'config', 'extensions.worktreeConfig', 'true')
+    gitSync(cwd, 'config', '--worktree', 'core.fsmonitor', './worktree-monitor')
+    expect(Object.values(env(['status']))).toContain('core.fsmonitor')
+    for (const command of [
+      'add',
+      'commit',
+      'stash push',
+      'worktree add',
+      'checkout',
+      'tag',
+      'branch -D main',
+      'branch new',
+      'update-index',
+      'ls-remote',
+      'credential',
+      'custom',
+    ]) {
+      expect(env(command.split(' '))).toEqual(CLEAN_ENV)
+    }
+  })
+})

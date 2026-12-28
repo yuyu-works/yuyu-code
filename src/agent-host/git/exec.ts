@@ -84,7 +84,6 @@ export interface ExecRunner {
 export const CHILD_ENV: NodeJS.ProcessEnv = {
   GIT_OPTIONAL_LOCKS: '0',
   GIT_TERMINAL_PROMPT: '0',
-  GIT_PAGER: 'cat',
   GCM_INTERACTIVE: 'never',
   GH_PROMPT_DISABLED: '1',
   GH_NO_UPDATE_NOTIFIER: '1',
@@ -218,13 +217,11 @@ export function createExec(
     platform = process.platform,
     find = findWindowsExecutable,
     control = processControl(platform as Platform),
-    runFile: customRunner,
+    runFile = (command, args, opts, callback) => execFile(command, args, opts, callback),
     maxConcurrency,
     ready,
   }: CreateExecOptions = {},
 ): ExecRunner {
-  const runFile: ExecFileFn =
-    customRunner ?? ((command, args, opts, callback) => execFile(command, args, opts, callback))
   const explicitLimit =
     typeof maxConcurrency === 'number' && Number.isFinite(maxConcurrency) && maxConcurrency >= 1
       ? Math.trunc(maxConcurrency)
@@ -409,21 +406,9 @@ export function createExec(
     try {
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
-      const hardened = isGitExecutable(file)
-        ? hardenGitExec(
-            args,
-            baseEnv,
-            options.cwd,
-            options.env,
-            customRunner ? undefined : command,
-            options.timeoutMs,
-            options.signal,
-          )
+      const { args: execArgs, env } = isGitExecutable(file)
+        ? hardenGitExec(args, baseEnv, options.cwd)
         : { args, env: baseEnv }
-      const result = hardened instanceof Promise ? await hardened : hardened
-      if (stopped || options.signal?.aborted) return failed('killed', 'The command was aborted')
-      if (!result) return failed('spawn', 'Could not read Git configuration')
-      const { args: execArgs, env } = result
       let execTimeoutMs: number
       if (separateQueueTimeout) {
         execTimeoutMs = options.timeoutMs
