@@ -9,10 +9,28 @@ export interface SessionRole {
   hints: RoleSuggests;
 }
 
+/** Something a workflow handed in, by its link. */
+export interface CarriedDocument {
+  link: string;
+  name: string;
+}
+
+/** What a new conversation goes on with: the results of a workflow, and the user's own draft before them. */
+export interface CarriedWork {
+  /** The computer the documents are on. */
+  hostId: string;
+  documents: CarriedDocument[];
+  /** What the box held at first, to tell when the user has written something else. */
+  offered: string;
+  /** The part of it that was being written already, which stays the draft until this is sent. */
+  before: string;
+}
+
 // A starter from the marketplace lives only as long as its navigation entry.
 export interface SessionTrial {
   id: number;
   text: string;
+  carried?: CarriedWork;
   box?: AttachmentDraft;
   changed?: () => void;
   closed?: boolean;

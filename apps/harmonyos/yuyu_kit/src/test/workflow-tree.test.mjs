@@ -2,9 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHomeGroups,
+  canStopWorkflowImmediately,
+  computeHomeProjectLine,
   computeStepDurationMs,
+  groupProjectSessions,
+  homeTreeProjectMeta,
   latestStepNeed,
   latestStepRound,
+  newestWorkflow,
+  orderProjectTreeNodes,
   startedTaskSteps,
   workflowLocaleName,
   workflowStepName,
@@ -110,9 +116,78 @@ test('history requires a completed handoff or an explicit stop on the same compu
   const visible = sessions => buildHomeGroups(sessions, tasks, [], null).recent.map(n => n.id).sort();
   assert.deepEqual(visible([origin, other]), ['h1/origin-1', 'h1/other']);
   assert.deepEqual(visible([other]), ['h1/other', 'h1/task/done']);
-  assert.deepEqual(visible([{ ...origin, archivedAt: 12000 }]), ['h1/task/done']);
   assert.deepEqual(visible([{ ...origin, id: 'h2/origin-1', hostId: 'h2' }]), ['h1/task/done', 'h2/origin-1']);
   assert.equal(buildHomeGroups([origin], [{ ...delivered, from: undefined }], [], null).recent.length, 2);
+});
+
+test('a result that is back stays in the record when its conversation is archived later', () => {
+  const origin = mkSession({ id: 'h1/origin-1', title: 'Original' });
+  const done = mkTask({ endedAt: 10000 });
+  const rows = (...archived) => buildHomeGroups([], [done], [], null, archived).recent.map(n => n.id);
+  assert.deepEqual(rows({ ...origin, archivedAt: 12000 }), []);
+  // It ended while the conversation, or the one it belongs to, was out of reach.
+  assert.deepEqual(rows({ ...origin, archivedAt: 9000 }), ['h1/task/task-1']);
+  const parent = mkSession({ id: 'h1/parent', archivedAt: 9000 });
+  assert.deepEqual(rows({ ...origin, parentId: 'h1/parent' }, parent), ['h1/task/task-1']);
+  assert.deepEqual(rows({ ...origin, parentId: 'h1/parent' }, { ...parent, archivedAt: 12000 }), []);
+});
+
+test('a conversation goes with its running workflow first, then with one that waits to return', () => {
+  const run = mkTask({ id: 'run', status: 'running', createdAt: 100 });
+  const waits = mkTask({ id: 'waits', endedAt: 10000, createdAt: 200 });
+  assert.equal(newestWorkflow([waits], 'h1/origin-1'), undefined);
+  assert.equal(newestWorkflow([waits], 'h1/origin-1', 12000), undefined);
+  assert.equal(newestWorkflow([waits], 'h1/origin-1', 9000)?.id, 'waits');
+  assert.equal(newestWorkflow([run, waits], 'h1/origin-1', 9000)?.id, 'run');
+  assert.equal(newestWorkflow([run, { ...run, id: 'later', createdAt: 300 }], 'h1/origin-1')?.id, 'later');
+  assert.equal(newestWorkflow([{ ...run, archivedAt: 1 }], 'h1/origin-1'), undefined);
+  assert.equal(newestWorkflow([{ ...run, hostId: 'h2' }], 'h1/origin-1'), undefined);
+});
+
+test('a running workflow goes right below its conversation, except in an order set by hand', () => {
+  const nodes = (origin, task) => {
+    const groups = buildHomeGroups([mkSession({ id: 'h1/origin-1', ...origin }), mkSession({ id: 'h1/other', updatedAt: 3000 })],
+      [mkTask({ status: 'running', updatedAt: 9000, ...task })], [], null);
+    return [...groups.running, ...groups.recent];
+  };
+  const ids = list => list.map(n => n.id.replace('h1/', ''));
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes(), 'activity')), ['other', 'origin-1', 'task/task-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes(), 'custom', ['task-1', 'other', 'origin-1'])),
+    ['task/task-1', 'other', 'origin-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({ pinnedAt: 1 }), 'activity')), ['origin-1', 'task/task-1', 'other']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({}, { pinnedAt: 1 }), 'activity')), ['task/task-1', 'other', 'origin-1']);
+  assert.deepEqual(ids(orderProjectTreeNodes(nodes({}, { from: { sessionId: 'gone' } }), 'activity')),
+    ['task/task-1', 'other', 'origin-1']);
+  const groups = groupProjectSessions(nodes({ pinnedAt: 1 }), 'activity', undefined, 'pin', undefined, 10000);
+  assert.deepEqual(groups.map(group => ids(group.nodes)), [['origin-1', 'task/task-1'], ['other']]);
+});
+
+test('a workflow out of reach is not said to be running, while a conversation there still is', () => {
+  const run = mkTask({ status: 'running', running: true, from: null });
+  const nodes = (sessions, task = run) => {
+    const groups = buildHomeGroups(sessions, [task], [], null);
+    const all = [...groups.needsYou, ...groups.running, ...groups.recent];
+    for (const node of all) node.stale = node.task !== undefined;
+    return all;
+  };
+  assert.notEqual(computeHomeProjectLine(nodes([])).kind, 'running');
+  const { kind, nodes: named } = computeHomeProjectLine(nodes([mkSession({ id: 'h1/chat', phase: 'running' })]));
+  assert.deepEqual([kind, named.map(n => n.id)], ['running', ['h1/chat']]);
+  // What it asked for before stays known, and its project does not fold because of it.
+  assert.equal(computeHomeProjectLine(nodes([], { ...run, needsYou: true })).kind, 'waiting');
+  assert.equal(homeTreeProjectMeta({ hostId: 'h1', nodes: nodes([]) }).hasActiveAttention, true);
+});
+
+test('only a workflow with nothing to lose stops without a question', () => {
+  const run = mkTask({ status: 'running', steps: [{ id: 'spec', name: 'Spec', state: 'running', rounds: 1 }] });
+  assert.equal(canStopWorkflowImmediately(run, 0, []), true);
+  assert.equal(canStopWorkflowImmediately(run, undefined, []), false);
+  assert.equal(canStopWorkflowImmediately(run, 0), false);
+  assert.equal(canStopWorkflowImmediately(run, 1, []), false);
+  assert.equal(canStopWorkflowImmediately(run, 0, [{ kind: 'review', stepId: 'spec' }]), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, at: 2 }, 0, []), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, steps: [{ ...run.steps[0], rounds: 2 }] }, 0, []), false);
+  assert.equal(canStopWorkflowImmediately({ ...run, status: 'done' }, 0, []), false);
 });
 
 test('buildHomeGroups groups running and waiting tasks and auto-opens sessions with active children', () => {

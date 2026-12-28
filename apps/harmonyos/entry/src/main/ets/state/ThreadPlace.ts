@@ -1,3 +1,12 @@
+/** Where a conversation was being read when the page of its workflow took its place. */
+export interface ReadingPlace {
+  sessionId: string;
+  entryId: string;
+  /** How much of that entry's row was out of sight, in vp. */
+  above: number;
+  expandedKeys: string[];
+}
+
 interface PlaceLeft {
   width: number;
   offset: number;

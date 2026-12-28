@@ -3,6 +3,7 @@
 import type { SessionSummary } from './DomainModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
 import { startedTaskSteps } from './WorkflowModels';
+import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
 
@@ -46,6 +47,8 @@ export interface HomeNode {
   /** Folded by default; a session opens automatically while a child runs or waits, a task stays folded. */
   opensByItself: boolean;
   group: HomeGroupKind;
+  /** A workflow whose computer is out of reach. Nobody knows how far it is, so it does not count as running. */
+  stale?: boolean;
 }
 
 export interface HomeGroups {
@@ -72,38 +75,6 @@ function rawParentId(session: SessionSummary): string | undefined {
 function fullSessionId(hostId: string, rawId: string): string {
   const prefix = hostId + '/';
   return rawId.startsWith(prefix) ? rawId : prefix + rawId;
-}
-
-export function workflowInHistory(task: TaskSummary, sourceVisible: boolean): boolean {
-  return task.status === 'cancelled' || task.status === 'dropped' ||
-    (task.status === 'done' && task.endedAt !== undefined && task.from !== undefined && sourceVisible);
-}
-
-export function workflowSourceId(task: TaskSummary): string | undefined {
-  return task.from?.sessionId ? fullSessionId(task.hostId, task.from.sessionId) : undefined;
-}
-
-export function activeWorkflow(task: TaskSummary): boolean {
-  return task.status === 'running' && task.end === undefined && task.archivedAt === undefined;
-}
-
-export function newestWorkflow(tasks: TaskSummary[], source: string): TaskSummary | undefined {
-  let latest: TaskSummary | undefined;
-  for (const task of tasks) {
-    if (workflowSourceId(task) === source && activeWorkflow(task) &&
-      (!latest || latest.createdAt < task.createdAt)) latest = task;
-  }
-  return latest;
-}
-
-export function currentWorkflowStep(task: TaskSummary): TaskStepSummary | undefined {
-  return task.steps.find((step: TaskStepSummary): boolean =>
-    step.state === 'running' || step.state === 'needs_you' || step.state === 'error') ?? task.steps[(task.at ?? 1) - 1];
-}
-
-export function canStopWorkflowImmediately(task: TaskSummary, outputs?: number): boolean {
-  return activeWorkflow(task) && (task.at ?? 1) === 1 && outputs === 0 &&
-    !task.steps.some((step: TaskStepSummary): boolean => step.state === 'done' || step.rounds > 1);
 }
 
 function sessionWaits(s: SessionSummary): boolean {
@@ -238,7 +209,8 @@ function makeStepChild(
 function buildHostTree(
   hostId: string,
   hostSessions: SessionSummary[],
-  hostTasks: TaskSummary[]
+  hostTasks: TaskSummary[],
+  sources: WorkflowSources
 ): HomeNode[] {
   const byRawId: Map<string, SessionSummary> = new Map();
   for (let i = 0; i < hostSessions.length; i++) {
@@ -291,9 +263,7 @@ function buildHostTree(
         stepSessions.add(sid);
       }
     }
-    const source = t.from?.sessionId;
-    if (t.archivedAt === undefined && !workflowInHistory(t,
-      source !== undefined && byRawId.has(source) && !isArchived(source))) {
+    if (t.archivedAt === undefined && !sources.recorded(t)) {
       liveTasks.push(t);
     }
   }
@@ -438,13 +408,15 @@ function buildHostTree(
 
 /**
  * Groups sessions and workflow tasks across connected/cached hosts into Needs you / Running / Recent,
- * replicating Kettu for iOS HomeTree.swift.
+ * replicating Kettu for iOS HomeTree.swift. `others` have no row here, yet a workflow may have come
+ * from one: archived conversations and Bot chats.
  */
 export function buildHomeGroups(
   sessions: ReadonlyArray<SessionSummary>,
   tasks: ReadonlyArray<TaskSummary>,
   taskSessions: ReadonlyArray<SessionSummary>,
-  hostFilterId: string | null
+  hostFilterId: string | null,
+  others: ReadonlyArray<SessionSummary> = []
 ): HomeGroups {
   const hostIds: Set<string> = new Set();
   const sessionsByHost: Map<string, SessionSummary[]> = new Map();
@@ -473,12 +445,14 @@ export function buildHomeGroups(
   const needsYou: HomeNode[] = [];
   const running: HomeNode[] = [];
   const recent: HomeNode[] = [];
+  const sources = new WorkflowSources(sessions, others);
 
   hostIds.forEach((hostId: string): void => {
     const nodes = buildHostTree(
       hostId,
       sessionsByHost.get(hostId) ?? [],
-      tasksByHost.get(hostId) ?? []
+      tasksByHost.get(hostId) ?? [],
+      sources
     );
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
