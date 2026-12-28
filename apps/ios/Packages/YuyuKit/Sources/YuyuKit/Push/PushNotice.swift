@@ -207,7 +207,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     let isDestructive = content.facts.risk == .destructive
     let bodyAllowsQuickApprove =
       !content.facts.redacted && !content.facts.requireFaceIDToAllow
-      && content.title != nil && content.body == content.shownText.body && Self.allowsRemoteQuickApproval(content.body)
+      && content.title != nil && content.allowsQuickApproval(showing: content.shownText.body)
     let allowId = (isDestructive || !bodyAllowsQuickApprove) ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
     if isDestructive {
@@ -327,6 +327,30 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
       }
     }
     return .notFound
+  }
+
+  public enum NotificationQuestionCheck: Equatable, Sendable {
+    case allow, reject, notFound
+  }
+
+  /// Push previews may be clipped or absent. Validate the answer against the pending question.
+  public func checkNotificationQuestion(entries: [ThreadEntry], choice: Int? = nil) -> NotificationQuestionCheck {
+    guard kind == .permission, let id = requestId, !id.isEmpty else { return .reject }
+    let matches = entries.compactMap { entry -> ToolEntry? in
+      switch entry {
+      case .tool(let tool) where tool.permissionResult == nil && tool.permission?.requestId == id:
+        return tool
+      case .botWorkRequest(let work) where work.waits && work.permission?.requestId == id:
+        return work.syntheticToolEntry
+      default: return nil
+      }
+    }
+    guard let tool = matches.first else { return .notFound }
+    guard matches.count == 1, let questions = tool.permission?.questions, questions.count == 1,
+      let question = questions.first, !question.multiSelect,
+      choice.map({ question.options.indices.contains($0) }) ?? question.allowsText
+    else { return .reject }
+    return .allow
   }
 
   /// Builds a single-question custom ("Something else") answer from inline notification text input.
@@ -597,5 +621,15 @@ public struct PushPresentation: Hashable, Sendable {
     case "gemini-cli": return "Gemini CLI"
     default: return nil
     }
+  }
+}
+
+extension PushContent {
+  /// A phone can translate the surrounding words even when the host omitted the template.
+  func allowsQuickApproval(showing shown: String?) -> Bool {
+    guard let body, PushNotice.allowsRemoteQuickApproval(body) else { return false }
+    if body == shown { return true }
+    guard case .run(let command?, 0, _) = parts, let shown else { return false }
+    return body.contains(command) && shown.contains(command) && PushNotice.allowsRemoteQuickApproval(shown)
   }
 }

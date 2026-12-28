@@ -140,7 +140,7 @@ struct LiveShown {
     currentAnswer != nil && !isDestructive && !shown.facts.requireFaceIDToAllow && shown.hasQuestionOptions
   }
 
-  /// Keep the button tied to this card's target and body, even across same-height replacements.
+  /// Keep the button tied to this card's target, even across same-height replacements.
   var currentAnswer: PushNotice? {
     guard !isStale, effectiveKind == .requests, !isHidden,
       let answer = shown.answer, !answer.host.isEmpty, answer.host == shown.host,
@@ -675,7 +675,7 @@ extension LiveAnswers {
     var body: some View {
       let facts = shown.shown.facts
       if let answer = shown.currentAnswer {
-        if shown.hasOptions, let text = shown.shown.text, answer.requestText == text, shown.heading == text,
+        if shown.hasOptions,
           let quick = facts.quickOptions, quick.target == .question, quick.questionCount == 1, !quick.multiSelect,
           let url = shown.url
         {

@@ -89,27 +89,98 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
     }
   }
 
+  @Test(arguments: ["permission", "waiting"], ["想运行 pnpm test", "Wants to run pnpm test"])
+  func approvesPendingCommand(kind: String, body: String) throws {
+    let entry = ThreadEntry(json: [
+      "kind": "tool", "id": "t", "title": "Shell", "toolKind": "execute", "status": "pending",
+      "content": [], "locations": [], "rawInput": #"{"command":"pnpm test"}"#,
+      "permission": [
+        "requestId": "r-1", "risk": "safe",
+        "options": [
+          ["id": "once", "kind": "allow_once", "name": "Allow once"],
+          ["id": "deny", "kind": "reject_once", "name": "Deny"],
+        ],
+      ],
+    ])
+    for (template, hasParts) in [(false, false), (true, true), (true, false), (false, true)] {
+      var fields: JSONObject = [
+        "requestId": "r-1", "actionKind": "execute", "body": .string(body),
+        "actions": [
+          "allow": ["optionId": "once", "label": "Allow once"], "deny": ["optionId": "deny", "label": "Deny"],
+        ],
+      ]
+      if kind == "waiting" { fields["count"] = 1 }
+      if template { fields["bodyTemplate"] = ["key": "attention.wantsToRun", "params": ["command": "pnpm test"]] }
+      let parts: JSONValue? = hasParts ? ["kind": "run", "command": "pnpm test"] : nil
+      let push = try content(kind, parts, fields)
+      let notice = try #require(kind == "waiting" ? LiveActivityShown(push).answer : PushNotice(push))
+      #expect(notice.allow == "once")
+      let id = try #require(notice.requestId)
+      #expect(PushNotice.checkNotificationAllow(entries: [entry], requestId: id) == .allow)
+    }
+  }
+
+  @Test func answersClippedQuestions() throws {
+    let long = "Which files should be exported? " + String(repeating: "Include the test reports. ", count: 16)
+    let trimmed = "  Which files should be exported?  "
+    func entry(_ text: String, secret: Bool = false, multi: Bool = false, allowsText: Bool = true, count: Int = 1)
+      -> ThreadEntry
+    {
+      let question: JSONValue = [
+        "header": "Export", "question": .string(text), "multiSelect": .bool(multi),
+        "options": [["label": "All"], ["label": "Reports"]], "allowsText": .bool(allowsText), "secret": .bool(secret),
+      ]
+      return ThreadEntry(json: [
+        "kind": "tool", "id": "t", "title": "Export", "toolKind": "other", "status": "pending",
+        "content": [], "locations": [],
+        "permission": [
+          "requestId": "r-1", "options": [], "questions": .array(Array(repeating: question, count: count)),
+        ],
+      ])
+    }
+    for limit in [80, 140, 400, 0] {
+      let question = limit == 0 ? trimmed : long
+      let body = limit == 0 ? trimmed : String(long.prefix(limit - 1)) + "…"
+      let push = try content("permission", nil, ["body": .string(body), "actionKind": "question", "requestId": "r-1"])
+      var notice = try #require(PushNotice(push))
+      #expect(notice.requestText != question)
+      let live = [entry(question)]
+      #expect(notice.checkNotificationQuestion(entries: live, choice: 1) == .allow)
+      #expect(notice.checkNotificationQuestion(entries: live) == .allow)
+      notice.requestText = nil
+      #expect(notice.checkNotificationQuestion(entries: live) == .allow)
+    }
+    let question = "Which files should be exported?"
+    let push = try content(
+      "permission", nil, ["body": .string(question), "actionKind": "question", "requestId": "r-1"])
+    let notice = try #require(PushNotice(push))
+    let live = [entry(question)]
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, secret: true)]) == .allow)
+    #expect(notice.checkNotificationQuestion(entries: live, choice: 2) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, multi: true)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, allowsText: false)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: [entry(question, count: 2)]) == .reject)
+    #expect(notice.checkNotificationQuestion(entries: []) == .notFound)
+    #expect(notice.checkNotificationQuestion(entries: live + live) == .reject)
+  }
+
   @Test func leavesTheAnswersToTheHost() throws {
     let answers: [String: JSONValue] = [
-      "requestId": "r-1", "agentId": "codex",
+      "requestId": "r-1", "agentId": "codex", "actionKind": "execute", "body": "想运行 npm test",
       "actions": ["allow": ["optionId": "allow", "label": "允许"], "deny": ["optionId": "deny", "label": "拒绝"]],
     ]
     let parts: JSONValue = ["kind": "run", "command": "npm test"]
     let plain = try notification("permission", nil, answers)
     let worded = try notification("permission", parts, answers)
     #expect(worded.notice.requestText == "Wants to run npm test")
-    #expect(plain.notice.requestText == "原文")
+    #expect(plain.notice.requestText == "想运行 npm test")
     var wordedNotice = worded.notice
     var plainNotice = plain.notice
     wordedNotice.requestText = nil
     plainNotice.requestText = nil
-    // Rewording must not authorize a command whose original text is no longer on screen.
     #expect(plainNotice.allow == "allow")
     #expect(plain.category == PushNotice.permissionCategory)
-    #expect(wordedNotice.allow == nil)
-    #expect(wordedNotice.deny == "deny")
-    #expect(worded.category == PushNotice.denyOnlyCategory)
-    plainNotice.allow = nil
+    #expect(worded.category == plain.category)
     #expect(wordedNotice == plainNotice)
     // Without the host's answers the parts add none.
     #expect(try notification("permission", parts, ["requestId": "r-1"]).category == "")
@@ -117,10 +188,25 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
     var wordedLive = try #require(LiveActivityShown(try content("waiting", parts, live)).answer)
     var plainLive = try #require(LiveActivityShown(try content("waiting", nil, live)).answer)
     #expect(wordedLive.requestText == "Wants to run npm test")
-    #expect(plainLive.requestText == "原文")
+    #expect(plainLive.requestText == "想运行 npm test")
     wordedLive.requestText = nil
     plainLive.requestText = nil
+    #expect(wordedLive.allow == "allow")
     #expect(wordedLive == plainLive)
+
+    for (body, details): (JSONValue, JSONValue) in [
+      ("想运行 git status", parts),
+      ("想运行 npm test && pwd", parts),
+      ("想运行 npm test…", parts),
+      ("想运行 npm test …（后面还有 1 行）", ["kind": "run", "command": "npm test", "moreLines": 1]),
+    ] {
+      var fields = live
+      fields["body"] = body
+      let notice = try notification("permission", details, fields).notice
+      let card = try #require(LiveActivityShown(try content("waiting", details, fields)).answer)
+      #expect(notice.allow == nil && card.allow == nil)
+      #expect(notice.deny == "deny" && card.deny == "deny")
+    }
   }
 
   @Test func addsNothingWhereDetailsAreOff() throws {
