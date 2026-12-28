@@ -132,10 +132,13 @@ export struct TaskScreen {
   private online: boolean = false;
   private markedRead: boolean = false;
   private lostTold: boolean = false;
+  /** The lists here hold the conversation it came from. */
+  private listed: boolean = false;
   private watched: string = '';
 
   aboutToAppear(): void {
     this.online = this.hostOnline();
+    this.listed = this.isListed();
     this.clock = setInterval((): void => { this.now = Date.now(); }, 30000);
     this.watchFolder();
     void this.loadTask();
@@ -153,7 +156,14 @@ export struct TaskScreen {
     this.watchFolder();
     this.tellLost();
     const online = this.hostOnline();
-    if (online === this.online) return;
+    const listed = this.isListed();
+    const left = this.listed && !listed;
+    this.listed = listed;
+    if (online === this.online) {
+      // Deleted while this is open, or only out of the lists: its computer knows which.
+      if (left) void this.askForSource();
+      return;
+    }
     this.online = online;
     if (online) void this.loadTask();
   }
@@ -179,6 +189,10 @@ export struct TaskScreen {
     if (this.markedRead || !this.hostOnline() || this.summary()?.unread !== true) return;
     this.markedRead = true;
     void this.store.updateTask(this.hostId, this.taskId, { unread: false });
+  }
+
+  private isListed(): boolean {
+    return this.store.findSession(this.sourceId()) !== undefined;
   }
 
   /** Only its computer can say that a conversation is gone; no answer says nothing about it. */

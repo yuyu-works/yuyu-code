@@ -500,6 +500,21 @@ test('bringing a conversation back that fails says so and can be tried again', a
   assert.equal(toasts.length, 2);
 });
 
+test('a conversation deleted while its workflow is open is asked about again', async () => {
+  const asked = [];
+  const { page, store, summary } = handedOver([], {
+    resolveWorkflowSource: async (...args) => { asked.push(args); return null; } });
+  summary.workflowName = 'Daily';
+  await settle();
+  textOn(page);
+  assert.deepEqual([asked, page.source().kind], [[], 'here']);
+  store.findSession = () => undefined;
+  textOn(page);
+  await settle();
+  textOn(page);
+  assert.deepEqual([asked, page.source().kind], [[['a', 'source']], 'deleted']);
+});
+
 test('a workflow stopped after a while kept what it did, though it handed nothing in', () => {
   const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
   const copy = parts.returnCopy('en');
