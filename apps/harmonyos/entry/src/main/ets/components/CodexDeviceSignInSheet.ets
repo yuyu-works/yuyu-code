@@ -233,7 +233,7 @@ export struct CodexDeviceSignInSheet {
                 .borderRadius(12)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontWeight(600)
-                .fontColor(this.isOnline() ? '#FFFFFF' : this.palette.ink3)
+                .fontColor(this.isOnline() ? this.palette.onFill : this.palette.ink3)
                 .backgroundColor(this.isOnline() ? this.palette.control : this.palette.subtle)
                 .enabled(this.isOnline())
                 .onClick((): void => { void this.startSignIn(); });
@@ -276,7 +276,7 @@ export struct CodexDeviceSignInSheet {
                 .borderRadius(12)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontWeight(600)
-                .fontColor(this.isOnline() ? '#FFFFFF' : this.palette.ink3)
+                .fontColor(this.isOnline() ? this.palette.onFill : this.palette.ink3)
                 .backgroundColor(this.isOnline() ? this.palette.control : this.palette.subtle)
                 .enabled(this.isOnline())
                 .onClick((): void => { void this.startSignIn(); });
@@ -428,11 +428,11 @@ export struct CodexDeviceSignInSheet {
         if (this.phase === 'waiting' && this.deviceCode.length > 0) {
           Button() {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'external', iconSize: 15, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'external', iconSize: 15, tint: this.palette.onFill });
               Text(this.copy().openPage)
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(44)

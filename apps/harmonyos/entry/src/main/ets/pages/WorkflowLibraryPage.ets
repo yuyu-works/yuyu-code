@@ -193,7 +193,7 @@ export struct WorkflowLibraryPage {
                   Text(h.name)
                     .fontSize(12.5)
                     .fontWeight(h.id === this.hostId ? 600 : 500)
-                    .fontColor(h.id === this.hostId ? '#FFFFFF' : this.palette.ink2)
+                    .fontColor(h.id === this.hostId ? this.palette.onFill : this.palette.ink2)
                     .padding({ left: 11, right: 11, top: 6, bottom: 6 })
                     .borderRadius(14)
                     .backgroundColor(h.id === this.hostId ? this.palette.control : this.palette.card)

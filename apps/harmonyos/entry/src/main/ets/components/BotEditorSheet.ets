@@ -440,7 +440,7 @@ export struct BotEditorSheet {
 
               Row({ space: 6 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.selectedTemplateId === 'blank' ? '#FFFFFF' : this.palette.ink3 });
+                  YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.selectedTemplateId === 'blank' ? this.palette.onFill : this.palette.ink3 });
                 }
                 .width(22)
                 .height(22)

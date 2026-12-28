@@ -2769,7 +2769,7 @@ export struct HomeSessionsTab {
       Button(projectStrings(this.lang()).markAsRead, { type: ButtonType.Normal })
         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .borderRadius(14)
         .height('100%')
@@ -2804,7 +2804,7 @@ export struct HomeSessionsTab {
       })
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .borderRadius(10)
         .height('100%')
@@ -2925,7 +2925,7 @@ export struct HomeSessionsTab {
               if (this.archivingProject) {
                 TurnDots({
                   phase: 'chase',
-                  color: '#FFFFFF',
+                  color: this.palette.onFill,
                   dotGridSize: 11,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -2933,7 +2933,7 @@ export struct HomeSessionsTab {
               Text(homeNewSessionStrings(this.lang()).archiveProjectAction)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .backgroundColor(this.palette.control)

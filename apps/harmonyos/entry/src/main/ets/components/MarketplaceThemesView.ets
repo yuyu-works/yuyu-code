@@ -363,7 +363,7 @@ export struct ThemeDiscoverCard {
               .textOverflow({ overflow: TextOverflow.Ellipsis });
           }
           if (isVerifiedDiscoverItem(this.item)) {
-            VerifiedBadge({ badgeSize: 12, fillColor: this.palette.control });
+            VerifiedBadge({ badgeSize: 12, palette: this.palette });
           }
           if (resolveDiscoverTrustSignal(this.item).kind === 'installs' && this.item.installs !== null) {
             Text(`\u00B7 ${formatCompactInstalls(this.item.installs, this.lang)}`)

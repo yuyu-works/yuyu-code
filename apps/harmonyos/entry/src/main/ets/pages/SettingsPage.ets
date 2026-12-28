@@ -2812,7 +2812,7 @@ export struct SettingsPage {
               .borderRadius(10)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontFamily(readingFontFamily(choice))
-              .fontColor(this.readingFont === choice ? '#FFFFFF' : this.livePalette().ink)
+              .fontColor(this.readingFont === choice ? this.livePalette().onFill : this.livePalette().ink)
               .backgroundColor(this.readingFont === choice ? this.livePalette().control : this.livePalette().subtle)
               .onClick((): void => this.selectReadingFont(choice));
           }, (choice: ReadingFontChoice): string => choice);
@@ -2969,7 +2969,7 @@ export struct SettingsPage {
 
                     if (this.selectedAppIconId === opt.id) {
                       Stack() {
-                        YuyuIcon({ icon: 'check', iconSize: 10, tint: '#FFFFFF' });
+                        YuyuIcon({ icon: 'check', iconSize: 10, tint: this.livePalette().onFill });
                       }
                       .width(18)
                       .height(18)

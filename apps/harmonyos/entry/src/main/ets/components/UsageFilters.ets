@@ -117,7 +117,7 @@ export struct UsageFilters {
             .onClick((): void => { this.onOpenFilters(); this.filtering = true; });
           if (this.count() > 0) {
             Text(String(this.count())).fontSize(scaledFont(11, this.textSizeIndex)).fontWeight(FontWeight.Bold)
-              .fontColor(Color.White).backgroundColor(this.palette.control).borderRadius(12)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
               .constraintSize({ minWidth: 18, minHeight: 18 }).padding({ left: 4, right: 4 })
               .textAlign(TextAlign.Center).translate({ x: 3, y: -3 }).hitTestBehavior(HitTestMode.None)
               .accessibilityLevel('no');
@@ -253,13 +253,13 @@ export struct UsageRangeSheet {
           Text(String(new Date(day).getDate()))
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(day === this.start || day === this.end || day === this.today ? 600 : FontWeight.Normal)
-            .fontColor(day === this.start || day === this.end ? Color.White : day > this.today || day < this.firstMonth() ?
+            .fontColor(day === this.start || day === this.end ? this.palette.onFill : day > this.today || day < this.firstMonth() ?
               this.palette.disabled : day === this.today ? this.palette.control : this.palette.ink)
             .width(38).height(38).textAlign(TextAlign.Center).borderRadius(19)
             .backgroundColor(day === this.start || day === this.end ? this.palette.control : Color.Transparent);
           if (this.usedDays.includes(day)) {
             Circle().width(4).height(4)
-              .fill(day === this.start || day === this.end ? Color.White : this.palette.faint)
+              .fill(day === this.start || day === this.end ? this.palette.onFill : this.palette.faint)
               .translate({ y: 16 });
           }
         }.width('100%').height(44);
@@ -342,7 +342,7 @@ export struct UsageRangeSheet {
       Row() {
         Button(this.start >= 0 ? usageFilterStrings(this.language).show.replace('{range}', this.rangeLabel()) :
           usageFilterStrings(this.language).pickStart, { type: ButtonType.Normal })
-          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(Color.White)
+          .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.onFill)
           .backgroundColor(this.palette.control).borderRadius(14).constraintSize({ minHeight: 48 })
           .width('100%').enabled(this.start >= 0).onClick((): void => {
             this.onChange({ kind: 'custom', from: this.start, to: this.end });

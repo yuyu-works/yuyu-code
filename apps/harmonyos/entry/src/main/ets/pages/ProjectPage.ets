@@ -1275,12 +1275,12 @@ export struct ProjectPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.archivingProject) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
               }
               Text(homeNewSessionStrings(this.lang()).archiveProjectAction)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .backgroundColor(this.palette.control)
@@ -1831,7 +1831,7 @@ export struct ProjectPage {
     Row() {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'plus', iconSize: 16, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.onFill });
         }
         .width(30)
         .height(30)

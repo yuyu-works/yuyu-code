@@ -1145,7 +1145,7 @@ export struct McpConnectSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const targetUrl = this.start?.verificationUri ?? '';
@@ -1197,7 +1197,7 @@ export struct McpConnectSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               void this.beginConnect();
@@ -1210,7 +1210,7 @@ export struct McpConnectSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(!this.reopening)
               .onClick((): void => {
@@ -1236,7 +1236,7 @@ export struct McpConnectSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => {
                 this.copySignInLink();
@@ -1250,7 +1250,7 @@ export struct McpConnectSheet {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.connected ? '#FFFFFF' : this.palette.ink)
+          .fontColor(this.connected ? this.palette.onFill : this.palette.ink)
           .backgroundColor(this.connected ? this.palette.control : this.palette.subtle)
           .onClick((): void => this.onClose());
       }

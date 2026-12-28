@@ -55,7 +55,7 @@ export struct WorkflowNoteBar {
             if (this.returnToSend && this.ready()) this.onSend();
           });
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'send-up', iconSize: 18, tint: this.ready() ? '#FFFFFF' : this.palette.faint });
+          YuyuIcon({ icon: 'send-up', iconSize: 18, tint: this.ready() ? this.palette.onFill : this.palette.faint });
         }
         .width(36)
         .height(36)

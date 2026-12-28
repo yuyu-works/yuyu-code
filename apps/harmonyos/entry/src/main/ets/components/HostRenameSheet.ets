@@ -95,7 +95,7 @@ export struct HostRenameSheet {
         .borderRadius(14)
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontWeight(600)
-        .fontColor('#FFFFFF')
+        .fontColor(normalizedDeviceName(this.renameDraft) !== null ? this.palette.onFill : '#FFFFFF')
         .backgroundColor(normalizedDeviceName(this.renameDraft) !== null ? this.palette.control : this.palette.disabled)
         .enabled(normalizedDeviceName(this.renameDraft) !== null && !this.saving())
         .onClick((): void => { void this.submitRename(); });

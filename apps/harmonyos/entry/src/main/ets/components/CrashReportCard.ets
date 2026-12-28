@@ -252,7 +252,7 @@ export struct CrashReportCard {
             Text(phoneReportWords(this.language).destination)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
             Button(hostAdminStrings(this.language).reportSendAction).width('100%').height(44).borderRadius(12)
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => { void this.send(); })
           } else {
             Text(phoneReportWords(this.language).localOnly)

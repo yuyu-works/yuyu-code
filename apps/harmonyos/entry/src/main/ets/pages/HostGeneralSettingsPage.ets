@@ -270,7 +270,7 @@ export struct HostGeneralSettingsPage {
         this.settings()?.disabledAgents !== undefined)
       .height(32).padding({ left: 12, right: 12 })
       .fontSize(scaledFont(13, this.store.textSizeIndex))
-      .fontColor(this.unsetSelected(choice) ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.unsetSelected(choice) ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.unsetSelected(choice) ? this.palette.control : this.palette.card)
       .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
       .onClick((): void => {
@@ -444,7 +444,7 @@ export struct HostGeneralSettingsPage {
               .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
               .onClick((): void => this.resolvePath(shell, latest, false));
             Button(gitFilesCopy(this.strings.language).keepMine)
-              .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => this.resolvePath(shell, latest, true));
           }.enabled(!this.saving);
         }.alignItems(HorizontalAlign.Start).width('100%');
@@ -511,7 +511,7 @@ export struct HostGeneralSettingsPage {
     Button(label())
       .height(32).padding({ left: 12, right: 12 }).borderRadius(16)
       .fontSize(scaledFont(13, this.store.textSizeIndex))
-      .fontColor(selected() ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(selected() ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(selected() ? this.palette.control : this.palette.card)
       .enabled(this.canChange() && !this.savingLight).onClick(choose);
   }
@@ -724,7 +724,7 @@ export struct HostGeneralSettingsPage {
                         .accessibilityText(agent.name + ' ' + (agent.account?.email ?? '') + ' ' + agent.id)
                         .height(32).padding({ left: 12, right: 12 })
                         .fontSize(scaledFont(13, this.store.textSizeIndex))
-                        .fontColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? '#FFFFFF' : this.palette.ink2)
+                        .fontColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.onFill : this.palette.ink2)
                         .backgroundColor(this.store.configuredStartAgentId(this.hostId) === agent.id ? this.palette.control : this.palette.card)
                         .border({ width: 0.5, color: this.palette.line }).borderRadius(16)
                         .onClick((): void => {
@@ -851,7 +851,7 @@ export struct HostGeneralSettingsPage {
                 Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
-                  .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                  .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .enabled(this.canSavePaths())
                   .onClick((): void => { void this.saveTextFields(); });
               }

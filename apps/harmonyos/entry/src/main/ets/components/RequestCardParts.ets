@@ -187,7 +187,7 @@ export struct RequestChoiceMark {
     if (this.multi) {
       Stack({ alignContent: Alignment.Center }) {
         if (this.checked) {
-          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
         }
       }
       .width(18)

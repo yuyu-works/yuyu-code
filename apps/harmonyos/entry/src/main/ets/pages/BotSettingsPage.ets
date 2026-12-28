@@ -1973,7 +1973,7 @@ export struct BotSettingsPage {
           reduceMotion: this.store.reduceMotion,
         });
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'edit', iconSize: 10, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'edit', iconSize: 10, tint: this.palette.onFill });
         }
         .width(20)
         .height(20)

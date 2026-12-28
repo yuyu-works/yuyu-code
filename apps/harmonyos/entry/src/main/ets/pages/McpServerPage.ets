@@ -1601,13 +1601,13 @@ export struct McpServerPage {
                   .layoutWeight(1);
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.isAgentEnabled(ag.id)) {
-                    YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                   }
                 }
                 .width(20)
                 .height(20)
                 .borderRadius(6)
-                .backgroundColor(this.isAgentEnabled(ag.id) ? this.palette.switchOn : Color.Transparent)
+                .backgroundColor(this.isAgentEnabled(ag.id) ? this.palette.control : Color.Transparent)
                 .border({
                   width: this.isAgentEnabled(ag.id) ? 0 : 1.5,
                   color: this.palette.lineStrong,
@@ -1786,7 +1786,7 @@ export struct McpServerPage {
             .height(40)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               this.reviewSheetOpen = true;
@@ -1805,7 +1805,7 @@ export struct McpServerPage {
             .height(40)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               void this.signInAction();
@@ -1822,7 +1822,7 @@ export struct McpServerPage {
             .height(40)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .enabled(!this.checking)
             .onClick((): void => {

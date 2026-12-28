@@ -252,7 +252,7 @@ export struct MarketplaceYouPage {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(!this.savingHandle && this.handleDraft.trim().length >= 3 ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(!this.savingHandle && this.handleDraft.trim().length >= 3 ? this.palette.control : this.palette.disabled)
           .enabled(!this.savingHandle && this.handleDraft.trim().length >= 3)
           .onClick((): void => {
@@ -346,7 +346,7 @@ export struct MarketplaceYouPage {
               .padding({ left: 14, right: 14 })
               .fontSize(scaledFont(13.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => { void this.openPublishFlow('', ''); });
           } else {
@@ -473,9 +473,9 @@ export struct MarketplaceYouPage {
                       Text(this.avatarInitial())
                         .fontSize(scaledFont(22, this.textSizeIndex))
                         .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF');
+                        .fontColor('#FFFFFF');  // color-role: the fallback avatar keeps its white mark
                     } else {
-                      YuyuIcon({ icon: 'user', iconSize: 24, tint: '#FFFFFF' });
+                      YuyuIcon({ icon: 'user', iconSize: 24, tint: '#FFFFFF' });  // color-role: the fallback avatar keeps its white mark
                     }
                   }
                   .width(56)
@@ -639,7 +639,7 @@ export struct MarketplaceYouPage {
                           .height(34)
                           .fontSize(scaledFont(13.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor('#FFFFFF')
+                          .fontColor(this.palette.onFill)
                           .backgroundColor(this.palette.control)
                           .onClick((): void => {
                             const prompt = buildFixListingPrompt(
@@ -689,7 +689,7 @@ export struct MarketplaceYouPage {
                             .layoutWeight(1)
                             .fontSize(scaledFont(13.5, this.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor('#FFFFFF')
+                            .fontColor(this.palette.onFill)
                             .backgroundColor(this.palette.control)
                             .onClick((): void => {
                               void this.openPublishFlow(draft.draftPath ?? '', draft.draftId ?? draft.id);
@@ -744,7 +744,7 @@ export struct MarketplaceYouPage {
                       .padding({ left: 20, right: 20 })
                       .fontSize(scaledFont(14, this.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
+                      .fontColor(this.palette.onFill)
                       .backgroundColor(this.palette.control)
                       .onClick((): void => { void this.openPublishFlow('', ''); });
                   }

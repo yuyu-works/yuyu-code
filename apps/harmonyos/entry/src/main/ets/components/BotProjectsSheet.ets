@@ -401,7 +401,7 @@ export struct BotProjectsSheet {
                         // Checkbox
                         Stack({ alignContent: Alignment.Center }) {
                           if (!this.anyProject && this.selectedKeys.includes(targetKey(section.hostId, project.path))) {
-                            YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
                           }
                         }
                         .width(22)

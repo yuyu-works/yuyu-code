@@ -1284,7 +1284,7 @@ export struct TaskScreen {
           .onClick((): void => { this.showRenameModal = false; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor(this.palette.onFill);
           }
           .height(38)
           .layoutWeight(1)

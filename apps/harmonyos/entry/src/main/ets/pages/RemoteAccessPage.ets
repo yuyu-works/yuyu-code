@@ -1904,7 +1904,7 @@ export struct RemoteAccessPage {
                         .padding({ left: 14, right: 14 })
                         .borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor('#FFFFFF')
+                        .fontColor(this.palette.onFill)
                         .backgroundColor(this.palette.control)
                         .onClick(() => {
                           const raw = this.directPortDraft.trim();

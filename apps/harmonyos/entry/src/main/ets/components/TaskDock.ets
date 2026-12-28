@@ -438,14 +438,14 @@ export struct TaskDock {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.busy) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.approvalPalette().onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 14, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 14, tint: this.approvalPalette().onFill });
               }
               Text(workflowCopy(this.lang).reviewApprove)
                 .fontSize(13.5)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.approvalPalette().onFill);
             }
           }
           .height(38)
@@ -489,7 +489,7 @@ export struct TaskDock {
                   Text(workflowOutcomeName(this.taskView, item.stepId ?? '', oc.name, this.lang))
                     .fontSize(13.5)
                     .fontWeight(idx === 0 ? 600 : 500)
-                    .fontColor(idx === 0 ? '#FFFFFF' : this.approvalPalette().ink);
+                    .fontColor(idx === 0 ? this.approvalPalette().onFill : this.approvalPalette().ink);
                 }
                 .height(36)
                 .padding({ left: 14, right: 14 })
@@ -513,7 +513,7 @@ export struct TaskDock {
             Text(workflowCopy(this.lang).personRespond)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
           .height(38)
           .width('100%')
@@ -569,11 +569,11 @@ export struct TaskDock {
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'refresh', iconSize: 14, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.approvalPalette().onFill });
             Text(workflowCopy(this.lang).blockedRetry)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
         }
         .height(38)
@@ -614,7 +614,7 @@ export struct TaskDock {
             Text(workflowCopy(this.lang).stuckRetry)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
           .height(38)
           .layoutWeight(1.3)
@@ -655,7 +655,7 @@ export struct TaskDock {
           Text(workflowCopy(this.lang).endMergeOpen)
             .fontSize(13.5)
             .fontWeight(600)
-            .fontColor('#FFFFFF');
+            .fontColor(this.approvalPalette().onFill);
         }
         .height(38)
         .width('100%')

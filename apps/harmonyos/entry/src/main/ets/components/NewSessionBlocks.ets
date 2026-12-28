@@ -1885,7 +1885,7 @@ export struct NewSessionAgentSheet {
                   Button(homeNewSessionStrings(this.lang).signInAction, { type: ButtonType.Normal })
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
+                    .fontColor(this.palette.onFill)
                     .backgroundColor(this.palette.control)
                     .borderRadius(999)
                     .height(28)

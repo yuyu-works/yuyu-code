@@ -292,14 +292,14 @@ export struct CloudSyncPage {
   private RequestKeyButton(hostId: string, name: string) {
     Button() {
       if (this.requestingFrom === hostId) {
-        TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+        TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
       } else {
         Text(name.length > 0
           ? syncRequestKeyText(name, this.lang)
           : providersThemesStrings(this.lang).syncKeyTransferCta)
           .fontSize(scaledFont(14, this.textScaleIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.palette.onFill)
       }
     }
     .width('100%')
@@ -457,12 +457,12 @@ export struct CloudSyncPage {
               } else if (this.syncState.keyInitialized) {
                 Button() {
                   if (this.syncingNow) {
-                    TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 14 })
+                    TurnDots({ phase: 'fetch', color: this.palette.onFill, dotGridSize: 14 })
                   } else {
                     Text(providersThemesStrings(this.lang).syncNowBtn)
                       .fontSize(scaledFont(14.5, this.textScaleIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
+                      .fontColor(this.palette.onFill)
                   }
                 }
                 .width('100%')

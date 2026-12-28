@@ -495,7 +495,7 @@ export struct MarketplacePluginPage {
                 .padding({ left: 12, right: 12 })
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontColor((p.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
-                  ? '#FFFFFF' : this.palette.ink2)
+                  ? this.palette.onFill : this.palette.ink2)
                 .backgroundColor((p.values[setting.key]?.textValue ?? setting.defaultText) === opt.value
                   ? this.palette.control : this.palette.subtle)
                 .onClick((): void => {
@@ -548,7 +548,7 @@ export struct MarketplacePluginPage {
             .height(34)
             .padding({ left: 14, right: 14 })
             .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const v = (this.secretDrafts[setting.key] ?? '').trim();
@@ -591,7 +591,7 @@ export struct MarketplacePluginPage {
             .height(34)
             .padding({ left: 14, right: 14 })
             .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               const v = (this.textDrafts[setting.key] ?? p.values[setting.key]?.textValue ?? '').trim();
@@ -931,7 +931,7 @@ export struct MarketplacePluginPage {
               .layoutWeight(1)
               .fontSize(scaledFont(14, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .enabled(!this.busyAction)
               .onClick((): void => {

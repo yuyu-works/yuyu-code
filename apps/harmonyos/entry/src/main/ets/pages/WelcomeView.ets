@@ -838,7 +838,7 @@ export struct WelcomeView {
               .width(8)
               .height(8)
               .borderRadius(4)
-              .backgroundColor('#FFFFFF');
+              .backgroundColor(this.palette.onFill);
           } else {
             Column()
               .width(20)

@@ -445,7 +445,7 @@ export struct HostDiagnosticsSection {
                     .onClick((): void => { this.confirmRestartNormally = false; });
                   Button(hostAdminStrings(this.language).restartNormally)
                     .height(32).fontSize(scaledFont(13, this.textSizeIndex))
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control).borderRadius(10)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
                     .onClick((): void => { void this.restartNormally(); });
                 }
               }
@@ -456,7 +456,7 @@ export struct HostDiagnosticsSection {
                 .height(34)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .borderRadius(10)
                 .enabled(!this.busy)

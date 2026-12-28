@@ -285,7 +285,7 @@ export struct WorktreeSettingsPage {
                 if (this.saving) {
                   TurnDots({
                     phase: 'chase',
-                    color: '#FFFFFF',
+                    color: this.palette.onFill,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -293,7 +293,7 @@ export struct WorktreeSettingsPage {
                 Text(projectStrings(this.lang).save)
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF');
+                  .fontColor(this.palette.onFill);
               }
             }
             .width('100%')

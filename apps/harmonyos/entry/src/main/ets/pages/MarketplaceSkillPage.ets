@@ -474,13 +474,13 @@ export struct MarketplaceSkillPage {
                 .layoutWeight(1);
               Stack({ alignContent: Alignment.Center }) {
                 if (this.isAgentSelected(ag.id)) {
-                  YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                  YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                 }
               }
               .width(20)
               .height(20)
               .borderRadius(6)
-              .backgroundColor(this.isAgentSelected(ag.id) ? this.palette.switchOn : Color.Transparent)
+              .backgroundColor(this.isAgentSelected(ag.id) ? this.palette.control : Color.Transparent)
               .border({
                 width: this.isAgentSelected(ag.id) ? 0 : 1.5,
                 color: this.palette.lineStrong,

@@ -583,7 +583,7 @@ export struct UsageTabView {
                       .borderRadius(10).height(36).layoutWeight(1)
                       .onClick((): void => { this.confirmReimportHostId = ''; this.confirmReimportAgentId = ''; });
                     Button(this.t('Re-import', '重新导入'), { type: ButtonType.Normal })
-                      .fontSize(this.font(13.5)).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontSize(this.font(13.5)).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .borderRadius(10).height(36).layoutWeight(1)
                       .enabled(!this.recordsBusy)
                       .onClick((): void => { void this.runReimport(host.id, this.confirmReimportAgentId); });

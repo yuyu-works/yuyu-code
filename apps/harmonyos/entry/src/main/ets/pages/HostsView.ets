@@ -2116,7 +2116,7 @@ export struct HostAddedSetupSheet {
         .borderRadius(14)
         .fontSize(scaledFont(15, this.store.textSizeIndex))
         .fontWeight(600)
-        .fontColor('#FFFFFF')
+        .fontColor(this.palette.onFill)
         .backgroundColor(this.palette.control)
         .enabled(!this.saving)
         .onClick((): void => { void this.finish(); });

@@ -532,7 +532,7 @@ export struct DecisionThreadCard {
                       Text(decisionShortLabel(opt, this.ordered(), this.lang === 'zh-CN'))
                         .fontSize(scaledFont(10.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.selectedOptionId === opt.id ? '#FFFFFF' : this.palette.ink)
+                        .fontColor(this.selectedOptionId === opt.id ? this.palette.onFill : this.palette.ink)
                         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                         .borderRadius(999)
                         .backgroundColor(this.selectedOptionId === opt.id ? this.palette.control : this.palette.card)
@@ -803,7 +803,7 @@ export struct DecisionDock {
                   Text(decisionShortLabel(opt, this.ordered(), this.lang === 'zh-CN'))
                     .fontSize(scaledFont(11, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.selectedId === opt.id ? '#FFFFFF' : this.palette.ink2)
+                    .fontColor(this.selectedId === opt.id ? this.palette.onFill : this.palette.ink2)
                     .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                     .borderRadius(6)
                     .backgroundColor(this.selectedId === opt.id ? this.palette.control : this.palette.subtle);

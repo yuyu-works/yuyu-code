@@ -455,11 +455,11 @@ export struct TaskDocumentScreen {
 
           if (this.version > 1 && this.prevMarkdown !== null) {
             Row({ space: 4 }) {
-              YuyuIcon({ icon: 'git-compare', iconSize: 14, tint: this.showDiff ? '#FFFFFF' : this.palette.ink2 });
+              YuyuIcon({ icon: 'git-compare', iconSize: 14, tint: this.showDiff ? this.palette.onFill : this.palette.ink2 });
               Text(workflowCopy(this.lang).documentCompare)
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.showDiff ? '#FFFFFF' : this.palette.ink2);
+                .fontColor(this.showDiff ? this.palette.onFill : this.palette.ink2);
             }
             .padding({ left: 9, right: 9, top: 6, bottom: 6 })
             .borderRadius(14)
@@ -469,11 +469,11 @@ export struct TaskDocumentScreen {
 
           if (this.opened) {
             Row({ space: 4 }) {
-              YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.showComments ? '#FFFFFF' : this.palette.ink2 });
+              YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.showComments ? this.palette.onFill : this.palette.ink2 });
               Text(String(this.openCommentCount() > 0 ? this.openCommentCount() : this.comments.length))
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.showComments ? '#FFFFFF' : this.palette.ink2);
+                .fontColor(this.showComments ? this.palette.onFill : this.palette.ink2);
             }
             .padding({ left: 9, right: 9, top: 6, bottom: 6 })
             .borderRadius(14)
@@ -847,12 +847,12 @@ export struct TaskDocumentScreen {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.submitting) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 12 });
               }
               Text(workflowCopy(this.lang).reviewApprove)
                 .fontSize(13.5)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(38)

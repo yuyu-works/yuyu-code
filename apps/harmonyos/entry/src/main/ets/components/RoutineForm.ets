@@ -765,7 +765,7 @@ export struct RoutineTimeLimitRow {
           Text(formatTimeLimitMinutes(preset, this.lang))
             .fontSize(12.5)
             .fontWeight(this.minutes === preset ? 600 : 500)
-            .fontColor(this.minutes === preset ? '#FFFFFF' : this.palette.ink2)
+            .fontColor(this.minutes === preset ? this.palette.onFill : this.palette.ink2)
             .textAlign(TextAlign.Center)
             .padding({ top: 8, bottom: 8, left: 4, right: 4 })
             .borderRadius(10)

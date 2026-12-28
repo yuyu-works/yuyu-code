@@ -94,7 +94,7 @@ export struct AgentKeySheet {
         .borderRadius(14)
         .fontSize(scaledFont(15, this.textSizeIndex))
         .fontWeight(600)
-        .fontColor('#FFFFFF')
+        .fontColor(this.draft.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
         .backgroundColor(this.draft.trim().length > 0 ? this.palette.control : this.palette.disabled)
         .enabled(this.draft.trim().length > 0 && !this.saving)
         .onClick((): void => { void this.submit(); });
@@ -243,7 +243,7 @@ export struct HarnessLogSheet {
             .borderRadius(12)
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => { void this.run(this.onRetry!); });
         }

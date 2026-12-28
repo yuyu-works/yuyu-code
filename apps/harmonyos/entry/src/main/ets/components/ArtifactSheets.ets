@@ -229,7 +229,7 @@ export struct ArtifactCommentsSheet {
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    Text(`${idx + 1}`).fontSize(11).fontWeight(600).fontColor('#FFFFFF');
+                    Text(`${idx + 1}`).fontSize(11).fontWeight(600).fontColor(thread.resolvedAt !== null ? '#FFFFFF' : this.palette.onFill);
                   }
                   .width(22).height(22).borderRadius(11)
                   .backgroundColor(thread.resolvedAt !== null ? this.palette.faint : this.palette.control);

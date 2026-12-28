@@ -1072,7 +1072,7 @@ export struct MarketplaceItemPage {
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink2);
                       if (isVerifiedDiscoverItem(this.item)) {
-                        VerifiedBadge({ badgeSize: 13, fillColor: this.palette.control });
+                        VerifiedBadge({ badgeSize: 13, palette: this.palette });
                       }
                     }
                     Text((this.publisherHandle().length > 0 ? '· ' : '') + formatItemKindFull(this.item.kind, this.lang))
@@ -1532,7 +1532,7 @@ export struct MarketplaceItemPage {
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink);
                         if (isVerifiedDiscoverItem(this.item)) {
-                          VerifiedBadge({ badgeSize: 14, fillColor: this.palette.control });
+                          VerifiedBadge({ badgeSize: 14, palette: this.palette });
                         }
                       }
                       .layoutWeight(1)

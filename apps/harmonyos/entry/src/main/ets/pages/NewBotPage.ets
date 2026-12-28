@@ -1016,7 +1016,7 @@ export struct NewBotPage {
                     reduceMotion: this.store.reduceMotion,
                   });
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'edit', iconSize: 11, tint: '#FFFFFF' });
+                    YuyuIcon({ icon: 'edit', iconSize: 11, tint: this.palette.onFill });
                   }
                   .width(22)
                   .height(22)

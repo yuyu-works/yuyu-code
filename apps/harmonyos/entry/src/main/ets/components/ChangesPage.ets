@@ -1225,9 +1225,9 @@ export struct ChangesPage {
                 Row({ space: 10 }) {
                   Stack({ alignContent: Alignment.Center }) {
                     if (this.unticked.length === 0) {
-                      YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                      YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
                     } else if (this.unticked.length < this.files.length) {
-                      Column().width(8).height(2).backgroundColor('#FFFFFF');
+                      Column().width(8).height(2).backgroundColor(this.palette.onFill);
                     }
                   }
                   .width(18).height(18).borderRadius(5)
@@ -1252,7 +1252,7 @@ export struct ChangesPage {
                   Row({ space: 8 }) {
                     Stack({ alignContent: Alignment.Center }) {
                       if (!this.unticked.includes(file.path)) {
-                        YuyuIcon({ icon: 'check', iconSize: 11, tint: '#FFFFFF' });
+                        YuyuIcon({ icon: 'check', iconSize: 11, tint: this.palette.onFill });
                       }
                     }
                     .width(18).height(18).borderRadius(5)

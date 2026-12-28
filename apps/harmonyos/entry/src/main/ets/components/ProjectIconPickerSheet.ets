@@ -511,7 +511,7 @@ export struct ProjectIconPickerSheet {
               if (this.saving) {
                 TurnDots({
                   phase: 'chase',
-                  color: '#FFFFFF',
+                  color: this.palette.onFill,
                   dotGridSize: 12,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -519,7 +519,7 @@ export struct ProjectIconPickerSheet {
               Text(projectStrings(this.lang).save)
                 .fontSize(scaledFont(15, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
             .alignItems(VerticalAlign.Center);
           }
