@@ -515,6 +515,16 @@ test('a conversation deleted while its workflow is open is asked about again', a
   assert.deepEqual([asked, page.source().kind], [[['a', 'source']], 'deleted']);
 });
 
+test('a card that cannot reach its computer says so in the language of the app', async () => {
+  const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
+  const { store, toasts } = handedOver([]);
+  const card = Object.assign(new WorkflowReturnCard.struct(),
+    { store, hostId: 'a', taskId: 'one', sessionId: 'a/source', cardId: 'card', palette: {}, lang: 'zh-CN' });
+  await card.act(async () => { throw new Error('Host is offline'); });
+  assert.equal(toasts.length, 1);
+  assert.doesNotMatch(toasts[0], /[a-z]/i);
+});
+
 test('a workflow stopped after a while kept what it did, though it handed nothing in', () => {
   const { WorkflowReturnCard } = load('components/WorkflowReturnCard.ets', parts);
   const copy = parts.returnCopy('en');

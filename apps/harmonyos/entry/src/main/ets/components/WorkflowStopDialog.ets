@@ -8,6 +8,7 @@ import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { workflowDoing } from '../yuyu/YuyuWorkflowWords';
 import { Scrim } from './Scrim';
@@ -84,7 +85,7 @@ export struct WorkflowStopDialog {
       await this.store.cancelTask(task.hostId, task.id);
     } catch (e) {
       this.stopping = false;
-      this.store.showToast((e as Error).message, '', undefined, 'alert');
+      this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');
       return;
     }
     if (!this.gone) this.leave();

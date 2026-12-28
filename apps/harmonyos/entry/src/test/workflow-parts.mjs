@@ -5,6 +5,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
+import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as page from '../main/ets/yuyu/YuyuWorkflowPage.ts';
 import * as record from '../main/ets/yuyu/YuyuWorkflowRecord.ts';
 import * as returned from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
@@ -25,7 +26,7 @@ const FILES = [
 /** Everything by its name. `given` takes the place of what has the same name, also inside the parts. */
 export function workflowParts(given = {}) {
   const parts = {
-    ...kit, partsWords, pendingErrorMessage, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
+    ...kit, partsWords, pendingErrorMessage, rpcFailureWords, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
     ...text, ...words, agentMarkMedia: () => null, LengthMetrics: { vp: n => n },
     // The clock of a page that is drawn only for a test would keep the test from ending.
     setInterval: () => -1, clearInterval() {},

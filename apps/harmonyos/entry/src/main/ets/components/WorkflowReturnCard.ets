@@ -8,6 +8,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { workflowCopy } from '../theme/WorkflowStrings';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { endedLine, endText, leftNothing, workflowRun } from '../yuyu/YuyuWorkflowRun';
 import type { WorkflowRun } from '../yuyu/YuyuWorkflowRun';
@@ -104,7 +105,7 @@ export struct WorkflowReturnCard {
     try {
       await work();
     } catch (e) {
-      this.store.showToast((e as Error).message, '', undefined, 'alert');
+      this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');
     } finally {
       this.busy = false;
     }
