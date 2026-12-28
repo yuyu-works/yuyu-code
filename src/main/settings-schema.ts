@@ -6,8 +6,6 @@ import {
   type YuyuBuiltinGroup,
 } from '@shared/yuyu-builtin'
 import type { McpConfigSource } from '@shared/mcp-discovery'
-// Pure validation and merging of settings.json and of the renderer's patches.
-
 import {
   AGENT_ICON_MAX_BYTES,
   AGENT_ICON_PX,
@@ -147,7 +145,7 @@ import {
 } from '@shared/settings'
 import { isSidebarOrder, isSidebarPageList } from '@shared/sidebar-pages'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
-import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { PRIVACY_LOOKS, REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from '@shared/routines'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -1125,6 +1123,8 @@ const SECTION_FIELDS = {
   remoteDesktop: {
     enabled: isBoolean,
     defaultQuality: oneOf(...REMOTE_DESKTOP_QUALITIES),
+    privacyScreen: isBoolean,
+    privacyLook: oneOf(...PRIVACY_LOOKS),
     autoLockOnDisconnect: isBoolean,
     smartModifierMap: isBoolean,
     shareClipboard: isBoolean,

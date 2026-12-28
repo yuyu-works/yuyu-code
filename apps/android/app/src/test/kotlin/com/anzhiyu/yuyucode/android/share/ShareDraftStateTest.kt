@@ -10,6 +10,10 @@ import org.w3c.dom.Element
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.ShareLogin
+import com.anzhiyu.yuyucode.android.ui.newsession.initialAccountChoice
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionStartAgent
+import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Project
 import java.io.File
@@ -563,12 +567,38 @@ class ShareDraftStateTest {
             online = listOf(first, first.copy(id = second.id)), connectingHostIds = emptySet(),
             recentSessions = emptyList(), projectsReady = setOf(second.id), agentsReady = setOf(second.id),
         )
-        val fallback = reconcileShareFormState(restored, removed)
-        assertEquals(
-            target.copy(projectPath = "/repo/a", agentId = null),
-            fallback.newSessionTarget(removed, "edited", emptyList()),
+        val unavailable = reconcileShareFormState(restored, removed)
+        val pending = unavailable.newSessionTarget(removed, "edited", emptyList())
+        assertEquals(target.copy(projectPath = "/repo/a"), pending)
+        assertTrue(unavailable.state.agentUserSelected)
+        val otherAccount = first.copy(id = second.id, settingsReadFinished = true)
+        assertNull(sessionStartAgent(otherAccount, pending!!.agentId, pending.initialAccountChoice(null)))
+    }
+
+    @Test
+    fun `share keeps the picked login across list changes but never restores it from saved state`(@TempDir tempDir: File) {
+        val original = AgentStatus("codex", "Work", "ready", account = AgentAccount("account", "Work", id = "one"))
+        val replacement = original.copy(account = original.account!!.copy(id = "two"))
+        val host = HostUiState(id = "host", name = "Office", loaded = true, agents = listOf(replacement))
+        val form = ShareFormState(
+            targetMode = 1, selectedHostId = host.id, selectedAgentId = original.id,
+            agentUserSelected = true, shareLogin = ShareLogin("one"),
         )
-        assertFalse(fallback.state.agentUserSelected)
+        val snapshot = shareDestinations(listOf(host), emptySet(), emptyList(), setOf(host.id), setOf(host.id))
+        fun target(state: ShareFormState) =
+            reconcileShareFormState(state, snapshot).newSessionTarget(snapshot, "draft", emptyList())!!
+        val choice = target(form).initialAccountChoice(replacement)
+        assertTrue(choice.matches(original))
+        assertFalse(choice.matches(replacement))
+        val payload = ShareIncomingPayload("android.intent.action.SEND", "", "draft", emptyList())
+        val store = FakeSavedStateStore()
+        val persistence = ShareDraftPersistence(store, ShareNoteSpillStore(tempDir))
+        val draft = persistence.restoreOrInitialize(payload)
+        persistence.saveSync(draft.draftId, payload.signature(), form)
+        val restored = ShareDraftPersistence(store, ShareNoteSpillStore(tempDir)).restoreOrInitialize(payload).form
+        assertNull(restored.shareLogin)
+        assertEquals(original.id, target(restored).agentId)
+        assertFalse(target(restored).initialAccountChoice(replacement).matches(replacement))
     }
 
     @Test

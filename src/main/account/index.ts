@@ -2,6 +2,7 @@
 // and PKCE (RFC 8252), refreshing tokens when needed, and signing out. Main alone holds the tokens:
 // the access token only in memory, the refresh token as `store.ts` keeps it.
 
+import { randomUUID } from 'node:crypto'
 import { ACCOUNT_POINTS, SPONSOR_NODES } from '@shared/yuyu/features'
 import type {
   AccountPlan,
@@ -28,6 +29,8 @@ import {
   AccountServiceError,
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
+  ACCOUNT_URL,
+  isReportRefused,
   isReportTokenRefused,
   isRevokedRefreshError,
   isTransientRefreshError,
@@ -39,6 +42,7 @@ import {
   REFRESH_FAILURE_COOLDOWN_MS,
   REFRESH_RETRY_WINDOW_MS,
   REFRESH_TIMEOUT_MS,
+  reportFailureLog,
   retryRefresh,
   revokedReason,
   signInFailure,
@@ -1225,6 +1229,8 @@ export class Account {
       }
       return
     }
+    // A profile refresh can change the owner without replacing the stored sign-in.
+    if (profile.id !== me.account.id) this.reportOffer = null
     if (profile.id !== me.account.id || profile.avatarUrl !== me.account.avatarUrl) {
       this.clearAvatar()
     }
@@ -1293,33 +1299,83 @@ export class Account {
     if (needsRetry) this.schedulePendingPersistRetry()
   }
 
+  // The offer identifies the sign-in that saw support. Only the form knows whether it was selected.
+  private reportOffer: { generation: number; id: string | null } | null = null
+
+  async reportAssistantOffer(accountId: string): Promise<string | null> {
+    if (
+      this.options.api.base !== ACCOUNT_URL ||
+      this.stored?.profile.id !== accountId ||
+      !this.options.cloud()
+    )
+      return null
+    if (this.reportOffer?.generation !== this.generation) {
+      this.reportOffer = { generation: this.generation, id: null }
+    }
+    const owner = this.reportOffer
+    const current = () =>
+      owner === this.reportOffer && owner.generation === this.generation && this.options.cloud()
+    try {
+      const token = await this.accessToken(null)
+      if (!current()) return null
+      const supported = await this.options.api.supportsReportAssistant(token)
+      if (!current()) return null
+      owner.id = supported ? (owner.id ?? newState()) : null
+      return owner.id
+    } catch {
+      return null
+    }
+  }
+
   /** Submits a problem report with this sign-in: its id, or why not. */
-  async submitReport(upload: ReportUpload): Promise<ReportUploadResult> {
+  async submitReport(
+    upload: ReportUpload,
+    offer: string | null = null,
+  ): Promise<ReportUploadResult> {
     if (!this.stored || !this.options.cloud()) return { ok: false, reason: 'signed_out' }
     const generation = this.generation
-    const submit = (token: string): Promise<string> => {
-      if (generation !== this.generation) throw new SignedOut()
-      return this.options.api.submitReport(token, upload)
+    const accountId = this.stored.profile.id
+    const current = () =>
+      this.generation === generation &&
+      this.stored?.profile.id === accountId &&
+      this.options.cloud()
+    const support = this.reportOffer?.generation === generation ? this.reportOffer.id : null
+    const submissionId = support ? randomUUID() : undefined
+    const submit = async (token: string): Promise<ReportUploadResult> => {
+      if (!current()) throw new SignedOut()
+      if (offer !== null && (offer !== support || offer !== this.reportOffer?.id))
+        throw new SignedOut()
+      try {
+        const id = await this.options.api.submitReport(token, upload, offer !== null, submissionId)
+        if (!current()) throw new SignedOut()
+        return { ok: true, id }
+      } catch (error) {
+        if (!current()) throw new SignedOut()
+        // Never replay an opted-in POST unless the service refused it.
+        if (offer !== null && !isReportRefused(error)) {
+          return { ok: false, reason: error instanceof AccountNetworkError ? 'network' : 'failed' }
+        }
+        throw error
+      }
     }
     try {
       const token = await this.accessToken(null)
       try {
-        return { ok: true, id: await submit(token) }
+        return await submit(token)
       } catch (error) {
         if (generation !== this.generation) throw new SignedOut()
         if (!isReportTokenRefused(error)) throw error
-        return { ok: true, id: await submit(await this.accessToken(token)) }
+        return await submit(await this.accessToken(token))
       }
     } catch (error) {
-      if (error instanceof SignedOut || generation !== this.generation) {
-        return { ok: false, reason: 'signed_out' }
-      }
+      if (error instanceof SignedOut || !current()) return { ok: false, reason: 'signed_out' }
       if (error instanceof TokenUnreadable || isRevokedRefreshError(error)) {
         await this.failed(error, generation)
       } else {
-        this.options.log.warn(`Could not submit a problem report: ${(error as Error).message}`)
+        this.options.log.warn(reportFailureLog(error))
       }
-      return submitFailure(error)
+      const failure = submitFailure(error)
+      return offer === null ? failure : { ...failure, notSent: true }
     }
   }
 

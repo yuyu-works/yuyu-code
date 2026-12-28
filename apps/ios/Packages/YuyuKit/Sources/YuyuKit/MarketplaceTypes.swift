@@ -168,16 +168,19 @@ public enum MarketConnection: Hashable, Sendable, Codable {
   case disconnected
   /// The token expired and could not be renewed.
   case needsReconnect(reason: String)
-  case error(message: String)
+  case error(message: String, superseded: Bool = false)
 
-  private enum Keys: String, CodingKey { case state, account, reason, message }
+  private enum Keys: String, CodingKey { case state, account, reason, message, superseded }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(String.self, forKey: .state) {
     case "connected": self = .connected(account: try c.decodeIfPresent(String.self, forKey: .account))
     case "needs-reconnect": self = .needsReconnect(reason: try c.decodeIfPresent(String.self, forKey: .reason) ?? "")
-    case "error": self = .error(message: try c.decodeIfPresent(String.self, forKey: .message) ?? "")
+    case "error":
+      self = .error(
+        message: try c.decodeIfPresent(String.self, forKey: .message) ?? "",
+        superseded: try c.decodeIfPresent(Bool.self, forKey: .superseded) ?? false)
     default: self = .disconnected
     }
   }
@@ -192,9 +195,10 @@ public enum MarketConnection: Hashable, Sendable, Codable {
     case .needsReconnect(let reason):
       try c.encode("needs-reconnect", forKey: .state)
       try c.encode(reason, forKey: .reason)
-    case .error(let message):
+    case .error(let message, let superseded):
       try c.encode("error", forKey: .state)
       try c.encode(message, forKey: .message)
+      if superseded { try c.encode(true, forKey: .superseded) }
     }
   }
 }
@@ -213,7 +217,8 @@ public enum ConnectStart: Hashable, Sendable, Decodable {
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
-    let loginId = try c.decode(String.self, forKey: .loginId)
+    // Older hosts omit the ID. Never use an empty ID for a cancel or reopen request.
+    let loginId = try c.decodeIfPresent(String.self, forKey: .loginId) ?? ""
     switch try c.decode(String.self, forKey: .kind) {
     case "browser":
       self = .browser(
@@ -763,11 +768,98 @@ public struct MarketConnectionChange: Hashable, Sendable, Decodable {
   public var loginId: String?
   public var error: String?
 
+  /// A numbered failure ends one attempt. The host reports the saved account separately.
+  public var updatesConnection: Bool {
+    error == nil && (loginId == nil || signedIn)
+  }
+
+  /// A failed sign-in can leave an older account connected.
+  public var signedIn: Bool {
+    guard error == nil, case .connected = connection else { return false }
+    return true
+  }
+
   /// The change in a host's event, or nil for another kind.
   public init?(event: JSONValue) {
     guard event["type"]?.stringValue == "market.connectionChanged",
       let change = try? event.decode(as: MarketConnectionChange.self)
     else { return nil }
     self = change
+  }
+}
+
+/// One marketplace sign-in. Only the host's reply identifies which early event belongs to it.
+@MainActor
+public final class MarketLogin {
+  public let hostId: String
+  public let serverId: String
+  private enum Phase {
+    case preparing, starting, waiting(String), ended
+  }
+
+  private var phase = Phase.preparing
+  private struct Early {
+    let change: MarketConnectionChange
+    let deadline: ContinuousClock.Instant
+    let expiry: Task<Void, Never>
+  }
+  private var early: [Early] = []
+
+  public init(hostId: String, serverId: String) {
+    self.hostId = hostId
+    self.serverId = serverId
+  }
+
+  /// Do not collect events while the server is still being added to the host.
+  public func begin() {
+    guard case .preparing = phase else { return }
+    phase = .starting
+  }
+
+  public func receive(
+    _ change: MarketConnectionChange, from hostId: String, at now: ContinuousClock.Instant = .now
+  ) -> MarketConnectionChange? {
+    guard hostId == self.hostId, change.serverId == serverId else { return nil }
+    let id = change.loginId ?? ""
+    switch phase {
+    case .preparing, .ended: return nil
+    case .starting:
+      while let first = early.first, now >= first.deadline { early.removeFirst().expiry.cancel() }
+      guard !early.contains(where: { ($0.change.loginId ?? "") == id }) else { return nil }
+      if early.count == 8 { early.removeFirst().expiry.cancel() }
+      let lifetime = Duration.seconds(15)
+      let expiry = Task { [weak self] in
+        do { try await Task.sleep(for: lifetime) } catch { return }
+        guard !Task.isCancelled else { return }
+        self?.early.removeAll { ($0.change.loginId ?? "") == id }
+      }
+      early.append(Early(change: change, deadline: now + lifetime, expiry: expiry))
+      return nil
+    case .waiting(let loginId):
+      guard id == loginId else { return nil }
+      phase = .ended
+      return change
+    }
+  }
+
+  public func started(_ start: ConnectStart, at now: ContinuousClock.Instant = .now) -> MarketConnectionChange? {
+    guard case .starting = phase else { return nil }
+    phase = .waiting(start.loginId)
+    defer { clearEarly() }
+    guard let item = early.first(where: { now < $0.deadline && ($0.change.loginId ?? "") == start.loginId }) else {
+      return nil
+    }
+    phase = .ended
+    return item.change
+  }
+
+  public func cancel() {
+    phase = .ended
+    clearEarly()
+  }
+
+  private func clearEarly() {
+    for item in early { item.expiry.cancel() }
+    early.removeAll()
   }
 }

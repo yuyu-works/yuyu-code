@@ -172,7 +172,7 @@ test('themes install serially on the named computers, with retry for just one fa
   }
 });
 
-test('MCP signs in one computer at a time and cancelling the second keeps the first', async () => {
+test('MCP signs in one computer at a time and cancelling the second keeps both servers', async () => {
   const { page, state, pick } = await sheet('mcp', { item: { oauthFlow: 'device' } });
   pick('B');
   pick('C');
@@ -199,7 +199,7 @@ test('MCP signs in one computer at a time and cancelling the second keeps the fi
   await pending;
   assert.equal(state.closed, true);
   assert.deepEqual(state.rows.A.map(x => x.id), ['kettu:calendar']);
-  assert.deepEqual(state.rows.B, []);
+  assert.deepEqual(state.rows.B.map(x => x.id), ['kettu:calendar']);
   assert.ok(!state.writes.some(([id]) => id === 'C'));
 });
 

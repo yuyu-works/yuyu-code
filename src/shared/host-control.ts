@@ -515,7 +515,7 @@ export type SettingsCall =
   | { kind: 'read' }
   | { kind: 'confirmPluginKeys'; serverId: string; now: string[] }
   // `plugins` and `copies` are for the plugin and skill services' own patches.
-  | { kind: 'change'; patch: SettingsPatch; plugins?: true; copies?: true }
+  | { kind: 'change'; patch: SettingsPatch; remote?: boolean; plugins?: true; copies?: true }
   | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */

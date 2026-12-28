@@ -18,6 +18,7 @@ import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../i18n'
 import type { WorkSessionUpdate } from './manager-state'
 import { resumeArrived } from './remote-resume'
+import { runnerWasCut } from './request-times'
 import { hostOutdated } from './webhook-fields'
 
 /** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
@@ -172,6 +173,25 @@ export function hasRetryResult(update: WorkSessionUpdate): boolean {
   )
 }
 
+/** A home clock can locate a local interruption only. A remote runner must report its own. */
+export function turnWasCut(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  failed: boolean,
+): boolean {
+  if (request.targetHostId !== null) return runnerWasCut(request, update)
+  const ended = update.lastTurnEndedAt
+  return (
+    failed ||
+    update.interrupted != null ||
+    ended === null ||
+    (ended !== undefined &&
+      request.cutAt !== undefined &&
+      ended < request.cutAt &&
+      (request.status === 'running' || isQueuedResume(request)))
+  )
+}
+
 /** Classify a reconnect probe before scheduling any automatic continuation. */
 export function classifyCutProbe(
   request: BotRequest,
@@ -211,16 +231,7 @@ export function classifyCutProbe(
   const sessionInterrupted = update.interrupted ?? null
   if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
   if (!failed && hasOpenChildWork()) return { kind: 'settle' }
-  const ended = update.lastTurnEndedAt
-  // An unknown end (an older computer) counts as cut only when the turn failed.
-  const cutOff =
-    failed ||
-    sessionInterrupted !== null ||
-    ended === null ||
-    (ended !== undefined &&
-      ended < cutAt &&
-      (request.status === 'running' || isQueuedResume(request)))
-  if (!cutOff) return { kind: 'settle' }
+  if (!turnWasCut(request, update, failed)) return { kind: 'settle' }
 
   const requireUser = continuesOnlyByUser(sessionInterrupted)
   const waitingBackground = sessionInterrupted?.waitingBackground === true

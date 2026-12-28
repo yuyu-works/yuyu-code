@@ -6,7 +6,8 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SharedFile
-import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
+import com.anzhiyu.yuyucode.android.app.ShareLogin
+import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import java.io.File
 import java.nio.file.Files
@@ -63,6 +64,8 @@ internal data class ShareFormState(
     val projectUserSelected: Boolean = false,
     val selectedAgentId: String? = null,
     val agentUserSelected: Boolean = false,
+    // Never persist a login in saved state. After process death the composer requires a fresh choice.
+    val shareLogin: ShareLogin? = null,
     val note: String = "",
 )
 
@@ -96,7 +99,9 @@ internal fun shareDestinations(
             .sortedByDescending { it.lastOpenedAt }
             .map { it.path }
     },
-    agentsByHost = online.associate { it.id to selectableShareAgents(it.agents) },
+    agentsByHost = online.associate { host ->
+        host.id to selectableShareAgents(host.agents).filterNot { it.id in host.disabledAgentIds }
+    },
     defaultAgentByHost = online.associate { it.id to it.defaultAgentId },
     disabledAgentsByHost = online.associate { it.id to it.disabledAgentIds },
     projectsReady = projectsReady,
@@ -114,11 +119,16 @@ internal data class ReconciledShareState(
         val project = state.selectedProjectPath
         val agent = state.selectedAgentId.takeIf { state.agentUserSelected }
         if (project != null && project !in snapshot.projectsByHost[hostId].orEmpty()) return null
-        if (agent != null && snapshot.agentsByHost[hostId].orEmpty().none { it.id == agent }) return null
+        // Wait for the live list. A removed account still reaches the composer as an explicit,
+        // unavailable choice so the draft cannot silently switch to the default account.
+        if (agent != null && hostId !in snapshot.agentsReady &&
+            snapshot.agentsByHost[hostId].orEmpty().none { it.id == agent }
+        ) return null
         return NewSessionTarget(
             hostId = hostId,
             projectPath = project,
             agentId = agent,
+            shareLogin = state.shareLogin.takeIf { agent != null },
             draft = draft,
             draftIsTyped = true,
             sharedFiles = files,
@@ -189,7 +199,7 @@ internal fun reconcileShareFormState(
     var nextProjectPath = if (hostChanged) null else state.selectedProjectPath
     var nextProjectUserSelected = if (hostChanged) false else state.projectUserSelected
     var nextAgentId = if (hostChanged) null else state.selectedAgentId
-    var nextAgentUserSelected = if (hostChanged) false else state.agentUserSelected
+    val nextAgentUserSelected = if (hostChanged) false else state.agentUserSelected
 
     if (effectiveHostId != null) {
         val projects = snapshot.projectsByHost[effectiveHostId].orEmpty()
@@ -204,18 +214,12 @@ internal fun reconcileShareFormState(
         }
 
         val agents = snapshot.agentsByHost[effectiveHostId].orEmpty()
-        val waitingForAgent = nextAgentUserSelected && agents.none { it.id == nextAgentId }
-        if (effectiveHostId in snapshot.agentsReady || (agents.isNotEmpty() && !waitingForAgent)) {
-            val reconciled = reconcileNewSessionAgent(
-                currentAgentId = nextAgentId,
-                agentNeedsChoice = false,
-                agentUserSelected = nextAgentUserSelected,
-                usableAgents = agents,
-                configuredDefaultAgentId = snapshot.defaultAgentByHost[effectiveHostId],
+        if (!nextAgentUserSelected && (effectiveHostId in snapshot.agentsReady || agents.isNotEmpty())) {
+            nextAgentId = resolveNewSessionAgentId(
+                agents,
+                snapshot.defaultAgentByHost[effectiveHostId],
                 disabledAgentIds = snapshot.disabledAgentsByHost[effectiveHostId].orEmpty(),
             )
-            nextAgentId = reconciled.agentId
-            nextAgentUserSelected = reconciled.agentUserSelected
         }
     }
 
@@ -228,6 +232,7 @@ internal fun reconcileShareFormState(
             projectUserSelected = nextProjectUserSelected,
             selectedAgentId = nextAgentId,
             agentUserSelected = nextAgentUserSelected,
+            shareLogin = state.shareLogin.takeIf { nextAgentUserSelected },
         ),
         effectiveSession = effectiveSession,
         effectiveHostId = effectiveHostId,

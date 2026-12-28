@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DESKTOP_KEY_ROW, desktopHeight, desktopKeyStep, desktopLayout, desktopLift, desktopPicture, desktopTextScale,
-  desktopTileWidth, overlaps, within,
+  desktopNoticeBounds, desktopTileWidth, overlaps, within,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -25,6 +25,30 @@ function spaces(sizes) {
 
 const targets = l => [['windows', l.cells[0]], ['desktop', l.cells[1]], ['keyboard', l.cells[2]],
   ['controls', l.cells[3]], ['left', l.left], ['right', l.right], ['middle', l.middle], ['wheel', l.wheel]];
+
+test('notices stay centered in the free area beside the toolbar, latency and open side panel', () => {
+  for (const space of spaces([...PHONES, ...TABLETS])) {
+    for (const showsLatency of [true, false]) {
+      const plan = desktopLayout({ ...space, showsLatency });
+      const { free, bar, latency, panel, sideways, aside } = plan;
+      for (const open of [true, false]) {
+        const bounds = desktopNoticeBounds(plan, open);
+        const where = JSON.stringify({ space, open, showsLatency, bounds });
+        const right = open && aside ? panel.x : free.x + free.width;
+        assert.ok(within(bounds, free), where);
+        assert.ok(bounds.x >= free.x + 12 && bounds.x + bounds.width <= right - 12, where);
+        assert.equal(bounds.width, Math.min(480, right - free.x - 24), where);
+        assert.equal(bounds.x * 2 + bounds.width, free.x + right, where);
+        if (sideways) {
+          assert.ok(!overlaps(bounds, bar), where);
+          assert.ok(!overlaps(bounds, latency), where);
+        }
+        if (open && aside) assert.ok(!overlaps(bounds, panel), where);
+        if (!aside) assert.deepEqual([bounds.x, bounds.width], [space.side + 12, space.width - 2 * space.side - 24]);
+      }
+    }
+  }
+});
 
 test('every target on the screen is at least 48 by 48, stays inside and overlaps no other', () => {
   for (const space of spaces([...PHONES, ...TABLETS])) {

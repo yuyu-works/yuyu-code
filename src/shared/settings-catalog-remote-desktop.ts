@@ -2,6 +2,7 @@
 
 import { REMOTE_DESKTOP_QUALITIES, type RemoteDesktopQuality } from './remote-desktop'
 import type { CatalogEntry, SettingOption } from './settings-catalog'
+import { PRIVACY_SCREEN } from './yuyu/features'
 import type { SettingSystem } from './settings-systems'
 
 const base = {
@@ -60,6 +61,19 @@ export const remoteDesktopEntries = (onOff: readonly SettingOption[]) =>
       })),
       get: (file) => file.remoteDesktop.defaultQuality,
       patch: (value) => ({ remoteDesktop: { defaultQuality: value as RemoteDesktopQuality } }),
+    },
+    'remote.remote-desktop-privacy': {
+      ...base,
+      ...words('privacy'),
+      row: 'remote-desktop-privacy',
+      kind: 'switch',
+      options: onOff,
+      access: 'ask',
+      plugins: 'closed',
+      systems: SHARES_SCREEN,
+      on: () => PRIVACY_SCREEN,
+      get: (file) => file.remoteDesktop.privacyScreen,
+      patch: (value) => ({ remoteDesktop: { privacyScreen: value === true } }),
     },
     'remote.remote-desktop-lock': {
       ...base,

@@ -33,6 +33,7 @@ import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * 持久化保存本机登录态（仅存 refreshToken 与最近拉取的账号档案，accessToken 只保存在内存中）。
@@ -286,6 +287,13 @@ class YuyuAccount(
 
     private val activeSession = MutableStateFlow(Session(0L))
     val sessions = activeSession.asStateFlow()
+
+    // A profile refresh can replace the account without a new sign-in.
+    class ReportOwner internal constructor(internal val session: Session) {
+        @Volatile internal var supportsSubmissions = false
+    }
+    private val activeReportOwner = MutableStateFlow(ReportOwner(sessions.value))
+    val reportOwners = activeReportOwner.asStateFlow()
 
     private val generation get() = activeSession.value.generation
 
@@ -1115,14 +1123,41 @@ class YuyuAccount(
         }
     }
 
+    private fun ReportOwner.isCurrent(): Boolean = session.isCurrent && this === reportOwners.value
+
+    suspend fun supportsReportAssistant(owner: ReportOwner): Boolean {
+        if (!isOfficial || !service.canAskReportAssistant || !owner.isCurrent()) return false
+        return try {
+            authorized { token ->
+                owner.isCurrent() && service.supportsReportAssistant(token) && owner.isCurrent()
+            }.also { owner.supportsSubmissions = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** Submits a diagnostic report bundle and returns its report id (e.g. `KR-XXXXXX`). */
     suspend fun submitReport(
         bundle: ByteArray,
         description: String,
         version: String,
         platform: String,
-    ): String = authorized { token ->
-        service.submitReport(token, bundle, description, version, platform, language = language())
+        owner: ReportOwner = reportOwners.value,
+        assistantConsent: Boolean = false,
+    ): String {
+        val submissionId = if (owner.supportsSubmissions && isOfficial) UUID.randomUUID() else null
+        if (assistantConsent && submissionId == null) throw AccountNotSignedInException()
+        return authorized { token ->
+            if (!owner.isCurrent()) throw AccountNotSignedInException()
+            val receipt = service.submitReport(
+                token, bundle, description, version, platform, language = language(),
+                assistantConsent = assistantConsent, submissionId = submissionId,
+            )
+            if (!owner.isCurrent()) throw AccountNotSignedInException()
+            receipt
+        }
     }
 
     /**
@@ -1518,6 +1553,11 @@ class YuyuAccount(
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {
+        if (activeReportOwner.value.session !== sessions.value ||
+            _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
+        ) {
+            activeReportOwner.value = ReportOwner(sessions.value)
+        }
         if (_status.value != next) {
             _status.value = next
         }

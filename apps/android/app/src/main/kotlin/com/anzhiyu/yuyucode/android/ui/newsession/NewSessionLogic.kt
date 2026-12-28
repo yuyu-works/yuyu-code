@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
 import androidx.compose.ui.text.input.TextFieldValue
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
@@ -149,12 +151,54 @@ internal fun resolveConfiguredDefaultAgentId(
 ): String? {
     val configured = configuredDefaultAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (configured in disabledAgentIds) return null
-    return usableAgents.firstOrNull { it.id == configured }?.id
+    return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
+}
+
+/** Older hosts report a name or email instead of a workspace ID. Keep only its local digest. */
+internal fun AgentStatus.sessionLoginId(): String? {
+    account?.id?.takeIf { it.isNotBlank() }?.let { return it }
+    val email = account?.email?.trim()?.takeIf { it.isNotEmpty() }
+    val label = account?.label?.trim()?.takeIf { it.isNotEmpty() } ?: name.trim()
+    val identity = if (email != null) "email:$email" else if (label.isNotEmpty()) "name:$label" else return null
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest("$id\n$identity".toByteArray())
+    return hash.joinToString("", "legacy:") { "%02x".format(it) }
+}
+
+internal fun NewSessionTarget.initialAccountChoice(current: AgentStatus?): SessionAccountChoice =
+    if (draftIsTyped || shareLogin != null) SessionAccountChoice(shareLogin?.accountId)
+    else current?.let { SessionAccountChoice(it) } ?: SessionAccountChoice(null)
+
+internal class SessionAccountChoice(val accountId: String?, private val picked: AgentStatus? = null) {
+    constructor(status: AgentStatus) : this(status.sessionLoginId(), status)
+
+    fun matches(status: AgentStatus): Boolean {
+        if (picked != null) {
+            if (picked.sameRegistration(status)) return true
+            if (picked.id != status.id || picked.account?.id != null || status.account?.id != null ||
+                picked.signIn != status.signIn || picked.configDir != status.configDir
+            ) return false
+        }
+        return status.registered != false && !accountId.isNullOrBlank() && accountId == status.sessionLoginId()
+    }
+}
+
+/** The login shown at submit time, even when the agent follows the host default. */
+internal class SessionSubmission(private val agent: AgentStatus, private val choice: SessionAccountChoice?) {
+    fun matches(state: HostUiState): Boolean =
+        sessionStartAgent(state, agent.id.takeIf { choice != null }, choice) == agent.id &&
+            state.agents.any { agent.sameRegistration(it) }
+}
+
+internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
+    if (state.changingAccount || !state.settingsReadFinished || (explicit == null && state.settingsReadFailed)) return null
+    val agents = state.agents.menuAgents()
+    if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
+    return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)
 }
 
 /**
  * Resolves the active agent id for New Session in priority order:
- * 1. Explicit caller target ([explicitAgentId]) when usable and not disabled.
+ * 1. An explicit choice must be usable. Never substitute another account.
  * 2. Host's configured `general.defaultAgent` ([configuredDefaultAgentId]) when usable and not disabled.
  * 3. First usable non-disabled agent in [usableAgents] (ordered with installed agents first).
  */
@@ -168,7 +212,7 @@ internal fun resolveNewSessionAgentId(
     if (candidates.isEmpty()) return null
     val explicit = explicitAgentId?.trim()?.takeIf { it.isNotEmpty() }
     if (explicit != null) {
-        candidates.firstOrNull { it.id == explicit }?.let { return it.id }
+        return candidates.firstOrNull { it.id == explicit }?.id
     }
     resolveConfiguredDefaultAgentId(candidates, configuredDefaultAgentId, disabledAgentIds)?.let { return it }
     return candidates.first().id
@@ -185,10 +229,8 @@ internal data class NewSessionAgentReconciliation(
  * Reconciles the currently selected New Session agent when host agents or `general.defaultAgent`
  * arrive asynchronously or change live:
  * - While [agentNeedsChoice] is true (waiting for user choice after a host switch), keeps null.
- * - When [agentUserSelected] is true and [currentAgentId] is still usable and not disabled,
- *   preserves the user's explicit selection.
- * - Otherwise resolves using [explicitTargetAgentId] (when still pending), the host's configured
- *   default agent ([configuredDefaultAgentId]), and finally a safe fallback to the first usable agent.
+ * - Keep the draft choice even if unavailable. Only [sessionStartAgent] authorizes a send.
+ * - With no explicit choice, follow the configured default or the first usable agent.
  */
 internal fun reconcileNewSessionAgent(
     currentAgentId: String?,
@@ -206,32 +248,14 @@ internal fun reconcileNewSessionAgent(
             agentChanged = false,
         )
     }
-    val candidates = effectiveUsableAgents(usableAgents, disabledAgentIds)
-    if (candidates.isEmpty()) {
-        return NewSessionAgentReconciliation(
-            agentId = null,
-            agentUserSelected = false,
-            agentChanged = currentAgentId != null,
-        )
-    }
-    if (agentUserSelected && currentAgentId != null && candidates.any { it.id == currentAgentId }) {
-        return NewSessionAgentReconciliation(
-            agentId = currentAgentId,
-            agentUserSelected = true,
-            agentChanged = false,
-        )
-    }
-    val pendingExplicit = if (agentUserSelected) null else explicitTargetAgentId?.trim()?.takeIf { it.isNotEmpty() }
-    val resolved = resolveNewSessionAgentId(
-        usableAgents = candidates,
-        configuredDefaultAgentId = configuredDefaultAgentId,
-        explicitAgentId = pendingExplicit,
-        disabledAgentIds = disabledAgentIds,
+    val explicit = currentAgentId.takeIf { agentUserSelected }
+        ?: explicitTargetAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    val resolved = explicit ?: resolveNewSessionAgentId(
+        usableAgents, configuredDefaultAgentId, disabledAgentIds = disabledAgentIds,
     )
-    val matchedExplicit = pendingExplicit != null && resolved == pendingExplicit
     return NewSessionAgentReconciliation(
         agentId = resolved,
-        agentUserSelected = matchedExplicit,
+        agentUserSelected = explicit != null,
         agentChanged = resolved != currentAgentId,
     )
 }
@@ -275,6 +299,7 @@ internal fun resolveCrossComputerSwitch(
     prevAgentExplicit: Boolean = true,
     targetDefaultAgentId: String? = null,
     targetDisabledAgentIds: Set<String> = emptySet(),
+    requireAccountChoice: Boolean = false,
     formatProjectMissing: (project: String, host: String) -> String = { proj, host ->
         YuyuStrings.tf("%@ isn't on %@. Choose a project, or pick No project, to start.", proj, host)
     },
@@ -326,7 +351,13 @@ internal fun resolveCrossComputerSwitch(
     val agentSwitchNote: String?
     val nextAgentUserSelected: Boolean
 
-    if (availableTargetAgents.isEmpty()) {
+    if (requireAccountChoice) {
+        // A blocked draft must not migrate to another account in the same harness.
+        nextAgentId = null
+        agentNeedsChoice = true
+        agentSwitchNote = null
+        nextAgentUserSelected = false
+    } else if (availableTargetAgents.isEmpty()) {
         nextAgentId = null
         agentNeedsChoice = false
         agentSwitchNote = null

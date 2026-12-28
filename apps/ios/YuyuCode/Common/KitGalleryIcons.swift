@@ -190,6 +190,7 @@
       ("pr", .pr),
       ("pr-closed", .prClosed),
       ("pr-draft", .prDraft),
+      ("privacy-screen", .privacyScreen),
       ("puzzle", .puzzle),
       ("queue", .queue),
       ("quote", .quote),

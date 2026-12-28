@@ -585,7 +585,7 @@ export class WorkStall {
       ? `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity following a reply or delivery (possible lingering background task).`
       : `Stopped after ${limitMinutes} minute${limitMinutes === 1 ? '' : 's'} of inactivity.`
     request.endedAt = now
-    request.updatedAt = now
+    request.updatedAt = Math.max(request.updatedAt, now)
     this.host.syncClock(request)
     this.host.clearWorkStallMonitor(request.id)
 

@@ -123,6 +123,20 @@ class NewSessionDraftsTest {
     }
 
     @Test
+    fun `a late receipt cannot clear edits made while uploading`() = runTest {
+        val drafts = drafts()
+        val id = drafts.open(null, NewSessionTarget()).draft.id
+        drafts.type(id, "First")
+        val submitted = drafts.store.read(id)
+        drafts.type(id, "Second")
+        drafts.attachments(id).addPickedBatch(listOf(picture("later.png")))
+        drafts.sent(id, submitted) { error("Cleared the replacement draft") }
+        assertEquals("Second", drafts.store.read(id)?.text)
+        assertEquals("later.png", drafts.attachments(id).state.value.items.single().preview.name)
+        assertTrue(storage.copies.isNotEmpty())
+    }
+
+    @Test
     fun `another project starts empty`() = runTest {
         val drafts = drafts()
         drafts.type(drafts.open(null, NewSessionTarget()).draft.id, "For the app")

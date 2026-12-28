@@ -42,6 +42,7 @@ export function workStateOf(summary: SessionSummary) {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    ...(summary.lastTurn?.botTurnId ? { lastTurnId: summary.lastTurn.botTurnId } : {}),
     lastTurnReason: summary.lastTurn?.reason ?? null,
     workPending: summary.workPending === true,
     outsideTurns: true as const,

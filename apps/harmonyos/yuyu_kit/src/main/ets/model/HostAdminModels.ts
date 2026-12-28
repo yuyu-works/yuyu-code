@@ -179,7 +179,8 @@ export interface HostSettingsGeneral {
   locale: string;
   theme: string;
   themeId: string;
-  defaultAgent: string;
+  /** Empty for an explicit null. Older computers omit the setting. */
+  defaultAgent?: string;
   sessionSort: string;
   showAgentInList: boolean;
   lightModel?: HostLightModelConfig;
@@ -898,6 +899,8 @@ export function manualSetupHint(agent: RichAgentStatus, language: string): strin
 
 export interface RichAgentStatus {
   id: string;
+  state?: string;
+  configDir?: string;
   name: string;
   harnessId?: string;
   harnessName?: string;

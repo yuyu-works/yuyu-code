@@ -708,6 +708,7 @@ import {
   holdsOutsideText,
   joinedOrigin,
   keepTurnPrompts,
+  localUserPrompts,
   originOfPrompt,
   outsideMark,
   promptHasBotFullAccess,
@@ -2415,8 +2416,8 @@ export class SessionManager {
         const own = live.thread.session.commands
         return (await this.commandContent(agentId, live.record, own, content)).content
       },
-      queue: (sessionId, content, portId) =>
-        this.queue(sessionId, content, portId, undefined, undefined, { source: 'user' }),
+      queue: (sessionId, content, portId, device) =>
+        this.queue(sessionId, content, portId, device, undefined, { source: 'user' }),
     })
     this.emptyRetry = new EmptyRetry({
       sends: this.sends,
@@ -9797,6 +9798,9 @@ export class SessionManager {
     if (own) this.deps.task?.current?.userJoined?.(live.id)
     if (record.origin === 'routine' && live.routineTurnEnded && prompts.some((p) => p.own)) {
       this.takeOverRoutine(live)
+    }
+    if (live.turn && !live.turn.ended) {
+      live.turn.localUser = (!joins || live.turn.localUser === true) && localUserPrompts(prompts)
     }
     this.ownerTurns.note(live, prompts, joins)
   }
@@ -21159,9 +21163,14 @@ export class SessionManager {
   }
 
   /** Sends a message plugins changed again, as the user wrote it. */
-  async sendOriginal(sessionId: string, entryId: string, portId?: string): Promise<void> {
+  async sendOriginal(
+    sessionId: string,
+    entryId: string,
+    portId?: string,
+    device?: FromDevice,
+  ): Promise<void> {
     this.assertUserWritable(sessionId)
-    await this.pluginMessages.sendOriginal(sessionId, entryId, portId)
+    await this.pluginMessages.sendOriginal(sessionId, entryId, portId, device)
   }
 
   /** A Pi session shows its tools to plugins only when one looked at them as its process started. */
@@ -27484,10 +27493,16 @@ export class SessionManager {
   /** A new session's first turn is a user turn when it is the user's own message, as a send is. */
   private markFirstTurn(
     live: Live,
-    first: { user: boolean; source?: TurnSource; from?: FromSession; kettu?: true },
+    first: {
+      user: boolean
+      source?: TurnSource
+      from?: FromSession
+      kettu?: true
+      device?: FromDevice
+    },
   ): TurnPrompt {
     const { user, source, from, kettu } = first
-    const prompt: TurnPrompt = { from, kettu, source, own: user }
+    const prompt: TurnPrompt = { from, kettu, source, device: first.device, own: user }
     live.userTurn = user
     live.channelTurn = false
     this.noteTurnOrigin(live, [prompt])
@@ -27534,6 +27549,7 @@ export class SessionManager {
     live.channelTurn = channel !== undefined
     const prompt: TurnPrompt = {
       from,
+      device,
       channel,
       approval,
       kettu,
@@ -31193,6 +31209,7 @@ export class SessionManager {
       interSession,
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
+      localUser: localUserPrompts(prompts),
       ...(prompts.length === 1 && prompts[0]!.source ? { source: prompts[0]!.source } : {}),
       ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined
         ? { madeAt: prompts[0]!.madeAt }
@@ -35043,6 +35060,8 @@ export class SessionManager {
     // skip adding a second `end_turn` if the prompt later resolves without new wakeup output.
     if (turn.settledByWait && stopReason === 'end_turn') return null
     const id = this.nextId(live)
+    if (live.record.bot?.role === 'work' && live.record.lastTurn)
+      live.record.lastTurn.botTurnId = id
     const currentUsage = live.thread.session.usage
     const used = currentUsage && !currentUsage.pending ? currentUsage.used : undefined
     const durationMs = turn.settledByWait ? 0 : Math.max(0, this.now() - turn.segmentStartedAt)
@@ -43506,6 +43525,12 @@ export class SessionManager {
   /** Whether the session's turn, or what else may run in it, goes by someone else's text. */
   actsOnOutsideText(sessionId: string): boolean {
     return this.turnOrigin(sessionId) === 'outside' || this.workOrigin(sessionId) === 'outside'
+  }
+
+  /** A paired user is also the owner. Only this turn's messages establish where they are. */
+  localSettingsTurn(sessionId: string): boolean {
+    const turn = this.live.get(sessionId)?.turn
+    return turn?.localUser === true && !turn.ended && this.turnOrigin(sessionId) === 'owner'
   }
 
   /** A configuration request from the owner, independent of whether it needs a card. */

@@ -102,9 +102,13 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
+import com.anzhiyu.yuyucode.android.app.ShareLogin
+import com.anzhiyu.yuyucode.android.ui.newsession.resolveConfiguredDefaultAgentId
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.android.ui.settings.createSecureScreenObserver
 import com.anzhiyu.yuyucode.android.ui.usage.formatInteger
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.menuAgents
 import com.anzhiyu.yuyucode.kit.model.BotView
 import java.io.File
 import java.net.URI
@@ -656,14 +660,7 @@ internal fun formatShareFooter(offlineHostNames: List<String>): String {
 
 /** Returns agents eligible for selection when creating a new session from Share. */
 internal fun selectableShareAgents(agents: List<AgentStatus>): List<AgentStatus> {
-    val primary = agents.filter {
-        it.disabled != true &&
-            it.uninstalled != true &&
-            it.hidden != true &&
-            it.state != "uninstalled"
-    }
-    if (primary.isNotEmpty()) return primary
-    return agents.filter { it.disabled != true && it.uninstalled != true }
+    return agents.menuAgents().filter { it.uninstalled != true && it.state != "uninstalled" }
 }
 
 /** Localized summary lines shown under the note field while reading or after copying shared files. */
@@ -827,9 +824,7 @@ private fun ShareSheetScreen(
             ?.sortedByDescending { it.lastOpenedAt }
             .orEmpty()
     }
-    val activeAgents = remember(selectedOnlineHost) {
-        selectableShareAgents(selectedOnlineHost?.second?.agents.orEmpty())
-    }
+    val activeAgents = selectedHostId?.let { destinationSnapshot.agentsByHost[it] }.orEmpty()
     val finalText = resolveSharedSubmissionText(
         segment = selectedSegment,
         note = note,
@@ -1357,7 +1352,17 @@ private fun ShareSheetScreen(
                     val currentHostState = selectedOnlineHost?.second
                         ?: hostStates.firstOrNull { (host, _) -> host.id == reconciled.state.selectedHostId }?.second
                     val currentProject = activeProjects.firstOrNull { it.path == selectedProjectPath }
-                    val currentAgent = activeAgents.firstOrNull { it.id == selectedAgentId }
+                    val currentAgent = if (reconciled.state.agentUserSelected) {
+                        activeAgents.firstOrNull {
+                            it.id == selectedAgentId && reconciled.state.shareLogin?.accountId == it.sessionLoginId()
+                        }
+                    } else {
+                        // A suggested fallback in the restored form isn't a configured account.
+                        val configured = resolveConfiguredDefaultAgentId(
+                            activeAgents, currentHostState?.defaultAgentId, currentHostState?.disabledAgentIds.orEmpty(),
+                        )
+                        activeAgents.firstOrNull { it.id == configured }
+                    }
 
                     YuyuCard(padding = PaddingValues(0.dp)) {
                         // Computer row
@@ -1404,6 +1409,7 @@ private fun ShareSheetScreen(
                                                     projectUserSelected = false,
                                                     selectedAgentId = null,
                                                     agentUserSelected = false,
+                                                    shareLogin = null,
                                                 )
                                             }
                                         },
@@ -1499,11 +1505,11 @@ private fun ShareSheetScreen(
                             Box {
                                 SharePickerRow(
                                     label = YuyuStrings.t("Agent"),
-                                    value = currentAgent?.name ?: selectedAgentId ?: activeAgents.first().name,
+                                    value = currentAgent?.name ?: YuyuStrings.t("Choose agent"),
                                     leading = {
-                                        AgentMark(selectedAgentId ?: activeAgents.first().id, size = 15.dp)
+                                        if (currentAgent != null) AgentMark(currentAgent.id, size = 15.dp)
                                     },
-                                    enabled = activeAgents.size > 1,
+                                    enabled = activeAgents.size > 1 || currentAgent == null,
                                     onClick = { agentMenuOpen = true },
                                 )
                                 DropdownMenu(
@@ -1527,7 +1533,7 @@ private fun ShareSheetScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f),
                                                     )
-                                                    if (agent.id == selectedAgentId) {
+                                                    if (agent.id == currentAgent?.id) {
                                                         YuyuIconView(icon = YuyuIcon.Check, size = 16.dp, tint = colors.control)
                                                     }
                                                 }
@@ -1538,6 +1544,7 @@ private fun ShareSheetScreen(
                                                     it.copy(
                                                         selectedAgentId = agent.id,
                                                         agentUserSelected = true,
+                                                        shareLogin = ShareLogin(agent.sessionLoginId()),
                                                     )
                                                 }
                                             },
