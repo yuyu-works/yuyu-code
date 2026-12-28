@@ -791,11 +791,8 @@ describe('a request on the island', () => {
     expect(sent.answers.size).toBe(0)
   })
 
-  it.each([
-    [{}, ['denyDuringRefresh']],
-    [{ rawInput: 'ls' }, [WHOLE_TEXT_FEATURE]],
-  ] as const)('only accepts the denial offered on the card (%j)', async (tool, features) => {
-    const island = await running(tool, features)
+  it('only accepts the denial offered on the card', async () => {
+    const island = await running({}, ['denyDuringRefresh'])
     expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
     const { card: complete } = build(pending({ rawInput: 'ls' }), true)
     for (const option of complete.options.filter((o) => o.style !== 'deny')) {
@@ -887,6 +884,20 @@ describe('what a helper says it can do', () => {
       expect(await island.answer(option.id, 'x')).toBe('failed')
     }
     expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it('accepts one grant from a helper without denyDuringRefresh', async () => {
+    const island = await running({ rawInput: 'ls' }, [WHOLE_TEXT_FEATURE])
+    const { options, whole } = island.card()
+    expect(options.map((option) => option.style)).toEqual(ALL)
+    const once = options.find((option) => option.style === 'allow_once')!
+    expect(await island.answer(once.id, whole)).toBe('answered')
+    expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'once',
+    })
     island.quit()
   })
 

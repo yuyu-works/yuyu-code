@@ -284,7 +284,6 @@ export class IslandBridge {
   private sent: BuiltView = EMPTY_BUILT
   /** Whether the helper running now draws whole texts, as it said in its `ready`. */
   private wholeText = false
-  private denyDuringRefresh = false
   /** Whether the helper panel is currently expanded; collapsed mode skips expanded-only diffs. */
   private expanded = false
   /** True when expanded-only changes were deferred while collapsed and must flush on open or pop. */
@@ -880,7 +879,6 @@ export class IslandBridge {
         return
       }
       this.deps.log.info(`The island ${message.version} is ready`)
-      this.denyDuringRefresh = message.features?.includes(DENY_DURING_REFRESH) ?? false
       this.wholeText = message.features?.includes(WHOLE_TEXT_FEATURE) ?? false
       this.setPhase('running')
       if (
@@ -1221,7 +1219,6 @@ export class IslandBridge {
     this.answering.clear()
     this.popActions.clear()
     this.sent = EMPTY_BUILT
-    this.denyDuringRefresh = false
     this.wholeText = false
     this.expanded = false
     this.dirtyWhileCollapsed = false
@@ -1355,7 +1352,6 @@ export class IslandBridge {
         this.lines,
         this.wholeText,
         this.deps.hostOfDevice,
-        this.denyDuringRefresh,
       )
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
