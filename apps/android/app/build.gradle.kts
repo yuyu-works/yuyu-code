@@ -199,6 +199,34 @@ dependencies {
     testRuntimeOnly(libs.junit5.platform.launcher)
 }
 
-tasks.withType<Test> {
+// Resolve each SDK separately so Gradle doesn't select just the newest version of android-all.
+val robolectricSdks = libs.bundles.robolectric.sdks.get().map { sdk ->
+    configurations.detachedConfiguration(sdk).apply { isTransitive = false }
+}
+val robolectricDir = layout.buildDirectory.dir("robolectric")
+val syncRobolectricSdks by tasks.registering(Sync::class) {
+    from(robolectricSdks)
+    into(robolectricDir)
+}
+
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    inputs.files(syncRobolectricSdks).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricDir.get().asFile.absolutePath)
+
+    val reportedSdks = mutableSetOf<String>()
+    val missingSdk = Regex("""Path is not a file: .*android-all-instrumented-([\w.-]+)\.jar""")
+    afterTest(KotlinClosure2<TestDescriptor, TestResult, Unit>({ _, result ->
+        for (failure in result.exceptions) {
+            val version = generateSequence(failure) { it.cause }
+                .firstNotNullOfOrNull { missingSdk.find(it.message.orEmpty())?.groupValues?.get(1) }
+                ?: continue
+            if (!reportedSdks.add(version)) continue
+            println(
+                "Missing Robolectric SDK. Add org.robolectric:android-all-instrumented:$version " +
+                    "to [libraries] and the robolectric-sdks bundle in apps/android/gradle/libs.versions.toml.",
+            )
+        }
+    }))
 }

@@ -161,6 +161,36 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
   })
 }
 
+it('validates report offers and forwards only the choice made for each submission', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const event = eventFrom(contents)
+  const reportAssistantOffer = vi.fn(async () => 'offer-1')
+  const submit = vi.fn(async () => ({ ok: false, reason: 'failed', notSent: true }))
+  registerIpcHandlers({
+    account: { reportAssistantOffer },
+    reports: { submit },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const offer = ipcHandlers.get('report:assistant-offer')!
+  const send = ipcHandlers.get('report:submit')!
+
+  await expect(offer(event, 42)).resolves.toBeNull()
+  expect(reportAssistantOffer).not.toHaveBeenCalled()
+  await expect(offer(event, 'account-1')).resolves.toBe('offer-1')
+  expect(reportAssistantOffer).toHaveBeenCalledWith('account-1')
+
+  await expect(send({ ...event, senderFrame: null }, 'a', 'offer-1')).rejects.toThrow('untrusted')
+  await expect(send(event, 'a')).rejects.toThrow('argument')
+  await expect(send(event, 'a', true)).rejects.toThrow('Invalid report offer')
+  expect(submit).not.toHaveBeenCalled()
+  await expect(send(event, 'a', 'offer-1')).resolves.toMatchObject({ notSent: true })
+  await send(event, 'b', null)
+  expect(submit.mock.calls).toEqual([
+    ['a', 'offer-1'],
+    ['b', null],
+  ])
+})
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {

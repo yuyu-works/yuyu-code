@@ -199,12 +199,16 @@ type hostSession struct {
 }
 
 func (s *hostSession) writeJSON(ctx context.Context, payload any) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.writeJSONLocked(ctx, payload)
+}
+
+func (s *hostSession) writeJSONLocked(ctx context.Context, payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	return s.conn.Write(wctx, websocket.MessageText, data)
@@ -513,7 +517,11 @@ func (g *Gateway) ServeHostWS(w http.ResponseWriter, r *http.Request) {
 		pending:  map[string]chan webhookAckResult{},
 	}
 
+	// Attaching wakes waiting deliveries. Reserve the first write for welcome
+	// before any of them can see this session.
+	session.writeMu.Lock()
 	if !g.attachSession(session) {
+		session.writeMu.Unlock()
 		if g.auth.IsStale(session.identity) {
 			_ = conn.Close(websocket.StatusCode(CloseUnauthorized), "revoked")
 		} else {
@@ -523,11 +531,13 @@ func (g *Gateway) ServeHostWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer g.detachSession(session)
 
-	if err := session.writeJSON(sessionCtx, map[string]any{
+	err = session.writeJSONLocked(sessionCtx, map[string]any{
 		"type":        "welcome",
 		"hostId":      hostID,
 		"connectedAt": g.now().UnixMilli(),
-	}); err != nil {
+	})
+	session.writeMu.Unlock()
+	if err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "welcome_failed")
 		return
 	}
