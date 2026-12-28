@@ -7,6 +7,15 @@ import {
   type RemoteDesktopLanePortMessage,
   viewerCapabilities,
 } from './lane-port'
+import {
+  asRecord,
+  ownerDisconnected,
+  replacesOf,
+  requireViewerId,
+  toPortError,
+  transportHintFromVia,
+  viewerNotActive,
+} from './host-requests'
 import { DesktopPermissions } from './permission-service'
 import { ComputerLiveAccess } from './computer-live-access'
 import { desktopReason } from '@shared/message-templates'
@@ -32,7 +41,7 @@ import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import { portError } from '@shared/hosts-text'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { PortChannel } from '@shared/port-channel'
-import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
+import { PortRequestError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
@@ -82,7 +91,6 @@ import {
   type RemoteDesktopPermissionKind,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
-  type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
@@ -369,71 +377,11 @@ const SILENT_LOG: NativePluginLogger = {
   error: () => {},
 }
 
-function asRecord(params: unknown): Record<string, unknown> {
-  if (params === undefined || params === null) return {}
-  if (typeof params !== 'object' || Array.isArray(params)) {
-    throw new PortRequestError({ code: 'invalid_params', message: 'params must be an object' })
-  }
-  return params as Record<string, unknown>
-}
-
-function requireViewerId(record: Record<string, unknown>): string {
-  const id = record.viewerId
-  if (typeof id !== 'string' || id.trim().length === 0 || id.length > 128) {
-    throw new PortRequestError({
-      code: 'invalid_params',
-      message: 'viewerId must be a non-empty string',
-    })
-  }
-  return id
-}
-
-function transportHintFromVia(via: RemoteDesktopCaller['via']): RemoteDesktopTransportHint {
-  if (via === 'p2p') return 'p2p'
-  if (via === 'relay') return 'relay'
-  return 'direct'
-}
-
-function toPortError(error: unknown): PortError {
-  if (error instanceof PortRequestError) {
-    return {
-      code: error.code,
-      message: error.message,
-      ...(error.data !== undefined ? { data: error.data } : {}),
-    }
-  }
-  return {
-    code: 'internal',
-    message: error instanceof Error && error.message ? error.message : String(error),
-  }
-}
-
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128
-/** The longest viewer id a device may name in `replaces`, as for a viewer over a node. */
-const MAX_REPLACES_LENGTH = 128
 
 /** What the owner did at this computer to a viewer. */
 type OwnerDecision = 'disconnected' | 'read-only'
-
-function replacesOf(value: unknown): string | null {
-  const id = typeof value === 'string' ? value.trim() : ''
-  return id && id.length <= MAX_REPLACES_LENGTH ? id : null
-}
-
-const viewerNotActive = (viewerId: string): PortRequestError =>
-  new PortRequestError({
-    code: 'not_found',
-    message: `Remote Desktop viewer "${viewerId}" is not active`,
-    data: desktopReason('rd_viewer_not_active', 'viewer_not_active'),
-  })
-
-const ownerDisconnected = (): PortRequestError =>
-  new PortRequestError({
-    code: 'forbidden',
-    message: 'The owner of this computer disconnected this Remote Desktop session',
-    data: desktopReason('rd_owner_disconnected', 'owner_disconnected'),
-  })
 
 export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
