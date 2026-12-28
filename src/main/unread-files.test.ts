@@ -138,6 +138,8 @@ describe('settings.json that could not be read', () => {
   it('stays as it is, whatever changes', async () => {
     const path = join(dir, 'settings.json')
     const text = await savedSettings()
+    const backupPath = join(dir, 'settings.preferences.json')
+    const backup = await readFile(backupPath, 'utf8')
     failing.set(path, Infinity)
     const store = await SettingsStore.load(dir)
     expect(store.unread).toBe(true)
@@ -150,7 +152,10 @@ describe('settings.json that could not be read', () => {
     expect(store.get().appearance.theme).toBe('light')
     expect(store.hasPendingWrite).toBe(false)
     await store.flush()
-    expect(await contents(path)).toEqual({ text, beside: ['settings.json'] })
+    const after = await contents(path)
+    expect(after.text).toBe(text)
+    expect(after.beside.sort()).toEqual(['settings.json', 'settings.preferences.json'])
+    expect(await readFile(backupPath, 'utf8')).toBe(backup)
   })
 
   it('gives its settings back, and saves again, once it reads', async () => {

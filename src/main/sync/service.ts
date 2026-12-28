@@ -1827,7 +1827,10 @@ export class ConfigSyncService {
       }
       const known = this.accounts.get(accountId)
       if (known) {
-        if (writable && known.configBlocked) throw new Error(known.configNotice!)
+        if (writable && known.configBlocked) {
+          this.requireNoReset(known)
+          throw new Error(known.configNotice!)
+        }
         return known
       }
       const dir = join(this.syncDir, accountDirName(accountId))
@@ -1921,6 +1924,7 @@ export class ConfigSyncService {
           // The pending edit may have relaxed a policy. Discard queued edits too.
           acct.config = failSafePersistedConfig()
           acct.configBlocked = true
+          this.activeManagerOf(acct)?.pauseWrites()
           acct.configNotice = 'Sync preferences could not be saved. Restart to reload them.'
           throw error
         }

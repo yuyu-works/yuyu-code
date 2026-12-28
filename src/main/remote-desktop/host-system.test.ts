@@ -8,6 +8,8 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
+vi.mock('electron', () => ({ clipboard: {}, powerMonitor: {}, powerSaveBlocker: {} }))
+
 afterEach(() => {
   vi.useRealTimers()
 })

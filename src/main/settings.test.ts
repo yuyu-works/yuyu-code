@@ -8205,7 +8205,11 @@ describe('SettingsStore external edit detection and field-level merge (#12310)',
       const saved = JSON.parse(await readFile(filePath, 'utf8'))
       expect(saved.diagnostics.verboseUntil).toBe(until)
       // Previously modified fields are not resurrected after external deletion.
-      expect(saved.appearance.textSize).toBe(DEFAULT_SETTINGS.appearance.textSize)
+      // A default nobody chose stays absent so sync can distinguish it from an explicit choice.
+      expect(saved.appearance).not.toHaveProperty('textSize')
+      expect(parseSettingsFile(saved).settings.appearance.textSize).toBe(
+        DEFAULT_SETTINGS.appearance.textSize,
+      )
       expect(saved.remote.webRemoteAdmin).toBe(DEFAULT_SETTINGS.remote.webRemoteAdmin)
       expect(store.get().appearance.textSize).toBe(DEFAULT_SETTINGS.appearance.textSize)
     } finally {
