@@ -289,6 +289,7 @@
 }
 
 .k-rd-header[data-fold~='shortcuts'] .k-rd-bar-shortcuts,
+.k-rd-header[data-fold~='privacy'] .k-rd-bar-privacy,
 .k-rd-header[data-fold~='status'] .k-rd-back-pill > span,
 .k-rd-header[data-fold~='status'] .k-rd-stats > span,
 .k-rd-header[data-fold~='words'] .k-rd-crumb-sep,

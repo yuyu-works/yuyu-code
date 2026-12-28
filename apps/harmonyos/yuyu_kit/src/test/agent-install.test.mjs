@@ -183,6 +183,40 @@ const offered = (page, { installMethods }) => {
   return installMethods.filter(({ label }) => labels.some((shown) => shown.endsWith(label))).map(({ id }) => id);
 };
 
+test('missing and legacy Profer show setup guidance in the phone language without an install action', () => {
+  const missing = {
+    id: 'profer', name: 'Profer', state: 'not-installed', installMethods: [],
+    detail: 'Add the configured standalone Profer CLI to PATH or choose its executable.',
+    detailTemplate: { key: 'detect.hint.profer' },
+  };
+  const legacy = {
+    ...missing, cli: { installed: { path: '/old/profer', problem: { kind: 'failed' } } },
+    detail: 'Could not verify ACP support', detailTemplate: { key: 'detect.proferNoAcp' },
+  };
+  const store = paired(missing);
+  const list = show(HostHarnessesPage, store);
+  const detail = show(HostAgentDetailPage, store);
+  detail.agentId = missing.id;
+  for (const page of [list, detail]) {
+    assert.ok(textOn(page).includes(missing.detail));
+    assert.ok(!controls(page).some(({ label }) => /^(Install|Reinstall)$/.test(label)));
+    page.strings = { language: 'zh-CN' };
+  }
+  for (const [status, words] of [[missing, '加入 PATH'], [legacy, '请选择独立版 Profer CLI']]) {
+    store.report(status);
+    for (const page of [list, detail]) {
+      const shown = textOn(page);
+      assert.ok(shown.includes(words), shown);
+      assert.ok(!shown.includes(status.detail));
+      assert.ok(!controls(page).some(({ label }) => /^(安装|重新安装)$/.test(label)));
+    }
+    const rows = buildAgentDisplayRows([], store.hostRichAgentsByHost.mac, [], '', 'zh-CN');
+    assert.equal(rows[0].canInstall, false);
+  }
+  store.list({ ...legacy, detailTemplate: undefined, detail: 'Custom diagnostic' });
+  assert.match(textOn(list), /Custom diagnostic/);
+});
+
 test('a way to install whose program is missing is marked and cannot be pressed', async () => {
   const agent = await claudeCode(CURL);
   const [script, brew, npm] = agent.installMethods;

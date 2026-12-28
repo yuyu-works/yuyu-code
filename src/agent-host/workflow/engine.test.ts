@@ -254,6 +254,7 @@ async function harness(
     titleTask?: TaskEngineDeps['titleTask']
     titleStep?: TaskEngineDeps['titleStep']
     createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
+    inspectWorktree?: NonNullable<TaskEngineDeps['worktrees']>['inspect']
     removeWorktree?: NonNullable<TaskEngineDeps['worktrees']>['remove']
     storePut?: (task: TaskRecord, put: () => void) => Promise<void>
     git?: Partial<TaskGit>
@@ -436,9 +437,11 @@ async function harness(
           base: request.base,
           baseOid: 'c0ffee',
         })),
-      inspect: async () => {
-        throw new Error('Not inspected')
-      },
+      inspect:
+        options.inspectWorktree ??
+        (async () => {
+          throw new Error('Not inspected')
+        }),
       remove: options.removeWorktree ?? (async () => ({ removed: true })),
     },
     titleTask: options.titleTask ?? (async () => null),
@@ -8112,6 +8115,12 @@ steps:
         )
         return next
       }
+      // As the host looks at them and removes them.
+      const removal = taskWorktreeRemoval(worktrees, {
+        worktreeUsers: () => [],
+        usersBesideTask: () => [],
+        closeUsers: async () => {},
+      })
       const h = await harness({
         projectPath: first,
         workflows: { nested: NESTED_AGENT_JOIN },
@@ -8128,12 +8137,8 @@ steps:
               ...request,
             }),
           ),
-        // As the host removes them.
-        removeWorktree: taskWorktreeRemoval(worktrees, {
-          worktreeUsers: () => [],
-          usersBesideTask: () => [],
-          closeUsers: async () => {},
-        }).remove,
+        inspectWorktree: removal.inspect,
+        removeWorktree: removal.remove,
       })
       const task = await h.start('nested', { model: 'opus' })
       const working = (stepId: string) =>
@@ -8212,9 +8217,7 @@ steps:
         const pending = () =>
           h.store
             .get(task.id)!
-            .lanes.filter(
-              (lane) => lane.id !== 'main' && lane.state !== 'removed' && !lane.kept?.length,
-            )
+            .lanes.filter((lane) => lane.id !== 'main' && lane.state !== 'removed' && !lane.kept)
         await waitFor(() => pending().length === 0, 60_000)
         lastKept = h.engine.get(task.id).keptWorktrees ?? []
         h.engine.close()
@@ -10529,7 +10532,7 @@ steps:
     h.engine.close()
   })
 
-  it('#6887: cleans up worktrees on start failure/close and on cancel of parallel lanes', async () => {
+  it('#6887: cleans up worktrees on start failure/close, and keeps those of a cancelled task', async () => {
     const removedOnStartFail: { branch: string; mode: string }[] = []
     const hFail = await harness({
       workflows: { ship: SHIP },
@@ -10591,7 +10594,7 @@ steps:
     expect(removedOnClose).toEqual([{ branch: 'kettu/task', mode: 'delete' }])
     expect(hClose.engine.list()).toEqual([])
 
-    // Cancelling a running task with open parallel lanes must abandon and clean non-main worktrees.
+    // Cancelling a running task with open parallel lanes abandons their worktrees and removes none.
     const removedOnCancel: { branch: string; mode: string }[] = []
     const hCancel = await harness({
       workflows: { parallel: PARALLEL },
@@ -10612,17 +10615,12 @@ steps:
     await hCancel.engine.cancel(task.id)
     await hCancel.settle()
 
-    expect(removedOnCancel).toEqual(
-      expect.arrayContaining([
-        { branch: 'kettu/task-front', mode: 'keep' },
-        { branch: 'kettu/task-back', mode: 'keep' },
-      ]),
-    )
-    expect(removedOnCancel.some((item) => item.branch === 'kettu/task')).toBe(false)
+    expect(removedOnCancel).toEqual([])
     const stored = hCancel.store.get(task.id)!
-    expect(
-      stored.lanes.filter((lane) => lane.id !== 'main').every((lane) => lane.state === 'removed'),
-    ).toBe(true)
+    expect(stored.lanes.filter((lane) => lane.id !== 'main').map((lane) => lane.state)).toEqual([
+      'abandoned',
+      'abandoned',
+    ])
     await hCancel.engine.delete(task.id)
     hCancel.engine.close()
   })

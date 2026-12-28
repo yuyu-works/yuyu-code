@@ -3,6 +3,7 @@
 // - Per-harness CLI & package versions, Install / Reinstall / Update CLI / Update Package / Task Log
 
 import { LengthMetrics } from '@kit.ArkUI';
+import { manualSetupHint } from '@yuyu/kit';
 import type { AgentInstallMethod, HostEnvironmentInfo, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { formatAppActionFailure } from '../state/ActionFeedback';
@@ -123,7 +124,8 @@ export struct HostHarnessesPage {
   /** A card is drawn again only when this changes. */
   private cardKey(agent: RichAgentStatus): string {
     const methods = agent.installMethods.map((m: AgentInstallMethod): string => `${m.id}=${m.available}`).join();
-    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.updateAvailable}:${agent.updateRoute ?? ''}:${agent.task?.status ?? ''}:${methods}`;
+    const hint = manualSetupHint(agent, this.strings.language);
+    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.updateAvailable}:${agent.updateRoute ?? ''}:${agent.task?.status ?? ''}:${methods}:${hint}`;
   }
 
   /** Each version that is there, and the one its update on offer brings. */
@@ -210,7 +212,10 @@ export struct HostHarnessesPage {
               this.InstallMethods(agent);
 
               Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-                if (!agent.installed) {
+                if (agent.manualSetup !== undefined) {
+                  Text(manualSetupHint(agent, this.strings.language))
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                } else if (!agent.installed) {
                   Button(hostAdminStrings(this.strings.language).agentInstallAction)
                     .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)

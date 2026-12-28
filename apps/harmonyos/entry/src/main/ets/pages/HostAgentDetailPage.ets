@@ -9,7 +9,7 @@
 import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { AGENT_DOT_COLORS, isAgentNameTooLong, normalizedAgentName, picksFullAccess, wordedText } from '@yuyu/kit';
+import { AGENT_DOT_COLORS, isAgentNameTooLong, manualSetupHint, normalizedAgentName, picksFullAccess, wordedText } from '@yuyu/kit';
 import type {
   AgentDotColor,
   AgentProviderInfo,
@@ -1005,7 +1005,10 @@ export struct HostAgentDetailPage {
                 .onClick((): void => { this.showLogSheet = true; });
               }
 
-              if (!this.agent()!.installed && !this.agent()!.custom) {
+              if (this.agent()!.manualSetup !== undefined) {
+                Text(manualSetupHint(this.agent()!, this.strings.language))
+                  .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+              } else if (!this.agent()!.installed && !this.agent()!.custom) {
                 Button(hostAdminStrings(this.strings.language).agentInstallAction)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)

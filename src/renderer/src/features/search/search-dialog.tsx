@@ -236,7 +236,7 @@ function openEntry(entry: SearchEntry): void {
       openBot(entry.botId)
       break
     case 'task':
-      openTask(entry.taskId, { flow: true })
+      openTask(entry.taskId)
       break
     case 'workflow':
       if (entry.editable) openWorkflowEditor(entry.workflowId, entry.hostId)
