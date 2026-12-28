@@ -14502,7 +14502,7 @@ steps:
       expect(zhReview?.reasonKind).toBe('review_only')
       expect(zhReview?.reason).toContain('同一模型审查')
 
-      // Pool scope with no other usable model (e.g. single-model task pool) still needs approval.
+      // Follow session uses the pool for alternatives without locking the reviewer.
       const poolTask = await h.engine.start({
         projectPath: '/repo',
         workflowId: h.workflowIds.rev!,
@@ -14515,19 +14515,13 @@ steps:
       await h.engine.report(h.sessionOf(poolTask.id, 'build'), doneReport)
       await h.settle()
 
-      expect(h.engine.get(poolTask.id).waiting[0]?.blocked).toMatchObject({
-        kind: 'pool_conflict',
-        conflict: 'review',
-      })
-      await h.engine.allowSharedReview(poolTask.id, 'review')
-      await h.settle()
       const poolView = h.engine.get(poolTask.id)
       expect(poolView.waiting).toHaveLength(0)
       const poolReview = poolView.rounds.find((r) => r.stepId === 'review')
       expect(poolReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
       expect(poolReview?.reason).toContain('候选池')
 
-      // Empty task pool override must not fall back to Settings agents; requires approval.
+      // An empty override keeps the session model without consulting Settings.
       const emptyPoolTask = await h.engine.start({
         projectPath: '/repo',
         workflowId: h.workflowIds.rev!,
@@ -14540,12 +14534,6 @@ steps:
       await h.engine.report(h.sessionOf(emptyPoolTask.id, 'build'), doneReport)
       await h.settle()
 
-      expect(h.engine.get(emptyPoolTask.id).waiting[0]?.blocked).toMatchObject({
-        kind: 'pool_conflict',
-        conflict: 'review',
-      })
-      await h.engine.allowSharedReview(emptyPoolTask.id, 'review')
-      await h.settle()
       const emptyView = h.engine.get(emptyPoolTask.id)
       expect(emptyView.waiting).toHaveLength(0)
       const emptyReview = emptyView.rounds.find((r) => r.stepId === 'review')
