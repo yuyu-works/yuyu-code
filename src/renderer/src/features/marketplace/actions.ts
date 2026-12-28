@@ -988,7 +988,7 @@ export async function connectServer(
       )
         return
       toast(t('toast.addedNotSignedIn', { name }), {
-        label: t('connection.remove'),
+        label: t('market.do.remove'),
         onClick: () =>
           void uninstallServer(scope, serverId).catch((e: unknown) => warn(errorMessage(e))),
       })
