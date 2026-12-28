@@ -14,7 +14,7 @@ function harness() {
     stop: () => void
   }[] = []
   const launch = vi.fn(
-    (id: number, reply: (snapshot: SettingsWindow) => void, fail: () => void) => {
+    (_id: number, reply: (snapshot: SettingsWindow) => void, fail: () => void) => {
       const worker = { reply, fail, stop: vi.fn(), sample: vi.fn() }
       workers.push(worker)
       return worker
@@ -55,6 +55,7 @@ it('cancels pending restarts when closed and ignores old replies', () => {
   const h = harness()
   h.workers[0]!.fail()
   h.close()
+  expect(vi.getTimerCount()).toBe(0)
   h.workers[0]!.reply({ visibility: 'front' })
   vi.advanceTimersByTime(12000)
   expect(h.launch).toHaveBeenCalledOnce()
