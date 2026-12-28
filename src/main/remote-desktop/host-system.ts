@@ -2,7 +2,6 @@
 
 import { execFile as nodeExecFile, type ExecFileOptions } from 'node:child_process'
 import { clipboard, powerMonitor, powerSaveBlocker } from 'electron'
-import { powerShellScriptArgs } from '@shared/windows-shell'
 import { resolveWindowsPowerShellPath } from '../windows-locked-files'
 import { ownClipboard } from './clipboard'
 import type { DisplaySleepBlocker } from './display-wake'
@@ -191,7 +190,7 @@ export async function isWindowsScreenLocked(
     try {
       const { stdout } = await execFileFn(
         powershell,
-        powerShellScriptArgs(WINDOWS_SCREEN_LOCK_PS_SCRIPT),
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_SCREEN_LOCK_PS_SCRIPT],
         {
           timeout: options.timeoutMs ?? WINDOWS_LOCK_PROBE_TIMEOUT_MS,
           windowsHide: true,

@@ -319,6 +319,7 @@ const webRequestHooks = vi.hoisted(() => ({
     | null,
   onSendHeaders: null as ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
   onResponseStarted: null as ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
+  onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
   onBeforeRedirect: null as ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
 }))
 
@@ -355,6 +356,9 @@ vi.mock('electron', () => ({
             | null,
         ) => {
           webRequestHooks.onBeforeRequest = listener
+        },
+        onErrorOccurred: (listener: typeof webRequestHooks.onErrorOccurred) => {
+          webRequestHooks.onErrorOccurred = listener
         },
         onBeforeRedirect: (
           listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,

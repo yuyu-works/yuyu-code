@@ -129,8 +129,8 @@ interface Harness {
   notes: string[]
 }
 
-function harness(overrides?: Partial<ComputerUseDeps> & { driver?: FakeDriver }): Harness {
-  const driver = overrides?.driver ?? new FakeDriver()
+function harness(overrides?: Partial<ComputerUseDeps>): Harness {
+  const driver = overrides?.driver instanceof FakeDriver ? overrides.driver : new FakeDriver()
   const h: Omit<Harness, 'service'> = {
     driver,
     settings: {

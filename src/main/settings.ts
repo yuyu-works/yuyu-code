@@ -176,7 +176,9 @@ function preferenceCopy(raw: unknown): Record<string, unknown> {
   for (const key of CHOICES) {
     const [section, field, extra] = key.split('.')
     if (!section || !field || extra) continue
-    if (!['general', 'appearance', 'thread', 'terminal', 'notifications', 'usage'].includes(section))
+    if (
+      !['general', 'appearance', 'thread', 'terminal', 'notifications', 'usage'].includes(section)
+    )
       continue
     const source = raw[section]
     if (!isRecord(source) || !Object.hasOwn(source, field)) continue

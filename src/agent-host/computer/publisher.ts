@@ -6,7 +6,6 @@ import { execFile as nodeExecFile, type ExecFileOptions } from 'node:child_proce
 import { stat } from 'node:fs/promises'
 import { normalizeComputerAppPublisher } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
-import { powerShellScriptArgs } from '@shared/windows-shell'
 import { resolveWindowsPowerShellPath } from '../load/windows-network'
 
 const SIGNATURE_PROBE_TIMEOUT_MS = 2_000
@@ -90,7 +89,7 @@ export async function readWindowsAuthenticodePublisher(
   try {
     const { stdout } = await execFileFn(
       resolveWindowsPowerShellPath(env),
-      powerShellScriptArgs(WINDOWS_AUTHENTICODE_SCRIPT),
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_AUTHENTICODE_SCRIPT],
       execOptions,
     )
     return parseAuthenticodePublisher(stdout)
