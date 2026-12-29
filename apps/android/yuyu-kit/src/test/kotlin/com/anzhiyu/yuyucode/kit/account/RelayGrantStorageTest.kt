@@ -21,6 +21,9 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayGrantStorageTest {
@@ -28,6 +31,7 @@ class RelayGrantStorageTest {
     private val hour = 3_600_000L
     private var wall = start
     private var elapsed = hour
+    private var boot = 7
     private val login = MemorySecretStore()
     private val cache = MemorySecretStore()
     private var writes = 0
@@ -90,6 +94,7 @@ class RelayGrantStorageTest {
         fetcher = AccountHttpFetcher { AccountHttpResponse(503, byteArrayOf()) },
         nowMs = { wall },
         elapsedMs = { elapsed },
+        bootId = { boot },
         rdAccount = { (owner.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
         accountSession = { owner.sessionGeneration },
         relayAccount = owner,
@@ -249,16 +254,20 @@ class RelayGrantStorageTest {
     }
 
     @Test
-    fun clockChangesCannotReviveAnOlderGrant() = runTest {
-        for (shift in listOf(-hour, 26 * hour)) {
+    fun wallChangesCannotInvalidateOrProlongAnOrdinaryGrant() = runTest {
+        for (shift in listOf(-60_000L, -6 * hour, 26 * hour)) {
             seed()
             val first = regions { grant() }
             assertEquals("kr1.kept", first.token())
             first.close()
             wall += shift
             val restored = regions()
+            assertEquals("kr1.kept", restored.token())
+            assertTrue(cache.read(item) != null)
+            elapsed += 3 * hour
+            assertEquals("kr1.kept", restored.token())
+            elapsed += 9 * hour
             assertNull(restored.token())
-            assertNull(cache.read(item))
             restored.close()
             wall = start
         }
@@ -269,6 +278,34 @@ class RelayGrantStorageTest {
         assertNull(held.token())
         assertNull(cache.read(item))
         held.close()
+    }
+
+    @Test
+    fun aRebootKeepsTheGrantAndRefreshesWithoutWaitingForTheAccountService() = runTest {
+        for (change in listOf(5 * 60_000L, -hour)) {
+            seed()
+            val first = regions { grant() }
+            assertEquals("kr1.kept", first.token())
+            first.close()
+            wall += change
+            boot++
+            elapsed = if (change > 0) elapsed + hour else 0
+            val renewal = CompletableDeferred<RelayToken>()
+            var calls = 0
+            val again = regions { calls++; renewal.await() }
+            try {
+                val dial = async { again.token() }
+                runCurrent()
+                assertTrue(dial.isCompleted)
+                assertEquals("kr1.kept", dial.await())
+                assertEquals(1, calls)
+                assertTrue(cache.read(item) != null)
+            } finally {
+                renewal.cancel()
+                again.close()
+                cache.delete(item)
+            }
+        }
     }
 
     @Test
@@ -346,6 +383,60 @@ class RelayGrantStorageTest {
         } finally {
             file.deleteRecursively()
         }
+    }
+
+    @Test
+    fun aFreshExchangeUsesTheServerClockEvenIfThePhoneStartedWithTheWrongTime() = runTest {
+        val date = DateTimeFormatter.RFC_1123_DATE_TIME.format(Instant.ofEpochMilli(start).atZone(ZoneOffset.UTC))
+        for (offset in listOf(2 * hour, -2 * hour, 180_000L, -180_000L)) {
+            seed()
+            wall = start + offset
+            val expires = start + hour
+            val end = start + 12 * hour
+            val json = """{"token":"kr1.main","expiresAt":$expires,"validUntil":$end,"nodeTokens":{
+                "near":{"token":"${nodeToken("near")}","expiresAt":$expires,"validUntil":$expires}}}"""
+            var calls = 0
+            val service = AccountService(nowMs = { wall }, fetcher = AccountHttpFetcher {
+                if (++calls > 1) throw IOException()
+                AccountHttpResponse(200, json.toByteArray(), mapOf("Date" to date))
+            })
+            val first = regions { service.relayToken("temporary") }
+            assertEquals("kr1.main", first.token())
+            assertEquals("kr1.main", first.token())
+            runCurrent()
+            assertEquals(1, calls)
+            first.close()
+            val reopened = regions { service.relayToken("temporary") }
+            advance(50 * 60_000L - 1)
+            assertEquals("kr1.main", reopened.token())
+            runCurrent()
+            assertEquals(1, calls)
+            advance(1)
+            assertEquals("kr1.main", reopened.token())
+            runCurrent()
+            assertEquals(2, calls)
+            advance(11 * hour + 10 * 60_000L)
+            assertNull(reopened.token())
+            reopened.close()
+            cache.delete(item)
+        }
+    }
+
+    @Test
+    fun anUnreadableGrantIsRetriedAfterUnlockWithoutAnotherSignIn() = runTest {
+        seed()
+        val first = regions { grant() }
+        assertEquals("kr1.kept", first.token())
+        first.close()
+        unavailable = true
+        val reopened = regions()
+        assertNull(reopened.token())
+        unavailable = false
+        advance(5_000L)
+        reopened.setActive(true)
+        runCurrent()
+        assertEquals("kr1.kept", reopened.token())
+        reopened.close()
     }
 
     @Test

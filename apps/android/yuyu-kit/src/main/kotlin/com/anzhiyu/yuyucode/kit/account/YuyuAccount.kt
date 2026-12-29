@@ -997,7 +997,7 @@ class YuyuAccount(
     internal val needsRelayRetry get() = store.keptRelays?.needsRetry == true
 
     /** Never wait for a keystore read with the login or the region service locked. */
-    internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long): RelayVault.Read? =
+    internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayVault.Read? =
         withContext(NonCancellable + dispatcher) {
             val vault = store.keptRelays ?: return@withContext RelayVault.Read()
             val binding = mutex.withLock {
@@ -1013,7 +1013,7 @@ class YuyuAccount(
             mutex.withLock {
                 if (!vault.endRead() || binding != relayBinding(owner, id)) return@withLock RelayVault.Read()
                 if (read == null) return@withLock null
-                val kept = read.grant?.forStorage(id, wall, elapsed)
+                val kept = read.grant?.forStorage(id, wall, elapsed, bootId)
                 if (read.repair || kept?.credentials != read.grant?.credentials) {
                     vault.write(binding, kept, read.refused)
                 }
@@ -1023,11 +1023,11 @@ class YuyuAccount(
 
     internal suspend fun keepRelay(
         owner: ReportOwner, id: String, grant: RelayGrant?, wall: Long, elapsed: Long,
-        refused: Set<String> = emptySet(), discard: Boolean = true,
+        refused: Set<String> = emptySet(), discard: Boolean = true, bootId: Int? = null,
     ) {
         withStoredLock {
             val binding = relayBinding(owner, id) ?: return@withStoredLock
-            val kept = grant?.forStorage(id, wall, elapsed)
+            val kept = grant?.forStorage(id, wall, elapsed, bootId)
             if (grant != null && kept == null) return@withStoredLock
             store.keptRelays?.write(binding, kept, refused, discard)
         }
@@ -1371,7 +1371,11 @@ class YuyuAccount(
         withStoredLock {
             val kept = stored
             if (expectedGen != generation || kept == null) return@withStoredLock
-            val updated = kept.copy(account = change(kept.account))
+            val changed = change(kept.account)
+            val updated = kept.copy(
+                account = changed,
+                relayLogin = kept.relayLogin?.takeIf { kept.account.profile.id == changed.profile.id },
+            )
             val renewed = renewing
             if (renewed != null) {
                 stored = updated

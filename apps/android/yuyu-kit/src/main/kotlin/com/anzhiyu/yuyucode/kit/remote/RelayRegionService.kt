@@ -317,6 +317,7 @@ class RelayRegionService(
     private val relayAccount: YuyuAccount? = null,
     private val elapsedMs: () -> Long = nowMs,
     private val exchangeRdToken: (suspend () -> RelayToken)? = null,
+    private val bootId: () -> Int? = { null },
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -560,7 +561,7 @@ class RelayRegionService(
     @Volatile
     private var latestListSerial: Int? = null
     @Volatile
-    private var latestRelayExpiresAtMs: Long = 0L
+    private var latestGrant: RelayGrant? = null
     private val hostRegionVersions = ConcurrentHashMap<String, Int>()
     @Volatile
     private var preference: RelayPreference = initialPreference
@@ -585,16 +586,17 @@ class RelayRegionService(
     internal fun wakeStateNow(hostId: String): WakeState = WakeState(
         active = latestActive,
         listSerial = latestListSerial,
-        hasValidRelayToken = latestActive && latestRelayExpiresAtMs > nowMs(),
+        hasValidRelayToken = latestActive && latestGrant?.let { batch ->
+            val now = batch.checkedTime(nowMs(), elapsedMs(), bootId())
+            batch.credentials.deadlineMs > now || batch.credentials.nodeTokens.values.any { (it.validUntilMs ?: 0L) > now }
+        } == true,
         hostRegionsVersion = hostRegionVersions[hostId] ?: 0,
     )
 
     private fun syncWakeMirrorsLocked() {
         latestActive = active
         latestListSerial = list?.serial ?: verifiedForwardedLists.firstOrNull()?.serial
-        latestRelayExpiresAtMs = relay?.let { held ->
-            maxOf(held.deadlineMs, held.nodeTokens.values.maxOfOrNull { it.validUntilMs ?: 0L } ?: 0L)
-        } ?: 0L
+        latestGrant = grant
     }
 
     private fun bumpHostRegionVersionLocked(hostId: String) {
@@ -755,7 +757,7 @@ class RelayRegionService(
         val generation = activeGeneration
         val revision = grantRevision
         scope.launch {
-            val read = login.restoreRelay(owner, account, nowMs(), elapsedMs())
+            val read = login.restoreRelay(owner, account, nowMs(), elapsedMs(), bootId())
             mutex.withLock {
                 if (generation != activeGeneration) return@launch
                 restoring = false
@@ -768,6 +770,7 @@ class RelayRegionService(
                 grant = kept
                 restored = true
                 rememberMainLocked(kept.credentials.token)
+                if (kept.rebooted(elapsedMs(), bootId())) renewInBackgroundLocked(force = true)
                 syncRdLocked()
                 syncWakeMirrorsLocked()
             }
@@ -1583,9 +1586,9 @@ class RelayRegionService(
             restoreLaterLocked()
             val current = mainGrantLocked()
             if (current != null) {
-                if (current.expiresAtMs - nowMs() > timing.renewMs) return current.token
+                if (current.expiresAtMs - grantTimeLocked() > timing.renewMs) return current.token
                 // Legacy live responses keep their synchronous pre-expiry renewal.
-                if (restored || current.validUntilMs != null || current.nodeTokens.values.any { it.validUntilMs != null }) {
+                if (current.validUntilMs != null || current.nodeTokens.values.any { it.validUntilMs != null }) {
                     renewInBackgroundLocked()
                     return current.token
                 }
@@ -2366,7 +2369,7 @@ class RelayRegionService(
         }
         val (hasFreshToken, tokenGroups) = mutex.withLock {
             val current = mainGrantLocked()
-            val fresh = current != null && (current.expiresAtMs - nowMs()) > timing.renewMs
+            val fresh = current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs
             fresh to current?.relayGroups
         }
         if (hasFreshToken &&
@@ -2879,7 +2882,7 @@ class RelayRegionService(
         activeAccount == rdAccount() && activeOwner === relayAccount?.reportOwners?.value
 
     private fun grantTimeLocked(): Long =
-        if (currentLoginLocked()) grant?.checkedTime(nowMs(), elapsedMs()) ?: Long.MAX_VALUE else Long.MAX_VALUE
+        if (currentLoginLocked()) grant?.checkedTime(nowMs(), elapsedMs(), bootId()) ?: Long.MAX_VALUE else Long.MAX_VALUE
 
     private fun mainGrantLocked(): RelayToken? = relay?.takeIf { it.deadlineMs > grantTimeLocked() }
 
@@ -2906,7 +2909,7 @@ class RelayRegionService(
         val owner = activeOwner ?: return
         if (currentLoginLocked()) {
             if (grant != null || discard) grantRevision++
-            relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs(), refusedGrants.keys, discard)
+            relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs(), refusedGrants.keys, discard, bootId())
         }
     }
 
@@ -2954,8 +2957,8 @@ class RelayRegionService(
         independent
     }
 
-    private fun renewInBackgroundLocked() {
-        if (relayTokenJob == null) scope.launch { renewRelayToken() }
+    private fun renewInBackgroundLocked(force: Boolean = false) {
+        if (relayTokenJob == null) scope.launch { renewRelayToken(force) }
     }
 
     internal suspend fun stable(origin: String, elapsedMs: Long) {
@@ -3108,11 +3111,11 @@ class RelayRegionService(
             val explicitlyUnsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
             val ok = currentLoginLocked() && !explicitlyUnsupported
             val current = mainGrantLocked()
-            if (ok && current != null && (restored || current.validUntilMs != null)) {
-                if (current.expiresAtMs - nowMs() <= timing.renewMs) renewInBackgroundLocked()
+            if (ok && current != null && (current.validUntilMs != null)) {
+                if (current.expiresAtMs - grantTimeLocked() <= timing.renewMs) renewInBackgroundLocked()
                 return current.token
             }
-            val valid = if (current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current.token else null
+            val valid = if (current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) current.token else null
             ok to valid
         }
         if (!eligible) return null
@@ -3130,7 +3133,7 @@ class RelayRegionService(
         val deferred: CompletableDeferred<RelayToken?> = mutex.withLock {
             if (!currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return null
             val current = mainGrantLocked()
-            if (!force && current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) {
+            if (!force && current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) {
                 return current
             }
             val existing = relayTokenJob
@@ -3161,15 +3164,16 @@ class RelayRegionService(
                                 ) return@withLock null to false
                                 val hadValid = hasRelayTokenLocked()
                                 val hadNodes = relay?.nodeTokens?.keys
-                                val now = nowMs()
-                                refusedGrants.entries.removeAll { it.value <= elapsedMs() }
-                                // An implausibly distant expiry can also mean the local clock moved back.
+                                val wall = nowMs()
+                                val now = fresh?.serverTimeMs ?: wall
+                                val elapsed = elapsedMs()
+                                refusedGrants.entries.removeAll { it.value <= elapsed }
                                 val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
                                 if (fresh != null && fresh.deadlineMs in (now + 1)..latest && fingerprint(fresh.token) !in refusedGrants) {
                                     val nodes = fresh.nodeTokens.filterValues {
                                         it.deadlineMs in (now + 1)..latest && fingerprint(it.token) !in refusedGrants
                                     }
-                                    grant = RelayGrant(fresh.copy(nodeTokens = nodes), now, elapsedMs())
+                                    grant = RelayGrant(fresh.copy(nodeTokens = nodes), wall, elapsed, bootId())
                                     restored = false
                                     rememberMainLocked(fresh.token)
                                     saveGrantLocked()

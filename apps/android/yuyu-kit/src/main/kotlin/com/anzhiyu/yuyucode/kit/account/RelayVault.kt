@@ -18,27 +18,34 @@ internal class RelayGrant(
     val credentials: RelayToken,
     private val receivedAt: Long,
     private val elapsedAt: Long,
+    private val bootId: Int? = null,
 ) {
-    fun withTokens(tokens: RelayToken) = RelayGrant(tokens, receivedAt, elapsedAt)
+    fun withTokens(tokens: RelayToken) = RelayGrant(tokens, receivedAt, elapsedAt, bootId)
 
-    // A clock correction cannot give a token more time. A large jump calls for a new exchange.
-    fun checkedTime(wall: Long, elapsed: Long): Long {
-        if (wall < receivedAt || elapsed < elapsedAt) return Long.MAX_VALUE
-        val age = elapsed - elapsedAt
-        if (age > RelayToken.MAX_LIFETIME_MS || kotlin.math.abs(wall - receivedAt - age) > 300_000L) return Long.MAX_VALUE
-        return maxOf(wall, receivedAt + age)
+    private val extended: Boolean
+        get() = credentials.validUntilMs != null || credentials.nodeTokens.values.any { it.validUntilMs != null }
+
+    fun rebooted(elapsed: Long, bootId: Int?): Boolean = extended &&
+        (elapsed < elapsedAt || (this.bootId != null && bootId != null && this.bootId != bootId))
+
+    // A relay accepts server timestamps. During the same boot only elapsedRealtime advances them.
+    fun checkedTime(wall: Long, elapsed: Long, bootId: Int? = null): Long {
+        if (!extended) return wall
+        val start = credentials.serverTimeMs ?: receivedAt
+        val age = if (rebooted(elapsed, bootId)) wall - receivedAt else elapsed - elapsedAt
+        return start + age.coerceIn(0L, RelayToken.MAX_LIFETIME_MS)
     }
 
-    fun forStorage(account: String, wall: Long, elapsed: Long): RelayGrant? {
-        val now = checkedTime(wall, elapsed)
-        if (now == Long.MAX_VALUE || receivedAt <= 0 || elapsedAt < 0) return null
+    fun forStorage(account: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayGrant? {
+        val now = checkedTime(wall, elapsed, bootId)
+        if (receivedAt <= 0 || elapsedAt < 0) return null
         val held = credentials
         if (!held.token.startsWith("kr1.") || held.token.length !in 5..Relay.MAX_ACCESS_TOKEN) return null
         val owner = claims(held.token)?.str("a")
         if (owner != null && owner != account) return null
         val groups = held.effectiveRelayGroups
         if (groups.distinct().size != groups.size || held.nodeTokens.size > RelayRegions.MAX_LISTED) return null
-        val latest = receivedAt + RelayToken.MAX_LIFETIME_MS
+        val latest = (held.serverTimeMs ?: receivedAt) + RelayToken.MAX_LIFETIME_MS
         if (held.expiresAtMs !in 1..latest || held.deadlineMs !in held.expiresAtMs..latest) return null
         val nodes = held.nodeTokens.filter { (id, node) ->
             id != "main" && RelayRegions.isRegionId(id) && node.token.length <= Relay.MAX_ACCESS_TOKEN &&

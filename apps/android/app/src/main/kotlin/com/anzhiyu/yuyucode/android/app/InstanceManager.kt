@@ -338,6 +338,12 @@ class InstanceManager(
     }
 
     /** Builds a fully isolated [InstanceScope] bound strictly to [instance]. */
+    private val bootCount by lazy {
+        runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+        }.getOrNull()
+    }
+
     fun createScope(instance: ServerInstance): InstanceScope {
         val layout = layoutFor(instance.key)
         layout.ensurePrivateDirectories()
@@ -544,6 +550,7 @@ class InstanceManager(
             accountSession = { account.sessionGeneration },
             relayAccount = account,
             elapsedMs = SystemClock::elapsedRealtime,
+            bootId = { bootCount },
             initialPreference = initialRelayPreferenceProvider(),
             readRelayRest = { relayPrefs.getString("relayRest", null) },
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
