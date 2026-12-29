@@ -9,6 +9,7 @@ import {
 } from '@shared/artifact-comment-send'
 import type { CommentThread } from '@shared/artifact-comments'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
+import { stagedChoices, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
 import { host } from '@renderer/lib/host'
 import { hasArtifactRecordNow } from './artifact-host'
 import { anchorLabel, commentsPrompt } from './anchors'
@@ -65,6 +66,15 @@ function buildBatchMessage(
 
 let activeAllThreads: readonly CommentThread[] | undefined
 
+/** Only the queue RPC binds a comment batch. A staged handoff takes the prompt alone. */
+export function canBindCommentBatch(artifactId: string, target: string): boolean {
+  return (
+    target !== NEW_SESSION &&
+    hasArtifactRecordNow(artifactId, 'commentBatches') &&
+    stagedSwitchTarget(target, stagedChoices(target)) === null
+  )
+}
+
 const coordinator = createCommentSendCoordinator({
   sendToSession: (project, target, text, requestId, commentBatch) =>
     sendToSession(project, target, text, [], { requestId, commentBatch }),
@@ -72,8 +82,7 @@ const coordinator = createCommentSendCoordinator({
   startBatch: (params) => host('artifacts.startCommentBatch', params),
   stopBatch: (params) => host('artifacts.stopCommentBatch', params),
   reconcileBatch: (params) => host('artifacts.reconcileCommentBatch', params),
-  supportsBatches: (artifactId, target) =>
-    target !== NEW_SESSION && hasArtifactRecordNow(artifactId, 'commentBatches'),
+  supportsBatches: canBindCommentBatch,
   createBatchId: newBatchId,
   formatBatchMessage: (artifact, threads, batchId, note) =>
     buildBatchMessage(artifact, threads, batchId, note, activeAllThreads),

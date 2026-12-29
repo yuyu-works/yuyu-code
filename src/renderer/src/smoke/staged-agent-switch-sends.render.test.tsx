@@ -4,9 +4,11 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { OWNER, type CommentThread } from '@shared/artifact-comments'
 import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { sendThreads } from '@renderer/features/artifacts/comment-send'
 import { sendToSession } from '@renderer/features/artifacts/send-targets'
 import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
 import { sendFileSelectionNote } from '@renderer/features/files/file-note-send'
@@ -179,7 +181,7 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     await waitFor(() => expect(calls.some((call) => call.method === 'sessions.prompt')).toBe(true))
   })
 
-  it('routes reply-card sendFromCard through sessions.switchAgent for staged provider handoff', async () => {
+  function stageProvider() {
     seedSession({ agentId: CODEX, provider: DEEPSEEK })
     setProviderSwitch(SESSION, {
       target: { kind: 'official' },
@@ -197,7 +199,10 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
       },
       previousModelValue: DEEPSEEK.model,
     })
+  }
 
+  it('routes reply-card sendFromCard through sessions.switchAgent for staged provider handoff', async () => {
+    stageProvider()
     sendFromCard(SESSION, 'card-handoff', 'Proceed', 'Proceed')
     await waitFor(() =>
       expect(calls.some((call) => call.method === 'sessions.switchAgent')).toBe(true),
@@ -260,6 +265,98 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
       expect(calls.filter((c) => c.method === 'sessions.switchAgent')).toHaveLength(1)
     },
   )
+
+  describe.each([2000, 7000])('after a %i ms turn', (duration) => {
+    it.each(['agent', 'role', 'provider', 'queue', 'late'])(
+      'delivers one comment snapshot without leaving an unbound batch (%s)',
+      async (route) => {
+        vi.useFakeTimers()
+        onTestFinished(() => {
+          vi.useRealTimers()
+        })
+        const stageAgent = () =>
+          setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })
+        if (route === 'provider') stageProvider()
+        if (route === 'agent') stageAgent()
+        if (route === 'role') {
+          setPendingSwitch(SESSION, {
+            agentId: CLAUDE,
+            values: {},
+            summarize: false,
+            role: { ref: 'reviewer', title: 'Reviewer' },
+          })
+        }
+        const artifact = {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          title: 'Spec',
+          version: 1,
+          project: '/Users/me/code/app',
+        }
+        const thread: CommentThread = {
+          id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          anchor: {
+            version: 1,
+            path: 'index.html',
+            page: null,
+            offset: 12,
+            tag: 'p',
+            text: 'Heading',
+            missing: false,
+          },
+          comments: [
+            {
+              n: 0,
+              body: 'Please revise',
+              author: { person: OWNER, session: null },
+              createdAt: 100,
+              sentAt: null,
+            },
+          ],
+          resolvedAt: null,
+          sentAt: null,
+          sentTo: null,
+        }
+        requestOverride = (method, params) => {
+          if (method === 'artifacts.startCommentBatch') {
+            if (route === 'late') stageAgent()
+            return Promise.resolve({ id: (params as { batchId: string }).batchId })
+          }
+          if (method === 'artifacts.markSent') return Promise.resolve()
+          if (method === 'sessions.switchAgent' || method === 'sessions.queue') {
+            return new Promise((resolve) => setTimeout(() => resolve({}), duration))
+          }
+          return undefined
+        }
+        const sent = sendThreads(artifact, [thread], SESSION)
+        await vi.advanceTimersByTimeAsync(duration)
+        await expect(sent).resolves.toBe('sent')
+        const requests = (method: string) => calls.filter((c) => c.method === method)
+        const queued = route === 'queue' || route === 'late'
+        expect(requests('sessions.switchAgent')).toHaveLength(queued ? 0 : 1)
+        expect(requests('sessions.queue')).toHaveLength(queued ? 1 : 0)
+        const starts = requests('artifacts.startCommentBatch')
+        if (queued) {
+          expect(starts).toHaveLength(1)
+          const { batchId } = starts[0]!.params as { batchId: string }
+          expect(requests('sessions.queue')[0]!.params).toMatchObject({
+            commentBatch: { batchId, artifactId: artifact.id },
+          })
+          expect(requests('artifacts.markSent')).toHaveLength(0)
+          if (route === 'late') expect(useAgentSwitchStore.getState().pending[SESSION]).toBeTruthy()
+        } else {
+          expect(starts).toHaveLength(0)
+          expect(requests('artifacts.markSent')).toMatchObject([
+            {
+              params: {
+                sessionId: SESSION,
+                sentComments: [{ threadId: thread.id, comments: [{ n: 0, createdAt: 100 }] }],
+              },
+            },
+          ])
+        }
+      },
+    )
+  })
 
   it('routes CutTurnEnd Resume and UpdateResumeBlockedNotice Resume through sessions.switchAgent', async () => {
     seedSession(

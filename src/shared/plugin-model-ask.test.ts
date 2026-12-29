@@ -44,16 +44,56 @@ function provider(overrides: Partial<ModelProvider> = {}): ModelProvider {
 }
 
 describe('plugin model setting models.ask capability filtering (#13487)', () => {
-  it('disallows session-only agent models unless the plugin requests sessions.start without models.ask', () => {
+  it('disallows session-only agent models without a session capability', () => {
     expect(allowAgentModelsInPluginSetting(undefined)).toBe(false)
     expect(allowAgentModelsInPluginSetting([])).toBe(false)
     expect(allowAgentModelsInPluginSetting(['models.ask'])).toBe(false)
     expect(allowAgentModelsInPluginSetting(['models.ask', 'providers.read'])).toBe(false)
-    expect(allowAgentModelsInPluginSetting(['models.ask', 'sessions.start'])).toBe(false)
     expect(allowAgentModelsInPluginSetting(['sessions.start'])).toBe(true)
   })
 
-  it('filters out disabled, unconfirmed, keyless non-local providers and non-chat models', () => {
+  it('keeps agent choices for session control and mixed-use plugins', () => {
+    // yuyu: A model setting can feed sessions.setAgent or sessions.start even with models.ask.
+    for (const permissions of [
+      ['sessions.control'],
+      ['sessions.control', 'models.ask'],
+      ['sessions.start', 'models.ask'],
+    ]) {
+      const allowAgents = allowAgentModelsInPluginSetting(permissions)
+      expect(allowAgents).toBe(true)
+      const context = {
+        providers: [provider({ key: { set: false, last4: null } })],
+        allowAgents,
+        ask: permissions.includes('models.ask'),
+      }
+      const agent = { agent: 'codex', model: 'gpt-5-codex' }
+      expect(isPluginModelChoiceSupported(agent, context)).toBe(true)
+      if (context.ask) {
+        const direct = { provider: 'openai', model: 'gpt-5-mini' }
+        expect(isPluginModelChoiceSupported(direct, context)).toBe(false)
+      }
+    }
+  })
+
+  it('keeps explicit model aliases even when their names look like media models', () => {
+    const model = provider().models[0]!
+    const local = provider({
+      isLocal: true,
+      key: { set: false, last4: null },
+      models: [
+        { ...model, id: 'team-image-qa' },
+        { ...model, id: 'team-video-qa', enabled: false },
+      ],
+    })
+    const context = { providers: [local], allowAgents: false }
+    const offered = modelAskOfferedProviders(context.providers)
+    expect(offered[0]?.models.map((item) => item.id)).toEqual(['team-image-qa'])
+    const choice = { provider: local.id, model: 'team-image-qa' }
+    expect(isPluginModelChoiceSupported(choice, context)).toBe(true)
+    expect(isPluginModelChoiceSupported({ ...choice, model: 'team-video-qa' }, context)).toBe(false)
+  })
+
+  it('filters out disabled, unconfirmed and keyless non-local providers', () => {
     const readyKeyed = provider({
       id: 'ready',
       models: [
@@ -120,7 +160,8 @@ describe('plugin model setting models.ask capability filtering (#13487)', () => 
       missingKey,
     ])
     expect(offered.map((entry) => entry.provider.id)).toEqual(['ready', 'local', 'auth-none'])
-    expect(offered[0]!.models.map((m) => m.id)).toEqual(['gpt-5-mini'])
+    // yuyu: Model names guide automatic selection only; explicit IDs follow the provider's list.
+    expect(offered[0]!.models.map((m) => m.id)).toEqual(['gpt-5-mini', 'text-embedding-3-large'])
   })
 
   it('flags saved session-only agent choices and unready/removed providers as unsupported for models.ask', () => {

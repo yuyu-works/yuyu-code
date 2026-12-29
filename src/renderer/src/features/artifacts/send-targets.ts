@@ -179,7 +179,8 @@ export async function sendToSession(
   await sendSessionMessage({
     sessionId: target,
     content,
-    method: 'queue',
+    // A batch already belongs to this queue. Keep any later handoff for the next message.
+    method: options?.commentBatch ? 'queue-current' : 'queue',
     place: 'to-session',
     sent: content,
     ...(options?.commentBatch ? { queueExtra: { commentBatch: options.commentBatch } } : {}),

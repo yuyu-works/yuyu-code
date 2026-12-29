@@ -33,7 +33,7 @@ import { invalidParams, personalAgentV1DisabledError } from '../../errors'
 import { longer, ARTIFACT_TITLE_CHARS, ARTIFACT_ID } from '@shared/artifacts'
 import { t } from '../../i18n'
 import { isProjectFileHash, projectFileProblem } from '@shared/artifact-project-file'
-import { officeFileProblem } from '@shared/artifact-office-file'
+import { officeFileProblem, officeFileStamp } from '@shared/artifact-office-file'
 import { checkedStyle, EDIT_TEXT_CHARS } from '@shared/artifact-runtime/page-messages'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
@@ -259,9 +259,20 @@ export function artifactsValidators(
       const sync = optionalFlag(o, 'sync')
       const ask = optionalFlag(o, 'ask')
       const replace = optionalFlag(o, 'replace')
+      const confirmedStamp = officeFileStamp(o.confirmedStamp)
+      if (o.confirmedStamp !== undefined && (!replace || confirmedStamp === undefined)) {
+        throw invalidParams('confirmedStamp requires replace and a valid disk stamp')
+      }
+      const selected = version(o, 'version')
+      const expectedHead = o.expectedHead === undefined ? undefined : version(o, 'expectedHead')
+      if (expectedHead !== undefined && expectedHead < selected) {
+        throw invalidParams('expectedHead cannot precede the selected version')
+      }
       return {
         id: artifactId(o),
-        version: version(o, 'version'),
+        version: selected,
+        ...(confirmedStamp !== undefined && { confirmedStamp }),
+        ...(expectedHead !== undefined && { expectedHead }),
         ...(sync === undefined ? {} : { sync }),
         ...(ask === undefined ? {} : { ask }),
         ...(replace === undefined ? {} : { replace }),

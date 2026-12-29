@@ -1588,7 +1588,7 @@ describe('OAuth callback landing pages & response timing', () => {
     expect(focused).toBe(1)
   })
 
-  it('launches browser OAuth for Exa MCP via ?login instead of falling into keyless HTTP 200 (#13481)', async () => {
+  it('keeps anonymous Exa reconnects separate from browser sign-in (#13481)', async () => {
     const exaPrm = 'https://mcp.exa.ai/.well-known/oauth-protected-resource/mcp'
     const exaAs = 'https://auth.exa.ai'
     const { fetcher, calls } = fakeFetch({
@@ -1620,7 +1620,12 @@ describe('OAuth callback landing pages & response timing', () => {
       },
     })
 
-    for (const url of [EXA_OAUTH_MCP_URL, EXA_KEYLESS_MCP_URL]) {
+    // yuyu: Only an explicit login URL or a previous browser sign-in should request ?login.
+    for (const { url, signedIn } of [
+      { url: EXA_OAUTH_MCP_URL, signedIn: false },
+      { url: EXA_KEYLESS_MCP_URL, signedIn: true },
+      { url: EXA_KEYLESS_MCP_URL, signedIn: false },
+    ]) {
       calls.length = 0
       const service = new MarketConnectionsService({
         log: () => {},
@@ -1650,6 +1655,31 @@ describe('OAuth callback landing pages & response timing', () => {
         now: () => 20_000,
       })
 
+      if (signedIn) {
+        const sign: SignIn = {
+          v: 1,
+          url,
+          savedAt: 1,
+          kind: 'browser',
+          account: null,
+          issuer: exaAs,
+          client: { client_id: 'exa-client' },
+          tokens: { access: 'expired', type: 'Bearer' },
+          reconnect: 'expired',
+        }
+        service.load({ [EXA_MCP_ID]: JSON.stringify(sign) })
+      }
+      if (url === EXA_KEYLESS_MCP_URL && !signedIn) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const start = await service.connect(EXA_MCP_ID)
+          if (start.kind !== 'open') service.cancel(start.loginId)
+          expect(start.kind).toBe('open')
+          await vi.waitFor(() => expect(service.view()[EXA_MCP_ID]?.state).toBe('connected'))
+          service.disconnect(EXA_MCP_ID)
+        }
+        expect(calls.map((call) => call.url)).toEqual([url, url])
+        continue
+      }
       const start = await service.connect(EXA_MCP_ID)
       expect(start.kind).toBe('browser')
       if (start.kind !== 'browser') throw new Error('expected browser OAuth flow')

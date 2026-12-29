@@ -324,6 +324,35 @@ describe('unpushed tag detection and atomic push against real git repositories',
     expect(refs.has('refs/tags/v1.2.3')).toBe(false)
   })
 
+  it('follows missing historical annotated tags only on ordinary configured pushes', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+    const { local, bare } = fixture
+    gitSync(local, 'checkout', '-q', '-b', 'feature')
+    gitSync(local, 'push', '-q', '-u', 'origin', 'feature')
+    gitSync(local, 'tag', '-a', 'rc1', '-m', 'Historical candidate')
+    gitSync(local, 'tag', 'light')
+    gitSync(local, 'commit', '--allow-empty', '-q', '-m', 'Untagged commit')
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+    const target = { remote: 'origin', branch: 'feature' }
+    gitSync(local, 'config', 'push.followTags', 'true')
+    expect(await service.pushTags(local, 'origin', 'feature')).toEqual([])
+    await service.push(local, { ...target, tags: [] })
+    const refs = bareRefs(bare)
+    expect(refs.get('refs/heads/feature')).toBe(gitSync(local, 'rev-parse', 'HEAD'))
+    expect(refs.get('refs/tags/rc1')).toBe(gitSync(local, 'rev-parse', 'refs/tags/rc1'))
+    expect(refs.has('refs/tags/light')).toBe(false)
+
+    gitSync(local, 'tag', '-a', 'rc2', '-m', 'Another candidate')
+    gitSync(local, 'commit', '--allow-empty', '-q', '-m', 'Another untagged commit')
+    await service.push(local, target)
+    expect(bareRefs(bare).has('refs/tags/rc2')).toBe(false)
+    gitSync(local, 'config', 'push.followTags', 'false')
+    await service.push(local, { ...target, tags: [] })
+    expect(bareRefs(bare).has('refs/tags/rc2')).toBe(false)
+  })
+
   it('does not implicitly push annotated tags when push.followTags is enabled (#13007)', async () => {
     const fixture = await createRepoFixture()
     cleanups.push(() => fixture.cleanup())
