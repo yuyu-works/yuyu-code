@@ -601,17 +601,25 @@ extension TeamSync {
           var delivered = held.saved.owed[id]?.delivered ?? [:]
           let needed = IndexSet(integersIn: Int(first)...Int(state.epoch))
           let remaining = needed.subtracting(delivered[scope] ?? [])
-          let epochs = remaining.reversed().map { UInt64($0) }
-          guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: epochs) else { continue }
+          let plan = held.saved[area.project].deliveryRetries?[id] ?? TeamDeliveryRetry()
+          let epochs = remaining.reversed().map { UInt64($0) }.filter { area.reader.keys[$0] != nil }
+          var sending = epochs.filter { plan.allows(id, $0, retry: false) }
+          if sending.isEmpty, let retry = epochs.first(where: { plan.allows(id, $0, retry: true) }) {
+            sending = [retry]
+          }
+          guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: sending) else { continue }
           do throws(TeamServerError) {
-            for batch in keys.batches(of: TeamServer.mostKeys) {
-              try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
-              guard !isOver else { return }
+            for batch in keys.batches(of: plan.limit) {
+              guard try await deliver(batch, from: own.id, project: area.project, group: id, held: held, look: look)
+              else { break }
               for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
               held.saved.owed[id]?.delivered = delivered
               guard saveDelivery(held, look) else { return }
             }
-            guard remaining.count == keys.count else { continue }
+            guard needed.isSubset(of: delivered[scope] ?? []) else {
+              if !sending.isEmpty { look.retryBackfill = true }
+              continue
+            }
             delivered[scope] = nil
             held.saved.owed[id]?.delivered = delivered.isEmpty ? nil : delivered
           } catch {

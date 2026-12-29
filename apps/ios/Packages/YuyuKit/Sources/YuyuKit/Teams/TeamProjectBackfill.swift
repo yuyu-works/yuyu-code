@@ -1,5 +1,33 @@
 import Foundation
 
+/// A conflict rejects the entire upload without identifying the full slot. Narrow it on
+/// successive verified passes. Only an isolated conflict counts against that device and epoch.
+struct TeamDeliveryRetry: Codable, Equatable, Sendable {
+  private(set) var limit = TeamServer.mostKeys
+  private var isolated: [String: Int] = [:]
+
+  func allows(_ device: String, _ epoch: UInt64, retry: Bool) -> Bool {
+    let failures = isolated["\(device)/\(epoch)"] ?? 0
+    return retry ? (1..<3).contains(failures) : failures == 0
+  }
+
+  mutating func refused(_ batch: [TeamSealedKey]) {
+    if batch.count == 1, let key = batch.first {
+      isolated["\(TeamIDs.text(key.device))/\(key.epoch)", default: 0] += 1
+      limit = TeamServer.mostKeys
+    } else {
+      limit = max(1, batch.count / 2)
+    }
+  }
+
+  mutating func accepted(_ batch: [TeamSealedKey]) {
+    limit = TeamServer.mostKeys
+    for key in batch { isolated["\(TeamIDs.text(key.device))/\(key.epoch)"] = nil }
+  }
+
+  var hasConflicts: Bool { !isolated.isEmpty || limit < TeamServer.mostKeys }
+}
+
 /// Progress for one project, saved with its encrypted cache. Only the recipient can read its envelopes.
 /// A rotation delivers to every device already enrolled, so only earlier epochs can be missing.
 struct TeamProjectBackfill: Codable, Equatable, Sendable {
@@ -33,8 +61,10 @@ struct TeamProjectBackfill: Codable, Equatable, Sendable {
 
   /// Progress never grants access. Re-evaluate both memberships and both devices on every retry.
   mutating func batch(
-    team: TeamRecord, project: TeamRecord, sender: TeamDevice, keys: [UInt64: TeamSecret], look: TeamSync.Look
+    team: TeamRecord, project: TeamRecord, sender: TeamDevice, keys: [UInt64: TeamSecret], look: TeamSync.Look,
+    plan: TeamDeliveryRetry, retry: Bool
   ) throws -> [TeamSealedKey] {
+    let limit = retry ? 1 : plan.limit
     let state = project.state
     guard let ownFirst = state.firstKey(for: sender, team: team.state) else { return [] }
     var batch: [TeamSealedKey] = []
@@ -56,10 +86,11 @@ struct TeamProjectBackfill: Codable, Equatable, Sendable {
         continue
       }
       pending[id] = epochs
-      let available = epochs.reversed().lazy.map { UInt64($0) }.filter { keys[$0] != nil }
-      let portion = available.prefix(TeamServer.mostKeys - batch.count)
-      batch += try project.seal(keys, to: device.keys, epochs: portion)
-      if batch.count == TeamServer.mostKeys { break }
+      let available = epochs.reversed().lazy.map { UInt64($0) }.filter {
+        keys[$0] != nil && plan.allows(id, $0, retry: retry)
+      }
+      batch += try project.seal(keys, to: device.keys, epochs: available.prefix(limit - batch.count))
+      if batch.count == limit { break }
     }
     return batch
   }
@@ -89,6 +120,36 @@ extension TeamSync.Look {
 }
 
 extension TeamSync {
+  /// Rebuild a rejected batch from the next pass's records, never from cached envelopes.
+  /// The caller checkpoints the success together with its delivery progress.
+  func deliver(
+    _ batch: [TeamSealedKey], from sender: Data, project: String?, group: String, held: Held, look: Look
+  ) async throws(TeamServerError) -> Bool {
+    guard !isOver, !look.receiptWriteFailed else { return false }
+    var retries = held.saved[project].deliveryRetries ?? [:]
+    var plan = retries[group] ?? TeamDeliveryRetry()
+    do {
+      try await look.api.handOver(batch, from: sender, in: held.place.team, project: project)
+    } catch {
+      guard case .refused(let reason) = error, reason.status == 409, reason.code == "team_conflict" else {
+        throw error
+      }
+      plan.refused(batch)
+      retries[group] = plan
+      held.saved[project].deliveryRetries = retries
+      look.retryBackfill = true
+      _ = saveDelivery(held, look)
+      return false
+    }
+    guard !isOver else { return false }
+    if retries[group] != nil {
+      plan.accepted(batch)
+      retries[group] = plan.hasConflicts ? plan : nil
+      held.saved[project].deliveryRetries = retries.isEmpty ? nil : retries
+    }
+    return true
+  }
+
   /// A receipt is a checkpoint. Stop sending on a write failure and let the next save
   /// retry the in-memory progress before another batch goes out.
   func saveDelivery(_ held: Held, _ look: Look) -> Bool {
@@ -127,8 +188,13 @@ extension TeamSync {
       return
     }
     do {
-      let batch = try progress.batch(
-        team: team, project: project, sender: sender, keys: keys, look: look)
+      let plan = held.saved[id].deliveryRetries?[""] ?? TeamDeliveryRetry()
+      var batch = try progress.batch(
+        team: team, project: project, sender: sender, keys: keys, look: look, plan: plan, retry: false)
+      if batch.isEmpty, plan.hasConflicts {
+        batch = try progress.batch(
+          team: team, project: project, sender: sender, keys: keys, look: look, plan: plan, retry: true)
+      }
       guard !batch.isEmpty else { return }
       let name = held.saved.detail.id
       // Reading all content can take a while. Check the exact verified heads and pending removals
@@ -141,12 +207,11 @@ extension TeamSync {
         look.retryBackfill = true
         return
       }
-      try await look.api.handOver(batch, from: own.id, in: name, project: id)
-      guard !isOver else { return }
+      guard try await deliver(batch, from: own.id, project: id, group: "", held: held, look: look) else { return }
       progress.delivered(batch)
       held.saved[id].backfill = progress
       guard saveDelivery(held, look) else { return }
-      if !progress.isEmpty && batch.count == TeamServer.mostKeys { look.retryBackfill = true }
+      if !progress.isEmpty && (batch.count == plan.limit || plan.hasConflicts) { look.retryBackfill = true }
     } catch {
       // A network failure or a rekey is not evidence against either record.
       look.retryBackfill = true

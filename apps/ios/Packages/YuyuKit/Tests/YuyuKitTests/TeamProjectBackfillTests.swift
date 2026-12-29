@@ -245,6 +245,41 @@ struct TeamProjectBackfillTests {
     #expect(s.world.chain(s.project).envelopes[id] == saved)
   }
 
+  @Test func aFourthSenderIsolatesAFullEpochAcrossRestarts() async throws {
+    let s = try Setting()
+    // Three different accounts already supplied the newest epoch. The fourth sender
+    // gets a conflict for the entire transaction if it contains that slot.
+    let api = TeamServer(base: TeamWorld.url) { request in
+      if let body = request.httpBody, request.url?.path.hasSuffix("/envelopes") == true,
+        case .array(let rows)? = try JSONDecoder().decode(JSONValue.self, from: body)["envelopes"],
+        rows.contains(where: { $0["epoch"]?.intValue == 4 })
+      {
+        s.world.change { $0.once["\(s.project)/envelopes"] = .refusal(409, "team_conflict") }
+      }
+      return try await s.world.fetch(request)
+    } access: { _ in .token(s.phone.person.id) }
+    await s.phone.start(api).refresh()
+    #expect(s.epochs == [[4, 3]])
+    for _ in 0..<8 {
+      s.world.pass(60)
+      await s.phone.start(api).refresh()
+    }
+    #expect(s.epochs.filter { $0 == [3] }.count == 1)
+    #expect(s.epochs.filter { $0 == [4] }.count == 3)
+    #expect(s.epochs.count == 5)
+    let recipient = TeamSuite.deviceID(s.replacement.keys)
+    #expect(s.world.chain(s.project).envelopes[recipient]?.keys.sorted() == [3])
+  }
+
+  @Test func aConflictNeedsNewPermissionBeforeTryingSmallerBatches() async throws {
+    let s = try Setting()
+    s.world.change { $0.once["\(s.project)/envelopes"] = .refusal(409, "team_conflict") }
+    await s.phone.start().refresh()
+    s.world.revoke(s.replacement)
+    await s.phone.start().refresh()
+    #expect(s.epochs == [[4, 3]])
+  }
+
   @Test func serverAlreadyHasTheseEnvelopes() async throws {
     let s = try Setting()
     s.world.change { $0.once["\(s.project)/envelopes"] = .json(200, ["stored": 0]) }

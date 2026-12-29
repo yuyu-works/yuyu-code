@@ -1075,6 +1075,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var mustReseal = false
     /// Optional for caches from before project peers helped returning members.
     var backfill: TeamProjectBackfill?
+    /// Peer batches use the empty name. An approver sends to one named device at a time.
+    var deliveryRetries: [String: TeamDeliveryRetry]?
   }
 
   /// A device that this phone let in and that is still to get keys, which nobody else will hand over.
