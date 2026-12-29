@@ -147,3 +147,16 @@ test('Round 3 polish: keepClock, Head baseline, HostView top card, Welcome tiles
   assert.match(up, /tileMinHeight\(\)/);
   assert.match(up, /recordTileHeight\(stats/);
 });
+
+test('Review cleanup: SearchMarketplace SpaceSegmentBar preserves 36/32 height and grows pill with text', () => {
+  const sm = readEts('pages/SearchMarketplace.ets');
+  const start = sm.indexOf('private SpaceSegmentBar()');
+  assert.ok(start >= 0);
+  const block = sm.slice(start, start + 2600);
+  assert.match(block, /\.height\(this\.segPillHeightVp\)/);
+  assert.match(block, /\.constraintSize\(\{\s*minHeight:\s*32\s*\}\)/);
+  assert.match(block, /\.responseRegion\(minTouchRegion\(32\)\)/);
+  assert.match(block, /\.constraintSize\(\{\s*minHeight:\s*36\s*\}\)/);
+  assert.doesNotMatch(block, /\.height\(38\)/);
+  assert.doesNotMatch(block, /\.height\(36\)/);
+});

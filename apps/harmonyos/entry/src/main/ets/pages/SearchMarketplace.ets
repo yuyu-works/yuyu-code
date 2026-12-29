@@ -201,6 +201,7 @@ export struct SearchMarketplace {
   private linkTimer: number = -1;
   @State private primarySpace: MarketplacePrimarySpace = 'discover';
   @State private segTrackWidthVp: number = 0;
+  @State private segPillHeightVp: number = 32;
   @State private segPillLeftVp: number = 0;
   @State private segPillRightVp: number = 0;
   @State private segPillReady: boolean = false;
@@ -1802,7 +1803,7 @@ export struct SearchMarketplace {
             Row() {
               Column()
                 .width('100%')
-                .height(38)
+                .height(this.segPillHeightVp)
                 .borderRadius(9)
                 .backgroundColor(this.palette.card)
                 .shadow({
@@ -1840,12 +1841,13 @@ export struct SearchMarketplace {
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .layoutWeight(1)
-            .height(38)
+            .constraintSize({ minHeight: 32 })
+            .padding({ top: 4, bottom: 4, left: 6, right: 6 })
             .borderRadius(9)
             .backgroundColor(!this.segPillReady && this.primarySpace === sp ? this.palette.card : Color.Transparent)
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
-            .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+            .responseRegion(minTouchRegion(32))
             .accessibilityGroup(true)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilitySelected(this.primarySpace === sp)
@@ -1855,10 +1857,17 @@ export struct SearchMarketplace {
           }, (sp: MarketplacePrimarySpace): string => sp);
         }
         .width('100%')
-        .height(38);
+        .constraintSize({ minHeight: 32 })
+        .onAreaChange((_old: Area, next: Area): void => {
+          const raw = Number(next.height);
+          const measured = Number.isFinite(raw) ? Math.max(32, raw) : 32;
+          if (Math.abs(measured - this.segPillHeightVp) > 0.5) {
+            this.segPillHeightVp = measured;
+          }
+        });
       }
       .width('100%')
-      .height(36)
+      .constraintSize({ minHeight: 36 })
       .padding(2)
       .borderRadius(11)
       .backgroundColor(this.palette.subtle)
