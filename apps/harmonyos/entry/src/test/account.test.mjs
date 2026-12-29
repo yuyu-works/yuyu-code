@@ -1678,6 +1678,29 @@ test('a failed refusal write is remembered across restart, scoped to the login a
   }
 });
 
+test('a repeated exchange cannot race a pending restore past the ordinary invalidation marker', async () => {
+  for (const rejectMain of [false, true]) {
+    const { f, saved, response } = await withRelay(true);
+    const pending = gate();
+    const before = saved.value;
+    const write = saved.write;
+    saved.write = () => { throw new AccountError('storage'); };
+    if (rejectMain) f.session.refuseRelayCredential(response.token);
+    else f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    saved.write = write;
+    saved.readAsync = () => pending.promise;
+    const session = f.reopen();
+    f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : response) });
+    await session.renewRelayToken();
+    assert.equal(session.usableRelayToken?.token, rejectMain ? undefined : response.token);
+    assert.equal(session.nodeToken('east'), null);
+    pending.resolve(before);
+    await tick();
+    assert.equal(session.usableRelayToken?.token, rejectMain ? undefined : response.token);
+    assert.equal(session.nodeToken('east'), rejectMain ? response.nodeTokens.east.token : null);
+  }
+});
+
 test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
   const { f, saved, response } = await withRelay(true);
   const read = saved.read;

@@ -2031,14 +2031,10 @@ export class AccountSession {
       this.relayVault === vault && this.relay === null && this.saved.reading !== null;
     const accept = (value: string | null): void => {
       if (!current() || value === null) return;
-      const marker = vault.readInvalidation?.(binding);
+      const marker = this.readInvalidation(binding);
       if (marker === '*') {
         this.removeKeptRelay();
         return;
-      }
-      if (marker) {
-        const until = this.receipt().uptime + MAX_RELAY_LIFETIME_MS;
-        for (const key of marker.split(',')) this.refusedCredentials.set(key, until);
       }
       this.restoreRecord(value, !!marker || binding !== this.relayBinding());
       if (vault.readAsync && this.relay !== null) this.onRelayTokenChanged?.();
@@ -2133,6 +2129,15 @@ export class AccountSession {
       }
     }
     this.removeKeptRelay();
+  }
+
+  private readInvalidation(binding: string): string | null {
+    const marker = this.relayVault?.readInvalidation?.(binding) ?? null;
+    if (marker && marker !== '*') {
+      const until = this.receipt().uptime + MAX_RELAY_LIFETIME_MS;
+      for (const key of marker.split(',')) this.refusedCredentials.set(key, until);
+    }
+    return marker;
   }
 
   private markInvalid(marker: string | null): void {
@@ -2361,6 +2366,8 @@ export class AccountSession {
       }
       if (!refused && this.relayReceipt?.server !== undefined && this.hasRelayToken &&
         this.receipt().uptime < Math.max(this.relayNextAttempt, this.relayServerWait)) return held;
+      // Refreshing access can rotate the binding while the secure-store read is still pending.
+      const binding = this.relayBinding();
       let serverDelay = 0;
       const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> => {
         try {
@@ -2375,6 +2382,10 @@ export class AccountSession {
         const result = await exchanging;
         if (generation !== this.generation || this.exchanging !== exchanging ||
           this.relayTokenAllowed?.() === false) return null;
+        if (result && this.relayVault?.readInvalidation) {
+          this.readInvalidation(binding);
+          if (binding !== this.relayBinding()) this.readInvalidation(this.relayBinding());
+        }
         const now = result?.serverTime ?? this.now();
         for (const [token, expiry] of this.refusedCredentials) {
           if (expiry <= this.receipt().uptime) this.refusedCredentials.delete(token);
