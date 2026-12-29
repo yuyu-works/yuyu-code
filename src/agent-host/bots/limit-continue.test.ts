@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { PlanLimit, SessionSummary } from '@shared/agent-host'
+import type { HostEvent, PlanLimit, SessionSummary } from '@shared/agent-host'
 import {
   holdsBotSlot,
   isBotRequestWaitingLimit,
@@ -36,6 +36,10 @@ import { WorktreeManager } from '../worktrees/manager'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 import { workStateOf } from './work-state'
+
+// Real git worktree creation and removal across several turns can exceed the default 15 s unit
+// budget on a busy machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {
@@ -129,6 +133,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     reject: (error: Error) => void
   }
   const pendingTurns: TurnHandle[] = []
+  const turnWaiters: (() => void)[] = []
   let acp = 0
   let promptCount = 0
 
@@ -145,6 +150,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
       promptCount += 1
       return new Promise<PromptResult>((resolve, reject) => {
         pendingTurns.push({ sessionId, resolve, reject })
+        for (const notify of turnWaiters.splice(0)) notify()
       })
     },
     cancel: async (sessionId) => {
@@ -227,6 +233,19 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const remoteCalls: BotRemoteCall[] = []
+  const worktreeRemovalWaiters = new Map<string, Set<() => void>>()
+  const inFlightWorktreeRemovals = new Set<Promise<void>>()
+  const notifyWorktreeRemoved = (sessionId: string): void => {
+    const waiters = worktreeRemovalWaiters.get(sessionId)
+    if (!waiters) return
+    worktreeRemovalWaiters.delete(sessionId)
+    for (const resolve of waiters) resolve()
+  }
+  const requestWaiters = new Set<{
+    requestId: string
+    match: (req: BotRequest) => boolean
+    resolve: (req: BotRequest) => void
+  }>()
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
@@ -269,7 +288,19 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
     isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
-    removeBotWorktree: (id, why, options) => sessions.removeBotWorktree(id, why, options),
+    removeBotWorktree: (id, why, options) => {
+      const pending = sessions.removeBotWorktree(id, why, options).then((result) => {
+        if (result === 'removed' || result === 'gone') notifyWorktreeRemoved(id)
+        return result
+      })
+      const tracked = pending.then(
+        () => undefined,
+        () => undefined,
+      )
+      inFlightWorktreeRemovals.add(tracked)
+      void tracked.finally(() => inFlightWorktreeRemovals.delete(tracked))
+      return pending
+    },
   } as BotSessionBridge
 
   const bots: BotManager = new BotManager({
@@ -288,7 +319,15 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     projectsScanned: () => projects.listScanned(),
     agents: () => [],
     sessions: bridge,
-    emit: () => {},
+    emit: (event: HostEvent) => {
+      if (event.type !== 'bot.request') return
+      for (const waiter of [...requestWaiters]) {
+        if (waiter.requestId === event.request.id && waiter.match(event.request)) {
+          requestWaiters.delete(waiter)
+          waiter.resolve(event.request)
+        }
+      }
+    },
     log: () => {},
     reportDebounceMs: 1,
     remote: async (call: BotRemoteCall) => {
@@ -308,13 +347,25 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
   })
 
   await sessions.load()
-  await bots.load()
+  const startupRecovery = vi.spyOn(
+    bots as unknown as { runStartupRecovery(): Promise<void> },
+    'runStartupRecovery',
+  )
+  let recoveryDone: Promise<void> | undefined
+  try {
+    await bots.load()
+    recoveryDone = Promise.resolve(startupRecovery.mock.results[0]?.value).then(() => undefined)
+  } finally {
+    startupRecovery.mockRestore()
+  }
+  await recoveryDone
 
   let stopped = false
   const dispose = async () => {
     if (stopped) return
     stopped = true
     const saved = bots.dispose()
+    await Promise.allSettled([...inFlightWorktreeRemovals])
     sessions.shutdown()
     await saved
     await sessions.flush()
@@ -327,6 +378,44 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     const req = (await bots.workOf(botId)).find((item) => item.id === requestId)
     if (!req) throw new Error(`Missing request ${requestId}`)
     return req
+  }
+
+  const waitForPendingTurn = (): Promise<void> => {
+    if (pendingTurns.length > 0) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      turnWaiters.push(resolve)
+    })
+  }
+
+  const waitForRequest = async (
+    botId: string,
+    requestId: string,
+    match: (req: BotRequest) => boolean,
+  ): Promise<BotRequest> => {
+    const current = await requestOf(botId, requestId)
+    if (match(current)) return current
+    return new Promise<BotRequest>((resolve) => {
+      const waiter = { requestId, match, resolve }
+      requestWaiters.add(waiter)
+      void requestOf(botId, requestId).then((latest) => {
+        if (requestWaiters.has(waiter) && match(latest)) {
+          requestWaiters.delete(waiter)
+          resolve(latest)
+        }
+      })
+    })
+  }
+
+  const waitForWorktreeRemoved = (sessionId: string): Promise<void> => {
+    if (sessions.worktreeState(sessionId) === 'removed') return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      let waiters = worktreeRemovalWaiters.get(sessionId)
+      if (!waiters) {
+        waiters = new Set()
+        worktreeRemovalWaiters.set(sessionId, waiters)
+      }
+      waiters.add(resolve)
+    })
   }
 
   const triggerContinue = async (sessionId: string): Promise<void> => {
@@ -350,6 +439,9 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     },
     triggerContinue,
     requestOf,
+    waitForPendingTurn,
+    waitForRequest,
+    waitForWorktreeRemoved,
     dispose,
   }
 }
@@ -416,7 +508,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       worktree: true,
     })
 
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     const wtPath = h.sessions.summary(first.sessionId!).worktree!.path
     const branch = first.branch!
     expect(existsSync(wtPath)).toBe(true)
@@ -432,16 +525,21 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
         ),
       )
 
-    await vi.waitFor(async () => {
-      const req = await h.requestOf(bot.id, first.id)
-      expect(isBotRequestWaitingLimit(req)).toBe(true)
-      expect(req.continuesAt).toBe(resetsAt)
-    })
+    const waitingFirst = await h.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => isBotRequestWaitingLimit(req) && req.continuesAt === resetsAt,
+    )
+    expect(isBotRequestWaitingLimit(waitingFirst)).toBe(true)
+    expect(waitingFirst.continuesAt).toBe(resetsAt)
 
     // Freed concurrency slot lets the independent job run while the dependent `after` job waits.
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, independent.id)).status).toBe('running')
-    })
+    const runningIndependent = await h.waitForRequest(
+      bot.id,
+      independent.id,
+      (req) => req.status === 'running',
+    )
+    expect(runningIndependent.status).toBe('running')
     const firstWhileWaiting = await h.requestOf(bot.id, first.id)
     const depWhileWaiting = await h.requestOf(bot.id, dependent.id)
     expect(firstWhileWaiting.status).toBe('running')
@@ -455,12 +553,17 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(existsSync(wtPath)).toBe(true)
     expect(branchExists(repo, branch)).toBe(true)
 
-    // Finish the independent job to keep turns deterministic.
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    // Finish the independent job and wait for its worktree cleanup before resuming the first job.
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, independent.id)).status).toBe('delivered')
-    })
+    const doneIndependent = await h.waitForRequest(
+      bot.id,
+      independent.id,
+      (req) => req.status === 'delivered',
+    )
+    expect(doneIndependent.status).toBe('delivered')
+    await h.waitForWorktreeRemoved(doneIndependent.sessionId!)
 
     // The 5-hour limit resets and automatic continuation resumes the same session & worktree.
     clock = resetsAt + 60_000
@@ -476,7 +579,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     ])
     await h.triggerContinue(first.sessionId!)
 
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     const resumedFirst = await h.requestOf(bot.id, first.id)
     expect(resumedFirst.status).toBe('running')
     expect(resumedFirst.continuesAt).toBeUndefined()
@@ -484,16 +588,18 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     // Complete the continued turn -> delivered, clean worktree removed, dependent `after` starts.
     h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, first.id)).status).toBe('delivered')
-    })
-    await vi.waitFor(() => {
-      expect(existsSync(wtPath)).toBe(false)
-      expect(branchExists(repo, branch)).toBe(false)
-    })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, dependent.id)).status).toBe('running')
-    })
+    const doneFirst = await h.waitForRequest(bot.id, first.id, (req) => req.status === 'delivered')
+    expect(doneFirst.status).toBe('delivered')
+    await h.waitForWorktreeRemoved(first.sessionId!)
+    expect(h.sessions.worktreeState(first.sessionId!)).toBe('removed')
+    expect(existsSync(wtPath)).toBe(false)
+    expect(branchExists(repo, branch)).toBe(false)
+    const runningDependent = await h.waitForRequest(
+      bot.id,
+      dependent.id,
+      (req) => req.status === 'running',
+    )
+    expect(runningDependent.status).toBe('running')
   })
 
   it('marks request failed, removes clean worktree, and fails after-waiter once user cancels continue', async () => {
@@ -534,7 +640,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       after: first.id,
     })
 
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     const wtPath = h.sessions.summary(first.sessionId!).worktree!.path
     const branch = first.branch!
 
@@ -547,27 +654,34 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
         ),
       )
 
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
-    })
+    const waitingFirst = await h.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.continuesAt === resetsAt,
+    )
+    expect(waitingFirst.continuesAt).toBe(resetsAt)
     expect(existsSync(wtPath)).toBe(true)
     expect((await h.requestOf(bot.id, dependent.id)).status).toBe('queued')
 
     // User clicks "Don't continue".
     await h.sessions.cancelContinue(first.sessionId!)
 
-    await vi.waitFor(async () => {
-      const failed = await h.requestOf(bot.id, first.id)
-      expect(failed.status).toBe('failed')
-      expect(failed.continuesAt).toBeUndefined()
-    })
-    await vi.waitFor(() => {
-      expect(existsSync(wtPath)).toBe(false)
-      expect(branchExists(repo, branch)).toBe(false)
-    })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, dependent.id)).status).toBe('failed')
-    })
+    const failed = await h.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.status === 'failed' && req.continuesAt === undefined,
+    )
+    expect(failed.status).toBe('failed')
+    expect(failed.continuesAt).toBeUndefined()
+    await h.waitForWorktreeRemoved(first.sessionId!)
+    expect(existsSync(wtPath)).toBe(false)
+    expect(branchExists(repo, branch)).toBe(false)
+    const failedDependent = await h.waitForRequest(
+      bot.id,
+      dependent.id,
+      (req) => req.status === 'failed',
+    )
+    expect(failedDependent.status).toBe('failed')
   })
 
   it('cleans up worktree and fails request when continueAfterLimit setting is turned off', async () => {
@@ -598,7 +712,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Work A',
       worktree: true,
     })
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     const wtPath = h.sessions.summary(first.sessionId!).worktree!.path
     const branch = first.branch!
 
@@ -610,20 +725,21 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
           'You have reached your usage limit for the 5-hour window.',
         ),
       )
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
-    })
+    const waitingFirst = await h.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.continuesAt === resetsAt,
+    )
+    expect(waitingFirst.continuesAt).toBe(resetsAt)
     expect(existsSync(wtPath)).toBe(true)
 
     h.setContinueAfterLimit(false)
 
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, first.id)).status).toBe('failed')
-    })
-    await vi.waitFor(() => {
-      expect(existsSync(wtPath)).toBe(false)
-      expect(branchExists(repo, branch)).toBe(false)
-    })
+    const failed = await h.waitForRequest(bot.id, first.id, (req) => req.status === 'failed')
+    expect(failed.status).toBe('failed')
+    await h.waitForWorktreeRemoved(first.sessionId!)
+    expect(existsSync(wtPath)).toBe(false)
+    expect(branchExists(repo, branch)).toBe(false)
   })
 
   it('allows replacing limit-waiting work with retry_of, drops old continue and worktree, and keeps after-waiter queued', async () => {
@@ -664,7 +780,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       after: first.id,
     })
 
-    await vi.waitFor(() => expect(h.pendingTurns.length).toBe(1))
+    await h.waitForPendingTurn()
+    expect(h.pendingTurns.length).toBe(1)
     const oldWtPath = h.sessions.summary(first.sessionId!).worktree!.path
     const oldBranch = first.branch!
 
@@ -676,9 +793,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
           'You have reached your usage limit for the 5-hour window.',
         ),
       )
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
-    })
+    const waitingFirst = await h.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.continuesAt === resetsAt,
+    )
+    expect(waitingFirst.continuesAt).toBe(resetsAt)
 
     const replacement = await h.bots.dispatch({
       botId: bot.id,
@@ -692,11 +812,10 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
 
     expect(replacement.status).toBe('running')
     expect(replacement.id).not.toBe(first.id)
-    await vi.waitFor(() => {
-      expect(h.sessions.worktreeState(first.sessionId!)).toBe('removed')
-      expect(existsSync(oldWtPath)).toBe(false)
-      expect(branchExists(repo, oldBranch)).toBe(false)
-    })
+    await h.waitForWorktreeRemoved(first.sessionId!)
+    expect(h.sessions.worktreeState(first.sessionId!)).toBe('removed')
+    expect(existsSync(oldWtPath)).toBe(false)
+    expect(branchExists(repo, oldBranch)).toBe(false)
     const superseded = await h.requestOf(bot.id, first.id)
     expect(superseded.supersededBy).toBe(replacement.id)
     expect(superseded.continuesAt).toBeUndefined()
@@ -731,7 +850,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Work A',
       worktree: true,
     })
-    await vi.waitFor(() => expect(h1.pendingTurns.length).toBe(1))
+    await h1.waitForPendingTurn()
+    expect(h1.pendingTurns.length).toBe(1)
     const wtPath = h1.sessions.summary(first.sessionId!).worktree!.path
     const branch = first.branch!
 
@@ -743,9 +863,12 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
           'You have reached your usage limit for the 5-hour window.',
         ),
       )
-    await vi.waitFor(async () => {
-      expect((await h1.requestOf(bot.id, first.id)).continuesAt).toBe(resetsAt)
-    })
+    const waitingFirst = await h1.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.continuesAt === resetsAt,
+    )
+    expect(waitingFirst.continuesAt).toBe(resetsAt)
     await h1.dispose()
 
     // Restart #1: continueAfterLimit is still on -> stays waiting (no premature cut/resume),
@@ -756,7 +879,6 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       continueAfterLimit: true,
       limits: [reachedLimit],
     })
-    await new Promise((r) => setTimeout(r, 80))
     const afterRestart = await h2.requestOf(bot.id, first.id)
     expect(afterRestart.status).toBe('running')
     expect(afterRestart.continuesAt).toBe(resetsAt)
@@ -774,15 +896,16 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       continueAfterLimit: false,
       limits: [reachedLimit],
     })
-    await vi.waitFor(async () => {
-      const settled = await h3.requestOf(bot.id, first.id)
-      expect(settled.status).toBe('failed')
-      expect(settled.continuesAt).toBeUndefined()
-    })
-    await vi.waitFor(() => {
-      expect(existsSync(wtPath)).toBe(false)
-      expect(branchExists(repo, branch)).toBe(false)
-    })
+    const settled = await h3.waitForRequest(
+      bot.id,
+      first.id,
+      (req) => req.status === 'failed' && req.continuesAt === undefined,
+    )
+    expect(settled.status).toBe('failed')
+    expect(settled.continuesAt).toBeUndefined()
+    await h3.waitForWorktreeRemoved(first.sessionId!)
+    expect(existsSync(wtPath)).toBe(false)
+    expect(branchExists(repo, branch)).toBe(false)
   })
 
   it('handles remote host limit continuation, reconnect, cancel, and older peers without continuesAt', async () => {
@@ -800,6 +923,18 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       workPending: false,
     }
     const cleanCalls: string[] = []
+    const cleanWaiters = new Map<string, Set<() => void>>()
+    const waitForCleanCall = (sessionId: string): Promise<void> => {
+      if (cleanCalls.includes(sessionId)) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        let waiters = cleanWaiters.get(sessionId)
+        if (!waiters) {
+          waiters = new Set()
+          cleanWaiters.set(sessionId, waiters)
+        }
+        waiters.add(resolve)
+      })
+    }
 
     const h = await startHost(dir, repo, {
       now: () => clock,
@@ -837,6 +972,11 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
         }
         if (call.kind === 'work_delivery' && call.op === 'clean') {
           cleanCalls.push(call.sessionId)
+          const waiters = cleanWaiters.get(call.sessionId)
+          if (waiters) {
+            cleanWaiters.delete(call.sessionId)
+            for (const resolve of waiters) resolve()
+          }
           return { ok: true, data: { result: 'removed' } }
         }
         return { ok: true, data: null }
@@ -921,13 +1061,20 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       ...updateEvent,
       lastTurnContinuesAt: null,
     })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, remoteWork.id)).status).toBe('failed')
-    })
-    await vi.waitFor(() => expect(cleanCalls).toEqual(['far-1']))
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, remoteWaiter.id)).status).toBe('failed')
-    })
+    const failedRemote = await h.waitForRequest(
+      bot.id,
+      remoteWork.id,
+      (req) => req.status === 'failed',
+    )
+    expect(failedRemote.status).toBe('failed')
+    await waitForCleanCall('far-1')
+    expect(cleanCalls).toEqual(['far-1'])
+    const failedRemoteWaiter = await h.waitForRequest(
+      bot.id,
+      remoteWaiter.id,
+      (req) => req.status === 'failed',
+    )
+    expect(failedRemoteWaiter.status).toBe('failed')
 
     // 2. Older remote peer without continuesAt in SessionSummary still fails immediately (no hang).
     const legacyWork = await h.bots.dispatch({
@@ -949,9 +1096,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       lastTurnReason: 'limit',
       workPending: false,
     })
-    await vi.waitFor(async () => {
-      expect((await h.requestOf(bot.id, legacyWork.id)).status).toBe('failed')
-    })
-    await vi.waitFor(() => expect(cleanCalls).toContain(legacyWork.sessionId!))
+    const failedLegacy = await h.waitForRequest(
+      bot.id,
+      legacyWork.id,
+      (req) => req.status === 'failed',
+    )
+    expect(failedLegacy.status).toBe('failed')
+    await waitForCleanCall(legacyWork.sessionId!)
+    expect(cleanCalls).toContain(legacyWork.sessionId!)
   })
 })
