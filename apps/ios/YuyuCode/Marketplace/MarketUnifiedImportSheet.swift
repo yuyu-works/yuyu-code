@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Unified Import sheet combining discovered external MCP servers and external agent skills
 /// so users can bring everything their agents set up into Kettu in one place.
@@ -184,6 +184,10 @@ struct MarketUnifiedImportSheet: View {
     }
   }
 
+  private var mcpChoices: [McpImportChoice]? {
+    McpImportPlan.choices(mcpPicks, add: false, keptNames: model.kept?.mcp.map(\.name) ?? [])
+  }
+
   private var footerBar: some View {
     let selectedMcp = mcpPicks.filter(\.checked).count
     let selectedSkills = selectedSkillPaths.count
@@ -199,7 +203,7 @@ struct MarketUnifiedImportSheet: View {
           ? Text("Import \(total) selected")
           : Text("Select items to import"),
         busy: busy,
-        disabled: total == 0
+        disabled: total == 0 || (selectedMcp > 0 && mcpChoices == nil)
       ) {
         Task { await importSelected() }
       }
@@ -230,10 +234,8 @@ struct MarketUnifiedImportSheet: View {
     var importedCount = 0
 
     // 1. Import selected MCP servers via host `market.mcpImport`.
-    let checkedMcp = mcpPicks.filter(\.checked)
-    if !checkedMcp.isEmpty {
-      let keptNames = model.kept?.mcp.map(\.name) ?? []
-      if let choices = McpImportPlan.choices(checkedMcp, add: false, keptNames: keptNames), !choices.isEmpty {
+    if mcpPicks.contains(where: \.checked) {
+      if let choices = mcpChoices {
         do {
           _ = try await host.client.importMcp(choices)
           importedCount += choices.count

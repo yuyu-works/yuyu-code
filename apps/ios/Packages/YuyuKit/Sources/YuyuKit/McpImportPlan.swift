@@ -30,7 +30,8 @@ public struct McpImportPick: Hashable, Sendable, Identifiable {
 public enum McpImportPlan {
   /// The name rule of the library: what agents call a server.
   public static func validName(_ name: String) -> Bool {
-    name.wholeMatch(of: /[a-z0-9][a-z0-9_-]{0,47}/) != nil && name != "kettu"
+    name.wholeMatch(of: /[a-z0-9][a-z0-9_-]{0,47}/) != nil
+      && !["kettu", "yuyu", "yuyu-code", "yuyu_code"].contains(name)
   }
 
   /// The picks the sheet opens with: every row to add, or the found rows not in Kettu yet, plus
