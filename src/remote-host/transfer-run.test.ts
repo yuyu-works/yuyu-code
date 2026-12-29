@@ -621,19 +621,32 @@ describe('the way a transfer takes', () => {
   it.each(['download', 'upload'] as const)(
     'moves an unfinished %s to a relay when the direct connection is much slower',
     async (direction) => {
-      const env = await setup({ direct: slow, relay: true })
+      const env = await setup({ relay: true })
+      await env.client.readyDataRelay(env.host.id, { kind: 'core', service: 'file-transfer' })
       const content = randomBytes(1_000 * KB)
       const [from, to] = direction === 'download' ? [env.remote, env.local] : [env.local, env.inbox]
       await writeFile(path.join(from, 'a.bin'), content)
       const name = path.join(from, 'a.bin')
-      await (
+      const transfer =
         direction === 'download'
           ? new FileDownload(env.open, env.host.id, {
               path: name,
               destPath: path.join(to, 'a.bin'),
             })
           : new FileUpload(env.open, env.host.id, { localPath: name })
-      ).run(env.run())
+      // Charge a whole speed window per direct chunk. The ready relay delivers its chunks
+      // immediately on this clock, however long the real disk and transport callbacks take.
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+      try {
+        await transfer.run({
+          ...env.run(),
+          onProgress: () => {
+            if (env.lanes.at(-1)?.routeKind === 'direct') vi.advanceTimersByTime(timing.windowMs)
+          },
+        })
+      } finally {
+        vi.useRealTimers()
+      }
       expect(await readFile(path.join(to, 'a.bin'))).toEqual(content)
       expect(env.lanes[0]!.routeKind).toBe('direct')
       expect('relay' in env.lanes.at(-1)!.via).toBe(true)

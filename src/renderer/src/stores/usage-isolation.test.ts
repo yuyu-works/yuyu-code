@@ -41,7 +41,8 @@ vi.mock('./view', () => ({
 vi.mock('./hosts', () => ({
   isAway: () => false,
   otherHosts: () => [{ id: 'remote', connection: { state: away.remote ? 'offline' : 'online' } }],
-  shownHosts: () => [null, 'remote'],
+  shownHosts: (_: unknown, filter: string | null) =>
+    filter === 'remote' ? ['remote'] : [null, 'remote'],
   useHostsStore: { getState: () => ({}), subscribe: () => () => {} },
 }))
 
@@ -49,12 +50,14 @@ import { formatUsageCsv, formatUsageJson } from '@renderer/features/usage/export
 import { pageOfPlaces, type UsagePlace } from '@renderer/features/usage/merge'
 import { dayTotals, figures, modelRows, type WindowChoice } from '@renderer/features/usage/model'
 import {
+  clearUsageRecord,
   followUsageHosts,
   loadToday,
   loadUsagePage,
   moveUsageAccount,
   openUsageAccount,
   readLimitsThrough,
+  reimportUsage,
   setUsageFilters,
   syncUsage,
   usageChanged,
@@ -189,7 +192,9 @@ describe('usage changes across computers', () => {
     visibility(false)
     hostAt.mockImplementation(
       (id: string | null, method: string, params: HostParams<'usage.summary'>) => {
-        if (method === 'usage.sync') return Promise.resolve()
+        if (['usage.sync', 'usage.reimport', 'usage.clearRecord'].includes(method)) {
+          return Promise.resolve()
+        }
         if (method === 'usage.total') return Promise.resolve({ ...parts(1), total: 1, byAgent: {} })
         return Promise.resolve(answer(used.get(id) ?? [], params))
       },
@@ -281,6 +286,34 @@ describe('usage changes across computers', () => {
     await firstScan()
     await vi.advanceTimersByTimeAsync(10_000)
     expect(hostAt).not.toHaveBeenCalled()
+  })
+
+  it.each(['usage.reimport', 'usage.clearRecord'])(
+    'shows the remote figures immediately after %s from settings',
+    async (method) => {
+      await firstScan()
+      usageChanged('remote')
+      if (method === 'usage.reimport') await reimportUsage('codex', 'remote')
+      else await clearUsageRecord('remote')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(reads('usage.total')).toEqual(['remote'])
+      expect(reads('usage.summary')).toEqual(['remote'])
+      expect(reads(method)).toEqual(['remote'])
+      hostAt.mockClear()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(hostAt).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps the last tile of an offline computer when clearing the local record', async () => {
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await loadUsagePage()
+    const previous = useUsageStore.getState().tile
+    expect(previous?.key).toBe('remote')
+    away.remote = true
+    await clearUsageRecord(null)
+    await loadUsagePage()
+    expect(useUsageStore.getState().tile).toEqual(previous)
   })
 
   it('does not mark another computer fresh when its change is still pending', async () => {

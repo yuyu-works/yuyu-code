@@ -337,6 +337,18 @@ describe('locale catalogs (en vs zh-CN)', () => {
   const namespaces = listNamespaces('en')
   const pairs = loadNamespacePairs(namespaces)
 
+  it.each(['en', 'zh-CN'] as const)(
+    'lists both ACP usage log sources in settings (%s)',
+    (locale) => {
+      const t = createTestI18n(locale, ['usage'])
+      for (const key of ['description', 'description_web']) {
+        const description = t(`usage:settings.fromComputer.${key}`, { host: 'Remote' })
+        expect(description).toContain('Kilo Code')
+        expect(description).toContain('DevEco Code')
+      }
+    },
+  )
+
   it('ships the same namespace files for en and zh-CN', () => {
     expect(namespaces.length).toBeGreaterThan(0)
     expect(listNamespaces('zh-CN')).toEqual(namespaces)
