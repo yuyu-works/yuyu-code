@@ -155,6 +155,64 @@ describe('messages over a connection that loses answers', () => {
     expect(session.looksFor()).toBe(false)
   })
 
+  it.each(['kept', 'ready'])('rejects a recent pre-send echo on a %s page', async (page) => {
+    const session = await open()
+    if (page === 'kept') {
+      const { useThreadsStore } = await import('./threads')
+      useThreadsStore.setState(({ replicas }) => ({
+        replicas: { [SESSION]: { ...replicas[SESSION]!, kept: true, status: 'loading' } },
+      }))
+    }
+    const message = session.followMessage(SESSION, text('go on'), { shown: true })
+    await session.reconnect(snapshot(2, [before, sentEntry('phone', 'go on', NOW - 1_000)]))
+    expect(message.failed(lost)).toBe(true)
+    expect(session.ids()).toEqual(['u1', 'phone'])
+  })
+
+  it('excludes entries and queue items already present at dispatch despite clock skew', async () => {
+    const existing = sentEntry('recent', 'go on', NOW + 1_000)
+    const queued = {
+      id: 'q1',
+      content: text('queued'),
+      device: { id: 'd1', name: 'Laptop' },
+      at: NOW + 1_000,
+    }
+    held = snapshot(1, [existing, before], [queued])
+    const session = await open()
+    const first = session.followMessage(SESSION, text('go on'), { shown: true })
+    const second = session.followMessage(SESSION, text('queued'), { shown: false })
+    // The tail used as the send point was taken back.
+    await session.reconnect(snapshot(2, [existing], [queued]))
+    expect(first.failed(lost)).toBe(true)
+    expect(second.failed(lost)).toBe(true)
+  })
+
+  it('ignores another device until this computer sends the same words', async () => {
+    const { useHostsStore } = await import('./hosts')
+    useHostsStore.setState({
+      status: {
+        self: { name: 'Laptop', deviceId: 'd1', platform: 'darwin', version: '1', model: '' },
+        hosts: null,
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    const session = await open()
+    const arrived = vi.fn()
+    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+    const device = { id: 'd2', name: 'Phone' }
+    const phone = { ...sentEntry('other', 'go on', NOW + 1), device }
+    session.patch(2, [{ op: 'entry.add', entry: phone }])
+    expect(session.ids()?.at(-1)).toMatch(/^sending-/)
+    await session.reconnect(
+      snapshot(3, [before, phone], [{ id: 'q2', content: text('go on'), at: NOW, device }]),
+    )
+    expect(message.failed(lost)).toBe(true)
+    expect(arrived).not.toHaveBeenCalled()
+    await session.reconnect(snapshot(4, [before, phone, sentEntry('ours', 'go on', NOW + 2)]))
+    expect(arrived.mock.calls).toEqual([[true]])
+  })
+
   it('does not mistake an old kept-page message for a send after the page', async () => {
     const session = await open()
     const threads = await import('./threads')

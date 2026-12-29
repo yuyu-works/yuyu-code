@@ -1,4 +1,12 @@
-import type { ContentRef, Patch, SessionStatus, UserContent } from '@shared/thread'
+import {
+  isOptimisticSendingId,
+  type ContentRef,
+  type Patch,
+  type SessionStatus,
+  type ThreadEntry,
+  type ThreadState,
+  type UserContent,
+} from '@shared/thread'
 
 const textOf = (content: readonly UserContent[]) =>
   content.map((part) => (part.type === 'text' ? part.text : '')).join('')
@@ -61,6 +69,48 @@ export function sameContent(a: readonly UserContent[], b: readonly UserContent[]
   const refsB = refsOf(b)
   if (refsA.length !== refsB.length) return false
   return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
+}
+
+/** What the window already knew when a message went out. */
+export interface SendPoint {
+  sentAt: number
+  after: string | null
+  empty: boolean
+  seen: ReadonlySet<string>
+  /** Local windows send unmarked entries. Remote clients may not know their own id yet. */
+  deviceId: string | null | undefined
+}
+
+/** A person sent this message from this client, after the message being checked went out. */
+export function matchesSend(
+  point: SendPoint,
+  content: readonly UserContent[],
+  entry: Extract<ThreadEntry, { kind: 'user' }>,
+  follows: boolean,
+): boolean {
+  if (entry.from || entry.approval || entry.kettu || point.seen.has(entry.id)) return false
+  if (point.deviceId === null ? entry.device : !entry.device) return false
+  if (point.deviceId && entry.device?.id !== point.deviceId) return false
+  // Without a device id even a new entry after the old tail can predate the send.
+  if ((!follows || point.deviceId === undefined) && (entry.at ?? 0) < point.sentAt) return false
+  return sameContent(content, entry.content)
+}
+
+/** The latest matching host entry that has not already settled another send. */
+export function echoOf(
+  state: ThreadState,
+  point: SendPoint,
+  content: readonly UserContent[],
+  taken?: ReadonlySet<string>,
+): string | null {
+  const start = point.after === null ? -1 : state.order.indexOf(point.after)
+  for (let i = state.order.length - 1; i > start; i--) {
+    const id = state.order[i]!
+    const entry = state.byId[id]
+    if (entry?.kind !== 'user' || isOptimisticSendingId(id) || taken?.has(id)) continue
+    if (matchesSend(point, content, entry, start >= 0 || point.empty)) return id
+  }
+  return null
 }
 
 export function isIdleStatus(status: SessionStatus): boolean {

@@ -51,6 +51,7 @@ import {
   type WritingActivity,
 } from '@shared/turn-phase'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
 import {
@@ -88,7 +89,13 @@ import {
 } from './thread-watch'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
-import { sameContent, isIdleStatus, hasSuggestionAfter } from './thread-content'
+import {
+  echoOf,
+  matchesSend,
+  isIdleStatus,
+  hasSuggestionAfter,
+  type SendPoint,
+} from './thread-content'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -434,15 +441,6 @@ subscribePageVisibility((hidden) => {
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 
-/** Where a session's thread was when a message went, which tells its entry from earlier ones. */
-export interface SendPoint {
-  sentAt: number
-  /** The thread's last real entry when it was sent, if the replica was loaded. */
-  after: string | null
-  /** True when the replica was loaded and held no real entries yet at send time. */
-  empty: boolean
-}
-
 /** A message sent from this window that the host has not put in the thread yet. */
 interface Sending extends SendPoint {
   entry: UserEntry
@@ -460,8 +458,6 @@ interface SuggestionHold {
   superseded: boolean
 }
 const suggestionHolds = new Map<string, Set<SuggestionHold>>()
-// How far before the send a stored message's host time may lie and still be the send's own.
-const ECHO_SKEW_MS = 10_000
 let queue: PatchBatch[] = []
 /**
  * Each session's last batch in `queue`, which the session's next batch joins: a hidden window runs
@@ -2170,14 +2166,30 @@ export function suppressSuggestion(sessionId: string): (restore?: boolean) => vo
   }
 }
 
+function sendingDevice(sessionId: string): SendPoint['deviceId'] {
+  if (sessionHost(sessionId) !== null) {
+    return isWebClient() ? undefined : useHostsStore.getState().status?.self.deviceId
+  }
+  return isWebClient() ? useWebHostStore.getState().host?.device.id : null
+}
+
 export function sendPoint(sessionId: string): SendPoint {
   const replica = useThreadsStore.getState().replicas[sessionId]
-  const order = replica?.state?.order
+  const state = replica?.state
+  const order = state?.order
+  const seen = new Set(state?.session.queue.map((item) => item.id))
+  if (state) {
+    for (const id of state.order) {
+      if (state.byId[id]?.kind === 'user') seen.add(id)
+    }
+  }
   const after = replica?.kept
     ? null
     : (order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
   return {
-    sentAt: Date.now(),
+    sentAt: Date.now() - (replica?.clockOffset ?? 0),
+    deviceId: sendingDevice(sessionId),
+    seen,
     after,
     empty: !replica?.kept && order !== undefined && after === null,
   }
@@ -2191,13 +2203,12 @@ export function hasSent(
 ): boolean {
   const state = useThreadsStore.getState().replicas[sessionId]?.state
   if (!state) return false
+  // On a saved page without a device id, only the request receipt can confirm delivery.
+  if (point.deviceId === undefined && point.after === null && !point.empty) return false
   return (
-    echoOf(sessionId, state, point, content) !== null ||
-    state.session.queue.some(
-      (item) =>
-        item.at >= point.sentAt - ECHO_SKEW_MS &&
-        isOwnMessage(sessionId, { ...item, kind: 'user' }) &&
-        sameContent(content, item.content),
+    echoOf(state, point, content) !== null ||
+    state.session.queue.some((item) =>
+      matchesSend(point, content, { ...item, kind: 'user' }, false),
     )
   )
 }
@@ -2210,12 +2221,13 @@ export function hasSent(
 export function showSending(
   sessionId: string,
   content: UserContent[],
+  point = sendPoint(sessionId),
 ): (options?: { restoreSuggestion?: boolean }) => void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
-    ...sendPoint(sessionId),
+    ...point,
     clearedSuggestion: replica?.state?.session.suggestion ?? null,
     suggestionSuperseded: false,
   }
@@ -2248,25 +2260,6 @@ export function showSending(
   }
 }
 
-/**
- * A message a person sent from this client: unmarked from a local window, or carrying `device`
- * when this is the web client (matching this browser's device id once welcomed) or the session lives
- * on another host. Excludes agent-to-agent (`from`), card approvals, and Kettu system messages, and
- * includes `steered` echoes so an optimistic sending entry never leaks if a host delivers a
- * follow-up as steered.
- */
-function isOwnMessage(sessionId: string, entry: ThreadEntry): entry is UserEntry {
-  if (entry.kind !== 'user' || entry.from || entry.approval || entry.kettu) return false
-  // Another host gives this client an id of its own, so there any device's message counts.
-  if (sessionHost(sessionId) !== null) return Boolean(entry.device)
-  if (isWebClient()) {
-    if (!entry.device) return false
-    const ownDeviceId = useWebHostStore.getState().host?.device.id ?? null
-    return ownDeviceId === null || entry.device.id === ownDeviceId
-  }
-  return !entry.device
-}
-
 interface MatchedEchoes {
   entries: Set<UserEntry>
   settledIds: string[]
@@ -2296,9 +2289,9 @@ function matchBatchEchoes(batch: PatchBatch): MatchedEchoes {
   let lastEchoIndex = -1
   for (let i = 0; i < batch.patches.length; i++) {
     const patch = batch.patches[i]!
-    if (patch.op !== 'entry.add' || !isOwnMessage(batch.sessionId, patch.entry)) continue
+    if (patch.op !== 'entry.add' || patch.entry.kind !== 'user') continue
     const echo = patch.entry
-    const at = remaining.findIndex((item) => sameContent(item.entry.content, echo.content))
+    const at = remaining.findIndex((item) => matchesSend(item, item.entry.content, echo, true))
     if (at < 0) continue
     const [gone] = remaining.splice(at, 1)
     if (gone) {
@@ -2335,34 +2328,12 @@ function applySettledSending(
   return withSending(sessionId, state)
 }
 
-/** The host's entry for a message sent at `point`, the latest that is not in `taken`. */
-function echoOf(
-  sessionId: string,
-  state: ThreadState,
-  point: SendPoint,
-  content: readonly UserContent[],
-  taken?: ReadonlySet<string>,
-): string | null {
-  const start = point.after === null ? -1 : state.order.indexOf(point.after)
-  for (let i = state.order.length - 1; i > start; i--) {
-    const id = state.order[i]!
-    const entry = state.byId[id]
-    if (!entry || isOptimisticSendingId(id) || taken?.has(id)) continue
-    if (!isOwnMessage(sessionId, entry) || !sameContent(content, entry.content)) continue
-    // Without the entry it followed (and when the thread already had history), only a message
-    // from about the send's time is its own.
-    if (start < 0 && !point.empty && (entry.at ?? 0) < point.sentAt - ECHO_SKEW_MS) continue
-    return id
-  }
-  return null
-}
-
 /** Once more of the thread is read: the messages it holds already go, the others stay at its end. */
 function settleSending(sessionId: string, state: ThreadState): ThreadState {
   const list = sending.get(sessionId) ?? []
   const taken = new Set<string>()
   const kept = list.filter((item) => {
-    const echo = echoOf(sessionId, state, item, item.entry.content, taken)
+    const echo = echoOf(state, item, item.entry.content, taken)
     if (echo === null) return true
     taken.add(echo)
     state = withoutEntry(state, item.entry.id)

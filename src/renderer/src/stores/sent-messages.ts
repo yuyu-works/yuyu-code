@@ -60,7 +60,7 @@ export function followMessage(
     setUnanswered(sessionId, [])
   }
   const point = sendPoint(sessionId)
-  const unshow = shown ? showSending(sessionId, content) : null
+  const unshow = shown ? showSending(sessionId, content, point) : null
   const release = shown ? null : suppressSuggestion(sessionId)
   let state: 'sent' | 'returned' | 'done' = 'sent'
   let lookedInGap = false
