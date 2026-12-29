@@ -1280,10 +1280,10 @@ function ComposerInner({
   const reportedCommands = useSlashCommands(hostId, builtin, session.commands)
   const commands = useMemo(
     () =>
-      isBotMain && !sideOn
+      (isBotMain && !sideOn) || (sideOn && archivedRestore)
         ? reportedCommands.filter((command) => command.name !== 'btw')
         : reportedCommands,
-    [isBotMain, sideOn, reportedCommands],
+    [isBotMain, sideOn, archivedRestore, reportedCommands],
   )
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
@@ -1304,6 +1304,11 @@ function ComposerInner({
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
     if (sideQuestionOf(raw) === null) return false
+    // The side window is hidden until restore. Keep the command in the draft, off the main thread.
+    if (archivedRestore) {
+      setError(tSession('view.archivedComposer'))
+      return true
+    }
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
       return true

@@ -15,6 +15,7 @@ import {
   setProviderSwitch,
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
+import { withBotStashRestore } from '@renderer/stores/bots'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { buildStagedOwnConfig, ownModelOptionId } from './composer/staged-own-model'
@@ -135,13 +136,21 @@ export async function withLegacyUnarchiveFallback<T>(
   sendWithoutUnarchive: () => Promise<T>,
 ): Promise<T> {
   if (!unarchive) return sendWithoutUnarchive()
-  try {
-    return await sendWithUnarchive()
-  } catch (caught) {
-    if (!isLegacyUnarchiveFallbackError(caught)) throw caught
-    await host('sessions.unarchive', { sessionId })
-    return sendWithoutUnarchive()
+  const restoreAndSend = async () => {
+    try {
+      return await sendWithUnarchive()
+    } catch (caught) {
+      if (!isLegacyUnarchiveFallbackError(caught)) throw caught
+      await host('sessions.unarchive', { sessionId })
+      return sendWithoutUnarchive()
+    }
   }
+  // Restoring a personal chat can replace an empty default chat, just as manual restore does.
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (summary?.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId) {
+    return withBotStashRestore(summary.bot.botId, { sessionId }, restoreAndSend)
+  }
+  return restoreAndSend()
 }
 
 const activeRestoreSends = new Set<string>()
