@@ -12,9 +12,9 @@ import {
 import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
-import { WAITING_LOOK_MAX_MS, WAITING_LOOK_MS } from './manager-timings'
 import { completedAfterWait } from './request-times'
 import { setWorkErrorTemplate } from './manager-state'
+import { WAITING_LOOK_MAX_MS, WAITING_LOOK_MS } from './manager-timings'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
 import { cutByRestart, hasCard, plannedLimitContinueAt } from './work-state'
 
@@ -157,12 +157,6 @@ export class RemoteWorkReconciler {
 
   constructor(private readonly host: RemoteWorkReconcilerHost) {}
 
-  clear(): void {
-    this.lastProbedAt.clear()
-    for (const retry of this.cutRetries.values()) clearTimeout(retry.timer)
-    this.cutRetries.clear()
-  }
-
   cutRetry(request: BotRequest): (() => Promise<void>) | undefined {
     const retry = this.cutRetries.get(request.id)
     return retry?.current() ? retry.run : undefined
@@ -209,6 +203,12 @@ export class RemoteWorkReconciler {
       current,
       run,
     })
+  }
+
+  clear(): void {
+    for (const retry of this.cutRetries.values()) clearTimeout(retry.timer)
+    this.cutRetries.clear()
+    this.lastProbedAt.clear()
   }
 
   /** Probes a local or remote work session, separating explicit missing from offline/errors. */

@@ -1195,10 +1195,7 @@ export class BotManager {
       now: () => this.now(),
       hasRemote: () => Boolean(this.deps.remote),
       workTurnGuard: (request) => this.workTurnGuard(request),
-      localWorkState: (sessionId) =>
-        typeof this.deps.sessions.workState === 'function'
-          ? this.deps.sessions.workState(sessionId)
-          : undefined,
+      localWorkState: (sessionId) => this.deps.sessions.workState?.(sessionId),
       callRemote: (call) => this.callRemote(call),
       isProtectedFromMissing: (req) =>
         req.cutAt !== undefined ||
@@ -18480,10 +18477,7 @@ export class BotManager {
     for (const request of cut) this.emitRequest(request)
   }
 
-  /**
-   * 恢复或结算因重启/断连中断的任务：覆盖本机与远端会话丢失、建会话前崩溃遗留的半成品请求，以及等待中的本机任务。
-   * 启动阶段（options.startup）对本机可自动恢复任务施加并发上限与按最近活跃优先的有序排队节流。
-   */
+  /** Recover interrupted work in priority order, or retry one inconclusive remote check. */
   private async settleCutWork(
     hostId?: string | null,
     options?: { startup?: boolean; only?: BotRequest },
@@ -18494,9 +18488,7 @@ export class BotManager {
     const inFlightReserved: string[] = []
     try {
       // 启动时若存在卡在 received 或无 sessionId 的 running 僵尸请求（建会话中途进程崩溃），直接结算为失败。
-      if (hostId === undefined) {
-        await this.reconcileStaleUnstartedWork()
-      }
+      if (hostId === undefined) await this.reconcileStaleUnstartedWork()
       const cut = (options?.only ? [options.only] : [...this.requests.values()]).filter(
         (r) =>
           r.cutAt !== undefined &&
@@ -18531,9 +18523,7 @@ export class BotManager {
         if (this.disposed) return
         if (request.cutAt !== cutAt || request.supersededBy) continue
         if (probe.kind === 'missing' || probe.kind === 'damaged') {
-          if (!this.hasOpenChildWork(request)) {
-            await this.failMissingWork(request, probe.kind)
-          }
+          if (!this.hasOpenChildWork(request)) await this.failMissingWork(request, probe.kind)
           continue
         }
         const retryLater = () =>
@@ -18566,12 +18556,7 @@ export class BotManager {
           })
           continue
         }
-        autoResumable.push({
-          request,
-          waitingBackground: verdict.waitingBackground,
-          interruptedReason: verdict.interruptedReason,
-          wasQueued: isQueuedResume(request),
-        })
+        autoResumable.push({ request, ...verdict, wasQueued: isQueuedResume(request) })
       }
 
       // 阶段 2：按最近活跃优先排序可自动恢复任务，在单 Bot/全局/启动并发上限（取更严者）下同步分组并执行。
