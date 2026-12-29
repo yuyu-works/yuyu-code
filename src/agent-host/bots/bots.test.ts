@@ -20545,6 +20545,8 @@ describe('Routine full-access remote dispatch (#13479) and non-Git handoff write
     const cmdProj = '/Users/remote/cmd-project'
 
     const mgr = new BotManager({
+      allowsFullRoutineDispatch: (sessionId) => sessionId === 'rt-sess-full',
+      allowsFullRoutineWork: (routineId) => routineId === 'r-full-13479',
       userDataPath: tmp,
       platform: 'darwin',
       hostName: () => 'Home Mac',
