@@ -361,6 +361,45 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     expect(sessions.starterRank('saved')).toBe(4)
   })
 
+  it.each(['auto', 'yolo'])(
+    'carries saved Kimi %s to a child without a cached menu',
+    async (mode) => {
+      const store = sessionsFile(dir, () => {})
+      store.save({
+        version: 1,
+        sessions: [
+          stored('parent', { agentId: 'kimi', config: { mode }, permissionPolicy: undefined }),
+        ],
+      })
+      await store.flush()
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      const { id } = await sessions.create({
+        agentId: 'kimi',
+        projectPath: repo,
+        parentId: 'parent',
+      })
+      expect(
+        (await sessions.open(id)).session.config.find((o) => o.category === 'mode')?.value,
+      ).toBe(mode)
+    },
+  )
+
+  it.each(['auto', 'yolo'])(
+    'recovers saved Kimi %s for a workflow without a cached menu',
+    async (mode) => {
+      const store = sessionsFile(dir, () => {})
+      store.save({
+        version: 1,
+        sessions: [
+          stored('parent', { agentId: 'kimi', config: { mode }, permissionPolicy: undefined }),
+        ],
+      })
+      await store.flush()
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      expect(await sessions.workflowPermission('parent')).toMatchObject({ agentId: 'kimi', mode })
+    },
+  )
+
   it('keeps the policy of a harness without Full access until the user picks a mode', async () => {
     const { sessions, startFull, targets, file } = await setup(['default', 'build', 'read-only'])
     const id = await startFull('opencode')
