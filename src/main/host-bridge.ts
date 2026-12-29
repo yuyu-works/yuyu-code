@@ -28,7 +28,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import {
   canWaitForHostPort,
   hostDisplayName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -38,6 +38,7 @@ import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
 import {
   hasOutsideOrigin,
   isRemoteOfflineError,
+  isUnpairedHost,
   isUnsupportedMethodError,
   unsupportedField,
 } from './remote-compatibility'
@@ -127,7 +128,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
-    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
+    ...(!online && isHostOnDemandWakeable(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -313,6 +314,7 @@ function historyFromSnapshot(snap: SessionSnapshot): RemoteHistoryTurn[] {
 export async function handleHostBridgeCall(params: {
   call: HostBridgeCall
   hosts: readonly HostStatus[]
+  knownHosts?: readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
   /** Optional desktop-only hook routing `computer_screen_*` to local `RemoteDesktopHostService`. */
@@ -352,7 +354,7 @@ export async function handleHostBridgeCall(params: {
       return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
     }
     let online = openHostIds.has(known.id)
-    if (!online && ensureHostOnline && canWaitForHostPort(known)) {
+    if (!online && ensureHostOnline && canWaitForHostPort(known, true)) {
       online = await ensureHostOnline(known.id)
     }
     if (!online) {
@@ -402,13 +404,25 @@ export async function handleHostBridgeCall(params: {
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
+    const dispatch = call.kind === 'create_session' || call.kind === 'send_session'
     let woke = false
-    if (known && ensureHostOnline && canWaitForHostPort(known)) {
+    if (
+      known &&
+      !known.removed &&
+      !(call.kind === 'inspect_session' && call.silent) &&
+      ensureHostOnline &&
+      canWaitForHostPort(known, dispatch)
+    ) {
       woke = await ensureHostOnline(call.hostId)
     }
     if (!woke) {
       const label = known ? hostDisplayName(known) : call.hostId
-      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host "${label}" is offline.`,
+        ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
+      }
     }
   }
   try {

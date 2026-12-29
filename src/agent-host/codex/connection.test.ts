@@ -15,6 +15,7 @@ import type { MarketServer } from '@shared/marketplace'
 import { canEditAt } from '@shared/rewind'
 import {
   applyPatches,
+  TOOL_OUTPUT_LIMIT,
   threadEntries,
   threadFromSnapshot,
   type ConfigOption,
@@ -2075,6 +2076,85 @@ describe('sessions', () => {
       /is archived/,
     )
     expect(unsupportedUnarchiveCalls).toBe(1)
+  })
+})
+
+describe('[loop output] Codex tool calls in a live turn', () => {
+  it.each([
+    ['changing stream', 0, 0],
+    ['clipped stream', 0, 0],
+    ['missing output', 0, 0],
+    ['image path', 0, 0],
+    ['web query', 0, 0],
+    ['two short runs', 0, 0],
+    ['identical stream', 1, 1],
+    ['identical summary', 1, 1],
+    ['two long runs', 1, 0],
+  ] as const)('compares consecutive results for %s', async (kind, nudges, interrupts) => {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(server.transport, hooks().value, null, {
+      toolLoopAbortCap: () => 6,
+    })
+    await connection.initialize('1.2.3')
+    const { sessionId: threadId } = await connection.newSession('/project')
+    connection.register(threadId, threadTarget().target)
+    const prompt = connection.prompt(threadId, [{ type: 'text', text: 'check build progress' }])
+    await until(() => server.sent('turn/start').length === 1)
+    const at = { threadId, turnId: 'turn-1' }
+    server.notify('turn/started', { threadId, turn: turn(at.turnId) })
+
+    const calls = kind === 'two long runs' ? 8 : 6
+    for (let i = 0; i < calls; i++) {
+      const id = `check-${i}`
+      const command = {
+        type: 'commandExecution',
+        id,
+        command: 'tail -1 progress.log',
+        cwd: '/project',
+        commandActions: [],
+        status: 'completed',
+        exitCode: 0,
+        aggregatedOutput: null,
+      }
+      if (kind === 'image path') {
+        server.notify('item/completed', { ...at, item: { type: 'imageView', id, path: 'a.png' } })
+        continue
+      }
+      if (kind === 'web query') {
+        server.notify('item/completed', {
+          ...at,
+          item: { type: 'webSearch', id, query: 'build status', action: null },
+        })
+        continue
+      }
+      if ((kind === 'two short runs' || kind === 'two long runs') && i === calls / 2) {
+        // An unknown outcome breaks a run but does not grant another nudge in the same turn.
+        server.notify('item/completed', { ...at, item: { ...command, id: 'unknown' } })
+      }
+      server.notify('item/started', {
+        ...at,
+        item: { ...command, status: 'inProgress', exitCode: null },
+      })
+      if (kind.endsWith('stream')) {
+        const stage = kind === 'identical stream' ? 'waiting' : `stage ${i}`
+        const tail = kind === 'clipped stream' ? 'x'.repeat(TOOL_OUTPUT_LIMIT) : '\n'
+        for (const delta of [stage, tail]) {
+          server.notify('item/commandExecution/outputDelta', { ...at, itemId: id, delta })
+        }
+      }
+      const aggregatedOutput =
+        kind.endsWith('stream') || kind === 'missing output' ? null : 'waiting'
+      server.notify('item/completed', { ...at, item: { ...command, aggregatedOutput } })
+    }
+    server.notify('turn/completed', {
+      threadId,
+      turn: turn(at.turnId, interrupts ? 'interrupted' : 'completed'),
+    })
+    await prompt
+    await tick()
+    expect(server.sent('turn/steer')).toHaveLength(nudges)
+    expect(server.sent('turn/interrupt')).toHaveLength(interrupts)
+    connection.close()
   })
 })
 

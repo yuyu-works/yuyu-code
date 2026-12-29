@@ -13,14 +13,15 @@ import { sameAgentInboxSender, type AgentInboxItem } from '@shared/agent-inbox'
 import { agentInboxHostKey } from '@shared/home-inbox'
 import { rawSessionId } from '@shared/session-keys'
 import { botKey, routineKey } from '@renderer/lib/host'
+import { localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownBotId, shownLayoutSessions, shownTaskId, useViewStore } from '@renderer/stores/view'
-import { useInboxUiStore } from './inbox-store'
-import { inboxSenderHostKey, resolveItemSender } from './senders-model'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { inboxSenderHostKey, resolveItemSender, useInboxUiStore } from './inbox-store'
 
 /** Max wait for an `agentInbox.changed` auto item when the `AttentionNotice` arrives first. */
 export const AUTO_INBOX_MATCH_WINDOW_MS = 400
@@ -93,6 +94,19 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
 
   const senderKey = inboxSenderHostKey(hostId, sender)
   const view = useViewStore.getState()
+  const ui = useInboxUiStore.getState()
+  const overviewTab = useOverviewUiStore.getState().tab
+  // One sender can have more than one unread message, even in a single session.
+  const visible = ui.visibleMessage
+  if (
+    view.main.kind === 'overview' &&
+    !view.settings.open &&
+    overviewTab === 'inbox' &&
+    visible?.itemId === item.id &&
+    visible.hostId === hostId &&
+    visible.sessionId === item.sessionId
+  )
+    return
   // Quiet if the user is already looking at the session, Bot, or task in front.
   if (item.sessionId && shownLayoutSessions(view).includes(item.sessionId)) return
   if (sender.kind === 'task' && shownTaskId(view) === sender.id) return
@@ -138,10 +152,11 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
 
   useInboxUiStore.getState().showInboxToast({
     itemId: item.id,
+    sessionId: item.sessionId,
     senderKey,
     hostId,
     senderName,
-    title: item.title,
+    title: localizeAutoFailedInboxTitle(item),
     kind: item.kind,
     hasItems: Boolean(item.items && item.items.length > 0),
     agentId: item.agentId ?? session?.agentId ?? bot?.agentId,

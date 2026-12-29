@@ -173,7 +173,9 @@ export class Artifacts {
       ...(deps.ready && { ready: deps.ready }),
       contentDir: deps.contentDir,
       remoteDir: deps.remoteDir,
-      tempDir: deps.tempDir ?? join(dirname(deps.contentDir), 'staged'),
+      ...(deps.tempDir !== undefined
+        ? { tempDir: deps.tempDir }
+        : { preferredTempDir: join(dirname(deps.contentDir), 'staged') }),
       importFile: (path, project) => deps.importFile(path, project),
       ...(deps.embeddedDiagrams && { embeddedDiagrams: deps.embeddedDiagrams }),
     })

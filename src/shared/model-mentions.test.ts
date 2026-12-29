@@ -285,7 +285,7 @@ describe('model-mentions', () => {
     expect(authoritative.allowedModes).toEqual([readOnly])
     expect(authoritative.inheritedMode).toEqual(readOnly)
 
-    // Kimi Code (#13529): filter out Kimi's Full access `auto` below rank 4 while keeping `yolo`.
+    // Kimi Code: show the same native choices the host can start.
     const kimiConfig: ConfigOption[] = [
       {
         id: 'mode',
@@ -307,7 +307,43 @@ describe('model-mentions', () => {
       parentAgentId: 'claude-code',
       parentConfig,
     })
-    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan'])
+
+    for (const [parentAgentId, value] of [
+      ['claude-code', 'auto'],
+      ['kimi', 'plan'],
+    ] as const) {
+      const parent = parentAgentId === 'kimi' ? kimiConfig : parentConfig
+      const choices = resolveTargetAgentModes({
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+        parentAgentId,
+        parentConfig: [{ ...parent[0]!, value }],
+      })
+      expect(
+        choices.allowedModes.map((mode) => mode.id),
+        value,
+      ).toEqual(['default', 'plan'])
+    }
+
+    const unranked = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'kimi',
+      parentConfig: kimiConfig,
+    })
+    expect(unranked.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
+
+    const onlyFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi~work',
+      targetConfig: [
+        { ...kimiConfig[0]!, value: 'auto', choices: [{ value: 'auto', name: 'Auto' }] },
+      ],
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(onlyFull.allowedModes).toEqual([])
+    expect(onlyFull.inheritedMode).toBeNull()
 
     const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
     const kimiUnderFull = resolveTargetAgentModes({

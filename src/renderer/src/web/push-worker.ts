@@ -7,6 +7,7 @@ import type { AppCommand } from '@shared/ipc'
 import { isLocale, matchLocale, type Locale } from '@shared/locale'
 import { openWebPush, unreadWebExpiry, type WebPushContent } from '@shared/remote/web-push'
 import { alertText, templateText } from '@shared/template-text'
+import { permissionBody } from '@shared/yuyu/tool-labels'
 import {
   keepClick,
   loadExpiryReceipts,
@@ -63,7 +64,11 @@ function commandOf(content: WebPushContent): AppCommand {
           sessionId: content.sessionId,
         }
       }
-      return { kind: 'open-session', sessionId: content.sessionId }
+      return {
+        kind: 'open-session',
+        sessionId: content.sessionId,
+        ...(content.sideSessionId ? { sideSessionId: content.sideSessionId } : {}),
+      }
   }
 }
 
@@ -156,7 +161,11 @@ async function show(
     host: content.host,
     command: commandOf(content),
   }
-  const { title, body } = alertText(content, locale)
+  const { title, body: rawBody } = alertText(content, locale)
+  const body =
+    rawBody && content.kind === 'permission' && !content.bodyTemplate
+      ? permissionBody(rawBody, locale)
+      : rawBody
   await worker.registration.showNotification(title ?? content.hostName, {
     ...(title && body ? { body } : {}),
     tag: content.tag,
@@ -173,7 +182,18 @@ async function open(worker: PushWorkerScope, event: NotificationEvent): Promise<
   const page = pages.find((client) => client.focused) ?? pages[0]
   if (page) {
     await page.focus()
-    page.postMessage(click)
+    // An older page may still be running under this worker. Send one command it can open.
+    const { command } = click
+    if (command.kind === 'open-inbox-item' && command.sessionId) {
+      const { sessionId, hostId } = command
+      page.postMessage({
+        ...click,
+        command: { kind: 'open-session', sessionId, ...(hostId ? { hostId } : {}) },
+        inboxItemId: command.itemId,
+      } satisfies PushClick)
+    } else {
+      page.postMessage(click)
+    }
     return
   }
   await keepClick(click)

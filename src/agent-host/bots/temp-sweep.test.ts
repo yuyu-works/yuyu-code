@@ -514,6 +514,18 @@ describe('Git repositories', () => {
 })
 
 describe('while something changes', () => {
+  it('does not recreate a workspace set aside for a move', async () => {
+    await rename(root, root + '.moving')
+    expect(await sweep()).toEqual({ removed: [], kept: [] })
+    expect(existsSync(root)).toBe(false)
+  })
+
+  it('leaves a missing temporary folder alone during a move', async () => {
+    await rm(temp, { recursive: true })
+    expect(await sweep()).toEqual({ removed: [], kept: [] })
+    expect(existsSync(temp)).toBe(false)
+  })
+
   it(
     'looks again right before it removes',
     async () => {

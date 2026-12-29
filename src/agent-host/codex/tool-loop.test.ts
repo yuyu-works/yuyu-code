@@ -12,6 +12,7 @@ import {
 } from '@shared/thread'
 import type { ConnectionHooks, SessionTarget } from '../connection'
 import { newTurnScope, type MapperEffect } from '../session-updates'
+import { defaultModeQuestionOptions } from '../sessions/default-mode-questions'
 import { FAKE_MODELS, FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
 import { CodexConnection } from './connection'
 import type { Model } from './protocol'
@@ -304,6 +305,49 @@ describe('Codex config.toml summary and persistent default_mode_request_user_inp
     })
     await p2
   })
+
+  it.each(['interactive', 'legacy config', 'delegated', 'routine'])(
+    '[resume questions] honors the current effort after restoring a persistent %s session',
+    async (kind) => {
+      const { server, connection } = await connect()
+      const threadId = 'saved'
+      const record = {
+        origin: kind === 'routine' ? ('routine' as const) : ('user' as const),
+        startedBy: kind === 'delegated' ? 'parent' : undefined,
+        effort: kind === 'legacy config' ? undefined : 'persistent',
+        config: { reasoning_effort: 'persistent' },
+      }
+      server.on('model/list', () => ({ data: [PERSISTENT_MODEL], nextCursor: null }))
+      server.on('thread/resume', () =>
+        threadResponse(threadId, { model: PERSISTENT_MODEL.id, reasoningEffort: 'persistent' }),
+      )
+      server.on('turn/start', () => {
+        const id = server.nextTurnId()
+        queueMicrotask(() =>
+          server.notify('turn/completed', { threadId, turn: turn(id, 'completed') }),
+        )
+        return { turn: turn(id) }
+      })
+      await connection.resumeSession(threadId, '/project', defaultModeQuestionOptions(record))
+      connection.register(threadId, threadTarget().target)
+      await connection.prompt(threadId, [{ type: 'text', text: 'first' }])
+      expect(server.sent('thread/resume')).toHaveLength(1)
+      expect(server.sent('thread/resume')[0]).toMatchObject({
+        config: { features: { default_mode_request_user_input: false } },
+      })
+
+      await connection.setConfigOption(threadId, 'reasoning_effort', 'high')
+      await connection.prompt(threadId, [{ type: 'text', text: 'second' }])
+      expect(server.sent('turn/start').map((request) => request.effort)).toEqual([
+        'persistent',
+        'high',
+      ])
+      const interactive = kind === 'interactive' || kind === 'legacy config'
+      expect(server.sent('thread/resume').at(-1)).toMatchObject({
+        config: { features: { default_mode_request_user_input: interactive } },
+      })
+    },
+  )
 
   it('disables default_mode_request_user_input for persistent mode at open and when switching mid-session', async () => {
     const { server, connection } = await connect()

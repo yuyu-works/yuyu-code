@@ -61,7 +61,11 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
-import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
+import {
+  fileMessageMethod,
+  useNoteSendAvailability,
+  type NoteDisabledReason,
+} from './file-note-send'
 import {
   buildPreviewChatMessage,
   extractRecentChatItems,
@@ -263,7 +267,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     void sendSessionMessage({
       sessionId,
       content,
-      method: 'queue',
+      method: fileMessageMethod(sessionId),
       place: 'preview-chat',
       sent: text,
       beforeSend: ({ again, switching }) => {

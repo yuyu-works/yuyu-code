@@ -331,6 +331,59 @@ describe('isolated Bot work session browser engine resolution (#11665)', () => {
     }
   }
 
+  it.each(['done', 'skipped'] as const)(
+    'returns control to the agent on an early %s after the user took over',
+    async (outcome) => {
+      const { tools, views } = setupIsolatedHarness({ defaultEngine: 'builtin' })
+      const end = await tools.controls.begin('s1', { deadline: Date.now() + 1000 })
+      end()
+      expect(tools.takeOver('s1')).toBe(true)
+      const ready = Promise.withResolvers<void>()
+      vi.mocked(views.readyAgentTab).mockReturnValueOnce(ready.promise)
+      const call = tools.call(1, 's1', 'browser_ask_user', { step: 'other', reason: 'Confirm' })
+      try {
+        await vi.waitFor(() => expect(views.readyAgentTab).toHaveBeenCalledWith('s1'))
+        expect(tools.answerAsk('s1', outcome)).toBe(true)
+        ready.resolve()
+        await vi.waitFor(() => expect(tools.control('s1').kind).toBe('agent'))
+        expect(await call).toMatchObject({ result: { value: { outcome } } })
+        expect(tools.control('s1')).toEqual({ kind: 'agent', acting: false })
+      } finally {
+        tools.turnEnded('s1')
+      }
+    },
+  )
+
+  it.each(['ready', 'closed', 'failed', 'ended'] as const)(
+    'keeps a thread answer with its own browser step when tab preparation is %s',
+    async (state) => {
+      const { tools, views } = setupIsolatedHarness({ defaultEngine: 'builtin' })
+      const ready = Promise.withResolvers<void>()
+      vi.mocked(views.readyAgentTab).mockReturnValueOnce(ready.promise)
+      const ask = (id: number) =>
+        tools.call(id, 's1', 'browser_ask_user', { step: 'other', reason: `Step ${id}` })
+
+      const first = ask(1)
+      await vi.waitFor(() => expect(views.readyAgentTab).toHaveBeenCalledWith('s1'))
+      expect(tools.answerAsk('s1', 'skipped')).toBe(true)
+      if (state === 'closed') tools.agentTabClosed('s1')
+      if (state === 'ended') tools.turnEnded('s1')
+      if (state === 'failed') ready.reject(new Error('Tab unavailable'))
+      else ready.resolve()
+      if (state === 'ready') {
+        expect(await first).toMatchObject({ result: { value: { outcome: 'skipped' } } })
+      } else {
+        expect(await first).toHaveProperty('error')
+      }
+      expect(tools.answerAsk('s1', 'skipped')).toBe(false)
+
+      const next = ask(2)
+      await vi.waitFor(() => expect(tools.control('s1').kind).toBe('asks'))
+      expect(tools.answerAsk('s1', 'done')).toBe(true)
+      expect(await next).toMatchObject({ result: { value: { outcome: 'done' } } })
+    },
+  )
+
   for (const defaultEngine of ['builtin', 'extension', 'autoconnect'] as const) {
     it(`routes isolated Bot sessions to built-in browser when global defaultEngine is ${defaultEngine}`, async () => {
       const {

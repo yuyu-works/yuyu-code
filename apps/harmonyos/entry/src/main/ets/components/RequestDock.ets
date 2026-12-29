@@ -178,6 +178,7 @@ import { TurnDots } from './TurnDots';
 import {
   permissionOptionLabel,
   planOptionLabel,
+  ReadOnlyStepScope,
   RequestCountdown,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
@@ -3174,6 +3175,13 @@ export struct RequestDock {
             .padding({ top: 6, bottom: 6 });
           } else {
             Column({ space: 7 }) {
+              if (this.current()!.kind === 'permission' && this.allowStep(this.current()!) === 'now' &&
+                this.current()!.entry?.permission !== undefined && !isDestructivePermission(this.current()!.entry!.permission!)) {
+                ReadOnlyStepScope({
+                  options: this.current()!.entry!.permission!.options, lang: this.lang,
+                  palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex,
+                });
+              }
               if (this.mainAction(this.current()!) !== undefined) {
                 if (this.mainAction(this.current()!)!.destructiveOutline === true) {
                   Button() {
@@ -3284,7 +3292,7 @@ export struct RequestDock {
                     .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                     .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                     .onClick((): void => { void this.runAction(this.current()!, act.id); });
-                  }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}`);
+                  }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}-${act.label}`);
                 }
                 .width('100%');
               }
@@ -3329,7 +3337,7 @@ export struct RequestDock {
                 .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                 .onClick((): void => { void this.runAction(this.current()!, act.id); });
-              }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}`);
+              }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}-${act.label}`);
             }
             .width('100%');
           }

@@ -8,10 +8,9 @@
 //   and manually archived sessions retain original ArchivedComposer copy while allowing direct reply
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
-import type { SessionSummary } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as toastMod from '@renderer/components/ui/toast'
 import {
@@ -22,16 +21,15 @@ import {
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
-import { InboxMessageView } from '@renderer/features/inbox/inbox-message-view'
-import { useInboxSenders } from '@renderer/features/inbox/senders-model'
-import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import * as sessionLinks from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openOverview, openSession } from '@renderer/stores/view'
@@ -65,23 +63,6 @@ function installRequestInterceptor(
   }
 }
 
-// Exercise the embedded reader without mounting the upstream Overview page.
-function SummaryReader() {
-  const { senders } = useInboxSenders()
-  const selected = useInboxUiStore((s) => s.selectedSenderKey)
-  const sender = senders.find((row) => row.key === selected)
-  const replyInputRef = useRef<HTMLInputElement>(null)
-  return sender ? (
-    <InboxMessageView
-      embedded
-      sender={sender}
-      narrow={false}
-      replyInputRef={replyInputRef}
-      onAfterRemove={() => {}}
-    />
-  ) : null
-}
-
 let restoreKettu: (() => void) | null = null
 
 beforeEach(async () => {
@@ -92,6 +73,9 @@ beforeEach(async () => {
   resetInboxRequestsStore()
   useInboxUiStore.setState({
     selectedSenderKey: null,
+    selectedInboxItemKey: null,
+    pendingMessage: null,
+    visibleMessage: null,
     readingPaneMounted: false,
     readingPaneSenderKey: null,
     allClearShown: false,
@@ -111,6 +95,8 @@ beforeEach(async () => {
     enlargedDecision: null,
     inboxToast: null,
   })
+  useOverviewUiStore.getState().resetForTests()
+  useOverviewUiStore.setState({ tab: 'inbox' })
   useAgentInboxStore.setState({
     byId: {},
     hosts: {},
@@ -133,8 +119,147 @@ afterEach(() => {
   cleanup()
 })
 
+describe('Inbox hand-off receipts', () => {
+  const item: AgentInboxItem = {
+    id: 'handoff',
+    sessionId: 'running',
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: 'Which option?',
+    taskTitle: 'Review',
+    createdAt: 1,
+    updatedAt: 1,
+    unread: true,
+    status: 'open',
+  }
+  const answered: AgentInboxItem = {
+    ...item,
+    updatedAt: 2,
+    unread: false,
+    status: 'done',
+    done: { at: 2, answer: { text: 'Their answer' } },
+  }
+
+  it.each([true, false])('keeps the winning answer after a conflict (event: %s)', async (event) => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const receipt = Promise.withResolvers<never>()
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') return receipt.promise
+      if (method === 'agentInbox.list') return Promise.resolve({ items: [answered] })
+      return undefined
+    })
+    const pending = store.answer(item.id, { text: 'My answer' })
+    if (event) store.receive({ item: answered }, null)
+    receipt.reject({
+      code: 'conflict',
+      data: { reason: ALREADY_ANSWERED },
+      message: 'Already answered',
+    })
+    await expect(pending).rejects.toMatchObject({ code: 'conflict' })
+    await vi.waitFor(() => expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered))
+  })
+
+  it('does not restore a disconnected host on a late failure', async () => {
+    const store = useAgentInboxStore.getState()
+    const hostId = 'a'.repeat(32)
+    store.receive({ item }, hostId)
+    const receipt = Promise.withResolvers<never>()
+    vi.spyOn(hostApi, 'hostAt').mockReturnValueOnce(receipt.promise)
+    const pending = store.answer(item.id, { text: 'Reply' })
+    store.hostClosed(hostId)
+    receipt.reject(new Error('Disconnected'))
+    await expect(pending).rejects.toThrow('Disconnected')
+    expect(useAgentInboxStore.getState().byId[item.id]).toBeUndefined()
+    expect(useAgentInboxStore.getState().hosts[item.id]).toBeUndefined()
+  })
+
+  it.each([
+    ['another reply', answered],
+    ['a replacement question', { ...item, title: 'Another question', updatedAt: 2 }],
+  ] as const)('does not retry a legacy answer after %s during restore', async (_, replacement) => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        attempts++
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (method === 'sessions.unarchive') {
+        store.receive({ item: replacement }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    await expect(store.answer(item.id, { text: 'My answer' })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(attempts).toBe(1)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(replacement)
+  })
+
+  it('accepts the retry receipt when restoring only refreshed the archive flag', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        if (++attempts === 2) return Promise.resolve({ item: answered })
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (method === 'sessions.unarchive') {
+        store.receive({ item: { ...item, updatedAt: 2, sessionArchived: false } }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    await store.answer(item.id, { text: 'Their answer' })
+    expect(attempts).toBe(2)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered)
+  })
+
+  it('keeps an item reopened before the old answer succeeds', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const receipt = Promise.withResolvers<{ item: AgentInboxItem }>()
+    restoreKettu = installRequestInterceptor((method) =>
+      method === 'agentInbox.answer' ? receipt.promise : undefined,
+    )
+    const pending = store.answer(item.id, { text: 'Their answer' })
+    store.receive({ item: answered }, null)
+    const reopened = { ...item, updatedAt: 3, title: 'Another question' }
+    store.receive({ item: reopened }, null)
+    receipt.resolve({ item: answered })
+    await pending
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(reopened)
+  })
+
+  it('keeps the latest read flag when receipts arrive in reverse order', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const first = Promise.withResolvers<{ item: AgentInboxItem }>()
+    const latest = { ...item, updatedAt: 3 }
+    restoreKettu = installRequestInterceptor((method, params) => {
+      if (method !== 'agentInbox.markRead') return undefined
+      return (params as { unread: boolean }).unread
+        ? Promise.resolve({ item: latest })
+        : first.promise
+    })
+    const read = store.markRead(item.id)
+    await store.markRead(item.id, true)
+    first.resolve({ item: { ...item, unread: false, updatedAt: 2 } })
+    await read
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(latest)
+  })
+})
+
 describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () => {
-  it('falls back to the original session when a manual archive hid the message from Review', () => {
+  it('falls back to the original session when a manual archive hid the message from Inbox', () => {
     const session = useSessionsStore.getState().byId.archived!
     const item: AgentInboxItem = {
       id: 'hidden-report',
@@ -152,13 +277,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     expect(openInboxItem(item.id, null, item.sessionId)).toBe(false)
   })
 
-  it('opens a remote archive notice in Review with the remaining work and scoped links', async () => {
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+  it('opens remote archive notices with the remaining work and scoped links', async () => {
     const toast = vi.spyOn(toastMod, 'eventToast').mockReturnValue('archive-notice')
     const links = vi.spyOn(sessionLinks, 'sessionLinkProps')
     const previous = useOverviewUiStore.getState()
     const preview = 'https://preview.example.org/build'
     const pull = 'https://github.com/acme/web/pull/218'
+    const otherPull = 'https://github.com/acme/mobile/pull/218'
     const item: AgentInboxItem = {
       id: 'remote-archive',
       sessionId: 'kettu-host:studio:finished',
@@ -173,9 +298,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       autoArchiveSummary: true,
       sessionArchived: true,
       notDone: 'Check the first frame on mobile.',
+      link: { label: 'Code', url: `${pull}/files` },
       facts: [
         { label: 'Preview', value: 'Build 12', url: preview },
         { label: 'Pull request', value: 'Ready for release', url: pull },
+        { label: 'Review', value: '', url: `${pull}#issuecomment-4` },
+        { label: 'Mobile', value: '', url: otherPull },
+        { label: 'PR #218', value: 'acme/web' },
         { label: 'Local path', value: 'Keep as text', url: 'file:///tmp/build' },
       ],
       finished: {
@@ -212,10 +341,11 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       const action = toast.mock.calls[0]?.[1]
       if (!action) throw new Error('Missing archive notice action')
       action.onClick(document.createElement('button'))
-      expect(useOverviewUiStore.getState()).toMatchObject({
-        tab: 'review',
-        hostFilter: 'studio',
-        pickedOpen: `msg:${item.id}`,
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().pendingMessage).toMatchObject({
+        itemId: item.id,
+        hostId: 'studio',
+        sessionId: item.sessionId,
       })
       const { container } = render(
         <TooltipProvider>
@@ -223,7 +353,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
         </TooltipProvider>,
       )
       await settle()
-      const detail = container.querySelector('.k-ov-stage-inner')
+      const detail = container.querySelector('[data-kettu-region="inbox-message"]')
       if (!detail) throw new Error('Missing Overview detail')
       expect(detail.textContent).toContain(item.title)
       expect(detail.textContent).toContain('没做的')
@@ -235,16 +365,25 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       expect(prs).toHaveLength(1)
       expect(prs[0]?.textContent).toContain('合并请求 #218')
       expect(prs[0]?.textContent).toContain('已合并')
+      expect(detail.querySelectorAll('a[href^="https://github.com/"]')).toHaveLength(2)
+      expect(detail.textContent).not.toContain('PR #218')
+      expect(detail.querySelector(`a[href="${otherPull}"]`)?.textContent).toContain('acme/mobile')
+      expect(links).toHaveBeenCalledWith(otherPull, item.sessionId)
       expect(detail.querySelector('a[href^="file:"], a[href^="javascript:"]')).toBeNull()
       expect(links).toHaveBeenCalledWith(preview, item.sessionId)
       expect(links).toHaveBeenCalledWith(pull, item.sessionId)
-      const note = container.querySelector('.k-ov-note-input')
-      const send = container.querySelector('[data-ov-primary]')
-      if (!note || !send) throw new Error('Missing Review reply controls')
+      const note = container.querySelector('.k-ib-reply__input')
+      const send = container.querySelector('.k-ib-reply__send')
+      if (!note || !send) throw new Error('Missing Inbox reply controls')
+      expect(detail.textContent).toContain('会话已归档')
+      expect(note.getAttribute('placeholder')).toBe('回复它，会话会恢复并接着干…')
+      expect(container.textContent).not.toContain('会话已恢复')
       fireEvent.change(note, { target: { value: 'Check mobile' } })
       fireEvent.click(send)
       await settle()
-      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' })
+      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' }, undefined)
+      const status = container.querySelector('.k-ib-mine__status')
+      expect(status?.textContent).toContain('会话已恢复')
     } finally {
       cleanup()
       dismissAllAttentionNotices()
@@ -299,15 +438,14 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       byId: { 'ibx-sum-1': summaryItem },
       hosts: { 'ibx-sum-1': null },
     })
-    const previous = useOverviewUiStore.getState()
+
+    const previous = useInboxUiStore.getState()
     try {
       expect(openInboxItem(summaryItem.id, null, archivedSession.id)).toBe(true)
-      expect(useOverviewUiStore.getState()).toMatchObject({
-        tab: 'review',
-        pickedOpen: `msg:${summaryItem.id}`,
-      })
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().pendingMessage?.itemId).toBe(summaryItem.id)
     } finally {
-      useOverviewUiStore.setState(previous)
+      useInboxUiStore.setState(previous)
     }
 
     let failAnswer = true
@@ -357,14 +495,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const toastSpy = vi.spyOn(toastMod, 'toast')
     render(
       <TooltipProvider>
-        <InboxSenderList variant="activity" />
-        <SummaryReader />
+        <OverviewPage />
       </TooltipProvider>,
     )
     await settle()
 
     // Lands in New (`新消息`), NOT Waiting (`等你`) -> click row to open reader.
-    const rowSub = screen.getByText('修复登录页闪烁', { selector: '.k-ib-row__sender' })
+    const rowSub = screen.getByText('修复登录页闪烁，已归档')
     const row = rowSub.closest('[data-inbox-sender]')!
     expect(row.hasAttribute('data-new')).toBe(true)
     expect(row.hasAttribute('data-wait')).toBe(false)
@@ -483,6 +620,68 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     ).rejects.toThrow('项目已归档')
     expect(restrictedCalls).toEqual(['agentInbox.answer'])
   })
+
+  it.each(['loading', 'open error', 'archived project', 'unreadable worktree'])(
+    'restores a manual archive directly without a writable composer (%s)',
+    async (reason) => {
+      const archived = useSessionsStore.getState().byId.archived
+      if (!archived) throw new Error('Missing archived session')
+      const id = `manual-${reason.replaceAll(' ', '-')}`
+      const summary: SessionSummary = {
+        ...archived,
+        id,
+        ...(reason === 'unreadable worktree'
+          ? { worktree: { path: '', branch: '', base: '', baseOid: '', state: 'gone' as const } }
+          : {}),
+      }
+      useSessionsStore.getState().upsert(summary, { hydrated: true })
+      if (reason === 'archived project') {
+        useProjectsStore.setState((s) => ({
+          projects: s.projects.map((project) =>
+            project.path === archived.projectPath ? { ...project, archivedAt: 1 } : project,
+          ),
+        }))
+      }
+      const restores: unknown[] = []
+      restoreKettu = installRequestInterceptor((method, params) => {
+        if (method === 'sessions.open') {
+          if (reason === 'open error') return Promise.reject(new Error('Open failed'))
+          if (reason === 'loading') return new Promise(() => {})
+          return Promise.resolve({
+            session: { ...summary, config: [], commands: [], queue: [], pendingInterSession: [] },
+            entries: [],
+            seq: 1,
+            older: null,
+            plan: null,
+          })
+        }
+        if (method === 'sessions.unarchive' || method === 'projects.unarchive') {
+          restores.push({ method, params })
+          return Promise.resolve(undefined)
+        }
+        return undefined
+      })
+      openSession(id, archived.projectPath)
+      const view = render(
+        <TooltipProvider>
+          <SessionView sessionId={id} />
+        </TooltipProvider>,
+      )
+      await settle()
+      if (reason === 'open error') await screen.findByText('Open failed')
+      if (reason === 'archived project' || reason === 'unreadable worktree') {
+        expect(useThreadsStore.getState().replicas[id]?.status).toBe('ready')
+      }
+      expect(view.container.querySelector('[data-kettu-slot="composer-send"]')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+      await settle()
+      expect(restores).toEqual([{ method: 'sessions.unarchive', params: { sessionId: id } }])
+      if (reason === 'unreadable worktree') {
+        act(() => useSessionsStore.getState().upsert({ ...summary, archivedAt: null }))
+        expect(view.container.querySelector('[data-kettu-slot="composer-send"]')).toBeNull()
+      }
+    },
+  )
 
   it('keeps SessionView and Composer mounted with half-typed draft when auto-archived, and supports manual archive reply', async () => {
     const queueCalls: unknown[] = []
@@ -739,13 +938,12 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
 
     render(
       <TooltipProvider>
-        <InboxSenderList variant="activity" />
-        <SummaryReader />
+        <OverviewPage />
       </TooltipProvider>,
     )
     await settle()
 
-    const rowSub = screen.getByText('补退款文档', { selector: '.k-ib-row__sender' })
+    const rowSub = screen.getByText('补退款文档，已归档')
     await act(async () => {
       fireEvent.click(rowSub)
       await settle()

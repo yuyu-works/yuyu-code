@@ -7,6 +7,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { BotChatStart, BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
+import { supportsBotChatSpeed } from '@renderer/stores/bot-chat-speed'
 import {
   loadBotCommands,
   loadBotPreparedCommands,
@@ -80,7 +81,7 @@ const keyOf = (t: BotPrepareTarget): string =>
     t.agentId,
     t.model,
     t.effort,
-    t.serviceTier ?? null,
+    t.serviceTier && supportsBotChatSpeed(t.hostId) ? t.serviceTier : null,
     t.mode,
     t.level,
   ])
@@ -113,7 +114,7 @@ function startPayloadOf(t: BotPrepareTarget): BotChatStart {
     agentId: t.agentId,
     model: t.model,
     effort: t.effort,
-    ...(t.serviceTier ? { serviceTier: t.serviceTier } : {}),
+    ...(t.serviceTier && supportsBotChatSpeed(t.hostId) ? { serviceTier: t.serviceTier } : {}),
     ...(t.mode !== null ? { mode: t.mode } : {}),
   }
 }

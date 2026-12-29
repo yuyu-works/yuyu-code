@@ -185,7 +185,7 @@ internal fun resolveBotWorkExecutionLevel(
     val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val lower = modeVal.lowercase(Locale.ROOT)
     if (lower == "plan" || lower == "read-only" || lower == "read") return BotGrantLevel.READ
-    if (BotPermissionMode.isFullAccess(modeVal)) return BotGrantLevel.FULL
+    if (BotPermissionMode.isFullAccess(modeVal, agentId)) return BotGrantLevel.FULL
     return when (BotPermissionMode.harness(agentId)) {
         "claude-code" -> when (modeVal) {
             "auto" -> BotGrantLevel.COMMANDS

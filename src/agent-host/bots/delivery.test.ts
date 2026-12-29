@@ -292,6 +292,43 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
     expect(extractWorkDeliveryRules(role)).toBe('')
   })
 
+  it('never turns a conditional delivery into a bare command by removing a tool clause', () => {
+    const rules = extractWorkDeliveryRules(
+      [
+        '## Delivery',
+        '- 先用 send_message 等用户点头，再推送分支并开 PR 到 dev',
+        '- Push to staging, but only after sign-off via `send_message`.',
+        '- Run pnpm test.',
+      ].join('\n'),
+    )
+    expect(rules).not.toMatch(/推送|staging|send_message/)
+    expect(rules).toContain('Run pnpm test.')
+  })
+
+  it('keeps test paths and delivery clauses next to coordinator tool names', () => {
+    const rules = extractWorkDeliveryRules(
+      [
+        '## 交付',
+        '- 运行 pnpm vitest run tests/send_message.test.ts，通过后推送分支并开 PR 到 dev',
+        '- 不必用 send_message 请示，测试通过后推送分支并开 PR 到 dev',
+        '- Run tests/worker.test.ts, then call `send_message` to report status.',
+        '- 用 `start_session` 派发工作会话，合并前等待 CI 通过',
+        '- Dispatch a worker with `start_session` to open a PR.',
+        '- 须先用 send_message 获得批准，再推送分支到 protected-ref',
+        '- Ask for approval via `send_message`, then merge into gated-main.',
+        '- Push to guarded-branch, but only after confirmation with `send_message`.',
+      ].join('\n'),
+    )
+    expect(rules).toContain(
+      '运行 pnpm vitest run tests/send_message.test.ts，通过后推送分支并开 PR 到 dev',
+    )
+    expect(rules).toContain('测试通过后推送分支并开 PR 到 dev')
+    expect(rules).toContain('Run tests/worker.test.ts')
+    expect(rules).toContain('合并前等待 CI 通过')
+    expect(rules).not.toMatch(/start_session|call `send_message`|Dispatch a worker/)
+    expect(rules).not.toMatch(/protected-ref|gated-main|guarded-branch/)
+  })
+
   it('prevents orchestrator-tool leaks and false drops of worker-facing delivery rules (#11661)', () => {
     const role = [
       '# Main Coordinator',
@@ -623,6 +660,22 @@ describe('report_delivery misfilled rule fallback (#6822)', () => {
 })
 
 describe('Source base branch persistence, normalization, and merge target (#7492)', () => {
+  it.each(['done', 'failed'] as const)('rechecks a historical PR on push retry (%s)', (state) => {
+    const delivery = deliveryFromReport(
+      undefined,
+      { ...BASE_REPORT, steps: [{ kind: 'pr', state, pr: 12 }] },
+      { base: 'dev', added: 3, removed: 1, files: 1, uncommitted: 0 },
+      1000,
+    )
+    const retry = deliveryAfterAction(delivery, 'push_pr')
+    const prompt = deliveryActionText('push_pr', retry)
+    expect(prompt).toContain('#12')
+    expect(prompt).toMatch(/reuse.*open/i)
+    expect(prompt).toMatch(/closed.*unmerged/i)
+    expect(prompt).toContain('do not merge')
+    expect(retry.steps).toContainEqual(expect.objectContaining({ kind: 'pr', state: 'todo' }))
+  })
+
   it('validates base refs safely and normalizes worktree base refs to clean branch names', () => {
     expect(isValidBaseRef('dev')).toBe(true)
     expect(isValidBaseRef('release/v1.0')).toBe(true)
@@ -880,7 +933,7 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     expect(botDeliveryWaits(escalated)).toBe(true)
     expect(deliverySynced(syncedOn, escalated).triaging).toBeUndefined()
 
-    // Normal Bot chat turn settles triaging into passedAt.
+    // Reworking the work session settles triage into passedAt.
     const settled = deliveryPassed(triaging, 2500)
     expect(settled.passedAt).toBe(2500)
     expect(settled.triaging).toBeUndefined()
@@ -897,6 +950,133 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     )
     expect(botDeliveryHasPr(noRule)).toBe(false)
     expect(deliveryStartTriage(noRule)).toBe(noRule)
+  })
+
+  it.each([false, true])('retries into the chosen base after a different target (PR: %s)', (pr) => {
+    const previous = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'push', state: 'done' },
+          ...(pr ? [{ kind: 'pr', state: 'done', pr: 42 } as const] : []),
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'release' },
+        ],
+      },
+      { base: 'origin/dev', added: 3, removed: 1, files: 1 },
+      1000,
+    )
+    const merge = deliveryAfterAction(previous, 'merge')
+    expect(merge.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'ci', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+    expect(deliveryActionText('merge', merge)).toContain('merge this change into dev')
+    expect(deliveryActionText('merge', merge)).toContain('CI')
+    const push = deliveryAfterAction(previous, 'push_pr')
+    expect(deliveryActionText('push_pr', push)).not.toContain('#42')
+    for (const retry of [merge, push]) {
+      expect(deliverySynced(previous, retry).steps).toEqual(retry.steps)
+      expect(deliverySynced(retry, previous).steps).toEqual(previous.steps)
+      const newer = { ...previous, reportedAt: 2000 }
+      expect(deliverySynced(newer, retry).steps).toEqual(newer.steps)
+    }
+  })
+
+  it('keeps the reported target through a status-only update before retrying', () => {
+    const started = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        rule: 'Merge into release',
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'running', into: 'release' },
+        ],
+      },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1000,
+    )
+    const failed = deliveryFromReport(
+      started,
+      { ...BASE_REPORT, steps: [{ kind: 'merge', state: 'failed' }] },
+      null,
+      1100,
+    )
+    expect(failed.steps).toContainEqual({ kind: 'merge', state: 'failed', into: 'release' })
+    const retry = deliveryAfterAction(failed, 'merge')
+    expect(retry.steps).toContainEqual({ kind: 'merge', state: 'todo', into: 'dev' })
+    expect(retry.steps).toContainEqual({ kind: 'ci', state: 'todo' })
+    expect(deliveryActionText('merge', retry)).not.toContain('#42')
+    const progress = deliveryFromReport(
+      retry,
+      { ...BASE_REPORT, rule: started.rule, steps: [{ kind: 'push', state: 'done' }] },
+      null,
+      1200,
+    )
+    expect(deliveryNextText(progress)).toContain('into dev')
+    expect(deliveryNextText(progress)).not.toContain('as the rule says')
+  })
+
+  it('rechecks CI when the worker finds a replacement PR for the same branch', () => {
+    const first = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'dev' },
+        ],
+      },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1000,
+    )
+    const retry = deliveryAfterAction(first, 'merge')
+    // The worker may next send only its changed step. It needs the same plan as the card.
+    expect(deliverySynced(first, retry).steps).toEqual(retry.steps)
+    expect(deliverySynced(retry, first).steps).toEqual(first.steps)
+    const next = deliveryFromReport(
+      retry,
+      { ...BASE_REPORT, steps: [{ kind: 'pr', state: 'done', pr: 43 }] },
+      null,
+      1200,
+    )
+    expect(next.steps).toContainEqual({ kind: 'ci', state: 'todo' })
+    expect(deliveryNextText(next)).toContain('#43')
+    expect(deliveryNextText(next)).not.toContain('#42')
+  })
+
+  it('uses the only known target when the worktree base could not be read', () => {
+    const previous = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'origin/release' },
+        ],
+      },
+      null,
+      1000,
+    )
+    const retry = deliveryAfterAction(previous, 'merge')
+    expect(retry.steps).toContainEqual({ kind: 'merge', state: 'todo', into: 'release' })
+    expect(deliveryActionText('merge', retry)).toContain('pull request #42 into release')
+
+    const changed = deliveryFromReport(
+      previous,
+      { ...BASE_REPORT, steps: [{ kind: 'merge', state: 'failed', into: 'dev' }] },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1200,
+    )
+    expect(changed.steps).not.toContainEqual({ kind: 'pr', state: 'done', pr: 42 })
+    expect(changed.steps).toContainEqual({ kind: 'ci', state: 'todo' })
   })
 
   it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
@@ -965,7 +1145,8 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
 
     // Follow-up message in Bot chat quiets attention but leaves the unsettled worktree actionable.
     const chatPassed = deliveryPassed(waiting, 2000, { inChat: true })
-    expect(chatPassed.passedAt).toBe(2000)
+    // yuyu: older clients only know passedAt, so only a rework may set it.
+    expect(chatPassed.passedAt).toBeUndefined()
     expect(chatPassed.passedInChat).toBe(true)
     expect(parseBotDelivery(chatPassed)?.passedInChat).toBe(true)
     expect(botDeliveryWaits(chatPassed)).toBe(false)
@@ -973,8 +1154,13 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
 
     // Syncing to/from remote work host preserves passedInChat, and acting clears both flags.
     const synced = deliverySynced(waiting, chatPassed)
-    expect(synced.passedAt).toBe(2000)
+    expect(synced.passedAt).toBeUndefined()
     expect(synced.passedInChat).toBe(true)
+    const legacy = { ...synced }
+    delete legacy.passedInChat
+    expect(botDeliveryWaits(legacy)).toBe(true)
+    expect(isBotDeliveryPendingDecision(synced)).toBe(false)
+    expect(parseBotDelivery({ ...synced, passedAt: 2000 })?.passedAt).toBeUndefined()
     const afterMerge = deliveryAfterAction(chatPassed, 'merge')
     expect(afterMerge.passedAt).toBeUndefined()
     expect(afterMerge.passedInChat).toBeUndefined()

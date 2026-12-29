@@ -1,69 +1,59 @@
-// Removed stash entries that the Prompt Stash menu still offers to bring back. Everything removed
-// from one scope within the window comes back together, and the attachments only those entries
-// held are released once the window has passed.
+// Every removal or clear has its own undo window, including its attachment lifetime.
 
-import { create } from 'zustand'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import {
   clearStashedPromptsForScope,
   removeStashedPrompt,
   restoreRemovedStashedPrompts,
+  useStashUndoStore,
   type StashedPrompt,
+  type StashUndo,
 } from '@renderer/stores/prompt-stash'
 import { releaseUnusedSavedAttachments } from './attachments'
 
 export const STASH_UNDO_WINDOW_MS = 6_000
 
-export interface StashUndo {
-  /** What the last step did, which names the undo. */
-  kind: 'removed' | 'cleared'
-  entries: readonly StashedPrompt[]
-}
+export { useStashUndoStore, type StashUndo }
 
-interface StashUndoState {
-  byScope: Readonly<Record<string, StashUndo | undefined>>
-}
-
-export const useStashUndoStore = create<StashUndoState>()(() => ({ byScope: {} }))
-
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const timers = new Map<StashUndo, ReturnType<typeof setTimeout>>()
 let unloadListenerBound = false
 
-/** Ends the scope's undo and returns what it held. */
-function takeUndo(scopeKey: string): StashUndo | null {
-  const timer = timers.get(scopeKey)
-  if (timer !== undefined) clearTimeout(timer)
-  timers.delete(scopeKey)
-  const { [scopeKey]: undo, ...rest } = useStashUndoStore.getState().byScope
-  if (!undo) return null
-  useStashUndoStore.setState({ byScope: rest })
-  return undo
+/** A click racing an expiry must never act on the next removal in the list. */
+function takeUndo(undo: StashUndo): boolean {
+  const timer = timers.get(undo)
+  if (timer === undefined) return false
+  clearTimeout(timer)
+  timers.delete(undo)
+  const { [undo.scopeKey]: pending, ...rest } = useStashUndoStore.getState().byScope
+  const remaining = pending?.filter((item) => item !== undo)
+  useStashUndoStore.setState({
+    byScope: remaining?.length ? { ...rest, [undo.scopeKey]: remaining } : rest,
+  })
+  return true
 }
 
-function settle(scopeKey: string): void {
-  const attachments = takeUndo(scopeKey)?.entries.flatMap((entry) => entry.attachments) ?? []
+function settle(undo: StashUndo): void {
+  if (!takeUndo(undo)) return
+  const attachments = undo.entries.flatMap((entry) => entry.attachments)
   if (attachments.length > 0) releaseUnusedSavedAttachments(attachments)
 }
 
 function settleAll(): void {
-  for (const scopeKey of [...timers.keys()]) settle(scopeKey)
+  for (const undo of [...timers.keys()]) settle(undo)
 }
 
 function offerUndo(
   scopeKey: string,
   kind: StashUndo['kind'],
-  removed: readonly StashedPrompt[],
+  entries: readonly StashedPrompt[],
 ): void {
-  if (removed.length === 0) return
-  const entries = [...(takeUndo(scopeKey)?.entries ?? []), ...removed]
-  useStashUndoStore.setState((state) => ({
-    byScope: { ...state.byScope, [scopeKey]: { kind, entries } },
-  }))
-  timers.set(
-    scopeKey,
-    setTimeout(() => settle(scopeKey), STASH_UNDO_WINDOW_MS),
-  )
+  if (entries.length === 0) return
+  const { byScope } = useStashUndoStore.getState()
+  const pending = byScope[scopeKey] ?? []
+  const undo = { scopeKey, kind, entries, order: (pending[0]?.order ?? 0) + 1 }
+  timers.set(undo, setTimeout(() => settle(undo), STASH_UNDO_WINDOW_MS))
+  useStashUndoStore.setState({ byScope: { ...byScope, [scopeKey]: [undo, ...pending] } })
   if (!unloadListenerBound && typeof window !== 'undefined') {
     unloadListenerBound = true
     window.addEventListener('beforeunload', settleAll)
@@ -91,10 +81,12 @@ export function clearStashedPromptEntriesForScope(scopeKey: string): void {
   offerUndo(scopeKey, 'cleared', removed)
 }
 
-/** Brings back what was removed from `scopeKey` within the undo window. */
-export function undoStashRemoval(scopeKey: string): void {
-  const undo = takeUndo(scopeKey)
-  if (!undo) return
+/** Brings back only the selected step, defaulting to the most recent one. */
+export function undoStashRemoval(
+  scopeKey: string,
+  undo = useStashUndoStore.getState().byScope[scopeKey]?.[0],
+): void {
+  if (!undo || undo.scopeKey !== scopeKey || !takeUndo(undo)) return
   const { evicted, persisted } = restoreRemovedStashedPrompts(undo.entries)
   if (evicted.length > 0) {
     releaseUnusedSavedAttachments(evicted.flatMap((entry) => entry.attachments))

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -72,6 +72,7 @@ const SCHEMA = `
 
 function withDb(file: string, run: (db: DatabaseSync) => void): void {
   mkdirSync(path.dirname(file), { recursive: true })
+  const previous = statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()
   const db = new DatabaseSync(file)
   try {
     run(db)
@@ -79,7 +80,7 @@ function withDb(file: string, run: (db: DatabaseSync) => void): void {
     db.close()
   }
   // Same-second writes on coarse file systems would otherwise look unchanged.
-  const bumped = new Date(Date.now() + 2_000 + Math.random() * 1_000)
+  const bumped = new Date(previous + 2_000)
   utimesSync(file, bumped, bumped)
 }
 

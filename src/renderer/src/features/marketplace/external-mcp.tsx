@@ -22,6 +22,7 @@ import { CLI_NAME } from '@shared/yuyu/brand'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage } from '@renderer/lib/host'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { useHostScope } from '@renderer/stores/host-scope'
 import {
   DialogPart,
@@ -117,7 +118,7 @@ function ExternalMcpWays({ status }: { status?: ExternalMcpStatus }) {
   const [error, setError] = useState<string | null>(null)
   const [portDraft, setPortDraft] = useState<string | null>(null)
   const [showToken, setShowToken] = useState(false)
-  const [copied, setCopied] = useState<string | null>(null)
+  const [copied, setCopied] = useTimedValue<string | null>(null, 1800)
 
   const savedPort = config.port === 0 ? '' : String(config.port)
   const port = portDraft ?? savedPort
@@ -170,14 +171,7 @@ function ExternalMcpWays({ status }: { status?: ExternalMcpStatus }) {
   }
 
   const copy = (key: string, text: string, label: string) => (
-    <MarketButton
-      onClick={() =>
-        void copyOrTell(text, () => {
-          setCopied(key)
-          window.setTimeout(() => setCopied((last) => (last === key ? null : last)), 1800)
-        })
-      }
-    >
+    <MarketButton onClick={() => void copyOrTell(text, () => setCopied(key))}>
       {copied === key ? t('builtin.external.copied') : label}
     </MarketButton>
   )

@@ -123,6 +123,20 @@ describe('createValidators', () => {
     rejects(() => posix['agents.clearCredentials']({ agentId: 'unknown-agent' }))
   })
 
+  it('accepts a confirmed document hash only for a replacement', () => {
+    const save = posix['artifacts.saveToProject']
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const params = { id, version: 2, path: 'plan.md', sync: true, replace: true }
+    expect(save(params)).toEqual(params)
+    for (const confirmedHash of ['a'.repeat(64), 'missing']) {
+      expect(save({ ...params, confirmedHash })).toEqual({ ...params, confirmedHash })
+      rejects(() => save({ ...params, replace: false, confirmedHash }))
+    }
+    for (const confirmedHash of ['A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), '', 1, null]) {
+      rejects(() => save({ ...params, confirmedHash }))
+    }
+  })
+
   it('opens only an Office file inside the project, and saves back by id and version', () => {
     const open = posix['artifacts.openOfficeFile']
     expect(open({ projectPath: '/p', path: 'finance/budget.xlsx', sync: false })).toEqual({
@@ -145,6 +159,17 @@ describe('createValidators', () => {
       ask: false,
     })
     expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
+    expect(back({ id, version: 2, expectedHead: 3 })).toEqual({ id, version: 2, expectedHead: 3 })
+    rejects(() => back({ id, version: 2, expectedHead: 1 }))
+    rejects(() => back({ id, version: 2, expectedHead: '3' }))
+    for (const confirmedStamp of [{ mtime: 15.4, size: 1024 }, null]) {
+      const input = { id, version: 2, replace: true, confirmedStamp }
+      expect(back(input)).toEqual(input)
+      rejects(() => back({ ...input, replace: false }))
+    }
+    for (const confirmedStamp of [{ mtime: 2, size: -1 }, { size: 1 }, 'missing', NaN]) {
+      rejects(() => back({ id, version: 2, replace: true, confirmedStamp }))
+    }
     rejects(() => back({ id: 'nope', version: 2 }))
     rejects(() => back({ id, version: 2, ask: 'no' }))
     rejects(() => back({ id, version: 2, replace: 1 }))
@@ -1710,6 +1735,22 @@ describe('createValidators', () => {
         credentialId: 'one',
       }),
     )
+  })
+
+  it('preserves the displayed card version and the answer being undone across validation', () => {
+    const card = { sessionId: 's', entryId: 'e' }
+    const pick = { ...card, kind: 'pick', optionId: 'A' }
+    const undo = { ...card, version: 3, answeredAt: 123456 }
+    expect(posix['decisions.answer']({ ...pick, version: 3 })).toEqual({ ...pick, version: 3 })
+    expect(posix['decisions.undo'](undo)).toEqual(undo)
+    expect(posix['decisions.answer'](pick)).toEqual(pick)
+    expect(posix['decisions.undo'](card)).toEqual(card)
+    const allow = { sessionId: 's', requestId: 'r', optionId: 'once', version: 7 }
+    expect(posix['permissions.respond'](allow)).toEqual(allow)
+    rejects(() => posix['permissions.respond']({ ...allow, version: 0 }))
+    rejects(() => posix['decisions.answer']({ ...pick, version: '3' }))
+    rejects(() => posix['decisions.undo']({ ...undo, version: 1.5 }))
+    rejects(() => posix['decisions.undo']({ ...undo, answeredAt: -1 }))
   })
 
   it('takes one answer to a request: an option with a note, answers or form values', () => {

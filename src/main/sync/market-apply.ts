@@ -1,5 +1,6 @@
 // Applying synced skill ref, and custom skill upserts while reporting name conflicts.
 
+import { isDeepStrictEqual } from 'node:util'
 import {
   normalizeLocalCustomSkillId,
   withLocalAgents,
@@ -21,6 +22,54 @@ export interface PendingSkillRefUpsert {
   item: Extract<PortableSkillItem, { kind: 'ref' }>
 }
 
+export type MarketConflict = 'update' | 'remove' | 'name_conflict'
+
+function sameExceptProjects(a: MarketSkill | MarketServer, b: MarketSkill | MarketServer): boolean {
+  return isDeepStrictEqual({ ...a, projects: undefined }, { ...b, projects: undefined })
+}
+
+/** Replay only the entries sync changed over edits made while files were being written. */
+export function mergeMarketChanges<T extends MarketSkill | MarketServer>(
+  before: readonly T[],
+  staged: T[],
+  latest: readonly T[],
+  defer: (entry: T, change: MarketConflict) => void,
+): T[] {
+  if (before === latest) return staged
+  const original = new Map(before.map((item) => [item.id, item]))
+  const current = new Map(latest.map((item) => [item.id, item]))
+  const pending = new Set(staged.map((item) => item.id))
+  const merged = latest.filter((item) => {
+    const previous = original.get(item.id)
+    if (!previous || pending.has(item.id)) return true
+    // Settings keeps the latest local project choice as part of the removal.
+    if (sameExceptProjects(previous, item)) return false
+    defer(item, 'remove')
+    return true
+  })
+  for (const entry of staged) {
+    const previous = original.get(entry.id)
+    // Staging replaces whole entries and leaves every untouched object in place.
+    if (entry === previous) continue
+    const kept = current.get(entry.id)
+    let updated = entry
+    if (!isDeepStrictEqual(previous, kept)) {
+      if (!previous || !kept || !sameExceptProjects(previous, kept)) {
+        defer(entry, 'update')
+        continue
+      }
+      // A project choice is local, so it can accompany any incoming version.
+      updated = { ...entry }
+      if (kept.projects) updated.projects = kept.projects
+      else delete updated.projects
+    }
+    if (!upsertMarketEntryById(merged, updated, 'spec' in entry ? 'mcp' : 'skill')) {
+      defer(entry, 'name_conflict')
+    }
+  }
+  return merged
+}
+
 /**
  * What a kept skill has on this device alone: the name to show and the projects it goes to, which
  * are folders here. They are not synced, since a version that does not know them would send the
@@ -30,8 +79,10 @@ function localParts(
   list: readonly MarketSkill[],
   id: string,
   name: string,
+  originals?: readonly MarketSkill[],
 ): Pick<MarketSkill, 'displayName' | 'projects'> {
-  const kept = list.find((skill) => skill.id === id)
+  // An existing entry without projects means the user chose every project here.
+  const kept = list.find((skill) => skill.id === id) ?? originals?.find((skill) => skill.id === id)
   return {
     ...(kept?.displayName !== undefined && kept.name === name
       ? { displayName: kept.displayName }
@@ -84,7 +135,7 @@ export function applySyncedSkillRefUpserts(params: {
     const nextEntry: MarketSkill = {
       id: skillItem.id,
       name: skillItem.name,
-      ...localParts(list, skillItem.id, skillItem.name),
+      ...localParts(list, skillItem.id, skillItem.name, params.originals),
       description: skillItem.description,
       source: skillItem.source,
       origin:
@@ -126,6 +177,7 @@ export function applySyncedSkillRefUpserts(params: {
  */
 export async function applySyncedCustomSkillUpserts(params: {
   upserts: readonly HostSyncCustomSkillItem[]
+  originals?: readonly MarketSkill[]
   itemIds: readonly string[]
   currentSkills: readonly MarketSkill[]
   ensureList: () => MarketSkill[]
@@ -224,13 +276,15 @@ export async function applySyncedCustomSkillUpserts(params: {
   if (stage1.appliedCustomSkills.length > 0) {
     const list = params.ensureList()
     for (const applied of stage1.appliedCustomSkills) {
+      // Keep a local source available for future refreshes. A new copy has no source here.
+      const kept = list.find((item) => item.id === applied.id && item.source === 'local')
       const entry: MarketSkill = {
         id: applied.id,
         name: applied.name,
-        ...localParts(list, applied.id, applied.name),
+        ...localParts(list, applied.id, applied.name, params.originals),
         description: applied.description,
         source: 'local',
-        origin: applied.managedDir,
+        origin: kept?.name === applied.name ? kept.origin : applied.managedDir,
         version: null,
         agents: applied.agents === 'all' ? 'all' : [...applied.agents],
         on: applied.on,

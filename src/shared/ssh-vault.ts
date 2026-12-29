@@ -78,6 +78,14 @@ export type SshAuthType = 'managed_key' | 'managed_password' | 'key_file' | 'ssh
 /** Sync issue blocking a server's credential binding until resolved (host-local, never synced). */
 export type SshSyncCredentialIssue = 'waiting_credential' | 'source_conflict'
 
+/** Host-local reference to a login named by a synced bookmark. */
+export interface SshSyncCredentialHint {
+  id: string
+  name?: string
+  authType?: 'managed_key' | 'managed_password'
+  keyFingerprint?: string
+}
+
 /** True when a credential auth type can be synced across devices. */
 export function isPortableSshAuthType(
   authType: SshAuthType,
@@ -236,6 +244,10 @@ export interface ManagedSshServer {
   credentialId?: string
   /** Host-local sync issue when a synced managed credential is missing or conflicts with a local key. */
   syncCredentialIssue?: SshSyncCredentialIssue
+  /** Retained as a suggestion when the user chooses a different login here. */
+  syncCredentialHint?: SshSyncCredentialHint
+  /** Derived from the local secret store for each snapshot, never persisted. */
+  missingCredentialSecret?: 'managed_key' | 'managed_password'
   hostKey?: SshHostKey
   /** Last detected remote OS family and label from a check. */
   remoteOs?: SshRemoteOsFamily

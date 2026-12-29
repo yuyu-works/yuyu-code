@@ -5,6 +5,17 @@ import { HostError } from '../errors'
 import { shouldPreservePendingRewind } from './rewind-failure'
 
 describe('shouldPreservePendingRewind', () => {
+  it('[closing rewind] distinguishes a closing Codex thread from a permanent RPC refusal', () => {
+    const closing = new AgentRequestError(
+      'agent_error',
+      'thread t1 is closing; retry thread/revert after the thread is closed',
+      -32600,
+    )
+    const refused = new AgentRequestError('agent_error', 'cannot revert a legacy thread', -32600)
+    expect(shouldPreservePendingRewind(closing, agentError(closing))).toBe(true)
+    expect(shouldPreservePendingRewind(refused, agentError(refused))).toBe(false)
+  })
+
   it('preserves pending rewind for transient connection, auth, busy, and cancel failures', () => {
     const closed = new AgentRequestError('closed', 'connection closed')
     expect(shouldPreservePendingRewind(closed, agentError(closed))).toBe(true)

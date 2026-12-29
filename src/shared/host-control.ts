@@ -920,7 +920,7 @@ export type HostToMain =
       /** What the title and body are made of, for a device that writes them in its own language. */
       parts?: AttentionParts
       // A request the notification may allow once itself, without opening the session.
-      allowOnce?: { requestId: string; optionId: string }
+      allowOnce?: { requestId: string; optionId: string; targetInTitle?: true }
       request?: AttentionRequest
       front?: AttentionFront
     }
@@ -984,7 +984,7 @@ export type HostToMain =
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   // It ends itself and wants to be started again at once, which is no crash.
-  | { type: 'host:renewing' }
+  | { type: 'host:renewing'; folderMoveId?: string }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
   // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its

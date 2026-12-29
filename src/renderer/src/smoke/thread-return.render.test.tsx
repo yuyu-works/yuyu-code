@@ -2279,7 +2279,7 @@ describe('returning to a reading position from a kept page', () => {
     leaveThread(SESSION, { item: 'm79', entry: 'm79', offset: 18, from: 'm0', older: 100 })
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
-    await settle()
+    // Install the layout before the first alignment frame, while the return anchor is live.
     const viewport = document.querySelector<HTMLElement>(
       '[data-kettu-region="thread"] [aria-label]',
     )!
@@ -2305,11 +2305,12 @@ describe('returning to a reading position from a kept page', () => {
       })
     try {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 450))
+        await new Promise<number>((resolve) => requestAnimationFrame(resolve))
       })
       expect(content.querySelector('[data-return-item]')?.getAttribute('data-message-id')).toBe(
         'm79',
       )
+      expect(viewport.scrollTop).toBe(79 * 40 - 18)
       for (let attempt = 0; attempt < 12; attempt++) {
         viewport.scrollTop = Math.max(0, viewport.scrollTop - 300)
         fireEvent.wheel(viewport, { deltaY: -300 })

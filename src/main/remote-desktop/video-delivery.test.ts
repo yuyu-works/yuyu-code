@@ -436,10 +436,13 @@ it('does not replace a lone key that has already started writing', async () => {
     hardwareEncoded: true,
     payload: new Uint8Array(400000),
   })
+  const written = Promise.withResolvers<void>()
   writes.push(key, async (_, begin) => {
-    if (begin()) await new Promise((resolve) => setTimeout(resolve, 2000))
+    if (begin()) await written.promise
   })
-  await vi.advanceTimersByTimeAsync(2100)
+  await vi.advanceTimersByTimeAsync(2000)
+  written.resolve()
+  await vi.advanceTimersByTimeAsync(100)
   expect(pressure).not.toHaveBeenCalled()
   writes.close()
 })

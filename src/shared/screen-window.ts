@@ -18,6 +18,7 @@ import type { ThemesState } from './themes'
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover {
+  requestId?: string
   hostId: string
   hostName: string
   platform?: Platform
@@ -25,7 +26,7 @@ export interface ScreenHandover {
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
-  /** Wait to show the window until its own connection is live, so a failure leaves no blank window. */
+  /** Wait until the connection is live or needs an answer from the user. */
   deferShow?: boolean
 }
 
@@ -37,14 +38,22 @@ export interface ScreenWindowError {
   p2pReason?: string
 }
 
+export interface ScreenWindowFailure {
+  hostId: string
+  requestId?: string
+  error: ScreenWindowError
+}
+
 /** In-memory last rendered frame passed back when a screen window closes or hands back. */
 export interface ScreenWindowLastFrame {
+  requestId?: string
   hostId: string
   dataUrl: string
 }
 
 /** One open window, as the main window hears of it. */
 export interface ScreenWindowState {
+  requestId?: string
   hostId: string
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
@@ -60,14 +69,14 @@ export interface ScreenWindowsPart {
 export interface ScreenWindowsApi {
   list(): Promise<ScreenWindowState[]>
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
-  onOpenFailed(listener: (event: { hostId: string; error: ScreenWindowError }) => void): () => void
+  onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
   onLastFrame(listener: (frame: ScreenWindowLastFrame) => void): () => void
   /** Opens a window for the computer, or shows the one it has. */
   open(handover: ScreenHandover): void
   focus(hostId: string): void
   /** Has the window hand its screen back, which comes as a `show-screen` command. */
   askBack(hostId: string): void
-  close(hostId: string): void
+  close(hostId: string, requestId?: string): void
 }
 
 /** Their part of the calls a page makes to main. */
@@ -85,7 +94,7 @@ export interface ScreenWindowInvokes {
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
   'screen-windows:changed': ScreenWindowState[]
-  'screen-window:open-failed': { hostId: string; error: ScreenWindowError }
+  'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
@@ -98,8 +107,9 @@ export interface ScreenWindowSends {
   'screen-window:open': [handover: ScreenHandover]
   'screen-window:focus': [hostId: string]
   'screen-window:ask-back': [hostId: string]
-  'screen-window:close': [hostId: string]
+  'screen-window:close': [hostId: string, requestId?: string]
   /** From such a window's own page. */
+  'screen-window:needs-consent': []
   'screen-window:taken': []
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
@@ -171,11 +181,14 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     string,
     unknown
   >
+  const requestId = (value as ScreenHandover).requestId
+  if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
   if (!isRemoteDesktopMode(mode) || !isRemoteDesktopQuality(quality)) return null
   return {
     hostId: id,
+    ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,

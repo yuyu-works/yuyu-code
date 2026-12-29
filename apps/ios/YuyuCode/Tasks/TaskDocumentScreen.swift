@@ -1014,31 +1014,43 @@ private struct TaskCommentsSheet: View {
     guard !body.isEmpty else { return }
     replyDraft = ""
     replyingTo = nil
-    Task { await model.comments { _ = try await host.client.reply(model.id, threadId: thread.id, body: body) } }
+    let artifactId = model.id
+    let hostId = host.id
+    let client = host.client
+    SendOnce.shared.noteCommentThreadChanged(artifactId: artifactId, on: hostId, threadId: thread.id)
+    Task {
+      await model.comments {
+        _ = try await SendOnce.shared.replyComment(artifactId: artifactId, on: hostId, threadId: thread.id) {
+          try await client.reply(artifactId, threadId: thread.id, body: body)
+        }
+      }
+    }
   }
 
   private func send() {
-    guard let session = targetSession, let artifact = model.summary else { return }
+    guard !sending, let session = targetSession, let artifact = model.summary else { return }
     let threads = pending
-    let message = Comments.message(
-      artifactId: artifact.id, title: artifact.title, version: model.head ?? artifact.version, threads: threads)
+    guard !threads.isEmpty else { return }
     let client = host.client
-    let markSent = {
-      try await client.markSent(artifact.id, threadIds: threads.map(\.id), sessionId: session.id)
-    }
+    let version = model.head ?? artifact.version
     sending = true
     Task {
       defer { sending = false }
-      await model.comments {
-        try await SendOnce.shared(
-          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: message.sent, client: client,
-          arrived: { Task { await model.comments { try await markSent() } } },
-          send: {
-            _ = try await client.queue(session.id, content: [.text(message.text)], requestId: $0)
-            try await markSent()
-          })
+      var outcome: CommentSendOutcome?
+      let ok = await model.comments {
+        outcome = try await SendOnce.shared.sendComments(
+          artifactId: artifact.id,
+          title: artifact.title,
+          version: version,
+          threads: threads,
+          on: host.id,
+          to: session.id,
+          client: client,
+          onBackgroundMarked: { Task { await model.loadComments() } })
       }
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      if ok, outcome?.markedThreadIds.isEmpty == false {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+      }
     }
   }
 }

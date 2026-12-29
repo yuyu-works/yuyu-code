@@ -44,10 +44,13 @@ import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import type { WorktreeInspection } from '@shared/git'
 import { IMAGE_AVATAR_STAND_IN } from '@shared/left-out-values'
 import type { ModeRank } from '@shared/permission-modes'
+import type { HostStatus } from '@shared/remote/hosts'
+import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import type { TurnOrigin } from '@shared/turn-origin'
+import { handleBotRemoteCall } from '../../main/bot-remote-dispatch'
 import { HostError } from '../errors'
 import { setLocale } from '../i18n'
 import { MemoryService } from '../memory/service'
@@ -867,6 +870,192 @@ describe('BotManager & BotTools', () => {
     await manager.update(bot.id, { name: 'NewBot', handle: 'newbot' })
     expect(sessions.syncedIdentities).toHaveLength(2)
   })
+
+  it.each(['full', 'commands'] as const)(
+    'forwards a Kimi mode only within the confirmed %s grant',
+    async (level) => {
+      remoteTargets[0]!.online = true
+      remoteTargets[0]!.agents = [{ id: 'kimi', name: 'Kimi', ready: true, mcp: true }]
+      const bot = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [],
+      })
+      const sessionId = await manager.ensureMainSession(bot.id)
+      const ask = vi.fn(async () => ({ kind: 'granted' as const, level, once: true }))
+      const started = await manager.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          agentId: 'kimi',
+          title: 'Inspect',
+          prompt: 'Inspect the code',
+          source: { kind: 'main', sessionId, hostId: null },
+          mode: 'auto',
+        },
+        sessionId,
+        ask,
+      )
+      expect(ask).toHaveBeenCalledOnce()
+      expect(started).toMatchObject({ ok: true, request: { level, status: 'running' } })
+      const sent = remoteCalls.find((call) => call.kind === 'dispatch_session')
+      expect(sent).toMatchObject({
+        agentId: 'kimi',
+        permissionMode: level === 'full' ? 'full-access' : 'auto',
+      })
+      expect(sent?.mode).toBe(level === 'full' ? 'auto' : undefined)
+    },
+  )
+
+  it('keeps a running retry when another SSH wake finishes late', async () => {
+    const hostId = 'host-linux'
+    const bot = await manager.create({
+      name: 'Build',
+      handle: 'build',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId, level: 'read' }],
+    })
+    const { id } = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: hostId,
+      projectPath: '/srv/api',
+      title: 'Review',
+      prompt: 'Review the API',
+    })
+    await manager.cancelRequest(id)
+    const wake = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let first = true
+    remoteHook = async (call) => {
+      if (call.kind === 'list_targets' && call.retryHostId === hostId && first) {
+        first = false
+        started.resolve()
+        await wake.promise
+      }
+      return undefined
+    }
+    const pending = manager.retryPending(id)
+    await started.promise
+    remoteTargets[0]!.online = true
+    const { sessionId, status } = await manager.retryPending(id)
+    wake.resolve()
+    expect(status).toBe('running')
+    expect(await pending).toMatchObject({ status, sessionId })
+    expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+  })
+
+  it.each(['dispatch', 'retry', 'retry-idle', 'removed'])(
+    'rechecks the project after an explicit SSH wake, never during discovery (%s)',
+    async (scenario) => {
+      const hostId = 'host-linux'
+      const projectPath = '/srv/api'
+      const online: HostStatus['connection'] = {
+        state: 'online',
+        peer: true,
+        features: [SESSION_SCOPE_FEATURE],
+      }
+      const host: HostStatus = {
+        id: hostId,
+        publicKey: 'test-key',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        version: '0.2.17',
+        addresses: [],
+        deviceName: 'Home',
+        addedAt: 1,
+        lastOnlineAt: 1,
+        removed: false,
+        ssh: { target: 'dev@build', port: 47821, startup: 'on_demand' },
+        connection: online,
+      }
+      const actions: string[] = []
+      const ensureHostOnline = vi.fn(async (id: string) => {
+        if (id !== hostId) return false
+        actions.push('wake')
+        host.connection = online
+        return true
+      })
+      const callHost = async (_id: string, method: string) => {
+        if (method === 'projects.list') {
+          actions.push('projects')
+          if (scenario === 'removed' && actions.includes('wake')) return []
+          return [{ path: projectPath, name: 'api', missing: false, lastOpenedAt: 1 }]
+        }
+        if (method === 'agents.list') return [fakeAgent('codex', 'Codex')]
+        if (method === 'sessions.create') {
+          actions.push('create')
+          return { id: 'remote-work', branch: null }
+        }
+        return []
+      }
+      remoteHook = (call) =>
+        handleBotRemoteCall({
+          call,
+          hosts: [{ ...host }],
+          openHostIds: new Set(host.connection.state === 'online' ? [hostId] : []),
+          getAccountContext: async () => ({
+            hostId: 'local',
+            accessToken: null,
+            webhookRoute: null,
+            webhookUnavailable: null,
+          }),
+          ensureHostOnline,
+          callHost,
+        })
+      const bot = await manager.create({
+        name: 'Build',
+        handle: 'build',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId, path: projectPath, level: 'read' }],
+      })
+      const work = {
+        botId: bot.id,
+        targetHostId: hostId,
+        projectPath,
+        title: 'Review',
+        prompt: 'Review the API',
+      }
+      await manager.listTargets(bot.id)
+      expect(actions).toContain('projects')
+      actions.length = 0
+      let waitingId: string | undefined
+      if (scenario.startsWith('retry')) {
+        host.connection = {
+          state: 'offline',
+          disconnected: true,
+          sshFailure: { problem: 'failed' },
+        }
+        const waiting = await manager.dispatch(work)
+        expect(waiting.status).toBe('waiting_host')
+        waitingId = waiting.id
+      }
+      host.connection =
+        scenario === 'retry-idle'
+          ? { state: 'offline', sshPaused: 'idle' }
+          : { state: 'offline', sshFailure: { problem: 'failed' } }
+      await manager.listTargets(bot.id)
+      if (waitingId) {
+        const poller = manager as unknown as { reconcileWaitingHosts(): Promise<void> }
+        await poller.reconcileWaitingHosts()
+      }
+      expect(ensureHostOnline).not.toHaveBeenCalled()
+      expect(actions).toEqual([])
+      const sent = waitingId ? manager.retryPending(waitingId) : manager.dispatch(work)
+      if (scenario === 'removed') {
+        await expect(sent).rejects.toMatchObject({ code: 'forbidden' })
+        expect(actions).not.toContain('create')
+      } else {
+        expect(await sent).toMatchObject({ status: 'running', sessionId: 'remote-work' })
+        expect(actions.filter((action) => action === 'create')).toHaveLength(1)
+        expect(actions.indexOf('create')).toBeGreaterThan(actions.indexOf('projects'))
+      }
+      expect(ensureHostOnline).toHaveBeenCalledOnce()
+      expect(ensureHostOnline).toHaveBeenCalledWith(hostId)
+      expect(actions.slice(0, 2)).toEqual(['wake', 'projects'])
+    },
+  )
 
   it('dedupes, queues, keeps work for an offline host, starts it on reconnect and merges reports', async () => {
     const bot = await manager.create({
@@ -2198,6 +2387,53 @@ describe('BotManager & BotTools', () => {
       await rm(isolatedDir, { recursive: true, force: true })
     }
   })
+
+  it.each(['cached', 'missing', 'changed', 'writer'])(
+    'handles a temporary role lock for remote read-only work (%s)',
+    async (scenario) => {
+      remoteTargets[0]!.online = true
+      const level = scenario === 'writer' ? 'commands' : 'read'
+      const bot = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'codex',
+        roleMarkdown: '## Work Rules\nCheck the API.',
+        grants: [{ kind: 'computer', hostId: 'host-linux', level }],
+      })
+      const roles = manager['roles']
+      if (scenario === 'missing') roles.delete(bot.id)
+      else roles.set(bot.id, { ...roles.get(bot.id)!, mtimeMs: 0 })
+      const storage = manager['storage']
+      const locked = Object.assign(new Error('Role locked'), { code: 'EACCES' })
+      if (scenario === 'changed') {
+        await writeFile(storage.roleFilePath(bot.id), '## Work Rules\nNew rule.')
+        vi.spyOn(storage, 'readRole').mockRejectedValueOnce(locked)
+      } else {
+        vi.spyOn(storage, 'statRole').mockRejectedValueOnce(locked)
+      }
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Inspect the API',
+        prompt: 'Inspect the API',
+        source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+      })
+      const sent = remoteCalls.filter((c) => c.kind === 'dispatch_session')
+      if (scenario !== 'cached') {
+        expect(work.status).toBe('failed')
+        expect(sent).toHaveLength(0)
+        return
+      }
+      expect(work.status).toBe('running')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({
+        scope: { level: 'read' },
+        worktree: false,
+        context: expect.stringContaining('Check the API.'),
+      })
+    },
+  )
 
   it('tells work on another computer how to deliver, reads its delivery and sends the answer back', async () => {
     remoteTargets[0]!.online = true
@@ -13695,7 +13931,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       now: () => clock,
       reportDebounceMs: 10,
     })
-    // The startup sweep creates workspace folders even for a read-only ledger check.
+    // Even a read-only ledger check can overlap the startup sweep.
     const sweep = vi.spyOn(instance, 'sweepTempFolders')
     await instance.load()
     await sweep.mock.results[0]?.value
@@ -19570,7 +19806,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
     const localSessions = makeFakeSessionBridge()
     let clock = 10_000
     let seq = 0
-    const cardUpdates: Array<{ sessionId: string; requestId: string; passedAt?: number }> = []
+    const cardUpdates: Array<{ sessionId: string; requestId: string; discussed?: true }> = []
     localSessions.bridge.createWorkSession = vi.fn(async () => ({
       sessionId: `work-chat-${++seq}`,
       branch: `kettu/task-${seq}`,
@@ -19591,7 +19827,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         cardUpdates.push({
           sessionId,
           requestId: draft.requestId,
-          passedAt: draft.delivery.passedAt,
+          discussed: draft.delivery.passedInChat,
         })
       }
     })
@@ -19734,14 +19970,16 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       })
       const afterPromptMain = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
       const afterPromptSibling = (await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)!
-      expect(afterPromptMain.delivery?.passedAt).toBe(clock)
+      // yuyu: keep the card actionable for paired clients that only know passedAt.
+      expect(afterPromptMain.delivery?.passedAt).toBeUndefined()
+      expect(afterPromptMain.delivery?.passedInChat).toBe(true)
       expect(botDeliveryWaits(afterPromptMain.delivery)).toBe(false)
       expect(botDeliveryWaits(afterPromptSibling.delivery)).toBe(true)
       await vi.waitFor(() => {
         expect(
           cardUpdates.some(
             (u) =>
-              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.passedAt === clock,
+              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.discussed === true,
           ),
         ).toBe(true)
       })
@@ -19797,8 +20035,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
       ).toBe(false)
 
-      // 6. Remote delivery: chat reply syncs passedAt, re-reading the same remote report preserves
-      //    passedAt, and a newer remote report clears passedAt.
+      // yuyu: a chat reply syncs independently of a rework until a fresh report arrives.
       const remoteWork = await mgr.dispatch({
         botId: bot.id,
         targetHostId: 'host-linux',
@@ -19822,9 +20059,9 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       clock += 1_000
       mgr.onMainUserMessage(mainSessionId)
       await vi.waitFor(() => {
-        expect(remoteSynced.some((d) => d.passedAt === clock)).toBe(true)
+        expect(remoteSynced.some((d) => d.passedInChat && d.passedAt === undefined)).toBe(true)
       })
-      // Re-reading the same reportedAt keeps passedAt intact.
+      // Re-reading the same report keeps its chat marker.
       await mgr.onRemoteEvent({
         kind: 'session_update',
         hostId: 'host-linux',
@@ -19834,10 +20071,11 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         deliveryAt: remoteDelivery.reportedAt,
       })
       const afterSameRemote = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)!
-      expect(afterSameRemote.delivery?.passedAt).toBe(clock)
+      expect(afterSameRemote.delivery?.passedAt).toBeUndefined()
+      expect(afterSameRemote.delivery?.passedInChat).toBe(true)
       expect(botDeliveryWaits(afterSameRemote.delivery)).toBe(false)
 
-      // A newer remote report_delivery supersedes passedAt with its fresh steps.
+      // A newer report supersedes the chat marker with its fresh steps.
       remoteDelivery = {
         ...remoteDelivery,
         steps: [
@@ -19857,6 +20095,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       await vi.waitFor(async () => {
         const latest = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
         expect(latest?.delivery?.passedAt).toBeUndefined()
+        expect(latest?.delivery?.passedInChat).toBeUndefined()
         expect(latest?.delivery?.steps).toEqual([
           { kind: 'push', state: 'done' },
           { kind: 'pr', state: 'done', pr: 99 },

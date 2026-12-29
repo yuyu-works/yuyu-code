@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -19,6 +19,8 @@ import {
   type SyncDirFsOps,
 } from './local-adapter'
 import { ConfigSyncManager } from './manager'
+import { SyncBackupStore } from './merge'
+import { exportPortableWorkspace, MAX_SKILL_FILE_BYTES, type ExportedSyncItems } from './provider'
 import { FakeSyncGateway } from './fake-gateway'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
 import { FakeVault } from './testing/fakes'
@@ -320,6 +322,43 @@ describe('custom skills sync read error isolation (#12438)', () => {
     return added
   }
 
+  it('keeps a local skill linked to its source across a pull and a restore', async () => {
+    const { a, b, settle } = await makePair()
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const notes = join(a.skills.managedSkillDir(own), 'notes.md')
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'updated elsewhere')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const local = () => a.settings.get().marketplace.skills.find((entry) => entry.id === own.id)
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    expect(local()?.origin).toBe(own.origin)
+    await a.manager.rollback(backupCreated!.id)
+    expect(await readFile(notes, 'utf8')).toBe('keep me')
+    expect(local()?.origin).toBe(own.origin)
+  })
+
+  it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {
+    const { a, b, settle } = await makePair()
+    const skill = await seedCustomSkill(a)
+    await settle()
+    const original = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const notes = join(a.skills.managedSkillDir(skill), 'notes.md')
+    const mine = 'x'.repeat(MAX_SKILL_FILE_BYTES + 1)
+    await writeFile(notes, mine)
+    const peer = b.settings.get().marketplace.skills[0]!
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'peer')
+    await b.manager.sync()
+    await a.manager.sync()
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+    const restore = a.adapter.restoreBackupState(original, { domains: ['skills'] })
+    await expect(restore).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', domain: 'skills', itemId: `custom:${skill.id}` }],
+    })
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+  })
+
   it.skipIf(!CAN_TEST_CHMOD)(
     'marks one custom skill unreadable on EACCES (chmod 000) so peer notes.md is never deleted, while ENOENT deletion still syncs',
     async () => {
@@ -413,6 +452,96 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     await writeFile(join(device.workflowsDir, 'ship.yaml'), 'name: ship\nsteps: []\n', 'utf8')
     await writeFile(join(device.workflowsDir, 'review.yaml'), 'name: review\nsteps: []\n', 'utf8')
   }
+
+  it.each(['commands', 'roles'] as const)(
+    'keeps the missing %s folder when rolling back the other folder',
+    async (missing) => {
+      const { a, b, settle } = await makePair()
+      await seedFiles(a)
+      await settle()
+      const commands = missing === 'commands'
+      const folder = commands ? a.commandsDir : a.rolesDir
+      const changed = (d: SyncDevice) =>
+        commands ? join(d.rolesDir, 'reviewer.md') : join(d.commandsDir, 'ship.md')
+      const original = await readFile(changed(a), 'utf8')
+      const moved = join(a.dataDir, 'offline')
+      await rename(folder, moved)
+      await writeFile(changed(b), 'updated on B')
+      expect((await b.manager.sync()).status).toBe('ok')
+      const { backupCreated } = await a.manager.sync()
+      expect(await readFile(changed(a), 'utf8')).toBe('updated on B')
+      await rename(moved, folder)
+
+      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync', 'backups'))
+      const snapshot = (await store.readBackup(backupCreated!.id))!
+      const scope = commands ? 'commandsRoles.commands' : 'commandsRoles.roles'
+      expect(snapshot.state.unavailableScopes).toContain(scope)
+      const expectRestored = async () => {
+        expect(await readFile(changed(a), 'utf8')).toBe(original)
+        const names = commands ? ['Ship', 'Deploy'] : ['Reviewer', 'Writer']
+        for (const name of names) {
+          expect(await readFile(join(folder, `${name.toLowerCase()}.md`), 'utf8')).toBe(
+            `# ${name} v1\n`,
+          )
+        }
+      }
+      await a.manager.rollback(backupCreated!.id)
+      await expectRestored()
+
+      // Older snapshots only recorded that the directory was missing.
+      await writeFile(changed(a), 'another change')
+      await a.adapter.restoreBackupState(
+        { ...snapshot.state, unavailableScopes: [], missingScopes: [scope] },
+        { domains: ['commands-roles'] },
+      )
+      await expectRestored()
+    },
+  )
+
+  it('restores readable siblings and retries a busy file only when readable', async () => {
+    const { a } = await makePair()
+    await seedFiles(a)
+    const snapshot = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const command = join(a.commandsDir, 'ship.md')
+    const role = join(a.rolesDir, 'writer.md')
+    await writeFile(command, 'local command')
+    await writeFile(role, 'local role')
+    a.setDirFsOps({
+      readFile: async (path, encoding) => {
+        if (path === command) throw errnoError('EBUSY')
+        return readFile(path, encoding)
+      },
+    })
+    const domains = ['commands-roles'] as const
+    const item = { operation: 'upsert', domain: 'commands-roles', itemId: 'command:ship' } as const
+    const retryItems = [item]
+    await expect(a.adapter.restoreBackupState(snapshot, { domains })).rejects.toMatchObject({
+      failed: retryItems,
+    })
+    expect(await readFile(command, 'utf8')).toBe('local command')
+    expect(await readFile(role, 'utf8')).toBe('# Writer v1\n')
+    a.setDirFsOps(undefined)
+    await writeFile(role, 'another edit')
+    await a.adapter.restoreBackupState(snapshot, { domains, retryItems })
+    expect(await readFile(command, 'utf8')).toBe('# Ship v1\n')
+    expect(await readFile(role, 'utf8')).toBe('another edit')
+  })
+
+  it('rolls back additions to a directory read as empty', async () => {
+    const { a, b, settle } = await makePair()
+    await seedFiles(a)
+    await settle()
+    await rm(join(a.commandsDir, 'ship.md'))
+    await rm(join(a.commandsDir, 'deploy.md'))
+    await writeFile(join(b.rolesDir, 'reviewer.md'), 'updated on B')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const later = join(a.commandsDir, 'later.md')
+    await writeFile(later, 'new')
+    await a.manager.rollback(backupCreated!.id)
+    expect(await fileExists(later)).toBe(false)
+    expect(await readFile(join(a.rolesDir, 'reviewer.md'), 'utf8')).toBe('# Reviewer v1\n')
+  })
 
   it('keeps a conflict open if the file became unreadable before choosing local', async () => {
     const { a, b } = await makePair()

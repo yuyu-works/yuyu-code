@@ -1583,7 +1583,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
-    agentId: pending?.agentId ?? session.agentId,
+    agentId: modeAgentId,
   })
   const modeControl = side?.mode ?? ownModeControl
 
@@ -3654,18 +3654,17 @@ function ComposerInner({
           !side && (
             <>
               <ComposerSlot box={box} />
-              {!starting && (
-                <PromptStashControl
-                  scopeKey={stash.scopeKey}
-                  items={stash.items}
-                  draft={stash.draft}
-                  disabled={stash.disabled}
-                  onStash={stash.stashCurrent}
-                  onRestore={stash.restoreEntry}
-                  onRemove={stash.removeEntry}
-                  onClearAll={stash.clearAll}
-                />
-              )}
+              <PromptStashControl
+                scopeKey={stash.scopeKey}
+                items={stash.items}
+                draft={stash.draft}
+                starting={starting}
+                disabled={stash.disabled}
+                onStash={stash.stashCurrent}
+                onRestore={stash.restoreEntry}
+                onRemove={stash.removeEntry}
+                onClearAll={stash.clearAll}
+              />
               {controls && (
                 <OptionMenus
                   options={rightOthers}
@@ -3778,9 +3777,7 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-          originFullAccess={
-            typeof mode?.value === 'string' && isFullAccessMode(mode.value, session.agentId)
-          }
+          originFullAccess={isFullAccessMode(mode?.value, modeAgentId)}
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

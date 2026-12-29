@@ -14,12 +14,18 @@ import {
 } from '@shared/attention-toast'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
-import { sessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
+import { emitAppEvent } from '@renderer/app/events'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
-import { openInboxItem } from '@renderer/features/inbox/inbox-store'
+import {
+  clearPendingInboxNotices,
+  tryHandleNoticeViaInbox,
+} from '@renderer/features/inbox/inbox-notify'
+import { openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
-import { pickSide } from '@renderer/features/side-window/side-actions'
+import { pickNoticeSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -116,6 +122,17 @@ function isNoticeVisible(notice: AttentionNotice): boolean {
     return shownLayoutSessions(view).includes(sid) && shownSides([sid]).includes(sideId)
   }
   if (shownLayoutSessions(view).includes(sid)) return true
+  if (notice.inboxItemId && view.main.kind === 'overview' && !view.settings.open) {
+    const { visibleMessage } = useInboxUiStore.getState()
+    if (
+      useOverviewUiStore.getState().tab === 'inbox' &&
+      visibleMessage?.itemId === notice.inboxItemId &&
+      visibleMessage.hostId === (notice.hostId ?? hostOfSessionKey(notice.sessionId)) &&
+      rawSessionId(visibleMessage.sessionId) === rawSessionId(notice.sessionId)
+    ) {
+      return true
+    }
+  }
   const activeBotId = shownBotId(view)
   return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
 }
@@ -129,18 +146,27 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   }
   if (command.kind === 'open-inbox-item') {
     if (openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)) return true
+    if (!command.sessionId) return false
+    emitAppEvent({
+      kind: 'open-notice-session',
+      sessionId: command.sessionId,
+      ...(command.hostId ? { hostId: command.hostId } : {}),
+    })
+    return true
   }
   if (!command.sessionId) return false
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
   const summary = useSessionsStore.getState().byId[sid]
+  if (!summary && command.sideSessionId) {
+    emitAppEvent({ ...command, kind: 'open-notice-session' })
+    return true
+  }
   if (!summary) return false
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
     openBotChat(summary.bot.botId, summary.id)
   } else {
     openSession(summary.id, summary.projectPath)
-    if (!isTaskAttentionNotice(notice) && notice.sideSessionId) {
-      pickSide(summary.id, resolveNoticeSessionId(notice.sideSessionId, notice.hostId))
-    }
+    if (command.sideSessionId) pickNoticeSide(summary.id, command.sideSessionId)
   }
   return true
 }
@@ -158,7 +184,13 @@ const controller = createAttentionToastController({
           const opened = openNoticeTarget(payload.latest)
           if (payload.hasMultiple) {
             if (opened) controller.pruneVisible()
-            else controller.removeKey(attentionNoticeKey(payload.latest))
+            // An old side link may only open the parent. Don't strand the other notices.
+            if (
+              !opened ||
+              (!isTaskAttentionNotice(payload.latest) && payload.latest.sideSessionId)
+            ) {
+              controller.removeKey(attentionNoticeKey(payload.latest))
+            }
           }
         },
       },
@@ -188,11 +220,19 @@ export function noticeOf(notice: AttentionNotice): void {
     )
     return
   }
+  // Side chat notices name their parent session. Its Inbox report is a different event.
+  if (
+    (isTaskAttentionNotice(notice) || !notice.sideSessionId) &&
+    tryHandleNoticeViaInbox(notice, resolveNoticeSessionId, () => controller.push(notice))
+  ) {
+    return
+  }
   controller.push(notice)
 }
 
 /** Dismisses the active attention toast and clears all merged notices at once. */
 export function dismissAllAttentionNotices(): boolean {
+  clearPendingInboxNotices()
   return controller.dismissAll()
 }
 
@@ -225,6 +265,9 @@ export function useAttentionNotices(): void {
     const offView = useViewStore.subscribe(() => {
       controller.pruneVisible()
     })
+    const offInbox = useInboxUiStore.subscribe((state, previous) => {
+      if (state.visibleMessage !== previous.visibleMessage) controller.pruneVisible()
+    })
     const offBots = useBotsStore.subscribe(() => {
       controller.pruneVisible()
     })
@@ -234,6 +277,7 @@ export function useAttentionNotices(): void {
     return () => {
       offAttention()
       offView()
+      offInbox()
       offBots()
       offSides()
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { threadResponse } from '../testing/fake-app-server'
+import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
+import { CodexConnection, type CodexConnectionTimings } from './connection'
 import { McpStartup } from './mcp-status'
 import type { McpServerStatus } from './protocol'
 import {
@@ -16,6 +17,155 @@ const serverStatus = (name: string, overrides: Partial<McpServerStatus> = {}): M
   toolsError: null,
   authStatus: 'bearerToken',
   ...overrides,
+})
+
+describe('[resume budget] Codex MCP verification', () => {
+  const threadId = 'resumed'
+  const mcpServers = [
+    { type: 'http' as const, name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] },
+  ]
+  const missing = { data: [], nextCursor: null }
+
+  async function restoring(
+    run: (server: FakeAppServer, connection: CodexConnection) => Promise<void>,
+    timings?: CodexConnectionTimings,
+  ) {
+    const server = new FakeAppServer()
+    const connection = new CodexConnection(
+      server.transport,
+      { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      null,
+      timings,
+    )
+    server.on('config/read', () => ({ config: {}, layers: [] }))
+    await connection.initialize('1.2.3')
+    vi.useFakeTimers()
+    try {
+      await run(server, connection)
+    } finally {
+      connection.close()
+      vi.useRealTimers()
+    }
+  }
+
+  it.each(['first page', 'next page', 'unsubscribe', 'retry', 'second check'])(
+    'keeps the restored thread when %s stalls within one shared deadline',
+    async (phase) => {
+      await restoring(async (server, connection) => {
+        const listed = Promise.withResolvers<void>()
+        const firstPage = Promise.withResolvers<void>()
+        const late = Promise.withResolvers<unknown>()
+        server.on('mcpServerStatus/list', async () => {
+          if (server.sent('mcpServerStatus/list').length > 1) return late.promise
+          listed.resolve()
+          if (phase === 'first page') return late.promise
+          await firstPage.promise
+          return phase === 'next page'
+            ? { data: [serverStatus('other')], nextCursor: 'next' }
+            : missing
+        })
+        server.on('thread/unsubscribe', () =>
+          phase === 'unsubscribe' ? late.promise : { status: 'notLoaded' },
+        )
+        server.on('thread/resume', () =>
+          phase === 'retry' && server.sent('thread/resume').length > 1
+            ? late.promise
+            : threadResponse(threadId),
+        )
+        const done = vi.fn()
+        void connection.resumeSession(threadId, '/project', { mcpServers }).then(done, done)
+        await listed.promise
+        await vi.advanceTimersByTimeAsync(4_000)
+        expect(done).not.toHaveBeenCalled()
+        firstPage.resolve()
+        await vi.advanceTimersByTimeAsync(1_001)
+        expect(done).toHaveBeenCalledWith(expect.objectContaining({ modelProvider: 'openai' }))
+        const retried = phase === 'retry' || phase === 'second check'
+        const pages = phase === 'next page' || phase === 'second check' ? 2 : 1
+        expect(server.sent('mcpServerStatus/list')).toHaveLength(pages)
+        const probes = server.sent('config/read').length
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(server.sent('config/read')).toHaveLength(probes)
+        late.resolve(phase === 'retry' ? threadResponse(threadId) : missing)
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(server.sent('thread/resume')).toHaveLength(retried ? 2 : 1)
+        expect(server.sent('thread/unsubscribe')).toHaveLength(
+          phase === 'unsubscribe' || retried ? 1 : 0,
+        )
+        expect(server.sent('mcpServerStatus/list')).toHaveLength(pages)
+        expect(connection.isClosed).toBe(false)
+      })
+    },
+  )
+
+  it('still recovers a missing server after a short startup grace period', async () => {
+    await restoring(
+      async (server, connection) => {
+        const listed = Promise.withResolvers<void>()
+        const starting = serverStatus('kettu', { runtimeStatus: 'starting', tools: {} })
+        server.on('mcpServerStatus/list', () => {
+          listed.resolve()
+          const count = server.sent('mcpServerStatus/list').length
+          if (count === 1) return { data: [starting], nextCursor: null }
+          return count === 2 ? missing : { data: [serverStatus('kettu')], nextCursor: null }
+        })
+        server.on('thread/unsubscribe', () => ({ status: 'notLoaded' }))
+        const resumed = connection.resumeSession(threadId, '/project', { mcpServers })
+        await listed.promise
+        await vi.advanceTimersByTimeAsync(51)
+        await resumed
+        expect(server.sent('thread/unsubscribe')).toHaveLength(1)
+        expect(server.sent('thread/resume')).toHaveLength(2)
+        expect(server.sent('mcpServerStatus/list')).toHaveLength(3)
+      },
+      { kettuMcpStartupWaitMs: 50 },
+    )
+  })
+
+  it('settles a stopped replay before the list arrives and permits reopening', async () => {
+    await restoring(async (server, connection) => {
+      const listed = Promise.withResolvers<void>()
+      const late = Promise.withResolvers<unknown>()
+      server.on('mcpServerStatus/list', () => {
+        listed.resolve()
+        return late.promise
+      })
+      const abort = new AbortController()
+      const done = vi.fn()
+      const options = { mcpServers, signal: abort.signal }
+      void connection.loadSession(threadId, '/project', options).then(done, done)
+      await listed.promise
+      abort.abort()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toHaveBeenCalledOnce()
+      server.on('mcpServerStatus/list', () => ({ data: [serverStatus('kettu')], nextCursor: null }))
+      await connection.resumeSession(threadId, '/project', { mcpServers })
+      late.resolve(missing)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(server.sent('thread/unsubscribe')).toHaveLength(0)
+      expect(server.sent('thread/resume')).toHaveLength(2)
+    })
+  })
+
+  it.each(['thread/status/changed', 'turn/started'])(
+    'does not unsubscribe after %s reports new work during the list request',
+    async (method) => {
+      await restoring(async (server, connection) => {
+        server.on('mcpServerStatus/list', () => {
+          const status = { type: 'active', activeFlags: [] }
+          server.notify(
+            method,
+            method === 'turn/started' ? { threadId, turn: turn('t') } : { threadId, status },
+          )
+          return missing
+        })
+        server.on('thread/unsubscribe', () => ({ status: 'notLoaded' }))
+        await connection.resumeSession(threadId, '/project', { mcpServers })
+        expect(server.sent('thread/unsubscribe')).toHaveLength(0)
+        expect(server.sent('thread/resume')).toHaveLength(1)
+      })
+    },
+  )
 })
 
 describe('codex resume-mcp helpers (#11236)', () => {

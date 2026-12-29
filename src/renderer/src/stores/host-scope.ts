@@ -863,7 +863,9 @@ function createScope(hostId: string): OtherScope {
       if (readOnly.length > 0) {
         throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
       }
-      const split = splitSettingsPatch(patch)
+      const split = splitSettingsPatch(patch, {
+        remoteGeneral: part.getState().part?.general ?? null,
+      })
       if (split.host) {
         const sent = split.host
         pending.push(sent)

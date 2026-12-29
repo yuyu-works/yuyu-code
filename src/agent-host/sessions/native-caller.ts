@@ -219,7 +219,11 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
     if (isReadOnlyModeValue(trimmed) || trimmed.toLowerCase() === 'plan') {
       return 'read'
     }
-    if (harness === 'opencode' && trimmed === 'build') return policyCap
+    if (harness === 'opencode') {
+      // OpenCode also lists custom primary agent IDs here. Only interpret known presets.
+      if (trimmed === 'build') return policyCap
+      if (trimmed !== 'default' && trimmed !== 'ask' && trimmed !== 'accept-edits') return null
+    }
     const modeLevel = requestedModeGrantLevel(record.agentId, trimmed)
     if (modeLevel !== null) return minGrantLevel(modeLevel, policyCap)
   }

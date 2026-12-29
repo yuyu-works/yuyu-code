@@ -25,18 +25,16 @@ import {
   resetInboxRequestsStore,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
-import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewBadge, useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
-import { useRoutinesStore } from '@renderer/stores/routines'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import * as sessions from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openOverview } from '@renderer/stores/view'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function makeDecisionHandOff(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
@@ -83,8 +81,12 @@ function makeDecisionHandOff(overrides: Partial<AgentInboxItem> = {}): AgentInbo
 
 beforeEach(() => {
   seedStores()
+  useOverviewUiStore.getState().resetForTests()
   inboxUndoQueue.clearForTest()
   useInboxUiStore.setState({
+    pendingMessage: null,
+    visibleMessage: null,
+    pendingRequest: null,
     selectedSenderKey: null,
     allClearShown: false,
     narrowOpened: false,
@@ -117,36 +119,10 @@ beforeEach(() => {
 
 afterEach(() => {
   inboxUndoQueue.clearForTest()
-  vi.restoreAllMocks()
   cleanup()
+  vi.restoreAllMocks()
   resetInboxRequestsStore()
-  useOverviewUiStore.setState(useOverviewUiStore.getInitialState())
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
-})
-
-it('renders empty quiet state cleanly in English and Simplified Chinese', async () => {
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
-  useSessionsStore.setState({ byId: {} })
-  useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
-  useBotsStore.setState({ requestsById: {} })
-  useRoutinesStore.setState({ byId: {}, order: [] })
-  useOverviewUiStore.getState().setTab('review', true)
-  for (const locale of ['en', 'zh-CN'] as const) {
-    await applyLanguage(locale)
-    const { container, unmount } = render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    expect(container.querySelector('.k-ov-queue-empty')?.textContent).toBe(
-      locale === 'en' ? 'Nothing waiting for review' : '现在没有待评审的条目',
-    )
-    expect(container.querySelector('.k-ov-empty-center__title')?.textContent).toBe(
-      locale === 'en' ? 'All caught up' : '待评审已清空',
-    )
-    unmount()
-  }
 })
 
 describe('Overview hand_off decision options (#13471)', () => {
@@ -155,7 +131,7 @@ describe('Overview hand_off decision options (#13471)', () => {
     async (locale) => {
       await applyLanguage(locale)
       vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
-      useSessionsStore.setState({ byId: {} })
+      sessions.useSessionsStore.setState({ byId: {} })
       const item = makeDecisionHandOff({
         sessionId: 'kettu-host:studio:running',
         unread: false,
@@ -164,82 +140,53 @@ describe('Overview hand_off decision options (#13471)', () => {
       useAgentInboxStore.setState({
         byId: { [item.id]: item, [other.id]: other },
         hosts: { [item.id]: 'studio', [other.id]: null },
+        loadedHosts: { local: true, studio: true },
+        supportsV2ByHost: { local: true, studio: true },
       })
+      // The commit also waits for the remote read receipt after sending the answer.
+      vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
       const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue({
         ...item,
         status: 'done',
         done: { answer: { option: 'opt_b', text: 'Go ahead' }, at: Date.now(), label: 'Plan B' },
       })
+
       expect(openInboxItem(item.id, null, 'running')).toBe(false)
       expect(openInboxItem(item.id, 'studio', 'different')).toBe(false)
       expect(openInboxItem('missing', 'studio', 'running')).toBe(false)
       expect(openInboxItem(item.id, 'studio', 'running')).toBe(true)
-      expect(useOverviewUiStore.getState()).toMatchObject({
-        tab: 'review',
-        hostFilter: 'studio',
-        pickedOpen: `msg:${item.id}`,
-      })
-      const { container } = render(
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().selectedSenderKey).toBe('studio:session:running')
+      render(
         <TooltipProvider>
-          <OverviewPage />
+          <InboxSenderList variant="activity" />
+          <InboxPage />
         </TooltipProvider>,
       )
       await settle()
-
-      expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe(item.title)
-      expect(container.textContent).not.toContain(other.title)
-      const first = container.querySelector<HTMLButtonElement>('[data-option="opt_a"]')!
-      const second = container.querySelector<HTMLButtonElement>('[data-option="opt_b"]')!
-      expect(first.querySelector('.k-ov-pill')).toBeTruthy()
-      expect(second.querySelector('.k-ov-pill')).toBeNull()
-      expect(first.textContent).toContain('Ship incrementally behind a flag')
-      expect(first.textContent).toContain('Low rollout risk')
-      expect(first.textContent).toContain('Requires flag cleanup later')
-      expect(first.getAttribute('aria-checked')).toBe('true')
-      fireEvent.click(second)
-      expect(first.getAttribute('aria-checked')).toBe('false')
-      expect(second.getAttribute('aria-checked')).toBe('true')
-      fireEvent.change(container.querySelector('.k-ov-note-input')!, {
+      fireEvent.change(screen.getByPlaceholderText(locale === 'en' ? 'Reply' : '回复'), {
         target: { value: 'Go ahead' },
       })
-      expect(answer).not.toHaveBeenCalled()
-      fireEvent.click(container.querySelector('[data-ov-primary]')!)
+      fireEvent.click(document.querySelector('[data-option-id="opt_b"]')!)
       await settle()
-      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { option: 'opt_b', text: 'Go ahead' })
+      expect(answer).not.toHaveBeenCalled()
+      await act(async () => {
+        await useInboxUiStore.getState().flushPendingCommit()
+      })
+      expect(answer).toHaveBeenCalledExactlyOnceWith(
+        item.id,
+        { option: 'opt_b', text: 'Go ahead' },
+        'Plan B',
+      )
     },
   )
-
-  it('shows the chosen option in resolved history without a second reply action', async () => {
-    await applyLanguage('en')
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
-    useSessionsStore.setState({ byId: {} })
-    const item = makeDecisionHandOff({
-      status: 'done',
-      unread: false,
-      done: { answer: { option: 'opt_b' }, at: Date.now(), label: 'Plan B' },
-    })
-    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
-    expect(openInboxItem(item.id, null, item.sessionId)).toBe(false)
-    useOverviewUiStore.getState().setTab('done')
-    const { container } = render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    expect(container.textContent).toContain(item.title)
-    expect(container.textContent).toContain('Plan B')
-    expect(container.querySelector('[data-option]')).toBeNull()
-    expect(container.querySelector('.k-ov-note-input')).toBeNull()
-    expect(container.querySelector('[data-ov-primary]')).toBeNull()
-  })
 })
 
 describe('Inbox hand_off decision options (#13471)', () => {
   it.each(['en', 'zh-CN'] as const)(
     'renders clickable option buttons with recommended badge, summary, pros, and cons (%s)',
     async (locale) => {
-      applyLanguage(locale)
+      await applyLanguage(locale)
       const item = makeDecisionHandOff()
       useAgentInboxStore.setState({
         byId: { [item.id]: item },
@@ -277,7 +224,7 @@ describe('Inbox hand_off decision options (#13471)', () => {
   )
 
   it('sends the selected option (and optional note) back to the originating session via Undo commit', async () => {
-    applyLanguage('en')
+    await applyLanguage('en')
     const item = makeDecisionHandOff({ unread: false })
     useAgentInboxStore.setState({
       byId: { [item.id]: item },
@@ -362,7 +309,7 @@ describe('Inbox hand_off decision options (#13471)', () => {
   })
 
   it('shows answered decision options as read-only with the chosen option marked', async () => {
-    applyLanguage('en')
+    await applyLanguage('en')
     const answered = makeDecisionHandOff({
       status: 'done',
       unread: false,
@@ -481,7 +428,7 @@ describe('Inbox request bar answers', () => {
       permissionResult: null,
       permission: {
         requestId: `req-${id}`,
-        risk: 'risky',
+        risk: 'safe',
         options: [
           { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { id: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -491,7 +438,7 @@ describe('Inbox request bar answers', () => {
   }
 
   function Badge() {
-    return <output>{useOverviewBadge().waiting}</output>
+    return <output>{useOverviewNavBadge().waiting}</output>
   }
 
   // A permission card can live in a protected shadow root.
@@ -505,11 +452,16 @@ describe('Inbox request bar answers', () => {
       .flatMap((root) => [...root.querySelectorAll('button')])
       .find((button) => button.textContent === 'Allow once')
 
-  async function openRequests(entries: ToolEntry[], respond = () => Promise.resolve()) {
+  async function openRequests(
+    entries: ToolEntry[],
+    respond = () => Promise.resolve(),
+    read = (pending: ToolEntry[]) => pending,
+  ) {
     await applyLanguage('en')
     resetInboxRequestsStore()
+    useViewStore.setState({ main: { kind: 'session', sessionId: 'waiting' } })
     useTasksStore.setState({ summaries: {} })
-    const base = useSessionsStore.getState().byId.waiting!
+    const base = sessions.useSessionsStore.getState().byId.waiting!
     let hostEntries = entries
     const updateSummary = (next: ToolEntry[]) => {
       hostEntries = next
@@ -520,19 +472,21 @@ describe('Inbox request bar answers', () => {
         ...(next.length ? {} : { status: 'running' as const, attention: 'none' as const }),
       }
       observeInboxSessionSummary(summary)
-      useSessionsStore.setState({ byId: { waiting: summary } })
+      sessions.useSessionsStore.setState({ byId: { waiting: summary } })
     }
     updateSummary(entries)
     type HostRequest = (method: string, params: unknown) => Promise<unknown>
     const request = vi.fn<HostRequest>((method) => {
       if (method === 'sessions.requests') {
-        return Promise.resolve({ entries: hostEntries, askedAt: {}, suggestions: [] })
+        return Promise.resolve({ entries: read(hostEntries), askedAt: {}, suggestions: [] })
       }
       if (method === 'permissions.respond') return respond()
       return new Promise<never>(() => {})
     })
     Object.defineProperty(window, 'kettu', {
-      value: { ...api, agents: { ...api.agents, request } },
+      value: new Proxy(api, {
+        get: (target, key) => (key === 'agents' ? { request } : Reflect.get(target, key)),
+      }),
       configurable: true,
     })
     const { container } = render(
@@ -544,7 +498,7 @@ describe('Inbox request bar answers', () => {
     await settle()
     const bar = () => container.querySelector<HTMLButtonElement>('.k-ib-bar')
     const badge = () => container.querySelector('output')?.textContent
-    expect(badge()).toBe(String(entries.length))
+    expect(badge()).toBe('1')
     fireEvent.click(bar()!)
     await settle()
     return { request, updateSummary, bar, badge }
@@ -587,11 +541,45 @@ describe('Inbox request bar answers', () => {
     expect(badge()).toBe('0')
   })
 
+  it('offers retry for the remaining request after the first answer and a failed read', async () => {
+    const second = permission('b')
+    let unavailable = false
+    const read = (entries: ToolEntry[]) => {
+      if (unavailable) throw new Error('Host busy')
+      return entries
+    }
+    const { updateSummary, bar, badge } = await openRequests(
+      [permission('a'), second],
+      undefined,
+      read,
+    )
+    const button = allow()
+    if (button === undefined) throw new Error('Missing first request')
+    fireEvent.click(button)
+    await settle()
+    expect(commands()).toEqual(['echo b'])
+    unavailable = true
+    act(() => updateSummary([second]))
+    await settle()
+    expect(badge()).toBe('1')
+    expect(bar()?.textContent).toContain('1 needs you')
+    unavailable = false
+    const retry = roots()
+      .flatMap((root) => [...root.querySelectorAll('button')])
+      .find((action) => action.textContent === 'Retry')
+    if (retry === undefined) throw new Error('Missing retry action')
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + ANSWER_PAUSE_MS + 1)
+    fireEvent.click(retry)
+    await settle()
+    expect(commands()).toEqual(['echo b'])
+  })
+
   it('keeps both answers hidden when the summary confirms only the first', async () => {
     const first = permission('a')
     const second = permission('b')
     const { request, updateSummary, bar, badge } = await openRequests([first, second])
-    expect(bar()?.textContent).toContain('2 need you')
+    expect(bar()?.textContent).toContain('1 needs you')
     expect(commands()).toEqual(['echo a'])
     fireEvent.click(allow()!)
     await settle()
@@ -611,10 +599,10 @@ describe('Inbox request bar answers', () => {
     expect(bar()).toBeNull()
     expect(screen.getByRole('button', { name: 'Ask to pause' })).toBeTruthy()
 
-    // A slow host still lists the second request after confirming only the first.
+    // The stale second request must not bring the answered session back to either count.
     act(() => updateSummary([second]))
     await settle()
-    expect(badge()).toBe('1')
+    expect(badge()).toBe('0')
     expect(useInboxRequestsStore.getState().bySession.waiting?.entries).toEqual([second])
     expect(bar()).toBeNull()
     expect(allow()).toBeUndefined()

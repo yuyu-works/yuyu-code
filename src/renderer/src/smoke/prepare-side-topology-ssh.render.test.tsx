@@ -9,6 +9,9 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { readDraft } from '@renderer/features/session/composer/drafts'
 import {
   discardPrepared,
+  enterNewSession,
+  hostRestarted,
+  leaveNewSession,
   prepareFor,
   retryPrepare,
   usePrepareFor,
@@ -108,6 +111,82 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     Object.assign(window.kettu, { agents: originalAgents, hosts: originalHosts })
     guard.restore()
   })
+
+  it.each(['same project', 'changed project', 'second reconnect'])(
+    'restarts only an unchanged prepared draft under Settings (%s)',
+    async (scenario) => {
+      const changed = scenario === 'changed project'
+      const reconnect = scenario === 'second reconnect'
+      const stale = Promise.withResolvers<void>()
+      const paths: string[] = []
+      Object.assign(window.kettu, {
+        agents: {
+          ...originalAgents,
+          request: (method: string, params: { projectPath: string }) => {
+            if (method !== 'sessions.prepare') return Promise.resolve(undefined)
+            paths.push(params.projectPath)
+            const summary = {
+              id: `prepared-${paths.length}`,
+              agentId: 'claude-code',
+              projectPath: params.projectPath,
+              status: 'ready',
+              prepared: {
+                openedAt: Date.now(),
+                config: [],
+                commands: [{ name: 'review', description: 'Review changes' }],
+              },
+            }
+            if (reconnect && paths.length === 2) return stale.promise.then(() => summary)
+            return Promise.resolve(summary)
+          },
+        },
+      })
+      function Harness({ path }: { path: string }) {
+        usePrepareFor({
+          hostId: null,
+          agentId: 'claude-code' as AgentId,
+          projectPath: path,
+          parentId: null,
+        })
+        return null
+      }
+      const first = '/repo/first'
+      const last = changed ? '/repo/last' : first
+      enterNewSession()
+      try {
+        const view = render(<Harness path={first} />, guard.rootOptions)
+        await settle()
+        expect(paths).toEqual([first])
+        act(() => openSettings('migration'))
+        if (changed) {
+          view.rerender(<Harness path="/repo/other" />)
+          view.rerender(<Harness path={last} />)
+        }
+        await act(async () => {
+          hostRestarted()
+          await settle()
+        })
+        expect(paths).toEqual(changed ? [first] : [first, first])
+        if (reconnect) {
+          await act(async () => {
+            hostRestarted()
+            stale.resolve()
+            await settle()
+          })
+          expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prepared-3')
+        }
+        if (!changed) {
+          const prepared = useAgentOptionsStore.getState().prepared?.summary?.prepared
+          expect(prepared?.commands?.[0]?.name).toBe('review')
+        }
+        act(() => closeSettings())
+        await settle()
+        expect(paths).toEqual(reconnect ? [first, first, first] : [first, last])
+      } finally {
+        leaveNewSession()
+      }
+    },
+  )
 
   it('suppresses usePrepareFor prewarming while Settings cover is open and resumes on close (#12487)', async () => {
     const prepareCalls: unknown[] = []

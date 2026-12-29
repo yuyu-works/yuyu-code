@@ -1,70 +1,34 @@
-// Request-to-row model, batch eligibility, and badge counting for Overview and the Request Bar.
+// Request-to-item projection for the Request Bar, Swarm approvals, and waiting-card pauses.
 
-import type { TFunction } from 'i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import {
-  countBlockingHomeBadge,
-  formatHomeBadgeCount,
-  hasOwnBlockingTaskNeed,
-} from '@shared/home-inbox'
-import { commandOf, filesOf, howShown } from '@shared/asked-text'
-import { approvalInputOf } from '@shared/command-input'
-import { hidesText } from '@shared/hidden-text'
-import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
-import { textWidth } from '@shared/text-width'
-import {
-  askedAccessOf,
-  ONE_LINE_CELLS,
-  previewsCommand,
-  type AgentId,
-  type PendingPermission,
-  type ThreadEntry,
-  type ThreadState,
-  type ToolContent,
-  type ToolEntry,
-  type ToolKind,
-} from '@shared/thread'
-import { modelWaitKind } from '@shared/turn-phase'
+import { formatHomeBadgeCount, hasOwnBlockingTaskNeed } from '@shared/home-inbox'
+import type { AgentId, PendingPermission, ThreadEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
-import { relativePath } from '@renderer/lib/format'
 import { hostOfSessionKey } from '@shared/session-keys'
-import { hostOfPath } from '@renderer/lib/host-paths'
-import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
-import { isCommandEcho } from '@renderer/features/session/entries/shell'
+import { mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import { displayServerName } from '@shared/yuyu/tool-labels'
-import { toolTitle } from '@renderer/lib/host-words'
 import { currentLocale } from '@renderer/lib/i18n'
-import { replyLine, type OverviewRow, type OverviewRowsOptions } from '../overview/model'
+import { toolTitle } from '@renderer/lib/host-words'
+import { relativePath } from '@renderer/lib/format'
+import { hostOfPath } from '@renderer/lib/host-paths'
 
 export type InboxRequestKind =
   'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'access' | 'step' | 'task'
 
-export type InboxFilterKind =
-  'all' | 'permission' | 'decision' | 'question' | 'plan' | 'form' | 'workflow' | 'task'
-
 export type PermissionRiskLevel = 'safe' | 'risky' | 'destructive'
 
-export interface BatchPermissionOptions {
-  requestId: string
-  allowOnceId: string
-  denyId: string
-}
-
-interface InboxItemBase {
+interface InboxRequestBase {
   key: string
   hostId: string | null
   requestKind: InboxRequestKind
-  filterKind: Exclude<InboxFilterKind, 'all'>
   risk: PermissionRiskLevel | null
-  batchEligible: boolean
-  batchOptions: BatchPermissionOptions | null
   monoTitle: boolean
   title: string
   subtitleSession: string
   askedAt: number
 }
 
-export interface InboxEntryItem extends InboxItemBase {
+export interface InboxEntryItem extends InboxRequestBase {
   source: 'entry'
   sessionId: string
   entryId: string
@@ -74,11 +38,9 @@ export interface InboxEntryItem extends InboxItemBase {
   agentId: AgentId
   agentHostId: string | null
   projectPath: string
-  /** True when the detail pane should show the agent's last message above the card. */
-  showLastMessage: boolean
 }
 
-export interface InboxSuggestionItem extends InboxItemBase {
+export interface InboxSuggestionItem extends InboxRequestBase {
   source: 'suggestion'
   sessionId: string
   suggestion: WorkflowSuggestion
@@ -88,14 +50,13 @@ export interface InboxSuggestionItem extends InboxItemBase {
   projectPath: string
 }
 
-export interface InboxTaskItem extends InboxItemBase {
+export interface InboxTaskItem extends InboxRequestBase {
   source: 'task'
   task: TaskSummary
   projectPath: string
-  row: Extract<OverviewRow, { kind: 'task' }>
 }
 
-export interface InboxLoadingItem extends InboxItemBase {
+export interface InboxLoadingItem extends InboxRequestBase {
   source: 'loading'
   sessionId: string
   summary: SessionSummary
@@ -108,15 +69,6 @@ export interface InboxLoadingItem extends InboxItemBase {
 
 export type InboxRequestItem =
   InboxEntryItem | InboxSuggestionItem | InboxTaskItem | InboxLoadingItem
-
-export interface OverviewBadgeCounts {
-  waiting: number
-}
-
-export interface SettledOutcome {
-  kind: 'allowed' | 'denied' | 'answered'
-  deviceName: string | null
-}
 
 /** Resolves a permission's three-tier risk, preferring `risk` over legacy boolean `risky`. */
 export function permissionRiskOf(
@@ -171,100 +123,9 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
   }
 }
 
-export interface BatchEntryDetails {
-  title?: string
-  displayTitle?: string
-  locations?: { path: string; line?: number }[]
-  content?: ToolContent[]
-  rawInput?: string
-  projectPath?: string
-}
-
 /** Whether host-side `rawInputText` truncated the input at 64 KiB (`\n…`). */
 export function isTruncatedRawInput(rawInput: string | null | undefined): boolean {
   return typeof rawInput === 'string' && rawInput.endsWith('\n…')
-}
-
-function fitsOneLine(text: string): boolean {
-  return !/[\r\n]/.test(text) && textWidth(text) <= ONE_LINE_CELLS
-}
-
-/**
- * Extracts batch allow-once and deny option ids strictly for unflagged (`safe`) single-file reads
- * with no unshown rawInput, or non-MCP single-step shell commands that fit on one line with no
- * hidden characters or truncated input.
- */
-export function batchOptionsOf(
-  toolKind: ToolKind,
-  permission: PendingPermission | null | undefined,
-  isPlainPermission: boolean,
-  details?: BatchEntryDetails,
-): BatchPermissionOptions | null {
-  if (!isPlainPermission || !permission || !details) return null
-  if (permissionRiskOf(toolKind, permission) !== 'safe') return null
-  if (toolKind !== 'read' && toolKind !== 'execute') return null
-
-  const allowOnce = permission.options.find((option) => option.kind === 'allow_once')
-  const deny =
-    permission.options.find((option) => option.kind === 'reject_once') ??
-    permission.options.find((option) => option.kind === 'reject_always')
-  if (!allowOnce || !deny) return null
-
-  const out: BatchPermissionOptions = {
-    requestId: permission.requestId,
-    allowOnceId: allowOnce.id,
-    denyId: deny.id,
-  }
-
-  const locations = details.locations ?? []
-  const content = details.content ?? []
-  const rawInput = details.rawInput
-  const title = details.title ?? ''
-  const shownTitle = details.displayTitle ?? title
-
-  if (isTruncatedRawInput(rawInput)) return null
-  if (rawInput && rawInput.split('\n').some(hidesText)) return null
-  if (content.some((item) => item.type === 'diff')) return null
-  if (title && isMcpToolDisplay({ title, rawInput })) return null
-
-  const files = filesOf({ locations, content })
-  if (files.length > 1) return null
-  if (files.some((file) => /[\r\n]/.test(file) || file.split('\n').some(hidesText))) return null
-  if (shownTitle && howShown(shownTitle, fitsOneLine(shownTitle)) !== 'whole') return null
-
-  if (toolKind === 'execute') {
-    if (!isRealCommandInput({ toolKind, title, rawInput, content })) return null
-    const command = commandOf(rawInput)
-    if (command === null) return null
-    if (howShown(command, !previewsCommand(command) && !/\r/.test(command)) !== 'whole') {
-      return null
-    }
-    if (content.some((item) => !isCommandEcho(item, command))) return null
-    return out
-  }
-
-  // Only single-file reads with nothing hidden in rawInput qualify for batch allow.
-  if (content.length > 0) return null
-  if (files.length !== 1) return null
-  if (
-    unshownRawParams({
-      toolKind,
-      title,
-      rawInput,
-      locations,
-      content,
-      projectPath: details.projectPath,
-    }) !== null
-  ) {
-    return null
-  }
-  const target = shownTitle || files[0]!
-  return howShown(target, fitsOneLine(target)) === 'whole' ? out : null
-}
-
-/** Whether an Inbox item is eligible for batch Allow once / Deny. */
-export function isBatchEligible(item: InboxRequestItem): boolean {
-  return item.batchEligible && item.batchOptions !== null
 }
 
 function firstLine(text: string): string {
@@ -337,339 +198,6 @@ function toolDisplayTitle(
   }
 }
 
-/** Converts a waiting `ThreadEntry` into an Inbox request row, or null if not waiting. */
-export function entryToInboxItem(
-  entry: ThreadEntry,
-  summary: SessionSummary,
-  askedAt: number | undefined,
-  workSummary?: SessionSummary,
-): InboxEntryItem | null {
-  if (!isEntryWaiting(entry)) return null
-  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
-  const waitAt = askedAt ?? summary.updatedAt
-  const sessionName = plainSessionName(summary)
-
-  if (entry.kind === 'tool' && entry.permission) {
-    const { permission } = entry
-    if (permission.plan) {
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId,
-        agentId: summary.agentId,
-        agentHostId: hostId,
-        projectPath: summary.projectPath,
-        requestKind: 'plan',
-        filterKind: 'plan',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title: planTitle(permission.plan.markdown, sessionName),
-        subtitleSession: sessionName,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    if (permission.elicitation) {
-      const title =
-        firstLine(permission.elicitation.message) ||
-        displayServerName(permission.elicitation.server, currentLocale())
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId,
-        agentId: summary.agentId,
-        agentHostId: hostId,
-        projectPath: summary.projectPath,
-        requestKind: 'form',
-        filterKind: 'form',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title,
-        subtitleSession: sessionName,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    if (permission.questions || entry.question !== undefined) {
-      const fallback = toolTitle(entry)
-      const q = permission.questions?.[0]?.question ?? entry.question ?? fallback
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId,
-        agentId: summary.agentId,
-        agentHostId: hostId,
-        projectPath: summary.projectPath,
-        requestKind: 'question',
-        filterKind: 'question',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title: firstLine(q) || fallback,
-        subtitleSession: sessionName,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    const risk = permissionRiskOf(entry.toolKind, permission)
-    // A row has no room for the access a request asks for, so only its card allows it.
-    const plain = askedAccessOf(entry) === null
-    const display = toolDisplayTitle(entry, summary.projectPath)
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain, {
-      title: entry.title,
-      displayTitle: display.title,
-      locations: entry.locations,
-      content: entry.content,
-      rawInput: approvalInputOf(entry),
-      projectPath: summary.projectPath,
-    })
-    return {
-      source: 'entry',
-      key: `${summary.id}:${entry.id}`,
-      sessionId: summary.id,
-      entryId: entry.id,
-      entry,
-      summary,
-      hostId,
-      agentId: summary.agentId,
-      agentHostId: hostId,
-      projectPath: summary.projectPath,
-      requestKind: 'permission',
-      filterKind: 'permission',
-      risk,
-      batchEligible: batchOptions !== null,
-      batchOptions,
-      monoTitle: display.mono,
-      title: display.title,
-      subtitleSession: sessionName,
-      askedAt: waitAt,
-      showLastMessage: true,
-    }
-  }
-
-  if (entry.kind === 'bot_work_request' && entry.permission) {
-    const { permission } = entry
-    const workPath = workSummary?.projectPath ?? summary.projectPath
-    const sub = entry.workSessionTitle || sessionName
-    if (permission.plan) {
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId: entry.workHostId ?? hostId,
-        agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
-        projectPath: workPath,
-        requestKind: 'plan',
-        filterKind: 'plan',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title: planTitle(permission.plan.markdown, sub),
-        subtitleSession: sub,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    if (permission.elicitation) {
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId: entry.workHostId ?? hostId,
-        agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
-        projectPath: workPath,
-        requestKind: 'form',
-        filterKind: 'form',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title:
-          firstLine(permission.elicitation.message) ||
-          displayServerName(permission.elicitation.server, currentLocale()),
-        subtitleSession: sub,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    if (permission.questions) {
-      const fallback = toolTitle({
-        title: entry.toolTitle,
-        titleTemplate: entry.toolTitleTemplate,
-        toolKind: entry.toolKind,
-        rawInput: entry.rawInput,
-      })
-      const q = permission.questions[0]?.question ?? fallback
-      return {
-        source: 'entry',
-        key: `${summary.id}:${entry.id}`,
-        sessionId: summary.id,
-        entryId: entry.id,
-        entry,
-        summary,
-        hostId: entry.workHostId ?? hostId,
-        agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
-        projectPath: workPath,
-        requestKind: 'question',
-        filterKind: 'question',
-        risk: null,
-        batchEligible: false,
-        batchOptions: null,
-        monoTitle: false,
-        title: firstLine(q) || fallback,
-        subtitleSession: sub,
-        askedAt: waitAt,
-        showLastMessage: false,
-      }
-    }
-    const risk = permissionRiskOf(entry.toolKind, permission)
-    // A row has no room for the access a request asks for, so only its card allows it.
-    const plain = askedAccessOf(entry) === null
-    const display = toolDisplayTitle(
-      {
-        toolKind: entry.toolKind,
-        title: entry.toolTitle,
-        titleTemplate: entry.toolTitleTemplate,
-        locations: entry.locations,
-        rawInput: entry.rawInput,
-      },
-      workPath,
-    )
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain, {
-      title: entry.toolTitle,
-      displayTitle: display.title,
-      locations: entry.locations,
-      content: entry.content,
-      rawInput: approvalInputOf(entry),
-      projectPath: workPath,
-    })
-    return {
-      source: 'entry',
-      key: `${summary.id}:${entry.id}`,
-      sessionId: summary.id,
-      entryId: entry.id,
-      entry,
-      summary,
-      ...(workSummary ? { workSummary } : {}),
-      hostId: entry.workHostId ?? hostId,
-      agentId: entry.workAgentId,
-      agentHostId: entry.workHostId,
-      projectPath: workPath,
-      requestKind: 'permission',
-      filterKind: 'permission',
-      risk,
-      batchEligible: batchOptions !== null,
-      batchOptions,
-      monoTitle: display.mono,
-      title: display.title,
-      subtitleSession: sub,
-      askedAt: waitAt,
-      showLastMessage: true,
-    }
-  }
-
-  if (entry.kind === 'decision') {
-    return {
-      source: 'entry',
-      key: `${summary.id}:${entry.id}`,
-      sessionId: summary.id,
-      entryId: entry.id,
-      entry,
-      summary,
-      hostId,
-      agentId: summary.agentId,
-      agentHostId: hostId,
-      projectPath: summary.projectPath,
-      requestKind: 'decision',
-      filterKind: 'decision',
-      risk: null,
-      batchEligible: false,
-      batchOptions: null,
-      monoTitle: false,
-      title: entry.title || sessionName,
-      subtitleSession: sessionName,
-      askedAt: waitAt,
-      showLastMessage: false,
-    }
-  }
-
-  if (entry.kind === 'genui') {
-    return {
-      source: 'entry',
-      key: `${summary.id}:${entry.id}`,
-      sessionId: summary.id,
-      entryId: entry.id,
-      entry,
-      summary,
-      hostId,
-      agentId: summary.agentId,
-      agentHostId: hostId,
-      projectPath: summary.projectPath,
-      requestKind: 'form',
-      filterKind: 'form',
-      risk: null,
-      batchEligible: false,
-      batchOptions: null,
-      monoTitle: false,
-      title: entry.title || sessionName,
-      subtitleSession: sessionName,
-      askedAt: waitAt,
-      showLastMessage: false,
-    }
-  }
-
-  const meta = accessEntryMeta(entry, sessionName)
-  return {
-    source: 'entry',
-    key: `${summary.id}:${entry.id}`,
-    sessionId: summary.id,
-    entryId: entry.id,
-    entry,
-    summary,
-    hostId,
-    agentId: summary.agentId,
-    agentHostId: hostId,
-    projectPath: summary.projectPath,
-    requestKind: meta.requestKind,
-    filterKind: 'permission',
-    risk: null,
-    batchEligible: false,
-    batchOptions: null,
-    monoTitle: meta.mono,
-    title: meta.title,
-    subtitleSession: sessionName,
-    askedAt: waitAt,
-    showLastMessage: false,
-  }
-}
-
 function accessEntryMeta(
   entry: ThreadEntry,
   fallback: string,
@@ -719,11 +247,7 @@ function accessEntryMeta(
     case 'routine_change':
       return { requestKind: 'access', title: entry.routine.name || fallback, mono: false }
     case 'mcp_change':
-      return {
-        requestKind: 'access',
-        title: entry.server?.name ?? fallback,
-        mono: false,
-      }
+      return { requestKind: 'access', title: entry.server?.name ?? fallback, mono: false }
     case 'extension_change':
       return {
         requestKind: 'access',
@@ -750,11 +274,7 @@ function accessEntryMeta(
         mono: false,
       }
     case 'bot_channel_reply':
-      return {
-        requestKind: 'access',
-        title: entry.chatTitle ?? entry.channelTitle,
-        mono: false,
-      }
+      return { requestKind: 'access', title: entry.chatTitle ?? entry.channelTitle, mono: false }
     case 'ssh_access':
       return {
         requestKind: 'access',
@@ -772,7 +292,282 @@ function accessEntryMeta(
   }
 }
 
-/** Converts a waiting `WorkflowSuggestion` into an Inbox request row. */
+/** Converts a waiting `ThreadEntry` into a request item, or null if not waiting. */
+export function entryToInboxItem(
+  entry: ThreadEntry,
+  summary: SessionSummary,
+  askedAt: number | undefined,
+  workSummary?: SessionSummary,
+): InboxEntryItem | null {
+  if (!isEntryWaiting(entry)) return null
+  const hostId = hostOfSessionKey(summary.id) ?? hostOfPath(summary.projectPath)
+  const waitAt = askedAt ?? summary.updatedAt
+  const sessionName = plainSessionName(summary)
+
+  if (entry.kind === 'tool' && entry.permission) {
+    const { permission } = entry
+    if (permission.plan) {
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        hostId,
+        agentId: summary.agentId,
+        agentHostId: hostId,
+        projectPath: summary.projectPath,
+        requestKind: 'plan',
+        risk: null,
+        monoTitle: false,
+        title: planTitle(permission.plan.markdown, sessionName),
+        subtitleSession: sessionName,
+        askedAt: waitAt,
+      }
+    }
+    if (permission.elicitation) {
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        hostId,
+        agentId: summary.agentId,
+        agentHostId: hostId,
+        projectPath: summary.projectPath,
+        requestKind: 'form',
+        risk: null,
+        monoTitle: false,
+        title:
+          firstLine(permission.elicitation.message) ||
+          displayServerName(permission.elicitation.server, currentLocale()),
+        subtitleSession: sessionName,
+        askedAt: waitAt,
+      }
+    }
+    if (permission.questions || entry.question !== undefined) {
+      const fallback = toolTitle(entry)
+      const q = permission.questions?.[0]?.question ?? entry.question ?? fallback
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        hostId,
+        agentId: summary.agentId,
+        agentHostId: hostId,
+        projectPath: summary.projectPath,
+        requestKind: 'question',
+        risk: null,
+        monoTitle: false,
+        title: firstLine(q) || fallback,
+        subtitleSession: sessionName,
+        askedAt: waitAt,
+      }
+    }
+    const risk = permissionRiskOf(entry.toolKind, permission)
+    const display = toolDisplayTitle(entry, summary.projectPath)
+    return {
+      source: 'entry',
+      key: `${summary.id}:${entry.id}`,
+      sessionId: summary.id,
+      entryId: entry.id,
+      entry,
+      summary,
+      hostId,
+      agentId: summary.agentId,
+      agentHostId: hostId,
+      projectPath: summary.projectPath,
+      requestKind: 'permission',
+      risk,
+      monoTitle: display.mono,
+      title: display.title,
+      subtitleSession: sessionName,
+      askedAt: waitAt,
+    }
+  }
+
+  if (entry.kind === 'bot_work_request' && entry.permission) {
+    const { permission } = entry
+    const workPath = workSummary?.projectPath ?? summary.projectPath
+    // A remote Bot records its ID for this computer. The resolved work session uses our IDs.
+    const workHost = workSummary
+      ? (hostOfSessionKey(workSummary.id) ?? hostOfPath(workSummary.projectPath))
+      : (entry.workHostId ?? hostId)
+    const sub = entry.workSessionTitle || sessionName
+    if (permission.plan) {
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        workSummary,
+        hostId: workHost,
+        agentId: entry.workAgentId,
+        agentHostId: workHost,
+        projectPath: workPath,
+        requestKind: 'plan',
+        risk: null,
+        monoTitle: false,
+        title: planTitle(permission.plan.markdown, sub),
+        subtitleSession: sub,
+        askedAt: waitAt,
+      }
+    }
+    if (permission.elicitation) {
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        workSummary,
+        hostId: workHost,
+        agentId: entry.workAgentId,
+        agentHostId: workHost,
+        projectPath: workPath,
+        requestKind: 'form',
+        risk: null,
+        monoTitle: false,
+        title:
+          firstLine(permission.elicitation.message) ||
+          displayServerName(permission.elicitation.server, currentLocale()),
+        subtitleSession: sub,
+        askedAt: waitAt,
+      }
+    }
+    if (permission.questions) {
+      const fallback = toolTitle({
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        toolKind: entry.toolKind,
+        rawInput: entry.rawInput,
+      })
+      const q = permission.questions[0]?.question ?? fallback
+      return {
+        source: 'entry',
+        key: `${summary.id}:${entry.id}`,
+        sessionId: summary.id,
+        entryId: entry.id,
+        entry,
+        summary,
+        workSummary,
+        hostId: workHost,
+        agentId: entry.workAgentId,
+        agentHostId: workHost,
+        projectPath: workPath,
+        requestKind: 'question',
+        risk: null,
+        monoTitle: false,
+        title: firstLine(q) || fallback,
+        subtitleSession: sub,
+        askedAt: waitAt,
+      }
+    }
+    const risk = permissionRiskOf(entry.toolKind, permission)
+    const display = toolDisplayTitle(
+      {
+        toolKind: entry.toolKind,
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        locations: entry.locations,
+        rawInput: entry.rawInput,
+      },
+      workPath,
+    )
+    return {
+      source: 'entry',
+      key: `${summary.id}:${entry.id}`,
+      sessionId: summary.id,
+      entryId: entry.id,
+      entry,
+      summary,
+      workSummary,
+      hostId: workHost,
+      agentId: entry.workAgentId,
+      agentHostId: workHost,
+      projectPath: workPath,
+      requestKind: 'permission',
+      risk,
+      monoTitle: display.mono,
+      title: display.title,
+      subtitleSession: sub,
+      askedAt: waitAt,
+    }
+  }
+
+  if (entry.kind === 'decision') {
+    return {
+      source: 'entry',
+      key: `${summary.id}:${entry.id}`,
+      sessionId: summary.id,
+      entryId: entry.id,
+      entry,
+      summary,
+      hostId,
+      agentId: summary.agentId,
+      agentHostId: hostId,
+      projectPath: summary.projectPath,
+      requestKind: 'decision',
+      risk: null,
+      monoTitle: false,
+      title: entry.title || sessionName,
+      subtitleSession: sessionName,
+      askedAt: waitAt,
+    }
+  }
+
+  if (entry.kind === 'genui') {
+    return {
+      source: 'entry',
+      key: `${summary.id}:${entry.id}`,
+      sessionId: summary.id,
+      entryId: entry.id,
+      entry,
+      summary,
+      hostId,
+      agentId: summary.agentId,
+      agentHostId: hostId,
+      projectPath: summary.projectPath,
+      requestKind: 'form',
+      risk: null,
+      monoTitle: false,
+      title: entry.title || sessionName,
+      subtitleSession: sessionName,
+      askedAt: waitAt,
+    }
+  }
+
+  const meta = accessEntryMeta(entry, sessionName)
+  return {
+    source: 'entry',
+    key: `${summary.id}:${entry.id}`,
+    sessionId: summary.id,
+    entryId: entry.id,
+    entry,
+    summary,
+    hostId,
+    agentId: summary.agentId,
+    agentHostId: hostId,
+    projectPath: summary.projectPath,
+    requestKind: meta.requestKind,
+    risk: null,
+    monoTitle: meta.mono,
+    title: meta.title,
+    subtitleSession: sessionName,
+    askedAt: waitAt,
+  }
+}
+
+/** Converts a waiting `WorkflowSuggestion` into a request item. */
 export function suggestionToInboxItem(
   suggestion: WorkflowSuggestion,
   summary: SessionSummary,
@@ -793,10 +588,7 @@ export function suggestionToInboxItem(
     agentHostId: hostId,
     projectPath: summary.projectPath,
     requestKind: 'workflow',
-    filterKind: 'workflow',
     risk: null,
-    batchEligible: false,
-    batchOptions: null,
     monoTitle: false,
     title,
     subtitleSession: plainSessionName(summary),
@@ -804,10 +596,6 @@ export function suggestionToInboxItem(
   }
 }
 
-/**
- * Whether a running task needs the user on its own (person step, review, or blocked) rather than
- * only because a step session has `permissionCount > 0` (whose requests are listed individually).
- */
 export function hasOwnTaskNeed(
   task: TaskSummary,
   sessionsById?: Record<string, SessionSummary>,
@@ -815,168 +603,10 @@ export function hasOwnTaskNeed(
   return hasOwnBlockingTaskNeed(task, sessionsById)
 }
 
-/**
- * Home sidebar badge count across all connected hosts: counts ONLY blocking items (`Needs you`).
- * Non-blocking `agentInbox` messages and ready sessions never increment this count.
- */
-export function overviewBadgeCounts(
-  tasks: Record<string, TaskSummary>,
-  sessionsById: Record<string, SessionSummary>,
-  options?: OverviewRowsOptions,
-): OverviewBadgeCounts {
-  return { waiting: countBlockingHomeBadge(tasks, sessionsById, options?.bots) }
-}
-
-/** Formats a sidebar badge count with a 99+ cap. */
 export function formatBadgeCount(count: number): string {
   return formatHomeBadgeCount(count)
 }
 
-/** Counts Inbox waiting items by filter bucket. */
-export function countInboxByFilter(
-  items: readonly InboxRequestItem[],
-): Record<InboxFilterKind, number> {
-  const counts: Record<InboxFilterKind, number> = {
-    all: items.length,
-    permission: 0,
-    decision: 0,
-    question: 0,
-    plan: 0,
-    form: 0,
-    workflow: 0,
-    task: 0,
-  }
-  for (const item of items) counts[item.filterKind] += 1
-  return counts
-}
-
-/** Orders waiting items oldest-waiting or newest-waiting consistently (newest first, stable by key). */
 export function sortInboxItems(items: readonly InboxRequestItem[]): InboxRequestItem[] {
   return [...items].sort((a, b) => b.askedAt - a.askedAt || a.key.localeCompare(b.key))
-}
-
-/**
- * Returns the agent's last message before `entryId` within the current turn, for context above a
- * permission card. Returns null when the agent spoke nothing before asking.
- */
-export function lastAgentMessageBefore(
-  state: ThreadState | null | undefined,
-  entryId: string,
-): string | null {
-  if (!state) return null
-  const idx = state.order.indexOf(entryId)
-  const start = idx >= 0 ? idx - 1 : state.order.length - 1
-  for (let i = start; i >= 0; i--) {
-    const id = state.order[i]!
-    const entry = state.byId[id]
-    if (!entry) continue
-    if (entry.kind === 'user' && !entry.approval && !entry.kettu) break
-    if (entry.kind === 'agent') {
-      const text = entry.markdown.trim()
-      if (text) return text
-    }
-  }
-  return null
-}
-
-/** Summarizes a settled thread entry for the post-answer result banner and dimmed list row. */
-export function settledOutcomeOf(entry: ThreadEntry): SettledOutcome | null {
-  if (isEntryWaiting(entry)) return null
-  switch (entry.kind) {
-    case 'tool':
-    case 'bot_work_request': {
-      const result = entry.permissionResult
-      if (!result) return null
-      if (typeof result !== 'object') return { kind: 'denied', deviceName: null }
-      const deviceName = result.device?.name ?? null
-      if (result.questions) return { kind: 'answered', deviceName }
-      if (result.kind === 'allow_once' || result.kind === 'allow_always') {
-        return { kind: 'allowed', deviceName }
-      }
-      return { kind: 'denied', deviceName }
-    }
-    case 'browser_origin':
-    case 'device_access':
-    case 'surface_access':
-    case 'computer_app':
-    case 'project_mcp':
-    case 'project_hooks': {
-      const d = entry.decision
-      if (!d) return null
-      const allowed = d === 'session' || d === 'always' || d === 'allow'
-      return { kind: allowed ? 'allowed' : 'denied', deviceName: entry.device?.name ?? null }
-    }
-    case 'control_ask': {
-      if (!entry.outcome) return null
-      return {
-        kind: entry.outcome === 'done' ? 'allowed' : 'denied',
-        deviceName: entry.device?.name ?? null,
-      }
-    }
-    case 'genui':
-      return entry.status === 'submitted'
-        ? { kind: 'answered', deviceName: null }
-        : entry.status === 'dismissed'
-          ? { kind: 'denied', deviceName: null }
-          : null
-    case 'decision':
-      if (entry.status === 'answered' && entry.answer) {
-        return {
-          kind: entry.answer.kind === 'none' ? 'denied' : 'answered',
-          deviceName: entry.answer.device?.name ?? null,
-        }
-      }
-      return entry.status === 'withdrawn' || entry.status === 'expired'
-        ? { kind: 'denied', deviceName: null }
-        : null
-    case 'bot_channel_reply':
-      return entry.state === 'sent'
-        ? { kind: 'allowed', deviceName: null }
-        : { kind: 'denied', deviceName: null }
-    case 'memory':
-      return entry.status === 'accepted' || entry.status === 'written'
-        ? { kind: 'allowed', deviceName: null }
-        : { kind: 'denied', deviceName: null }
-    case 'file_access':
-      if (!entry.outcome) return null
-      return {
-        kind: entry.outcome === 'granted' || entry.outcome === 'copied' ? 'allowed' : 'denied',
-        deviceName: null,
-      }
-    default:
-      return { kind: 'answered', deviceName: null }
-  }
-}
-
-/** What a session quiet on the model's side says, in the words the sidebar uses; null otherwise. */
-export function modelWaitText(
-  t: TFunction<'overview'>,
-  summary: Pick<SessionSummary, 'phase' | 'modelWait'> | undefined,
-): string | null {
-  if (summary?.phase !== 'waiting_model') return null
-  if (summary.modelWait?.attempt !== undefined) {
-    return t('now.retryingModel', { attempt: summary.modelWait.attempt })
-  }
-  return t(
-    modelWaitKind(summary.modelWait) === 'preparing' ? 'now.preparingNext' : 'now.waitingModel',
-  )
-}
-
-/** Extracts a concise live status line for a session that just resumed after an answer. */
-export function liveActivityOf(
-  state: ThreadState | null | undefined,
-  projectPath: string,
-): string | null {
-  if (!state) return null
-  for (let i = state.order.length - 1; i >= 0; i--) {
-    const entry = state.byId[state.order[i]!]
-    if (!entry) continue
-    if (entry.kind === 'tool' && (entry.status === 'in_progress' || entry.status === 'pending')) {
-      return toolDisplayTitle(entry, projectPath).title
-    }
-    if (entry.kind === 'agent' && entry.streaming) {
-      return replyLine(entry.markdown)
-    }
-  }
-  return null
 }

@@ -1,21 +1,23 @@
 // Renderer smoke tests for Bot delivery card & Inbox pending-delivery guards:
 // - Active (`running`) or triaging (`triaging: true`) deliveries never flash Waiting-for-you buttons or Inbox hand-offs
-// - Stuck deliveries that already opened a PR hide "Push & open PR" while keeping Merge/Discard
+// - A historical PR number does not mean the pull request is still open
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
-import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
 import type { BotDeliveryEntry as BotDeliveryThreadEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
 import { BotDeliveryEntry } from '@renderer/features/session/entries/bot-delivery-entry'
+import * as host from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { seedStores } from './fixtures'
+import { seedStores, settle } from './fixtures'
 
 const BOT_ID = 'bot-issue'
 const CHAT_ID = 'bot-main-chat'
@@ -91,7 +93,7 @@ function makeRequest(id: string, status: BotRequest['status'], delivery: BotDeli
   } as unknown as BotRequest
 }
 
-function mountDeliveryCard(request: BotRequest) {
+function mountDeliveryCard(request: BotRequest, home: string | null = null, live = true) {
   const entryId = `entry-${request.id}`
   const entry: BotDeliveryThreadEntry = {
     id: entryId,
@@ -109,8 +111,8 @@ function mountDeliveryCard(request: BotRequest) {
   }
   useBotsStore.setState({
     byId: { [BOT_ID]: makeBot() },
-    homes: { [BOT_ID]: null },
-    requestsById: { [request.id]: request },
+    homes: { [BOT_ID]: home },
+    requestsById: live ? { [request.id]: request } : {},
   })
   useThreadsStore.setState({
     replicas: {
@@ -130,21 +132,13 @@ function mountDeliveryCard(request: BotRequest) {
   )
 }
 
-// yuyu: waiting delivery actions and the attention flag share the protected card.
-function waitingActions(request: BotRequest) {
-  mountDeliveryCard(request)
-  const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard[data-attn]')
-  expect(card).not.toBeNull()
-  return within(card!)
-}
-
-// Both the actionable follow-up and the read-only rework live in protected shadow roots.
-function quietCard(request: BotRequest) {
+// yuyu: both quiet and waiting controls live inside the protected card.
+function cardActions(request: BotRequest, waiting = false) {
   const view = mountDeliveryCard(request)
-  expect(view.container.querySelector('[data-attn]')).toBeNull()
+  if (!waiting) expect(view.container.querySelector('[data-attn]')).toBeNull()
   const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard')
   if (!card) throw new Error(`Missing protected delivery card for ${request.id}`)
-  expect(card.hasAttribute('data-attn')).toBe(false)
+  expect(card.hasAttribute('data-attn')).toBe(waiting)
   return within(card)
 }
 
@@ -220,25 +214,86 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
   })
 
   it('keeps running and triaging delivery cards out of attention/decision state', () => {
-    const runningView = mountDeliveryCard(makeRequest('r-run', 'running', STUCK_WITH_PR))
-    expect(runningView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    const running = cardActions(makeRequest('r-run', 'running', STUCK_WITH_PR))
+    expect(running.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(running.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(running.queryByRole('button', { name: /Discard/i })).toBeNull()
     cleanup()
 
-    const triagingView = mountDeliveryCard(
+    const triaging = cardActions(
       makeRequest('r-triage', 'delivered', { ...STUCK_WITH_PR, triaging: true }),
     )
-    expect(triagingView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Discard/i })).toBeNull()
   })
 
-  it('hides Push & open PR on stuck cards that already opened a PR, while keeping all three actions for rule-less cards', () => {
-    const stuck = waitingActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR))
-    expect(stuck.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+  it.each(['running', 'delivered'] as const)(
+    'keeps actions on a %s delivery from an older Bot home',
+    (status) => {
+      const home = 'studio'
+      const paired = useHostsStore.getState().status!
+      useHostsStore.setState({
+        status: {
+          ...paired,
+          hosts: paired.hosts!.map((h) => (h.id === home ? { ...h, version: '0.2.17' } : h)),
+        },
+      })
+      // yuyu: older hosts publish the card before the work turn ends. Accept both chat markers.
+      const request = makeRequest('remote', status, {
+        ...STUCK_WITH_PR,
+        rule: null,
+        steps: [],
+        stoppedAt: undefined,
+        ...(status === 'delivered' ? { passedAt: 2_500, passedInChat: true as const } : {}),
+      })
+      mountDeliveryCard(request, home)
+      const card = within(queryProtectedEntryControl('entry-remote', '.ks-botcard')!)
+      expect(card.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    },
+  )
+
+  it('answers a two-field delivery before the older work record loads', async () => {
+    const home = 'studio'
+    const request = makeRequest('old-card', 'delivered', {
+      summary: 'Ready to deliver',
+      reportedAt: 1500,
+    } as BotDelivery)
+    host.learnBotRequestHost(request.id, home)
+    const send = vi.spyOn(host, 'hostAt').mockResolvedValue({ ...request, delivery: STUCK_WITH_PR })
+    try {
+      mountDeliveryCard(request, home, false)
+      const card = within(queryProtectedEntryControl('entry-old-card', '.ks-botcard')!)
+      expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      fireEvent.click(card.getByRole('button', { name: /Merge into the base branch/i }))
+      await settle()
+      expect(send).toHaveBeenCalledWith(home, 'bots.deliveryAction', {
+        requestId: request.id,
+        action: 'merge',
+      })
+    } finally {
+      send.mockRestore()
+      host.learnBotRequestHost(request.id, null)
+    }
+  })
+
+  it('keeps viewing and cleanup on a delivery replaced by a new attempt', () => {
+    const previous = makeRequest('previous', 'delivered', { ...STUCK_WITH_PR, passedInChat: true })
+    const card = cardActions({ ...previous, supersededBy: 'retry' })
+    expect(card.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(card.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /Open session/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /View changes/i })).toBeTruthy()
+  })
+
+  it('offers Push & open PR for both a historical PR and a rule-less card', () => {
+    const stuck = cardActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR), true)
+    // yuyu: the worker checks for an open PR before retrying a delivery with an old number.
+    expect(stuck.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
     expect(stuck.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(stuck.getByRole('button', { name: /Discard/i })).toBeTruthy()
     cleanup()
@@ -255,7 +310,7 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       files: 1,
       reportedAt: 1500,
     }
-    const unruled = waitingActions(makeRequest('r-no-rule', 'delivered', noRule))
+    const unruled = cardActions(makeRequest('r-no-rule', 'delivered', noRule), true)
     expect(unruled.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
     expect(unruled.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(unruled.getByRole('button', { name: /Discard/i })).toBeTruthy()
@@ -272,22 +327,24 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       added: 18,
       removed: 4,
       files: 2,
-      passedAt: 2_500,
       passedInChat: true,
       reportedAt: 1_500,
     }
-    // Attention ring clears when chat continues, yet the unsettled worktree stays actionable.
-    const followUp = quietCard(makeRequest('r-followup', 'delivered', afterFollowUp))
-    expect(followUp.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
-    expect(followUp.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
-    expect(followUp.getByRole('button', { name: /Discard/i })).toBeTruthy()
-    cleanup()
+    // yuyu: accept the earlier two-field report and the chat-only marker.
+    for (const delivery of [afterFollowUp, { ...afterFollowUp, passedAt: 2_500 }]) {
+      const followUp = cardActions(makeRequest('r-followup', 'delivered', delivery))
+      expect(followUp.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
+      expect(followUp.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      expect(followUp.getByRole('button', { name: /Discard/i })).toBeTruthy()
+      cleanup()
+    }
 
     const reworked: BotDelivery = {
       ...afterFollowUp,
+      passedAt: 2_500,
     }
     delete reworked.passedInChat
-    const reworkedCard = quietCard(makeRequest('r-reworked', 'delivered', reworked))
+    const reworkedCard = cardActions(makeRequest('r-reworked', 'delivered', reworked))
     expect(screen.queryByRole('button', { name: /Merge into main/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()

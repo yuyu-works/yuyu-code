@@ -2,16 +2,18 @@
 // PersonCard so the user can review, edit, or explicitly clear it before choosing a branch.
 
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { seedStores, settle } from './fixtures'
 
 let calls: { method: string; params: unknown }[] = []
+let pending: Promise<TaskView> | undefined
 
 function makeRetriedManualTaskView(options?: {
   text?: string | null
@@ -107,10 +109,12 @@ function makeRetriedManualTaskView(options?: {
 beforeEach(() => {
   applyLanguage('en')
   calls = []
+  pending = undefined
   const api = window.kettu as unknown as Record<string, unknown>
   const request = (method: string, params: unknown): Promise<unknown> => {
     calls.push({ method, params })
     if (method === 'tasks.triggerInput') {
+      if (pending) return pending
       return Promise.resolve({ ...makeRetriedManualTaskView(), needs: [] })
     }
     return Promise.resolve({})
@@ -124,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   useTasksStore.setState({ needDrafts: {}, views: {}, summaries: {}, hosts: {} })
 })
 
@@ -135,6 +140,59 @@ function retryCard() {
 }
 
 describe('#13010 PersonCard prefills pending retry input for review, edit, or explicit clear', () => {
+  it('keeps a pending step answer and the newer draft when returning to its card', async () => {
+    const view = makeRetriedManualTaskView({ attachments: [] })
+    const reply = Promise.withResolvers<TaskView>()
+    pending = reply.promise
+    const card = (
+      <TooltipProvider>
+        <StepNeedCards view={view} stepId="brief" />
+      </TooltipProvider>
+    )
+    const first = render(card)
+    await settle()
+    const send = () => fireEvent.click(retryCard().getByRole('button', { name: 'Continue' }))
+    send()
+    first.unmount()
+    render(card)
+    await settle()
+    const field = () => retryCard().getByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(field(), { target: { value: 'New brief' } })
+    send()
+    await act(async () => reply.resolve(view))
+    expect(calls.filter((call) => call.method === 'tasks.triggerInput')).toHaveLength(1)
+    expect(field().value).toBe('New brief')
+  })
+
+  it('pauses the next step when the selected step changes in the overview', async () => {
+    const view = makeRetriedManualTaskView({ attachments: [] })
+    const first = view.workflow.steps[0]!
+    view.workflow.steps = [first, { ...first, id: 'work' }]
+    view.rounds.push({ ...view.rounds[0]!, id: 'round-3', stepId: 'work' })
+    view.needs.push({ kind: 'person', stepId: 'work', roundId: 'round-3' })
+    const overview = { inlineDocumentPreview: true, pauseOnShow: true }
+    const card = (stepId: string) => (
+      <TooltipProvider>
+        <StepNeedCards view={view} stepId={stepId} {...overview} />
+      </TooltipProvider>
+    )
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const page = render(card('brief'))
+    await settle()
+    const send = () => fireEvent.click(retryCard().getByRole('button', { name: 'Continue' }))
+    send()
+    expect(calls.filter((call) => call.method === 'tasks.triggerInput')).toHaveLength(0)
+    now.mockReturnValue(2000)
+    page.rerender(card('work'))
+    await settle()
+    send()
+    expect(calls.filter((call) => call.method === 'tasks.triggerInput')).toHaveLength(0)
+    now.mockReturnValue(2000 + ANSWER_PAUSE_MS)
+    send()
+    await settle()
+    expect(calls.filter((call) => call.method === 'tasks.triggerInput')).toHaveLength(1)
+  })
+
   it('prefills retry text and attachment chip and submits them when choosing a branch', async () => {
     const view = makeRetriedManualTaskView()
     render(

@@ -11616,6 +11616,123 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
     }
   })
 
+  it.each(['cancel', 'resume', 'load', 'restore'])(
+    '[reattach budget] frees the v1 config queue after %s and ignores the old reply',
+    async (stall) => {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const hold = () => {
+        entered.resolve()
+        return release.promise
+      }
+      let resumes = 0
+      let prompts = 0
+      const writes: string[] = []
+      const fakeAgy = agent({ name: 'agy-reattach-v1' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.6.3' },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { resume: {}, load: {} },
+          },
+        }))
+        .onRequest(methods.agent.session.new, () => ({
+          sessionId: 's-1',
+          configOptions: [agyModes('default')],
+        }))
+        .onRequest(methods.agent.session.resume, async () => {
+          if (++resumes > 1) return { configOptions: [agyModes('accept-edits')] }
+          if (stall === 'load') {
+            throw new RequestError(-32603, 'Failed to read session s-1; retry with session/load')
+          }
+          if (stall !== 'restore') await hold()
+          return { configOptions: [agyModes('plan')] }
+        })
+        .onRequest(methods.agent.session.load, async () => {
+          await hold()
+          return { configOptions: [agyModes('plan')] }
+        })
+        .onRequest(methods.agent.session.setConfigOption, async ({ params }) => {
+          const value = String(params.value)
+          writes.push(value)
+          if (stall === 'restore' && value === 'default') await hold()
+          return { configOptions: [agyModes(value)] }
+        })
+        .onRequest(methods.agent.session.prompt, async ({ client, params }) => {
+          const first = ++prompts === 1
+          await client.notify(methods.client.session.update, {
+            sessionId: params.sessionId,
+            update: first
+              ? {
+                  sessionUpdate: 'session_message',
+                  messageId: 'restart',
+                  content: [
+                    {
+                      type: 'text',
+                      text: 'All your subagents and background tasks have been stopped due to server restart.',
+                    },
+                  ],
+                }
+              : {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: 'Fresh reply' },
+                },
+          })
+          return { stopReason: 'end_turn' as const }
+        })
+      const connection = AcpConnection.connect(inProcessTransport(fakeAgy), {
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        log: () => {},
+        traffic: () => {},
+        ignored: () => {},
+        account: () => {},
+        agyStore: async () => [],
+        agyAppDataDir: async () => null,
+        agyStepReader: async () => null,
+        agyTailReader: null,
+        agyCleaner: async () => {},
+      })
+      try {
+        await connection.initialize('1.0.0')
+        const { sessionId } = await connection.newSession('/repo')
+        const thread = threadTarget()
+        connection.register(sessionId, thread.target)
+        await connection.prompt(sessionId, text('first'))
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const waiting = connection.prompt(sessionId, text('second'))
+        await entered.promise
+        const change = connection.setConfigOption(sessionId, 'mode', 'accept-edits')
+        if (stall === 'cancel') await connection.cancel(sessionId)
+        await vi.advanceTimersByTimeAsync(stall === 'cancel' ? 0 : 3_000)
+        const config = await change
+        expect(writes.at(-1)).toBe('accept-edits')
+        thread.target.apply({
+          patches: [{ op: 'session.update', changes: { config } }],
+          effects: [],
+        })
+        const result = await waiting
+        expect(result.stopReason).toBe(stall === 'cancel' ? 'cancelled' : 'end_turn')
+        if (stall === 'cancel') await connection.prompt(sessionId, text('third'))
+        expect(prompts).toBe(2)
+        expect(thread.entries()).toContainEqual(
+          expect.objectContaining({ markdown: 'Fresh reply' }),
+        )
+
+        release.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(writes.at(-1)).toBe('accept-edits')
+        expect(valueOf(thread.target.context().thread.session.config, 'mode')).toBe('accept-edits')
+      } finally {
+        release.resolve()
+        vi.useRealTimers()
+        connection.close()
+      }
+    },
+  )
+
   it('forces clean session/resume with fresh mcpServers before next turn after an unexpected agy server restart (#11321)', async () => {
     const RESTART_TEXT =
       '[Notice] All your subagents and background tasks have been stopped due to server restart.'

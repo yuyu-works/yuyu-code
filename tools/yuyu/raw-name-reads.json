@@ -1,0 +1,1826 @@
+{
+  "files": {
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/artifacts/ArtifactViewerScreen.kt": {
+      "reads": {
+        "ask.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/board/BoardAndSubScreens.kt": {
+      "reads": {
+        ".toolName": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotAVComponents.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotComponents.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotMemoryView.kt": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotPageScreen.kt": {
+      "reads": {
+        "call.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotPersonalAgentCards.kt": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotThreadCardsV2.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotWorkApprovalLogic.kt": {
+      "reads": {
+        ".toolTitle": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/common/PinPlacesUi.kt": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/common/ThreadRefs.kt": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/composer/ModelPickerSheet.kt": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/genui/GenUiCard.kt": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/home/HomeModels.kt": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/home/HomeScreen.kt": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/home/cards/CardHomeRows.kt": {
+      "reads": {
+        "entry.request": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/hosts/HostManageAndSettingsScreens.kt": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/hosts/HostRemoteFilesAndSyncScreens.kt": {
+      "reads": {
+        ".requestText": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/hosts/HostSyncText.kt": {
+      "reads": {
+        ".requestText": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/instances/ServersScreen.kt": {
+      "reads": {
+        ".serverName": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketBuiltinScreen.kt": {
+      "reads": {
+        "builtIn.name": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketComponents.kt": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketDetailSheets.kt": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketInstalledSection.kt": {
+      "reads": {
+        "builtIn.name": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketItemScreen.kt": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketThemesSection.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketYouScreen.kt": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceLoads.kt": {
+      "reads": {
+        "builtIn.name": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowDetailScreen.kt": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
+      "reads": {
+        "entry.request": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewInboxModel.kt": {
+      "reads": {
+        "entry.request": 20,
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewScreen.kt": {
+      "reads": {
+        "entry.request": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/BotChangePresentation.kt": {
+      "reads": {
+        "grant.server": 1,
+        "grant.tool": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/DecisionCards.kt": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/ProblemReportActions.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/RequestBarAndSheet.kt": {
+      "reads": {
+        "entry.request": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/RequestDockAndCards.kt": {
+      "reads": {
+        ".toolName": 1,
+        "elicitation.server": 2,
+        "entry.target": 2,
+        "entry.title": 9
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/routines/cards/RoutineCardParts.kt": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/search/SearchScreen.kt": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/session/SessionFind.kt": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/session/SessionSheets.kt": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/session/SessionTimelineItems.kt": {
+      "reads": {
+        ".toolName": 2,
+        "entry.request": 1,
+        "entry.title": 6,
+        "tool.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/session/ThreadParityCards.kt": {
+      "reads": {
+        "entry.title": 2,
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/session/ToolNames.kt": {
+      "reads": {
+        "step.title": 1,
+        "tool.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/swarm/SwarmPanelScreen.kt": {
+      "reads": {
+        "snapshot.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/workflow/SuggestionCard.kt": {
+      "reads": {
+        "tool.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/AccessRequestCards.ets": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/ApprovalCard.ets": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotAVComponents.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotApprovalViews.ets": {
+      "reads": {
+        "request.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotMemoryView.ets": {
+      "reads": {
+        "entry.title": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotThreadCards.ets": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotThreadCardsV2.ets": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/BotV2Parts.ets": {
+      "reads": {
+        "call.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/DecisionCards.ets": {
+      "reads": {
+        "entry.title": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/ElicitationCards.ets": {
+      "reads": {
+        ".serverName": 3,
+        "elicitation.server": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/MarketplaceAddSheets.ets": {
+      "reads": {
+        "builtIn.name": 7
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/McpImportSheet.ets": {
+      "reads": {
+        ".serverName": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/McpToolReviewSheet.ets": {
+      "reads": {
+        ".serverName": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/MemoryImportSheet.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/ModelMenuCard.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/OutlineScrubber.ets": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/OverviewResolvedView.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/PersonalAgentCards.ets": {
+      "reads": {
+        ".waitingTitle": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/PlanStrip.ets": {
+      "reads": {
+        "step.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/PublishReportCards.ets": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/RequestCopy.ets": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/RequestDock.ets": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/SessionPanelSheets.ets": {
+      "reads": {
+        "ask.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/SystemRequestCards.ets": {
+      "reads": {
+        "entry.request": 1,
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/ThreadParityCards.ets": {
+      "reads": {
+        ".toolTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/ThreadRichCards.ets": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/components/WorkflowGenUiCards.ets": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/pages/BotSettingsPage.ets": {
+      "reads": {
+        "grant.server": 3,
+        "grant.tool": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/pages/HostMemoryPage.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/pages/SshServersPage.ets": {
+      "reads": {
+        ".serverName": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/AppStore.ets": {
+      "reads": {
+        "builtIn.name": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/BotProtocol.ts": {
+      "reads": {
+        ".toolTitle": 1,
+        ".waitingTitle": 1,
+        "grant.server": 1,
+        "grant.tool": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/LiveSessions.ts": {
+      "reads": {
+        ".toolTitle": 1,
+        "activity.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/SubagentReads.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/SwarmProtocol.ts": {
+      "reads": {
+        ".toolTitle": 2,
+        "activity.title": 1,
+        "permission.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/ThreadRefDirectory.ets": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/state/WorkflowProtocol.ts": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/YuyuInstanceText.ts": {
+      "reads": {
+        ".serverName": 17
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/YuyuRemoteAccess.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/YuyuWorkflowSuggestion.ts": {
+      "reads": {
+        "tool.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuRoutineCardsModel.ts": {
+      "reads": {
+        "permission.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/BotModelsV2.ts": {
+      "reads": {
+        ".toolTitle": 4,
+        "grant.server": 3,
+        "grant.tool": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/BotTaskHelpers.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/BotWorkApproval.ts": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/MarketplaceRedesign.ts": {
+      "reads": {
+        "builtIn.name": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/OpenRequests.ts": {
+      "reads": {
+        "permission.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/PermissionTarget.ts": {
+      "reads": {
+        "permission.title": 8
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/PersonalAgentJobs.ts": {
+      "reads": {
+        ".waitingTitle": 2,
+        "entry.title": 1,
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/SwarmModels.ts": {
+      "reads": {
+        "snapshot.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/WorkflowModels.ts": {
+      "reads": {
+        "tools.mcp": 2,
+        "tools.skills": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/protocol/RelayMeasureScheduler.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/yuyu/AskedAccess.ts": {
+      "reads": {
+        "permission.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/yuyu/YuyuBrand.ts": {
+      "reads": {
+        "activity.title": 1,
+        "permission.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/AskedSubject.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotDispatchHelpers.swift": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Comparison only. Match the work entry's original MCP server ID and URL to the link approved in Bot chat."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotGrantDisplay.swift": {
+      "reads": {
+        ".serverName": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotTaskHelpers.swift": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotTypes.swift": {
+      "reads": {
+        ".waitingTitle": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotTypesV2.swift": {
+      "reads": {
+        ".toolTitle": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/HostClient+Marketplace.swift": {
+      "reads": {
+        "builtIn.name": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/HostTypes.swift": {
+      "reads": {
+        ".toolTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/MarketplaceTypes.swift": {
+      "reads": {
+        "builtIn.name": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Push/PushNotice.swift": {
+      "reads": {
+        ".requestText": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/ThreadEntry.swift": {
+      "reads": {
+        ".toolTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/UsageTypes.swift": {
+      "reads": {
+        ".toolTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Yuyu/HostMessage.swift": {
+      "reads": {
+        ".toolTitle": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/App/SessionModel.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Artifacts/ArtifactViewer.swift": {
+      "reads": {
+        "ask.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotChats.swift": {
+      "reads": {
+        "call.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotMemoryView.swift": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotPersonalAgentCards.swift": {
+      "reads": {
+        "entry.title": 4,
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotRoutinesPage.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotTasksView.swift": {
+      "reads": {
+        "step.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotThreadCards.swift": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotThreadCardsV2.swift": {
+      "reads": {
+        ".toolTitle": 1,
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotWorkRecord.swift": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Bots/BotWorkSessionsPage.swift": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Devices/DeviceParts.swift": {
+      "reads": {
+        "step.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Home/HomeBotRow.swift": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Hosts/MemoryEntryPage.swift": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Hosts/MemoryImportDrawer.swift": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Hosts/MemoryModel.swift": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Hosts/MemoryPage.swift": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/MarketBuiltInPage.swift": {
+      "reads": {
+        "builtIn.name": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/MarketDiscover.swift": {
+      "reads": {
+        "entry.title": 8
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/MarketWorkflowFlow.swift": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/MarketplaceModel.swift": {
+      "reads": {
+        "builtIn.name": 13
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/PluginParts.swift": {
+      "reads": {
+        "permission.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Marketplace/WorkflowPage.swift": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Notifications/LiveActivities.swift": {
+      "reads": {
+        ".requestText": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Notifications/RequestAnswers.swift": {
+      "reads": {
+        ".requestText": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Overview/OverviewParts.swift": {
+      "reads": {
+        "entry.title": 2,
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Requests/DecisionCards.swift": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Requests/RequestAnswerer.swift": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Comparison only. Verify the original MCP server ID and URL before accepting a recorded approval after a lost reply."
+    },
+    "apps/ios/YuyuCode/Requests/RequestCard.swift": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Requests/RequestChoices.swift": {
+      "reads": {
+        ".serverName": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/Cards/RoutineCardBotList.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/Cards/RoutineCardList.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/Cards/RoutineCardPage.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/Cards/RoutineCards.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/RoutinePage.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Routines/RoutineStrip.swift": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Search/SearchResults.swift": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Search/SearchView.swift": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/AgentPanel.swift": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ComputerCards.swift": {
+      "reads": {
+        "step.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ControlCards.swift": {
+      "reads": {
+        "entry.target": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ConversationItems.swift": {
+      "reads": {
+        ".toolName": 1,
+        "tool.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ElicitationCards.swift": {
+      "reads": {
+        ".serverName": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/EntryViews.swift": {
+      "reads": {
+        ".toolTitle": 1,
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ExtensionChangeCards.swift": {
+      "reads": {
+        "permission.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/GenUiCardView.swift": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/MemoryCards.swift": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/PluginThread.swift": {
+      "reads": {
+        "entry.request": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ProblemReportCard.swift": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/SenderViews.swift": {
+      "reads": {
+        ".toolTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/StepCheckCards.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/SubSessions.swift": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ThreadReferences.swift": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/ToolNames.swift": {
+      "reads": {
+        ".toolTitle": 1,
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/WorkViews.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/WorkflowCalls.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Session/WorkflowCards.swift": {
+      "reads": {
+        "tools.mcp": 2,
+        "tools.skills": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Surfaces/Cards/LiveCards.swift": {
+      "reads": {
+        ".requestText": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Swarm/SwarmPanelView.swift": {
+      "reads": {
+        "snapshot.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Workflows/SuggestionCard.swift": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/artifacts/consent-dialog.tsx": {
+      "reads": {
+        "ask.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/artifacts/meta-fit.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/artifacts/use-in-view.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/board/artifact-row.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/board/command-runs-model.ts": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-chat-strip.tsx": {
+      "reads": {
+        ".waitingTitle": 3,
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-memory-doc.tsx": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-not-carried.ts": {
+      "reads": {
+        "missingTools": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-panel-views.tsx": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-panel.tsx": {
+      "reads": {
+        "request.title": 14,
+        "step.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-settings.tsx": {
+      "reads": {
+        "grant.server": 3,
+        "grant.tool": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-task-rows.tsx": {
+      "reads": {
+        "call.title": 3,
+        "request.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-tasks.ts": {
+      "reads": {
+        ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-tools-add-dialog.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/bot-work-record.tsx": {
+      "reads": {
+        "request.title": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/grant-rows.tsx": {
+      "reads": {
+        "grant.server": 1,
+        "grant.tool": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/personal-agent.ts": {
+      "reads": {
+        ".waitingTitle": 2,
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/personal-deliverables.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/bots/webhook-calls.tsx": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/files/preview-chat-model.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/git/gh-reference.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/inbox/inbox-message-view.tsx": {
+      "reads": {
+        "activity.title": 1
+      },
+      "reason": "displayToolTitle formats the live activity title with its tool kind. A fallback command or path stays verbatim."
+    },
+    "src/renderer/src/features/inbox/request-card.tsx": {
+      "reads": {
+        ".toolTitle": 2,
+        "entry.title": 2
+      },
+      "reason": "toolTitle formats direct and forwarded approval titles. Command, clipping and MCP checks compare the original values."
+    },
+    "src/renderer/src/features/inbox/requests-model.ts": {
+      "reads": {
+        ".toolTitle": 2,
+        "elicitation.server": 2,
+        "entry.target": 1,
+        "entry.title": 8
+      },
+      "reason": "toolTitle and displayServerName format tool and elicitation labels. Other titles and control targets are user content."
+    },
+    "src/renderer/src/features/marketplace/discover-model.ts": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/kind-model.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/market-home.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/plugin-activity.tsx": {
+      "reads": {
+        "entry.target": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/plugin-can.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/plugin-install.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/plugin-permission-dialog.tsx": {
+      "reads": {
+        "ask.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/report-dialog.tsx": {
+      "reads": {
+        "entry.target": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/server-page.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/skill-page.tsx": {
+      "reads": {
+        "builtIn.name": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/use-item-text.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/workflow-model.ts": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/marketplace/workflow-steps.tsx": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/overview/overview-detail-pane.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Only answered decisions reach this history. Their titles are the original decision text."
+    },
+    "src/renderer/src/features/overview/overview-inbox-model.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Only decision entries use their original question as the headline. Tool titles come from requests-model."
+    },
+    "src/renderer/src/features/plugin-pages/entries.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/project-settings/mcp-page.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/routines/run-ask.ts": {
+      "reads": {
+        "elicitation.server": 1,
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/search/search-dialog.tsx": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/clamp.tsx": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/composer/tray-fold.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/decision/decision-card.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/dot-loops.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/agy-tools.ts": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/artifact-entry.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/artifact-writes.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/basic.tsx": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/bot-change-entry.tsx": {
+      "reads": {
+        "grant.server": 4,
+        "grant.tool": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/bot-dispatch-entry.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/bot-handoff-entry.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/bot-work-request-entry.tsx": {
+      "reads": {
+        ".toolTitle": 1,
+        "elicitation.server": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/control-ask-entry.tsx": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/drawn-matrix.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "IntersectionObserverEntry.target is a canvas element used only for an activeTiles lookup. No tool name is displayed."
+    },
+    "src/renderer/src/features/session/entries/handoff-cards.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/helpers.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/mcp-tools.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/memory-entry.tsx": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/permission-card.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/personal-routing-ticket.tsx": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/plugin-approval-entry.tsx": {
+      "reads": {
+        "entry.request": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/plugin-denial-entry.tsx": {
+      "reads": {
+        "entry.request": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/problem-report-entry.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/raw-params.ts": {
+      "reads": {
+        "request.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/sent-text.tsx": {
+      "reads": {
+        "entry.target": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/suggestion-card.tsx": {
+      "reads": {
+        "tool.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/suggestion-more.tsx": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/tool-call-parts.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/tool-call.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/tool-card.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/use-live-job.ts": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/workflow-return-card.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/workflow-tools.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/export-conversation.ts": {
+      "reads": {
+        "step.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/genui/genui-card.tsx": {
+      "reads": {
+        "entry.title": 5
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/markdown/block-frame.tsx": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/markdown/markdown-table.tsx": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/markdown/use-plugin-link.ts": {
+      "reads": {
+        "entry.target": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/media/near-view.ts": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/media/tool-changes.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/outline/outline-cache.ts": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/outline/use-outline.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/outline/use-rail-box.ts": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/session-header.tsx": {
+      "reads": {
+        "snapshot.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/subagent/progress.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/archived-delete-dialog.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/archived-model.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/archived-rows.tsx": {
+      "reads": {
+        "entry.title": 6
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/bot-mcp-tools.tsx": {
+      "reads": {
+        "grant.server": 2,
+        "grant.tool": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/discovery-queue.ts": {
+      "reads": {
+        "entry.request": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/discovery-request.tsx": {
+      "reads": {
+        "entry.request": 7
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/memory-page.tsx": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/memory-rows.tsx": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/memory-section.tsx": {
+      "reads": {
+        "entry.title": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/remote-direct.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/settings/remote-section.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/shell/history-dialog.tsx": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/shell/surface-rows.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/slots/place.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/ssh-sign-in/ssh-sign-in-dialog.tsx": {
+      "reads": {
+        "ask.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/swarm/swarm-header-chip.tsx": {
+      "reads": {
+        "snapshot.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/swarm/swarm-model.ts": {
+      "reads": {
+        "entry.title": 2
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/swarm/swarm-pane.tsx": {
+      "reads": {
+        "snapshot.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/swarm/use-swarm-approvals.ts": {
+      "reads": {
+        ".toolTitle": 2,
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/tasks/task-inspector.tsx": {
+      "reads": {
+        "missingTools": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/tasks/timeline.tsx": {
+      "reads": {
+        "missingTools": 4
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/tasks/workflow-chart.tsx": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/team/confirm-dialog.tsx": {
+      "reads": {
+        "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/tray/views.ts": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/usage/plan-limits.tsx": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/workflows/editor-dag-canvas.tsx": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/workflows/step-inspector.tsx": {
+      "reads": {
+        "tools.mcp": 3,
+        "tools.skills": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/lib/collapsible-sticky.ts": {
+      "reads": {
+        "entry.target": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/lib/host-words.ts": {
+      "reads": {
+        "tool.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/lib/turn-failure.ts": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/stores/remote-desktop-sessions.ts": {
+      "reads": {
+        "entry.target": 17
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/viewers/common/embedded-diagram.tsx": {
+      "reads": {
+        "snapshot.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/web/exports.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    }
+  }
+}

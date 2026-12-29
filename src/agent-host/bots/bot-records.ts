@@ -63,8 +63,11 @@ export interface BotListEntry<T extends object> {
 export function isOpenBotRequest(request: BotRequest): boolean {
   return (
     !BOT_TERMINAL_STATUSES.has(request.status) ||
+    request.pendingRemoteStop !== undefined ||
     isUnseenFailure(request) ||
-    (request.archivedAt === null && !request.supersededBy && botDeliveryWaits(request.delivery))
+    (request.archivedAt === null &&
+      !request.supersededBy &&
+      (request.delivery?.triaging === true || botDeliveryWaits(request.delivery)))
   )
 }
 

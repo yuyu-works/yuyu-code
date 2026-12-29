@@ -18,6 +18,8 @@ export interface CommentSendArtifact {
 
 export interface CommentSendOperation {
   readonly opId: string
+  /** A switch clears on delivery. Retrying its writeback must still use the original snapshot. */
+  readonly usesBatch: boolean
   /** Optional batch id when targeting a host that supports comment batches (`bat_<ulid>`). */
   readonly batchId: string | null
   readonly artifactId: string
@@ -229,6 +231,7 @@ export function createCommentSendCoordinator(
         : null
     return {
       opId: nextOpId(),
+      usesBatch,
       batchId,
       artifactId: artifact.id,
       project: artifact.project,
@@ -245,11 +248,7 @@ export function createCommentSendCoordinator(
   }
 
   async function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
-    const usesBatch =
-      !!transport.startBatch &&
-      (transport.supportsBatches?.(operation.artifactId, operation.target) ?? false)
-
-    if (usesBatch && transport.startBatch) {
+    if (operation.usesBatch && transport.startBatch) {
       let startedBatchId: string | null = operation.batchId
       if (!operation.batchStarted) {
         const scoped = cloneSentComments(operation.sentComments)
@@ -380,10 +379,12 @@ export function createCommentSendCoordinator(
       }
       const nextUsesBatch =
         !!transport.startBatch &&
+        (!transport.formatBatchMessage || operation.commentBatch !== null) &&
         (transport.supportsBatches?.(operation.artifactId, options.nextTarget) ?? false)
       const nextBatchId = nextUsesBatch ? (transport.createBatchId?.() ?? null) : null
       const nextOp: CommentSendOperation = {
         opId: nextOpId(),
+        usesBatch: nextUsesBatch,
         batchId: nextBatchId,
         artifactId: operation.artifactId,
         project: operation.project,

@@ -217,6 +217,7 @@ export interface SyncThemeTweakApplyItem {
 export interface LoadedThemeTweak {
   tweak: ThemeTweak
   cssText: string | null
+  cssHash?: string
   assets: Map<string, ThemeAssetKind>
   totalBytes: number
   fileCount: number
@@ -1200,12 +1201,7 @@ const snapshot = (tweaks: ThemeTweaksFolder, ...folders: ThemeFolder[]) =>
     folders.map((folder) => [folder.installed, [...folder.failed], folder.failedPlugins ?? []]),
     [...tweaks.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([id, entry]) => [
-        id,
-        entry.tweak,
-        entry.cssText !== null,
-        [...entry.assets.keys()].sort(),
-      ]),
+      .map(([id, entry]) => [id, entry.tweak, entry.cssHash, [...entry.assets.keys()].sort()]),
   ])
 
 function safeTweakAssetFileName(rawName: string): string {
@@ -1416,6 +1412,7 @@ async function readThemeTweakEntry(
     return {
       tweak: validatedWithCss.tweak,
       cssText: cleanCss,
+      ...(cleanCss ? { cssHash: createHash('sha256').update(cleanCss).digest('hex') } : {}),
       assets,
       totalBytes,
       fileCount,
@@ -1928,7 +1925,7 @@ export class ThemeStore {
       const assets = [...entry.assets.keys()].sort()
       out[id] = {
         tweak: entry.tweak,
-        ...(entry.cssText !== null ? { hasCss: true } : {}),
+        ...(entry.cssText !== null ? { hasCss: true, cssHash: entry.cssHash } : {}),
         ...(assets.length > 0 ? { assets } : {}),
       }
     }

@@ -189,7 +189,7 @@ import {
 } from './idle-gc'
 import { IslandBridge } from './island/bridge'
 import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
-import { registerIslandDriver } from './island/driver'
+import { desktopIslandSwitches, registerIslandDriver } from './island/driver'
 import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
@@ -1446,11 +1446,11 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     changed: (secrets) => {
       hostRef.current?.pushSshSecrets(secrets)
-      configSyncRef?.localChanged()
+      sshVault.secretsChanged()
     },
     log: createLogger('ssh-secrets'),
   })
-  const sshVault = await SshVault.load({
+  const sshVault: SshVault = await SshVault.load({
     file: sshVaultFile(userDataPath),
     secrets: sshSecrets,
     changed: (snapshot) => {
@@ -1529,18 +1529,14 @@ async function start(): Promise<void> {
     ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
     : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // Keep snapshot writes and host subscriptions behind the existing island switch.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
   })
-  const islandEnabled = (): boolean =>
-    process.platform === 'darwin' &&
-    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-    settings.get().notifications.island
+  const helperAllowed = (): boolean =>
+    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) && settings.get().notifications.island
   const island = new IslandBridge({
-    enabled: islandEnabled,
-    snapshotEnabled: islandEnabled,
+    ...desktopIslandSwitches(process.platform, helperAllowed),
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -1969,7 +1965,7 @@ async function start(): Promise<void> {
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
-        browserTools.controls.keys().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
+        browserTools.activeSessions().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
       )
       deviceHost.turnEnded(null)
       terminalHost.turnEnded(null)
@@ -2066,9 +2062,9 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
-    reopenForFileAccess: () => {
+    reopenForFileAccess: (save) => {
       if (!quit) throw new Error('Restart controller is not ready')
-      return quit.restart(() => ({}), true)
+      return quit.restart(() => ({}), true, save)
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
@@ -2407,8 +2403,7 @@ async function start(): Promise<void> {
       // Another host writes in its own language.
       const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
-      island.remoteAttention(hostId, attention)
-      if (island.shows(attention)) {
+      if (island.remoteAttention(hostId, attention)) {
         playAttentionSound(attention, settings.get())
         return
       }
@@ -2471,7 +2466,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s, remoteHost.deviceId))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -2511,7 +2506,7 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
-    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+    wakeOnDemand: (hostId, method) => onDemandWaker.trigger(hostId, method),
   })
   const onDemandWaker = createOnDemandHostWaker({
     hosts: () => remoteHost.hosts,
@@ -2529,10 +2524,11 @@ async function start(): Promise<void> {
       warn: (message) => log.warn(message),
     })
   }
-  botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    return handleBotRemoteCall({
+  botRemoteHandler = (call) =>
+    handleBotRemoteCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      deviceId: remoteHost.deviceId,
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
@@ -2578,11 +2574,10 @@ async function start(): Promise<void> {
       hostOfDevice: (id) => hostOfDevice(remoteHost.devices, id),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
     })
-  }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),

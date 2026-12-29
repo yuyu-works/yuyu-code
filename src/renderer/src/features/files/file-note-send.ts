@@ -70,6 +70,14 @@ export function useNoteSendAvailability(sessionId: string | null): NoteSendAvail
   return noteSendAvailability({ sessionId, summary, threadSession })
 }
 
+/** Another device may have started a turn since the user picked the next agent. */
+export function fileMessageMethod(sessionId: string): 'queue-current' | 'queue-file' {
+  const status =
+    useThreadsStore.getState().replicas[sessionId]?.state?.session.status ??
+    useSessionsStore.getState().byId[sessionId]?.status
+  return status === 'running' || status === 'awaiting_permission' ? 'queue-current' : 'queue-file'
+}
+
 export interface SendFileNoteResult {
   outcome: 'sent' | 'queued'
   itemId: string | null
@@ -107,7 +115,7 @@ export async function sendFileSelectionNote({
     const { itemId } = await sendSessionMessage({
       sessionId,
       content,
-      method: 'queue',
+      method: fileMessageMethod(sessionId),
       place: 'file-note',
       sent: text,
       beforeSend: ({ again, switching }) => {

@@ -213,7 +213,8 @@ export class McpBridgeFallback {
   }
 
   /** Whether `sessionId` completed a turn over HTTP MCP without connecting and fell back to stdio. */
-  didSessionFallBack(sessionId: string): boolean {
+  didSessionFallBack(sessionId: string, connected?: boolean | null): boolean {
+    if (connected) this.disconnectedHttpSessions.delete(sessionId)
     return this.disconnectedHttpSessions.has(sessionId)
   }
 
@@ -231,6 +232,7 @@ export class McpBridgeFallback {
     log: (level: 'info' | 'warn', message: string) => void
   }): boolean {
     const { sessionId, agentId, runtime, stopReason, hasConnected, hasBridge, log } = params
+    if (hasConnected) this.disconnectedHttpSessions.delete(sessionId)
     if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return false
     if (hasConnected !== false || !hasBridge || !runtime) return false
     if (this.sessionTransport.get(sessionId) !== 'http') return false

@@ -2,7 +2,288 @@
    6-second Undo bar, request bar & popover, and new-message toast.
    Uses only semantic theme tokens from tokens.css (zero color literals). */
 
-@import './inbox-sidebar.css';
+/* ---------- Sidebar sender list ---------- */
+.k-ib-panel {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.k-ib-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: calc(32px * var(--ui-scale));
+  margin-bottom: 2px;
+  padding: 0 8px 0 18px;
+  font-size: calc(15px * var(--ui-scale));
+}
+
+.k-ib-head--classic {
+  padding: 0 2px 0 4px;
+}
+
+.k-ib-head__title {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+
+.k-ib-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 10px 0 5px;
+  border-radius: 8px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--thread-muted);
+  cursor: default;
+  transition:
+    background-color var(--duration-sm) ease,
+    color var(--duration-sm) ease;
+}
+
+.k-ib-back:hover {
+  background: var(--bg-hover);
+  color: var(--thread-ink);
+}
+
+.k-ib-list {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+  scrollbar-width: none;
+}
+
+.k-ib-list::-webkit-scrollbar {
+  display: none;
+}
+
+.k-ib-list--classic {
+  padding-inline: 0;
+}
+
+.k-ib-list--narrow {
+  padding: 12px 16px;
+}
+
+.k-ib-g + .k-ib-g {
+  margin-top: 14px;
+}
+
+.k-ib-g__head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  margin: 0;
+  padding: 0 10px;
+  background: var(--bg-sidebar);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--thread-muted);
+}
+
+.k-ib-list--narrow .k-ib-g__head {
+  background: var(--bg-surface);
+}
+
+.k-ib-g__label,
+.k-ib-g__fold {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  font-weight: inherit;
+  color: inherit;
+}
+
+.k-ib-g__fold {
+  cursor: default;
+  transition: color var(--duration-sm) ease;
+}
+
+.k-ib-g__fold:hover {
+  color: var(--thread-ink);
+}
+
+.k-ib-g__fold svg {
+  margin-left: 4px;
+  transition: rotate 160ms ease;
+}
+
+.k-ib-g__fold[aria-expanded='false'] svg {
+  rotate: -90deg;
+}
+
+.k-ib-g__count {
+  margin-left: 6px;
+  font-style: normal;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+
+.k-ib-g[data-tone='wait'] .k-ib-g__head,
+.k-ib-g[data-tone='wait'] .k-ib-g__count {
+  color: var(--attention);
+}
+
+.k-ib-g__action {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--thread-muted);
+  cursor: default;
+  transition: color var(--duration-sm) ease;
+}
+
+.k-ib-g__action:hover {
+  color: var(--thread-ink);
+}
+
+.k-ib-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px 9px 10px;
+  border-radius: 11px;
+  text-align: left;
+  cursor: default;
+}
+
+.k-ib-row[aria-current='true'] {
+  background: color-mix(in srgb, var(--thread-ink) 7%, transparent);
+}
+
+.k-ib-row:focus-visible {
+  outline: 2px solid var(--shell-accent);
+  outline-offset: 1px;
+}
+
+.k-ib-row__i {
+  display: grid;
+  flex: none;
+  width: 26px;
+  min-height: 20px;
+  place-items: center;
+  color: var(--thread-muted);
+}
+
+.k-ib-row[data-wait] .k-ib-row__i {
+  color: var(--attention);
+}
+
+.k-ib-row[data-kind='fail'][data-wait] .k-ib-row__i {
+  color: var(--danger);
+}
+
+.k-ib-row[data-kind='bot'] .k-ib-row__i {
+  padding-top: 5px;
+}
+
+.k-ib-row__m {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.k-ib-row__title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-normal);
+  line-height: 20px;
+  text-wrap: pretty;
+  color: var(--thread-text);
+}
+
+.k-ib-row:is([data-wait], [data-new]) .k-ib-row__title {
+  font-weight: var(--weight-semibold);
+  color: var(--thread-ink);
+}
+
+.k-ib-row:not([data-wait]) .k-ib-row__title {
+  padding-right: 14px;
+}
+
+.k-ib-row[aria-current='true'] .k-ib-row__title {
+  color: var(--thread-ink);
+}
+
+.k-ib-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 17px;
+  color: var(--thread-muted);
+}
+
+.k-ib-row__meta svg {
+  flex: none;
+}
+
+.k-ib-row__sender {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-ib-row__time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+
+.k-ib-dot {
+  position: absolute;
+  top: 16px;
+  right: 13px;
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-dot-unread);
+}
+
+.k-ib-mute {
+  position: absolute;
+  top: 13px;
+  right: 11px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--thread-faint);
+}
+
+.k-ib-who {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+}
+
+.k-ib-who--sm {
+  width: 22px;
+}
 
 /* ---------- 6-second Undo banner ---------- */
 .k-ib-undo {
@@ -167,8 +448,6 @@
 /* ---------- Request card popover ---------- */
 .k-ib-pop {
   position: fixed;
-  overflow: auto;
-  overflow-wrap: anywhere;
   z-index: 45;
   width: min(440px, calc(100vw - 24px));
   padding: 14px;
@@ -281,8 +560,6 @@
 }
 
 .k-ib-ask__label {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
   flex: 1 1 auto;
   min-width: 0;
   font-weight: var(--weight-semibold);
@@ -318,7 +595,6 @@
 }
 
 .k-ib-note {
-  overflow-wrap: anywhere;
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -448,7 +724,6 @@
 /* Request card footer & shared buttons */
 .k-ib-pop__foot {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 13px;
@@ -559,9 +834,7 @@
   color: var(--success);
 }
 
-.k-ib-last__title,
-.k-ib-last__label {
-  min-width: 0;
+.k-ib-last__title {
   overflow: hidden;
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;

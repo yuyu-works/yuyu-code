@@ -74,6 +74,10 @@ function setup(enabledDomains: ConfigSyncDomain[] = ['settings', 'commands-roles
       adapter,
       manager,
       wait: (ms: number) => void (clock += ms),
+      restart: async () => {
+        await device.manager.dispose()
+        device.manager = open()
+      },
       /** Starts the app again as an update of a version that kept nothing of what the cloud had. */
       update: async (check?: (groups: Record<string, StoredGroup>) => void) => {
         await device.manager.dispose()
@@ -1019,6 +1023,115 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     lamport: 99,
     updatedAt: 1_730_000_000_000,
     deviceId: 'dev_old',
+  })
+
+  it.each([
+    ['queue', 'steer'],
+    ['steer', 'queue'],
+    ['quickReply', 'steer'],
+  ])('takes a legacy edit from %s to %s without uploading the stale choice', async (from, to) => {
+    const { device, cloud, vault } = setup()
+    const key = 'general.runningSend'
+    const choice = key + '.choice'
+    const a = await device('dev_a', { general: { runningSend: from } })
+    await a.sync()
+    // A 0.2.17 device edits only the parent, carrying the unknown choice along unchanged.
+    const b = await cloud('general', (fields) => ({
+      ...fields,
+      [key]: { ...written(to), lamport: fields[choice]!.lamport + 1 },
+    }))
+    expect(b[choice]?.value).toBe(from)
+    const c = await device('dev_c', { general: { runningSend: 'queue' } })
+    const puts = vault.puts
+    await c.sync()
+    expect(c.get(key)).toBe(to)
+    await c.sync()
+    await a.sync()
+    await a.sync()
+    expect(a.get(key)).toBe(to)
+    expect(vault.puts).toBe(puts)
+
+    c.set(key, 'quickReply')
+    await c.sync()
+    expect((await cloud('general'))[key]?.value).toBe(to)
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    const after = vault.puts
+    await a.sync()
+    await c.sync()
+    expect(vault.puts).toBe(after)
+  })
+
+  it('recovers a quick reply choice held by a version that only knew steer', async () => {
+    const { device, vault } = setup()
+    const key = 'general.runningSend'
+    const choice = key + '.choice'
+    const a = await device('dev_a', { general: { runningSend: 'steer' } })
+    await a.sync()
+    a.set(key, 'quickReply')
+    await a.sync()
+    // A legacy reader stored the unknown cloud field, leaving its own parent unchanged.
+    a.set(key, 'steer')
+    a.manager['state'].held = { [choice]: null }
+    const puts = vault.puts
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    await a.sync()
+    expect(vault.puts).toBe(puts)
+  })
+
+  it('keeps quick reply chosen while pulling a legacy send setting', async () => {
+    const { device, cloud, vault } = setup()
+    const key = 'general.runningSend'
+    const choice = key + '.choice'
+    const a = await device('dev_a', { general: { runningSend: 'queue' } })
+    await a.sync()
+    await cloud('general', (fields) => ({
+      ...fields,
+      [key]: { ...written('steer'), lamport: fields[choice]!.lamport + 1 },
+    }))
+    vault.beforeGet = () => a.set(key, 'quickReply')
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    const fields = await cloud('general')
+    expect(fields[key]?.value).toBe('steer')
+    expect(fields[choice]?.value).toBe('quickReply')
+    const puts = vault.puts
+    await a.sync()
+    expect(vault.puts).toBe(puts)
+    // yuyu: a restart must not replay the older computer's parent over the local choice.
+    await a.restart()
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    expect((await cloud('general'))[key]?.value).toBe('steer')
+    expect(vault.puts).toBe(puts)
+  })
+
+  it('takes a switch of the winning clock even when neither stored value changes', async () => {
+    const { device, cloud, vault } = setup()
+    const key = 'general.runningSend'
+    const choice = key + '.choice'
+    const a = await device('dev_a', { general: { runningSend: 'steer' } })
+    await a.sync()
+    a.set(key, 'quickReply')
+    await a.sync()
+    const before = await cloud('general')
+    expect(before[key]?.value).toBe('steer')
+    expect(before[choice]?.value).toBe('quickReply')
+    const puts = vault.puts
+    for (const winner of [key, choice]) {
+      await cloud('general', (fields) => ({
+        ...fields,
+        [winner]: {
+          ...fields[winner]!,
+          lamport: Math.max(fields[key]!.lamport, fields[choice]!.lamport) + 1,
+        },
+      }))
+      await a.sync()
+      expect(a.get(key)).toBe(before[winner]!.value)
+      await a.sync()
+      expect(vault.puts).toBe(puts)
+    }
   })
 
   it('keeps quick reply out of the key read by older clients', async () => {

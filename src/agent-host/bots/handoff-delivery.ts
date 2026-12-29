@@ -40,8 +40,11 @@ export function matchesRequestAttempt(
   ref: ChildHandoffRequestRef,
   request: BotRequest,
   currentGeneration: number,
+  use: 'active' | 'tracking' = 'active',
 ): boolean {
-  if (request.supersededBy || request.archivedAt !== null) return false
+  // An archived pause still waits for children, but cannot receive their reports.
+  const trackingPause = use === 'tracking' && request.status === 'paused'
+  if (request.supersededBy || (request.archivedAt !== null && !trackingPause)) return false
   if (ref.sourceRequestId !== undefined) {
     if (ref.sourceRequestId !== request.id) return false
     if (request.sessionId === null || ref.sourceSessionId !== request.sessionId) return false

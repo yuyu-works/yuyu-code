@@ -4,6 +4,7 @@ import {
   foldedHost,
   hostDisplayName,
   hostOriginalName,
+  isHostReconnecting,
   isHostOnDemandStandby,
   isHostOnDemandWakeable,
   MAX_HOST_ALIASES,
@@ -765,6 +766,18 @@ describe('SSH startup mode parsing', () => {
     expect(parseSshManageAction({ kind: 'idle_timeout', minutes: -5 })).toBeNull()
     expect(parseSshManageAction({ kind: 'idle_timeout', minutes: 2000 })).toBeNull()
   })
+
+  it.each(['on_launch', 'on_demand', 'manual'] as const)(
+    'distinguishes automatic retries from a paused SSH wake (%s)',
+    (startup) => {
+      const ssh = { target: 'dev@box', port: 47821, startup }
+      const connection = { state: 'offline', sshFailure: { problem: 'failed' } } as const
+      expect(isHostReconnecting({ ssh, connection })).toBe(startup === 'on_launch')
+      expect(isHostReconnecting({ ssh, connection: { ...connection, retrying: true } })).toBe(true)
+      expect(isHostReconnecting({ ssh, connection: { state: 'offline' } })).toBe(true)
+      expect(isHostOnDemandWakeable({ ssh, connection })).toBe(startup === 'on_demand')
+    },
+  )
 
   it('identifies standby on_demand hosts while excluding manual and manually disconnected hosts', () => {
     expect(

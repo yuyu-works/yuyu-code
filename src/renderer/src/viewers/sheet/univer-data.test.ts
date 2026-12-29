@@ -207,4 +207,26 @@ describe('what the grid does not show', () => {
     const readOverLimit = workbookOf(overLimitData, withLongFilter, FACE, keptMap)
     expect(readOverLimit.sheets[0]!.filter).toEqual({ range: 'A1:A3' })
   })
+
+  it.each([255, 256])('saves a whole filter column or omits it (%i characters)', (length) => {
+    const values = ['12', 'a'.repeat(length)]
+    const again = through((data) => {
+      data.resources = [
+        {
+          name: 'SHEET_FILTER_PLUGIN',
+          data: JSON.stringify({
+            'sheet-0': {
+              ref: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
+              filterColumns: [{ colId: 0, filters: { filters: values } }],
+            },
+          }),
+        },
+      ]
+    })
+    const range = 'A1:A3'
+    expect(again.sheets[0]!.filter).toEqual(
+      length === 255 ? { range, columns: { A: { values } } } : { range },
+    )
+    expect(parseWorkbook(workbookText(again))).toEqual({ book: again })
+  })
 })

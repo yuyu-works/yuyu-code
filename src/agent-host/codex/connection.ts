@@ -243,6 +243,7 @@ import {
   sessionConfig,
   type BuiltSessionConfig,
 } from './resume-mcp'
+import { probeAppServer, withRpcTimeout } from './liveness'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides } from './turn-policy'
 import { isSubagentNotification, unwrapSubagentNotification } from './subagent-notification'
@@ -662,54 +663,11 @@ export class CodexConnection implements AgentConnection {
     this.stallTimers.clear()
   }
 
-  /**
-   * Probes whether `codex app-server`'s JSON-RPC loop still responds. Prefers local-only
-   * `config/read({ includeLayers: false })` so an HTTPS `workspace routing discovery` stall inside
-   * `account/read` never causes a false liveness kill; falls back to `account/read` when an older
-   * server does not implement `config/read`.
-   */
+  /** Share one local probe across stalled requests. Only a timeout means unresponsive. */
   async probeLiveness(timeoutMs = this.livenessTimeoutMs): Promise<boolean> {
     if (this.isClosed || !this.initialized) return true
     if (this.livenessProbe) return this.livenessProbe
-    const effectiveMs = Math.max(1, timeoutMs)
-    const probe = (async (): Promise<boolean> => {
-      const abort = new AbortController()
-      let timedOut = false
-      const timer = setTimeout(() => {
-        timedOut = true
-        abort.abort(new Error(`Codex liveness probe timed out after ${effectiveMs}ms`))
-      }, effectiveMs)
-      timer.unref?.()
-      this.stallTimers.add(timer)
-      try {
-        try {
-          await this.rpc.request('config/read', { includeLayers: false }, undefined, abort.signal)
-          return true
-        } catch (error) {
-          if (this.isClosed || error instanceof RpcClosed) return true
-          if (error instanceof RpcError && error.code !== METHOD_NOT_FOUND) return true
-          if (timedOut || abort.signal.aborted) return false
-          // Older app-server without `config/read`: fall back to cached `account/read`.
-          if (!(error instanceof RpcError)) return true
-        }
-        await this.rpc.request<GetAccountResponse>(
-          'account/read',
-          { refreshToken: false },
-          undefined,
-          abort.signal,
-        )
-        return true
-      } catch (error) {
-        if (this.isClosed || error instanceof RpcClosed) return true
-        // Any JSON-RPC error answer from app-server still proves the server loop is responsive.
-        if (error instanceof RpcError) return true
-        if (timedOut || abort.signal.aborted) return false
-        return true
-      } finally {
-        clearTimeout(timer)
-        this.stallTimers.delete(timer)
-      }
-    })().finally(() => {
+    const probe = probeAppServer(this.rpc, this.stallTimers, timeoutMs).finally(() => {
       if (this.livenessProbe === probe) this.livenessProbe = null
     })
     this.livenessProbe = probe
@@ -726,15 +684,16 @@ export class CodexConnection implements AgentConnection {
   private async rpcRequest<T>(
     method: string,
     params?: unknown,
-    options?: { watchStall?: boolean },
+    options?: { watchStall?: boolean; signal?: AbortSignal },
   ): Promise<T> {
+    const send = () => this.rpc.request<T>(method, params, undefined, options?.signal)
     const watchStall =
       options?.watchStall === true &&
       this.initialized &&
       this.rpcStallProbeMs > 0 &&
       !this.isClosed &&
       !this.unresponsiveReported
-    if (!watchStall) return this.rpc.request<T>(method, params)
+    if (!watchStall) return send()
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const clearTimer = (): void => {
@@ -768,7 +727,7 @@ export class CodexConnection implements AgentConnection {
     }
     arm()
     try {
-      return await this.rpc.request<T>(method, params)
+      return await send()
     } finally {
       settled = true
       clearTimer()
@@ -788,7 +747,7 @@ export class CodexConnection implements AgentConnection {
     return this.call<T>(method, params)
   }
 
-  private async call<T>(method: string, params?: unknown): Promise<T> {
+  private async call<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T> {
     if (this.isClosed) {
       throw new AgentRequestError('closed', 'The agent connection closed')
     }
@@ -796,8 +755,12 @@ export class CodexConnection implements AgentConnection {
       throw new AgentRequestError('closed', 'The agent connection is not initialized')
     }
     try {
-      return await this.rpcRequest<T>(method, params, { watchStall: method !== 'initialize' })
+      return await this.rpcRequest<T>(method, params, {
+        watchStall: method !== 'initialize',
+        signal,
+      })
     } catch (error) {
+      signal?.throwIfAborted()
       throw this.toError(error)
     }
   }
@@ -1139,60 +1102,41 @@ export class CodexConnection implements AgentConnection {
   private async requireSignIn(): Promise<void> {
     this.initialAccountRead = null
     const seq = ++this.accountReadSeq
-    let response: GetAccountResponse
     const timeoutMs = this.accountReadTimeoutMs
-    const abort = timeoutMs > 0 ? new AbortController() : null
-    let timedOut = false
-    const timer =
-      abort !== null
-        ? setTimeout(() => {
-            timedOut = true
-            abort.abort(new Error(`Codex account/read timed out after ${timeoutMs}ms`))
-          }, timeoutMs)
-        : null
-    if (timer) {
-      timer.unref?.()
-      this.stallTimers.add(timer)
-    }
+    let response: GetAccountResponse | null
     try {
       response =
-        abort !== null
-          ? await this.rpc.request<GetAccountResponse>(
-              'account/read',
-              { refreshToken: false },
-              undefined,
-              abort.signal,
+        timeoutMs > 0 && this.initialized
+          ? await withRpcTimeout(this.stallTimers, timeoutMs, (signal) =>
+              this.rpc.request<GetAccountResponse>(
+                'account/read',
+                { refreshToken: false },
+                undefined,
+                signal,
+              ),
             )
           : await this.call<GetAccountResponse>('account/read', { refreshToken: false })
     } catch (error) {
-      if (timedOut) {
-        const alive = await this.probeLiveness()
-        if (!alive) {
-          this.reportUnresponsive(
-            'Codex app-server did not answer liveness probe while waiting on account/read',
-          )
-          throw new AgentRequestError('closed', 'The agent connection closed')
-        }
-        this.hooks.log(
-          'warn',
-          `Codex account/read timed out after ${timeoutMs}ms while app-server remained responsive (likely network or proxy stall); continuing session open`,
-        )
-        this.hooks.networkTrouble?.()
-        return
-      }
       // An answer without the login lets the session open; a missing login fails its first turn.
-      if (
-        error instanceof RpcClosed ||
-        (error instanceof AgentRequestError && error.kind === 'closed')
-      ) {
-        throw this.toError(error)
-      }
+      const failure = this.toError(error)
+      if (failure.kind === 'closed') throw failure
+      if (NETWORK_TROUBLE_RE.test(failure.message)) this.hooks.networkTrouble?.()
       return
-    } finally {
-      if (timer) {
-        clearTimeout(timer)
-        this.stallTimers.delete(timer)
+    }
+    if (!response) {
+      if (!(await this.probeLiveness())) {
+        this.reportUnresponsive(
+          'Codex app-server did not answer liveness probe while waiting on account/read',
+        )
+        throw new AgentRequestError('closed', 'The agent connection closed')
       }
+      if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      this.hooks.log(
+        'warn',
+        `Codex account/read timed out after ${timeoutMs}ms while app-server remained responsive (likely network or proxy stall); continuing session open`,
+      )
+      this.hooks.networkTrouble?.()
+      return
     }
     if (seq === this.accountReadSeq) {
       await this.takeAccountResponse(response, seq)
@@ -1453,7 +1397,12 @@ export class CodexConnection implements AgentConnection {
     const effort = knownEffort !== undefined ? knownEffort : configuredEffort
     const { mcp } = configured
     const effective = { ...options }
-    if (isPersistentReasoningEffort(effort)) effective.disableDefaultModeRequestUserInput = true
+    if (
+      isPersistentReasoningEffort(effort) ||
+      (knownEffort === undefined && options.initialPersistentEffort)
+    ) {
+      effective.disableDefaultModeRequestUserInput = true
+    }
     if (mcp && toolFreeHelper(options)) {
       effective.projectServers = [...(options.projectServers ?? []), ...localCommands(mcp)]
     }
@@ -1814,7 +1763,6 @@ export class CodexConnection implements AgentConnection {
       hidden ? null : builtConfig.kettuMcpName,
       options.signal,
     )
-    this.activeThreads.note(threadId, response.thread.status)
     const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
       resumedKnown && codexProvider
@@ -1903,7 +1851,14 @@ export class CodexConnection implements AgentConnection {
     until?: number,
   ): Promise<ThreadResponse> {
     const beforeStartupVersion = this.startup.version()
-    const response = await this.lifecycle.resume(params, until, signal)
+    const resume = async (stop?: AbortSignal) => {
+      const restored = await this.lifecycle.resume(params, until, stop)
+      stop?.throwIfAborted()
+      // A status event received during verification is newer than this reply.
+      this.activeThreads.note(params.threadId, restored.thread.status)
+      return restored
+    }
+    const response = await resume(signal)
     if (kettuMcpName === null || this.isClosed || signal?.aborted) return response
     return ensureResumedKettuMcp({
       threadId: params.threadId,
@@ -1911,11 +1866,11 @@ export class CodexConnection implements AgentConnection {
       response,
       beforeStartupVersion,
       startup: this.startup,
-      listMcpServers: async (id) => {
+      listMcpServers: async (id, stop) => {
         try {
-          return await this.mcpPages(id)
+          return await this.mcpPages(id, stop)
         } catch (error) {
-          if (this.isClosed) return null
+          if (this.isClosed || stop.aborted) return null
           if (
             !isUnsupportedRpcError(error) &&
             !(error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND)
@@ -1928,10 +1883,10 @@ export class CodexConnection implements AgentConnection {
           return null
         }
       },
-      unsubscribe: (id) =>
-        this.call<{ status?: string }>('thread/unsubscribe', { threadId: id }).catch(
+      unsubscribe: (id, stop) =>
+        this.call<{ status?: string }>('thread/unsubscribe', { threadId: id }, stop).catch(
           (error: unknown) => {
-            if (this.isClosed) return null
+            if (this.isClosed || stop.aborted) return null
             this.hooks.log(
               'warn',
               `Codex thread/unsubscribe before "${kettuMcpName}" retry failed for ${id}: ${(error as Error).message}`,
@@ -1939,11 +1894,22 @@ export class CodexConnection implements AgentConnection {
             return null
           },
         ),
-      waitClosed: (id, ms) => this.closedOrAfter(id, ms, signal),
-      retryResume: () => this.lifecycle.resume(params, until, signal),
+      waitClosed: (id, ms, stop) => this.closedOrAfter(id, ms, stop),
+      retryResume: resume,
+      isActive: (id) => {
+        const record = this.threads.get(id)
+        return (
+          this.activeThreads.state(id) === 'active' ||
+          Boolean(
+            record?.running || record?.agentTurnId || record?.prompting?.turnId || record?.sampling,
+          )
+        )
+      },
       isClosed: () => this.isClosed,
       log: (level, message) => this.hooks.log(level, message),
       signal,
+      until,
+      timers: this.stallTimers,
       ...(this.kettuMcpStartupWaitMs !== undefined
         ? { startupWaitMs: this.kettuMcpStartupWaitMs }
         : {}),
@@ -1967,15 +1933,15 @@ export class CodexConnection implements AgentConnection {
       get isClosed() {
         return closed()
       },
-      call: async <T>(method: string, params?: unknown) => {
+      call: async <T>(method: string, params?: unknown, signal?: AbortSignal) => {
         if (method === 'thread/resume' && isRecord(params) && typeof params.threadId === 'string') {
           const record = this.threads.get(params.threadId)
           if (record?.launchCwd && record.cwd && params.cwd === record.cwd) {
             const cwd = await recheckLaunchCwd(record.launchCwd, record.cwd)
-            return this.call<T>(method, { ...params, cwd })
+            return this.call<T>(method, { ...params, cwd }, signal)
           }
         }
-        return this.call<T>(method, params)
+        return this.call<T>(method, params, signal)
       },
       closedOrAfter: (threadId, ms, signal) => this.closedOrAfter(threadId, ms, signal),
       noteHeld: (threadId, error) => this.noteHeld(threadId, error),
@@ -3832,6 +3798,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     let learnedChildren: string[] = []
+    let completed: ThreadItem | undefined
     switch (method) {
       case 'turn/started':
         this.turnStarted(threadId, p.turn as Turn)
@@ -3897,8 +3864,15 @@ export class CodexConnection implements AgentConnection {
       case 'item/completed': {
         const item = p.item as ThreadItem
         learnedChildren = this.learnItemChildren(item, threadId)
-        if (method === 'item/completed' && item.type === 'plan')
-          this.thread(threadId).plan = item.id
+        if (method === 'item/completed') {
+          if (item.type === 'plan') this.thread(threadId).plan = item.id
+          completed = item
+          // Delivery consumes the stream. Use it for comparison without changing the notification.
+          if (item.type === 'commandExecution' && item.aggregatedOutput == null) {
+            const output = this.threads.get(threadId)?.mapper.completeCommandOutput(item.id)
+            if (output !== undefined) completed = { ...item, aggregatedOutput: output }
+          }
+        }
         break
       }
     }
@@ -3943,9 +3917,7 @@ export class CodexConnection implements AgentConnection {
         if (record) record.retries = 0 // yuyu: the request that asked for it is done
         this.scheduleContextSync(threadId)
       }
-      if (method === 'item/completed') {
-        this.observeToolLoop(threadId, item)
-      }
+      if (completed) this.observeToolLoop(threadId, completed)
     }
     if (method === 'thread/tokenUsage/updated') {
       const usage = p.tokenUsage as ThreadTokenUsage | undefined
@@ -4848,7 +4820,6 @@ export class CodexConnection implements AgentConnection {
       options.signal,
       until,
     )
-    this.activeThreads.note(record.id, response.thread.status)
     if (cwd && built) this.noteOpened(record, record.launchCwd ?? cwd, options, built)
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
   }
@@ -5686,7 +5657,10 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private async mcpPages(threadId: string | null): Promise<McpServerStatus[]> {
+  private async mcpPages(
+    threadId: string | null,
+    signal?: AbortSignal,
+  ): Promise<McpServerStatus[]> {
     return collectPaginatedItems<McpServerStatus>({
       source: 'Codex',
       itemLabel: 'MCP servers',
@@ -5696,6 +5670,7 @@ export class CodexConnection implements AgentConnection {
         const page: ListMcpServerStatusResponse = await this.call<ListMcpServerStatusResponse>(
           'mcpServerStatus/list',
           { cursor: cursor ?? null, detail: 'toolsAndAuthOnly', ...(threadId ? { threadId } : {}) },
+          signal,
         )
         return {
           items: page.data,

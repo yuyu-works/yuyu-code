@@ -842,7 +842,7 @@ export type HostBridgeCall =
   /** Answers with its `YuyuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
-  | { kind: 'inspect_session'; hostId: string; sessionId: string }
+  | { kind: 'inspect_session'; hostId: string; sessionId: string; silent?: true }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
@@ -928,6 +928,8 @@ export type HostBridgeAnswer =
       message: string
       /** No answer came because macOS paused the app that holds the connections. */
       paused?: true
+      /** The local pairing list is ready and no longer contains this computer. */
+      unpaired?: true
       /** Original remote RPC / PortError code when the failure came from a peer host. */
       remoteCode?: PortErrorCode
       /** Optional structured error metadata forwarded from the remote RPC error. */

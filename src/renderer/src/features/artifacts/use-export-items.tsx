@@ -19,6 +19,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import type { ProjectFilePending } from '@shared/artifact-project-file'
 import {
   CONTENT_ENTRIES,
   EXPORT_FORMATS,
@@ -61,6 +62,7 @@ export interface ExportProps {
   id: string
   title: string
   version: number
+  head?: number
   /** `version` is the latest, not an earlier one picked in the history. */
   latest: boolean
   /** The version's files: Markdown with pictures, or a page of several, is saved as a folder. */
@@ -73,6 +75,7 @@ export interface ExportProps {
   project: string | null
   /** The file of the project the document is kept in sync with, relative to the project. */
   projectFile: string | null
+  projectFilePending?: ProjectFilePending
   /** The Office file of the project it was opened from, which it saves back to. */
   officeFile?: ArtifactOfficeFile | null
   /** The workbook's sheet shown, from 0, which CSV writes, or the diagram's page. */
@@ -88,12 +91,14 @@ export function useExportItems({
   id,
   title,
   version,
+  head,
   latest,
   files,
   type,
   canvas = false,
   project,
   projectFile,
+  projectFilePending,
   officeFile = null,
   sheet,
   onDownloadPng,
@@ -173,12 +178,15 @@ export function useExportItems({
               version,
               project,
               synced: projectFile,
+              pending: projectFilePending,
             }),
           failed,
         )
       if (projectFile === null) {
         items.push({
-          label: t('saveToProject.menu'),
+          label: projectFilePending
+            ? t('saveToProject.pending', { path: projectFilePending.path })
+            : t('saveToProject.menu'),
           icon: FolderExportIcon,
           shortcut: basename(project),
           divider: true,
@@ -213,6 +221,8 @@ export function useExportItems({
           ? basename(project)
           : undefined
       const blocked = saveBackBlocked(officeFile)
+      const writeBack = (selected: number, sync: boolean) =>
+        saveBack(id, selected, officeFile, sync, latest ? selected : head)
       items.push(
         {
           label: t('saveBack.menu', { file }),
@@ -222,11 +232,7 @@ export function useExportItems({
           disabled: blocked !== undefined,
           description: blocked,
           onSelect: () =>
-            takeVersion(
-              taken,
-              (version) => saveBack(id, version, officeFile, officeFile.sync),
-              failed,
-            ),
+            takeVersion(taken, (version) => writeBack(version, officeFile.sync), failed),
         },
         {
           label: t('saveBack.sync'),
@@ -240,7 +246,7 @@ export function useExportItems({
           onSelect: () =>
             officeFile.sync
               ? stopSaveBackSync(id, officeFile)
-              : takeVersion(taken, (version) => saveBack(id, version, officeFile, true), failed),
+              : takeVersion(taken, (version) => writeBack(version, true), failed),
         },
       )
     }

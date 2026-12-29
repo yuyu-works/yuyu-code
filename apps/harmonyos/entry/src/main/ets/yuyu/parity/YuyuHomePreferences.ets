@@ -1,5 +1,6 @@
 import type { AppStore } from '../../state/AppStore';
-import { hostOf, readModes, saveModes, validMode } from './YuyuHomeModeStore';
+import { accountSession } from '../../state/AccountState';
+import { hostOf, importHomeFolds, readModes, saveModes, sectionKey, validMode } from './YuyuHomeModeStore';
 import { loadStoredNumberPref } from '../../state/AppearancePrefs';
 import { HOME_LIST_MAX_KEY, HOME_LIST_SHORT_KEY } from './YuyuHomeCountRows';
 import { homeSelection, homeView } from './YuyuHomeModel';
@@ -9,28 +10,40 @@ export class HomeModes {
   private owner: string = '';
   private hosts: Set<string> = new Set();
   private modes: Record<string, HomeMode> = {};
-  private demo: boolean = false;
+  private temporary: boolean = false;
+  private checkedFolds: boolean = false;
+
+  private accepts(key: string): boolean {
+    return sectionKey(key) || this.hosts.has(hostOf(key));
+  }
 
   private save(): void {
-    if (!this.demo) saveModes(this.owner, this.modes);
+    if (!this.temporary) saveModes(this.owner, this.modes);
   }
 
   sync(store: AppStore): boolean {
     const owner = store.workflowOwner();
     const ids = new Set<string>(store.hosts.map(h => h.id));
-    const changed = this.owner !== owner || store.demoOnly !== this.demo;
+    const account = accountSession.state;
+    const temporary = store.demoOnly || account.status === 'loading' || account.status === 'signingIn' ||
+      (account.status === 'signedOut' && account.error === 'storage');
+    const changed = this.owner !== owner || temporary !== this.temporary;
     let reset = changed;
-    this.demo = store.demoOnly;
+    this.temporary = temporary;
     this.hosts = ids;
     if (changed) {
       this.owner = owner;
-      this.modes = this.demo ? {} : readModes(owner);
+      this.modes = temporary ? {} : readModes(owner);
     }
     if (store.sessionCardHostsReady) {
+      if (!temporary && !this.checkedFolds) {
+        this.checkedFolds = true;
+        if (importHomeFolds(store, this.modes)) reset = true;
+      }
       const kept: Record<string, HomeMode> = {};
       let removed = false;
       for (const key of Object.keys(this.modes)) {
-        if (ids.has(hostOf(key))) kept[key] = this.modes[key];
+        if (this.accepts(key)) kept[key] = this.modes[key];
         else removed = true;
       }
       if (removed) {
@@ -43,7 +56,7 @@ export class HomeModes {
   }
 
   read(key: string): HomeMode | undefined {
-    return this.hosts.has(hostOf(key)) ? this.modes[key] : undefined;
+    return this.accepts(key) ? this.modes[key] : undefined;
   }
 
   // Compute the available action only when the menu opens, not on each render.
@@ -51,11 +64,15 @@ export class HomeModes {
     const keys: string[] = [];
     let open = false;
     for (const section of homeView(input).sections) {
+      if (!section.blocks.length) continue;
+      const closed = this.read(section.key) === 'closed';
+      if (closed || section.kind === 'pinned') keys.push(section.key);
+      if (!closed && section.kind === 'pinned') open = true;
       for (const block of section.blocks) {
         if (block.kind === 'pinned' || block.drilldown || !block.lines.length) continue;
         keys.push(block.key);
         const mode = homeSelection(block, this.read(block.key), max, short).mode;
-        if (mode === 'full' || mode === 'short') open = true;
+        if (!closed && (mode === 'full' || mode === 'short')) open = true;
       }
     }
     if (!keys.length) return '';
@@ -71,7 +88,7 @@ export class HomeModes {
   }
 
   write(key: string, mode: HomeMode): void {
-    if (!this.hosts.has(hostOf(key)) || !validMode(mode) || mode === this.modes[key]) return;
+    if (!this.accepts(key) || !validMode(mode) || mode === this.modes[key]) return;
     this.modes[key] = mode;
     this.save();
   }

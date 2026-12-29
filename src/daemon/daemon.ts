@@ -66,6 +66,7 @@ import { themeChoice } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
 import { OwnRelayAccessKeysStore } from '../main/remote-identity'
+import { deriveDeviceId } from '../main/remote-device-key'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { AdminStorage, HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
@@ -1143,11 +1144,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       cipher: null,
       changed: (secrets) => {
         hosts?.sshSecretsChanged(secrets)
-        configSync?.localChanged()
+        sshVault.secretsChanged()
       },
       log: createLogger('ssh-secrets'),
     })
-    const sshVault = await SshVault.load({
+    const sshVault: SshVault = await SshVault.load({
       file: sshVaultFile(options.dataPath),
       secrets: sshSecrets,
       changed: (snapshot) => {
@@ -1292,6 +1293,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       pluginRecalls: (list) => void nativePlugins.applyRecalls(list),
       privateKey: identity.privateKey,
       deviceKey: deviceKey?.privateKey ?? null,
+      deviceId: deviceKey ? await deriveDeviceId(deviceKey.privateKey) : null,
       devicePlatform,
       accessToken: async () =>
         signedIn() && account

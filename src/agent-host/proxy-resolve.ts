@@ -457,6 +457,7 @@ function execText(command: string, args: string[], timeoutMs: number): Promise<s
   })
 }
 
+let proxyGeneration = 0
 let cachedOsProxy: {
   platform: Platform
   expiresAt: number
@@ -465,6 +466,7 @@ let cachedOsProxy: {
 
 /** Clears the cached OS proxy snapshot so the next lookup re-reads live OS proxy settings. */
 export function clearOsProxyCache(): void {
+  proxyGeneration++
   cachedOsProxy = null
 }
 
@@ -474,6 +476,7 @@ async function osProxySettings(
 ): Promise<WindowsInternetSettings | string | null> {
   const now = Date.now()
   if (!cachedOsProxy || cachedOsProxy.platform !== platform || cachedOsProxy.expiresAt <= now) {
+    const generation = proxyGeneration
     let data: WindowsInternetSettings | string | null = null
     try {
       if (platform === 'win32') {
@@ -491,7 +494,11 @@ async function osProxySettings(
     } catch {
       data = null
     }
-    cachedOsProxy = { platform, expiresAt: now + OS_PROXY_CACHE_TTL_MS, data }
+    // yuyu: A late registry query from before a forced refresh must not repopulate the cache.
+    if (generation === proxyGeneration) {
+      cachedOsProxy = { platform, expiresAt: now + OS_PROXY_CACHE_TTL_MS, data }
+    }
+    return data
   }
   return cachedOsProxy.data
 }

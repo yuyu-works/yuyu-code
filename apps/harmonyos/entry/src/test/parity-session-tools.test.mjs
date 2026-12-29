@@ -380,6 +380,33 @@ function botPage(enabled = true, about = true) {
   return { page, store, parts, back, clicks, header, bot };
 }
 
+test('Open Bot chat from a work session returns to the requesting chat on the owning computer', () => {
+  const { page, parts, store } = fixture();
+  store.hosts.push({ ...store.hosts[0], id: 'h2' });
+  store.remoteAccessStatusByHost = { h1: { devices: [{ id: 'owner', twoWayHostId: 'h2' }] } };
+  store.activeSummary = {
+    ...store.activeSummary, origin: 'bot_work',
+    bot: { role: 'work', botId: 'helper', homeHostId: 'owner', requestId: 'job' },
+  };
+  store.bots = [{
+    hostId: 'h2', id: 'helper', name: 'Helper', defaultChatId: 'main',
+    chats: [{ id: 'main', kind: 'main', sessionId: 'primary' }, { id: 'side', kind: 'user', sessionId: 'source' }],
+  }];
+  store.botRequests = [{ hostId: 'h2', botId: 'helper', id: 'job', source: { sessionId: 'source' } }];
+  const opened = [];
+  page.onOpenBot = (...args) => opened.push(['profile', ...args]);
+  page.onOpenBotChat = (...args) => opened.push(['chat', ...args]);
+  tap(page, 'Build report');
+  tap(mountedComponent(page, parts.SessionBarMenuLayer), parts.sessionStrings('en').openBotChat);
+  assert.deepEqual(opened, [['chat', 'h2', 'helper', 'side']]);
+  assert.equal(page.barMenu, 'none');
+  store.bots[0].defaultChatId = 'side';
+  store.botRequests[0].source.sessionId = 'primary';
+  tap(page, 'Build report');
+  tap(mountedComponent(page, parts.SessionBarMenuLayer), parts.sessionStrings('en').openBotChat);
+  assert.deepEqual(opened.at(-1), ['chat', 'h2', 'helper', 'main']);
+});
+
 test('the old Bot header still opens the switcher with the flag off or no profile route', () => {
   assert.equal(botPage(false, true).header(), undefined);
   for (const enabled of [false, true]) {

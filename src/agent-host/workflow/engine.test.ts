@@ -2784,6 +2784,24 @@ steps:
     ).toBeNull()
   })
 
+  it('uses the Kimi permission option when another setting also offers auto', async () => {
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [agent('kimi', ['default'], { harness: 'kimi' })],
+    })
+    const [workflow] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: workflow!.id,
+      text: 'Check only',
+      pace: 'balanced',
+      agentId: 'kimi',
+      options: { model: 'default', mode: 'auto', __mode: 'default' },
+    })
+    await h.settle()
+    expect(task.permission).toMatchObject({ agentId: 'kimi', mode: 'default' })
+  })
+
   it('honors explicit permissionMode override, clamps Codex collaboration plan mode, and strips mode from step options (#3312)', async () => {
     const inherited = {
       source: 'inherited' as const,
@@ -11913,6 +11931,156 @@ steps:
     ])
   })
 
+  it.each([
+    ['reconnect', true],
+    ['update', true],
+    ['archive-during-inspect', true],
+    ['archive-timeout', true],
+    ['archive-offline', false],
+    ['newer-archive', false],
+    ['new-user-turn', false],
+    ['later-start', false],
+    ['pending-work', false],
+    ['background-work', false],
+    ['missing', false],
+    ['cancelled', false],
+    ['wrong-session', false],
+    ['wrong-owner', false],
+    ['missing-owner', false],
+    ['outside-turn', false],
+    ['stale', false],
+    ['invalid-outcome', false],
+  ] as const)('checks the archived remote step report on %s', async (kind, accepted) => {
+    const calls: HostBridgeCall[] = []
+    const bridge = makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls)
+    let inspections = 0
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const flow = `format: 1
+name: Remote build
+steps:
+  - id: build
+    name: Build
+    host: mac-mini
+    project: /remote/repo
+    prompt: Build it remotely
+    outcomes:
+      - name: Done
+        end: done
+`
+    const summary = (id: string) =>
+      ({
+        id: kind === 'wrong-session' ? 'another-step' : id,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: 3_000,
+        userTurnAt: kind === 'new-user-turn' ? 1_500 : null,
+        turnStartedAt: kind === 'later-start' ? 2_500 : null,
+        ...(kind === 'pending-work' ? { workPending: true } : {}),
+        ...(kind === 'background-work'
+          ? { stillRunning: { subagents: 0, commands: 1, reportsBack: false } }
+          : {}),
+        projectPath: '/remote/repo',
+        lastTurn: {
+          reason: kind === 'cancelled' ? 'cancelled' : 'end_turn',
+          endedAt: kind === 'stale' ? 500 : 2_000,
+        },
+      }) as unknown as SessionSummary
+    const h = await harness({
+      workflows: { build: flow },
+      agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'])],
+      remote: {
+        ...bridge,
+        call: async (call) => {
+          if (call.kind !== 'inspect_session') return bridge.call(call)
+          if (++inspections === 1 && kind === 'archive-during-inspect') {
+            await held
+            return {
+              ok: true,
+              data: {
+                summary: { id: call.sessionId, status: 'ready', lastTurn: null },
+                lastReply: null,
+              },
+            }
+          }
+          if (kind === 'archive-timeout' && inspections === 1) {
+            await held
+            return { ok: false, code: 'offline', message: 'Read timed out' }
+          }
+          if (kind === 'archive-offline' && inspections <= 2) {
+            return { ok: false, code: 'offline', message: 'Host unreachable' }
+          }
+          const created = calls.find((c) => c.kind === 'create_session')
+          const outcome = kind === 'invalid-outcome' ? 'Unknown' : 'Done'
+          return {
+            ok: true,
+            data: {
+              summary: summary(call.sessionId),
+              outside: kind === 'outside-turn',
+              remoteStartedBy: {
+                ...created?.params.remoteStartedBy,
+                ...(kind === 'wrong-owner' ? { sessionId: 'another-task' } : {}),
+              },
+              ...(kind === 'missing-owner' ? { remoteStartedBy: undefined } : {}),
+              lastReply:
+                kind === 'missing'
+                  ? null
+                  : '```kettu-step-report\n' + JSON.stringify({ outcome, note: 'Built' }) + '\n```',
+            },
+          }
+        },
+      },
+    })
+    const { id } = await h.start('build')
+    const sessionId = h.sessionOf(id, 'build')
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: {
+        id: sessionId,
+        status: 'running',
+        turnStartedAt: 1_000,
+        userTurnAt: null,
+      } as SessionSummary,
+    })
+    if (kind === 'archive-during-inspect') {
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+      await h.settle()
+      expect(inspections).toBe(1)
+    }
+    if (kind === 'update' || kind.startsWith('archive-') || kind === 'newer-archive') {
+      const archived = summary(sessionId)
+      if (kind === 'newer-archive') archived.lastTurn = { reason: 'end_turn', endedAt: 2_500 }
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: archived,
+      })
+      await h.settle()
+      if (kind === 'archive-timeout') {
+        h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+        await h.settle()
+      }
+      release()
+    } else {
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+    }
+    await h.settle()
+    expect(h.engine.get(id).rounds[0]?.state).toBe(accepted ? 'done' : 'stuck')
+    if (kind.startsWith('archive-')) expect(inspections).toBe(2)
+    if (kind === 'archive-offline') {
+      expect(h.engine.get(id).rounds[0]?.sessionId).toBe(sessionId)
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+      await h.settle()
+      expect(h.engine.get(id).rounds[0]?.state).toBe('done')
+      expect(inspections).toBe(3)
+    }
+    expect(calls.filter((c) => c.kind === 'send_session')).toHaveLength(0)
+    h.engine.close()
+  })
+
   it.each(['inspect_session', 'send_session'] as const)(
     'keeps the session of a remote step when %s says its record did not read there',
     async (kind) => {
@@ -16114,6 +16282,46 @@ steps:
     return { h, task, finishBuild }
   }
 
+  it('reuses a reviewed Auto session when its pinned model leaves the menu', async () => {
+    const claude = agent('claude-code', ['sonnet', 'opus'])
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [claude, agent('codex', ['gpt'])],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+    h.library.setSettings({
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'sonnet' },
+        { agentId: 'codex', model: 'gpt' },
+      ],
+    })
+    await h.library.setPin(h.workflowIds.reviewed!, 'design', {
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: null,
+    })
+    const task = await h.start('reviewed', { model: 'sonnet' })
+    const design = h.sessionOf(task.id, 'design')
+    h.documents.add('art_design')
+    await h.engine.report(design, { ...done, artifactId: 'art_design' })
+    await h.engine.pick(design, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build it' },
+    ])
+    claude.models = agent('claude-code', ['opus']).models
+    const round = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, round.id, false, 'Cover undo')
+    await h.settle()
+    expect(h.created).toHaveLength(1)
+    expect(h.sent.at(-1)?.sessionId).toBe(design)
+    expect(h.sent.at(-1)?.text).toContain('starts again (round 2)')
+    expect(h.engine.get(task.id).rounds.find((r) => r.n === 2)).toMatchObject({
+      sessionId: design,
+      state: 'working',
+      by: { agentId: 'claude-code', model: 'sonnet' },
+    })
+    h.engine.close()
+  })
+
   it('waits with a reason when the agent no longer offers the pinned model, and starts once it does', async () => {
     const agents = [agent('claude-code', ['sonnet']), agent('codex', ['gpt'])]
     const { h, task, finishBuild } = await pinnedCheck({
@@ -16238,7 +16446,8 @@ describe('a start that leaves the running tasks paused (#12815)', () => {
     await again.settle()
     expect(again.created).toEqual([])
     expect(again.sent).toEqual([])
-    const round = (id: string) => again.store.get(id)!.rounds[0]!
+    // yuyu: Retry is available immediately, but a temporary host-wide hold stays off disk.
+    const round = (id: string) => again.engine.get(id).rounds[0]!
     expect(round(task.id)).toMatchObject({
       state: 'stuck',
       sessionId: working,

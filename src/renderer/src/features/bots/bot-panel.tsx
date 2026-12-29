@@ -45,6 +45,7 @@ import { useTranslation } from 'react-i18next'
 import { i18n } from '@renderer/lib/i18n'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  botDeliveryCanAct,
   botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryPr,
@@ -1977,17 +1978,15 @@ export function TaskRow({
                   }
                 />
               )}
-              {!botDeliveryHasPr(request.delivery) && (
-                <Button
-                  type="button"
-                  variant={request.delivery?.base ? 'outline' : 'default'}
-                  size="xs"
-                  disabled={busy}
-                  onClick={() => actions.deliver(request, 'push_pr')}
-                >
-                  {t('delivery.pushPr')}
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant={request.delivery?.base ? 'outline' : 'default'}
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.deliver(request, 'push_pr')}
+              >
+                {t('delivery.pushPr')}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -2222,6 +2221,11 @@ export function TaskRow({
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
     tileTone = 'done'
+    // yuyu: a PR may have closed since the chat summary. Keep retries off the attention list.
+    const retryPr =
+      request.delivery?.passedInChat &&
+      botDeliveryHasPr(request.delivery) &&
+      botDeliveryCanAct(request.delivery)
     when = endTime(request.endedAt ?? request.updatedAt, now, t)
     endNode = <span>{when}</span>
     const lead = deliveryLeadDesc(outcome, request, t)
@@ -2247,6 +2251,17 @@ export function TaskRow({
     )
     quickActs = (
       <>
+        {!offline && retryPr && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            disabled={busy}
+            onClick={() => actions.deliver(request, 'push_pr')}
+          >
+            <Glyph icon={Upload01Icon} size={12} />
+            <span>{t('delivery.pushPr')}</span>
+          </button>
+        )}
         <button type="button" className="kbp-q2a" onClick={onOpen}>
           <Glyph icon={InformationCircleIcon} size={12} />
           <span>{t('tasks.detailShort')}</span>
@@ -2474,7 +2489,7 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
-  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !discarded && !merged
   const triaging = delivery.triaging === true && !discarded && !merged && !passed
   const pr = botDeliveryPr(delivery)
   out.push({

@@ -673,7 +673,7 @@ export class AgentManager {
     return prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
-        stopProcess: (target) => this.stopProcess(target),
+        stopProcess: (target, stillRemoving) => this.stopProcess(target, stillRemoving),
         cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
       },
       slot,
@@ -1563,9 +1563,10 @@ export class AgentManager {
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
       else if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
         await this.stopProcess(slot)
-      } else if (slot.runtime) {
-        if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
-      } else if (slot.starting) return slot.starting
+      } else if (slot.runtime && this.configWatch.shouldRecycleProxyBeforeReuse(slot)) {
+        await this.configWatch.reconcileProxyRuntime(slot)
+      } else if (slot.runtime) return slot.runtime
+      else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
         return this.start(slot, startSpec(slot, this.stopped))
       } else {
@@ -1825,6 +1826,8 @@ export class AgentManager {
       }
     }
     await this.deps.env.ready()
+    // A proxy change after this snapshot, even during initialize, belongs to the next start.
+    slot.proxyRestartPending = false
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'
@@ -2054,7 +2057,6 @@ export class AgentManager {
           slot.runtime = runtime
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
-          slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
           if (openCodeStartSnapshot) {
             slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
@@ -5625,11 +5627,8 @@ export class AgentManager {
     await this.stopProcess(slot)
   }
 
-  /**
-   * Stops the agent's process, after a start in progress settles. A quit does not wait for a
-   * start that has launched its process, up to 30 s of `initialize`: it stops that process now.
-   */
-  private async stopProcess(slot: Slot): Promise<void> {
+  /** On quit, stop a launched process immediately even if initialization is still pending. */
+  private async stopProcess(slot: Slot, stillRemoving?: () => boolean): Promise<void> {
     for (const timer of [slot.idleTimer, slot.progressTimer]) {
       if (timer) clearTimeout(timer)
     }
@@ -5638,10 +5637,13 @@ export class AgentManager {
     slot.unhealthyRestartPending = false
     slot.launchAbort?.abort()
     if (slot.stopping) await slot.stopping
+    if (stillRemoving?.() === false) return
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
+    if (stillRemoving?.() === false) return
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
     if (slot.optionsRemoval) await settledWithin(slot.optionsRemoval, REMOVAL_WAIT_MS)
+    if (stillRemoving?.() === false) return
     const launched = slot.launched
     if (!launched) return
     slot.intentionalStop = true
@@ -5929,9 +5931,7 @@ export class AgentManager {
         if (!launched || !slot.runtime) return false
         return this.terminateUnresponsive(slot, launched, reason) !== null
       },
-      networkTrouble: () => {
-        void this.deps.env.refreshSystemProxy({ force: true }).catch(() => {})
-      },
+      networkTrouble: () => this.configWatch.refreshProxyOnNetworkTrouble(slot, generation),
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       threadHeld: (threadId, codexHome) => {
         const { trees } = this.deps

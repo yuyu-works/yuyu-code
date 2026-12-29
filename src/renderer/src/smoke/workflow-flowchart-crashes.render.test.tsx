@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { AgentOptions, HostEvent } from '@shared/agent-host'
 import type { ModelProvider } from '@shared/providers'
+import { sessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
 import type { RoundView, StepPick, TaskStepSummary, TaskView, WorkflowStep } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -25,6 +26,7 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const REMOTE_HOST = 'a'.repeat(32)
+const STEP_HOST = 'b'.repeat(32)
 
 const DEMO_PROVIDER: ModelProvider = {
   id: 'demo',
@@ -55,9 +57,9 @@ function makeStep(overrides: Partial<WorkflowStep> & { id: string; name: string 
     youReview: false,
     hint: null,
     reviewOf: [],
-    tools: {},
+    tools: { mcp: [], skills: [] },
     ...overrides,
-  } as unknown as WorkflowStep
+  }
 }
 
 function makeRound(overrides: Partial<RoundView> & { id: string; stepId: string }): RoundView {
@@ -80,7 +82,7 @@ function makeRound(overrides: Partial<RoundView> & { id: string; stepId: string 
     asking: false,
     merge: null,
     ...overrides,
-  } as unknown as RoundView
+  }
 }
 
 function makeSummary(
@@ -94,7 +96,7 @@ function makeSummary(
     startedAt: null,
     endedAt: null,
     ...overrides,
-  } as unknown as TaskStepSummary
+  }
 }
 
 function makeTaskView(overrides: Partial<TaskView> = {}): TaskView {
@@ -137,7 +139,7 @@ function makeTaskView(overrides: Partial<TaskView> = {}): TaskView {
         name: 'Audit disk',
         state: 'done',
         rounds: 1,
-        agentId: 'codex' as AgentId,
+        agentId: 'codex',
         sessionId: 'sess-audit',
         startedAt: 1,
         endedAt: 2,
@@ -158,7 +160,7 @@ function makeTaskView(overrides: Partial<TaskView> = {}): TaskView {
     running: false,
     branch: null,
     worktreePath: null,
-    agents: ['codex' as AgentId],
+    agents: ['codex'],
     pinnedAt: null,
     archivedAt: null,
     unread: false,
@@ -200,7 +202,22 @@ function makeTaskView(overrides: Partial<TaskView> = {}): TaskView {
     needs: [{ kind: 'person', stepId: 'confirm', roundId: 'r-confirm' }],
     from: null,
     ...overrides,
-  } as unknown as TaskView
+  }
+}
+
+function chart(view: TaskView, selectedStepId: string) {
+  return (
+    <TooltipProvider>
+      <div style={{ width: 900, height: 600 }}>
+        <Flowchart
+          view={view}
+          source={{ kind: 'none' }}
+          selectedStepId={selectedStepId}
+          onSelectStep={() => {}}
+        />
+      </div>
+    </TooltipProvider>
+  )
 }
 
 function ModelTextProbe({
@@ -249,6 +266,7 @@ afterEach(() => {
   guard.restore()
   vi.restoreAllMocks()
   forgetHostSessions(REMOTE_HOST)
+  forgetHostSessions(STEP_HOST)
   useAgentOptionsStore.setState({ byId: {}, hosts: {}, loaded: false })
   useAgentProvidersStore.setState({ byHost: {} })
   useTasksStore.setState({ summaries: {}, views: {}, hosts: {}, loaded: false })
@@ -412,7 +430,7 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
             name: 'Audit disk',
             state: 'done',
             rounds: 1,
-            agentId: 'codex' as AgentId,
+            agentId: 'codex',
             sessionId: 'sess-1',
             startedAt: 1,
             endedAt: 2,
@@ -431,8 +449,10 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
             name: 'Clean confirmed items',
             state: 'running',
             rounds: 1,
-            agentId: 'codex' as AgentId,
+            agentId: 'codex',
             sessionId: null,
+            hostId: STEP_HOST,
+            projectPath: '/srv/clean',
             startedAt: 5,
             endedAt: null,
           }),
@@ -443,14 +463,14 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
             id: 'r-audit',
             stepId: 'audit',
             state: 'done',
-            by: { agentId: 'codex' as AgentId, model: null, effort: null },
+            by: { agentId: 'codex', model: null, effort: null },
             sessionId: 'sess-1',
           }),
           makeRound({
             id: 'r-clean',
             stepId: 'clean',
             state: 'starting',
-            by: { agentId: 'codex' as AgentId, model: null, effort: null },
+            by: { agentId: 'codex', model: null, effort: null },
             sessionId: null,
             outcome: null,
             endedAt: null,
@@ -465,21 +485,13 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
     if (qualified.type !== 'task.changed') return
     expect(qualified.task.projectPath).toBe(onHost(REMOTE_HOST, '/srv/work/app'))
     expect(qualified.task.steps.map((s) => s.id)).toEqual(['audit', 'confirm', 'clean', 'verify'])
+    expect(qualified.task.steps[0].sessionId).toBe(sessionKey(REMOTE_HOST, 'sess-1'))
+    expect(qualified.task.steps[2].sessionId).toBeNull()
     expect(sessionHost('clean')).toBeNull()
+    // yuyu: the step can run on a third computer with its own project path.
+    expect(qualified.task.steps[2].projectPath).toBe(onHost(STEP_HOST, '/srv/clean'))
 
-    render(
-      <TooltipProvider>
-        <div style={{ width: 900, height: 600 }}>
-          <Flowchart
-            view={qualified.task}
-            source={{ kind: 'none' }}
-            selectedStepId="clean"
-            onSelectStep={() => {}}
-          />
-        </div>
-      </TooltipProvider>,
-      guard.rootOptions,
-    )
+    render(chart(qualified.task, 'clean'), guard.rootOptions)
     await settle()
     guard.expectNoCrash('Flowchart on remote step transition')
   })
@@ -492,25 +504,13 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
           id: 'r-audit',
           stepId: 'audit',
           state: 'done',
-          by: { agentId: 'codex' as AgentId, model: null, effort: null },
+          by: { agentId: 'codex', model: null, effort: null },
         }),
       ],
       needs: [],
     })
 
-    const { rerender } = render(
-      <TooltipProvider>
-        <div style={{ width: 900, height: 600 }}>
-          <Flowchart
-            view={initial}
-            source={{ kind: 'none' }}
-            selectedStepId="audit"
-            onSelectStep={() => {}}
-          />
-        </div>
-      </TooltipProvider>,
-      guard.rootOptions,
-    )
+    const { rerender } = render(chart(initial, 'audit'), guard.rootOptions)
     await settle()
 
     // Simulate a transient mismatch where view.steps omits the newly advancing step summary.
@@ -523,7 +523,7 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
           id: 'r-clean',
           stepId: 'clean',
           state: 'working',
-          by: { agentId: 'codex' as AgentId, model: null, effort: null },
+          by: { agentId: 'codex', model: null, effort: null },
           outcome: null,
           endedAt: null,
         }),
@@ -531,18 +531,7 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
       needs: [],
     })
 
-    rerender(
-      <TooltipProvider>
-        <div style={{ width: 900, height: 600 }}>
-          <Flowchart
-            view={transitioning}
-            source={{ kind: 'none' }}
-            selectedStepId="clean"
-            onSelectStep={() => {}}
-          />
-        </div>
-      </TooltipProvider>,
-    )
+    rerender(chart(transitioning, 'clean'))
     await settle()
     guard.expectNoCrash('Flowchart with transiently missing step summary')
   })

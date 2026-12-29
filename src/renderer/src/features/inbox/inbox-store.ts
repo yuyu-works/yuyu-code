@@ -3,20 +3,28 @@
 // and enlarged Decision comparison modal rendered over the session.
 
 import { create } from 'zustand'
-import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '@shared/agent-inbox'
-import { selectOpenAgentInboxItems } from '@shared/home-inbox'
+import {
+  agentInboxSenderKey,
+  type AgentInboxAnswer,
+  type AgentInboxItem,
+  type AgentInboxKind,
+  type AgentInboxSender,
+  type AgentInboxSubItemAnswer,
+} from '@shared/agent-inbox'
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
-import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
-import { messageKey as reviewMessageKey } from '@renderer/features/overview/overview-page-helpers'
-import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
+import { rawBotId, rawRoutineId } from '@renderer/lib/host'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { agentInboxHostKey, selectOpenAgentInboxItems } from '@shared/home-inbox'
+import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
-import { openOverview, openSession, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 
 export interface InboxToastPayload {
   itemId: string
+  sessionId: string
   senderKey: string
   hostId: string | null
   senderName: string
@@ -42,6 +50,8 @@ export interface OptimisticReplyEntry {
 }
 
 export interface InboxSubItemPick {
+  /** Identifies the question and choices the user actually reviewed. */
+  source?: string
   choiceId?: string
   text?: string
   label: string
@@ -97,6 +107,7 @@ export interface OptimisticInboxCommit {
 export interface ScheduleInboxCommitInput {
   senderKey: string
   messageKey: string
+  draftKey?: string
   bannerLabel: string
   bannerTitle?: string
   bannerDetail?: string
@@ -119,9 +130,19 @@ export const inboxUndoQueue = new InboxUndoQueue<InboxUndoBanner>(INBOX_UNDO_MS)
 let replySeq = 0
 let commitSeq = 0
 
+export interface InboxMessageTarget {
+  itemId: string
+  hostId: string | null
+  sessionId: string
+}
+
 interface InboxUiStore {
+  pendingMessage: InboxMessageTarget | null
+  visibleMessage: InboxMessageTarget | null
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
+  /** Currently selected unified Inbox item key (covers blocking requests, tasks, routines, and senders). */
+  selectedInboxItemKey: string | null
   /** Whether an Inbox reading view is mounted (tracks visible sender accurately across narrow Back). */
   readingPaneMounted: boolean
   /** Sender key currently visible in the Inbox reading pane (null on narrow list / Overview tab). */
@@ -138,7 +159,7 @@ interface InboxUiStore {
   seenCollapsed: boolean
   /** Optimistic replies sent from Inbox keyed by senderKey, paired with the item id. */
   sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
-  /** Unsent reply drafts isolated per message key (`item.id` or `sender.key`). */
+  /** Unsent replies keyed by the question as displayed, including its owner and run. */
   drafts: Record<string, string>
   /** Unsent sub-item selections isolated per message key (`item.id`). */
   itemPicks: Record<string, Record<string, InboxSubItemPick>>
@@ -154,6 +175,7 @@ interface InboxUiStore {
   requestCardHasUndo: boolean
   /** Currently shown request key inside the Request Bar card popover. */
   activeRequestKey: string | null
+  pendingRequest: { sessionId: string; entryId: string } | null
   /** Enlarged decision comparison overlay mounted over the session. */
   enlargedDecision: EnlargedDecisionTarget | null
   /** In-app new message toast shown under the title bar when the user is elsewhere. */
@@ -161,7 +183,21 @@ interface InboxUiStore {
 
   selectSender(
     senderKey: string | null,
-    options?: { narrowOpen?: boolean; holdInNews?: boolean; showAllClear?: boolean },
+    options?: {
+      narrowOpen?: boolean
+      holdInNews?: boolean
+      showAllClear?: boolean
+      pendingMessage?: InboxMessageTarget
+    },
+  ): void
+  selectInboxItem(
+    itemKey: string | null,
+    options?: {
+      senderKey?: string | null
+      narrowOpen?: boolean
+      holdInNews?: boolean
+      showAllClear?: boolean
+    },
   ): void
   setReadingPaneState(mounted: boolean, senderKey: string | null): void
   closeNarrowMessage(): void
@@ -197,7 +233,10 @@ interface InboxUiStore {
 }
 
 export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
+  pendingMessage: null,
+  visibleMessage: null,
   selectedSenderKey: null,
+  selectedInboxItemKey: null,
   readingPaneMounted: false,
   readingPaneSenderKey: null,
   allClearShown: false,
@@ -214,6 +253,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   requestCardOpen: false,
   requestCardHasUndo: false,
   activeRequestKey: null,
+  pendingRequest: null,
   enlargedDecision: null,
   inboxToast: null,
 
@@ -226,7 +266,9 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
             ? s.heldNewsSenderKey
             : null
       return {
+        pendingMessage: options?.pendingMessage ?? null,
         selectedSenderKey: senderKey,
+        selectedInboxItemKey: null,
         allClearShown:
           options?.showAllClear !== undefined
             ? options.showAllClear
@@ -236,7 +278,32 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         narrowOpened: options?.narrowOpen ?? (senderKey !== null ? s.narrowOpened : false),
         heldUnreadSenderKey: s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
         heldNewsSenderKey: nextHeldNews,
-        inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
+      }
+    }),
+
+  selectInboxItem: (itemKey, options) =>
+    set((s) => {
+      const senderKey = options?.senderKey ?? null
+      const nextHeldNews =
+        options?.holdInNews === true && senderKey
+          ? senderKey
+          : senderKey && senderKey === s.heldNewsSenderKey
+            ? s.heldNewsSenderKey
+            : null
+      return {
+        pendingMessage: null,
+        selectedInboxItemKey: itemKey,
+        selectedSenderKey: senderKey,
+        allClearShown:
+          options?.showAllClear !== undefined
+            ? options.showAllClear
+            : itemKey !== null
+              ? false
+              : s.allClearShown,
+        narrowOpened: options?.narrowOpen ?? (itemKey !== null ? s.narrowOpened : false),
+        heldUnreadSenderKey:
+          senderKey && s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
+        heldNewsSenderKey: nextHeldNews,
       }
     }),
 
@@ -356,6 +423,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     }),
 
   scheduleCommit: (input) => {
+    const pendingMessage = get().pendingMessage ?? undefined
     const commitId = `c-${++commitSeq}`
     const {
       senderKey,
@@ -389,7 +457,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         get().removeReply(senderKey, replyBubble.itemId, replyId)
       }
       if (savedDraft) {
-        get().restoreDraftIfEmpty(messageKey, savedDraft)
+        get().restoreDraftIfEmpty(input.draftKey ?? messageKey, savedDraft)
       }
       if (savedPicks && Object.keys(savedPicks).length > 0) {
         get().restoreItemPicksIfEmpty(messageKey, savedPicks)
@@ -417,7 +485,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       onUndo: () => {
         removeOverlay()
         restoreInputs()
-        get().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
+        get().selectSender(senderKey, { narrowOpen: true, showAllClear: false, pendingMessage })
       },
       onError: (error) => {
         removeOverlay()
@@ -446,16 +514,17 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     }),
 
   openRequestCard: (requestKey) =>
-    set((s) => ({
+    set({
       requestCardOpen: true,
-      activeRequestKey: requestKey !== undefined ? requestKey : s.activeRequestKey,
-    })),
+      activeRequestKey: requestKey ?? null,
+      pendingRequest: null,
+    }),
 
-  setActiveRequestKey: (activeRequestKey) => set({ activeRequestKey }),
+  setActiveRequestKey: (activeRequestKey) => set({ activeRequestKey, pendingRequest: null }),
 
   setRequestCardHasUndo: (requestCardHasUndo) => set({ requestCardHasUndo }),
 
-  closeRequestCard: () => set({ requestCardOpen: false }),
+  closeRequestCard: () => set({ requestCardOpen: false, pendingRequest: null }),
 
   toggleRequestCard: (firstKey) =>
     set((s) =>
@@ -503,15 +572,30 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 }
 
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */
-export function openInboxSender(senderKey: string): void {
-  const toast = useInboxUiStore.getState().inboxToast
-  if (toast?.senderKey === senderKey && openInboxItem(toast.itemId, toast.hostId)) return
-  useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
-  useInboxUiStore.getState().dismissInboxToast()
+export function openInboxSender(senderKey: string, pendingMessage?: InboxMessageTarget): void {
+  useOverviewUiStore.getState().setInboxProjectFilter(null)
+  useOverviewUiStore.getState().setTab('inbox')
+  useInboxUiStore
+    .getState()
+    .selectSender(senderKey, { narrowOpen: true, showAllClear: false, pendingMessage })
   openOverview()
 }
 
-/** Let the caller open the original session if its message is no longer in Review. */
+/** Host-scoped sender key for renderer-side Inbox state (`<hostKey>:<kind>:<rawId>`). */
+export function inboxSenderHostKey(hostId: string | null, sender: AgentInboxSender): string {
+  return `${agentInboxHostKey(hostId)}:${agentInboxSenderKey(sender)}`
+}
+
+/** Resolves the raw host-local sender identity of an `AgentInboxItem`. */
+export function resolveItemSender(item: AgentInboxItem): AgentInboxSender {
+  if (item.sender) return item.sender
+  if (item.botId) return { kind: 'bot', id: rawBotId(item.botId) }
+  if (item.routineId) return { kind: 'routine', id: rawRoutineId(item.routineId) }
+  if (item.taskId) return { kind: 'task', id: item.taskId }
+  return { kind: 'session', id: rawSessionId(item.sessionId) }
+}
+
+/** Opens Inbox directly to a specific Inbox item (e.g. clicking an auto-archive notification). */
 export function openInboxItem(
   itemId: string,
   hostId: string | null = null,
@@ -527,25 +611,17 @@ export function openInboxItem(
   ) {
     return false
   }
-  // Review falls back to its first row when a picked message is filtered out.
-  // Use its selector so a hidden message opens the original session instead.
+  // A stale notification must not open a different message from the same sender.
   const visible = selectOpenAgentInboxItems({ [itemId]: item }, Date.now(), {
     sessionsById: useSessionsStore.getState().byId,
     tasksById: useTasksStore.getState().summaries,
   })
   if (!visible.length) return false
-  useInboxUiStore.getState().dismissInboxToast(itemId)
-  useOverviewUiStore.setState({
-    tab: 'review',
-    tabLocked: true,
-    hostFilter: targetHost ?? THIS_COMPUTER,
-    queueFilter: 'all',
-    pickedOpen: reviewMessageKey(itemId),
-    enlargedKey: null,
-    drawerOpen: false,
+  openInboxSender(inboxSenderHostKey(targetHost, resolveItemSender(item)), {
+    itemId,
+    hostId: targetHost,
+    sessionId: item.sessionId,
   })
-  const view = useViewStore.getState()
-  if (view.main.kind !== 'overview' || view.settings.open) openOverview()
   return true
 }
 
@@ -566,5 +642,9 @@ export function openInboxRequest(sessionId: string, entryId: string, enlarge = f
     useInboxUiStore.getState().openDecisionCompare(sessionId, entryId)
     return
   }
-  useInboxUiStore.getState().openRequestCard(`${sessionId}:${entryId}`)
+  useInboxUiStore.setState({
+    requestCardOpen: true,
+    activeRequestKey: `${sessionId}:${entryId}`,
+    pendingRequest: { sessionId, entryId },
+  })
 }

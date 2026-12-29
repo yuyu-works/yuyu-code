@@ -537,6 +537,8 @@ function evaluatePosixShellInterpreter<Ctx extends ShellInterpreterContext>(
         hasStdinFlag = true
         continue
       }
+      // zsh -d disables global startup files. The command still needs its own check.
+      if (head === 'zsh' && enable && flag === 'd') continue
       if (POSIX_SAFE_SHORT_FLAGS.has(flag)) continue
       hasOpaqueFlag = true
     }

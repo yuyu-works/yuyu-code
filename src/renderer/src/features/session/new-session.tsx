@@ -2012,7 +2012,8 @@ function DraftComposer({
   )
   const modeControl = useModeControl(mode, pickMode, {
     scopeKey: modeScopeKey,
-    agentId: agentId ?? undefined,
+    // Workflow levels are shared across agents, even when Kimi runs the first step.
+    agentId: startingTask ? undefined : (agentId ?? undefined),
   })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{

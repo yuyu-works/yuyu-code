@@ -134,6 +134,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       typeof SessionManager
     >[0]['botWorkPermissionRequested']
     initialConfig?: ConfigOption[]
+    refuseMode?: boolean
     agentId?: Bot['agentId']
     agents?: HostSettings['agents']
     startModes?: Partial<Record<Bot['agentId'], string>>
@@ -148,6 +149,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ? structuredClone(options.initialConfig)
       : []
     const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const promptModes: (string | boolean | undefined)[] = []
     const newSessionCalls: {
       cwd: string
       fullAccess?: boolean
@@ -203,6 +205,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
       setConfigOption: async (_acpSessionId: string, optionId: string, value: string | boolean) => {
         setConfigCalls.push({ optionId, value })
+        if (options?.refuseMode) return structuredClone(currentConfig)
         currentConfig = currentConfig.map((opt) =>
           opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
         )
@@ -210,8 +213,17 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
       setMode: async (_acpSessionId: string, mode: string) => {
         setConfigCalls.push({ optionId: 'mode', value: mode })
+        if (options?.refuseMode) {
+          target?.apply({
+            patches: [
+              { op: 'session.update', changes: { config: structuredClone(currentConfig) } },
+            ],
+            effects: [],
+          })
+        }
       },
       prompt: async (acpSessionId: string) => {
+        promptModes.push(currentConfig.find((option) => option.category === 'mode')?.value)
         await options?.onPrompt?.(acpSessionId)
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
@@ -294,6 +306,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       sessions,
       getTarget: () => target,
       setConfigCalls,
+      promptModes,
       newSessionCalls,
       loadSessionCalls,
     }
@@ -2197,6 +2210,202 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
   })
 
+  describe.each(['local', 'remote'])('Native modes for %s Bot work', (where) => {
+    function dispatch(
+      initial: string,
+      mode?: string,
+      level: BotGrantLevel = 'full',
+      options?: {
+        agentId?: 'kimi' | 'opencode' | 'cline'
+        routine?: FromSession
+        refuse?: boolean
+        synthetic?: boolean
+        missing?: boolean
+      },
+    ) {
+      const onPrompt = vi.fn()
+      const agentId = options?.agentId ?? 'kimi'
+      const modes = {
+        kimi: ['default', 'plan', 'auto', 'yolo'],
+        opencode: ['plan', 'build'],
+        cline: ['plan', 'act'],
+      }
+      const h = createHarness({
+        agentId,
+        initialConfig: options?.missing
+          ? []
+          : [
+              {
+                id: 'mode',
+                name: 'Output format',
+                type: 'select',
+                category: 'other',
+                value: 'plain',
+                choices: ['plain', 'auto'].map((value) => ({ value, name: value })),
+              },
+              {
+                id: options?.synthetic ? '__mode' : 'native_permission',
+                name: 'Permission',
+                type: 'select',
+                category: 'mode',
+                value: initial,
+                choices: modes[agentId].map((value) => ({
+                  value,
+                  name: value,
+                })),
+              },
+            ],
+        botWorkHasFullAccess: () => level === 'full',
+        refuseMode: options?.refuse === true,
+        onPrompt,
+      })
+      const common = {
+        agentId,
+        projectPath: projectDir,
+        title: 'Inspect project',
+        ...(options?.routine ? { from: options.routine } : {}),
+        bot: {
+          botId: 'bot-aabbcc112233',
+          role: 'work' as const,
+          sourceKind: options?.routine ? ('routine' as const) : ('main' as const),
+          requestId: 'req-inspect',
+          botName: 'Dev Lead',
+          botHandle: 'dev',
+          homeHostId: where === 'remote' ? 'other-host' : null,
+        },
+      }
+      const start = async () => {
+        await h.sessions.load()
+        if (where === 'local') {
+          const work = await h.sessions.createBotWorkSession({
+            ...common,
+            model: null,
+            level,
+            ...(mode ? { mode } : {}),
+            prompt: 'Inspect',
+          })
+          return work.sessionId
+        }
+        const work = await h.sessions.create({
+          ...common,
+          scope: { level: 'commands', web: true },
+          permissionMode: level === 'full' ? 'full-access' : 'auto',
+          ...(mode ? { options: { mode } } : {}),
+          prompt: [{ type: 'text', text: 'Inspect' }],
+        })
+        return work.id
+      }
+      return { ...h, start, onPrompt }
+    }
+
+    it.each([
+      ['full', 'default', 'auto', 'auto'],
+      ['full', 'default', 'yolo', 'yolo'],
+      ['commands', 'auto', 'yolo', 'default'],
+    ] as const)(
+      'starts a trusted Kimi routine at %s with initial %s and requested %s in %s on the first prompt',
+      async (level, initial, mode, expected) => {
+        const h = dispatch(initial, mode, level, {
+          routine: { sessionId: 'routine-parent', title: 'Scheduled inspection' },
+        })
+        await h.start()
+        await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+        expect(h.promptModes).toEqual([expected])
+      },
+    )
+
+    it('does not apply a Kimi routine pick from an outside sender', async () => {
+      const h = dispatch('default', 'auto', 'full', {
+        routine: { sessionId: 'routine-parent', title: 'Scheduled inspection', outside: true },
+      })
+      const id = await h.start()
+      expect(h.setConfigCalls).not.toContainEqual({ optionId: 'native_permission', value: 'auto' })
+      expect(h.sessions.messageMode(id).now).toBe('default')
+    })
+
+    it.each([
+      ['auto', 'default'],
+      ['yolo', 'auto'],
+    ] as const)('applies approved %s over %s on the live option', async (mode, initial) => {
+      const h = dispatch(initial, mode)
+      const id = await h.start()
+      expect(h.setConfigCalls).toEqual([{ optionId: 'native_permission', value: mode }])
+      expect(await h.sessions.toolMode(id)).toMatchObject({ id: mode })
+      expect(h.sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+    })
+
+    // A full grant permits the agent's own default when a pick is unavailable or refused.
+    it.each([
+      // Agent, requested mode, actual mode, setter used (if offered).
+      ['opencode', 'bypassPermissions', 'build', null],
+      ['cline', 'bypassPermissions', 'act', null],
+      ['kimi', 'bypassPermissions', 'default', null],
+      ['kimi', 'auto', null, null],
+      ['opencode', 'build', 'plan', 'native_permission'],
+      ['cline', 'act', 'plan', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'mode'],
+    ] as const)(
+      'lets %s work without %s, reporting %s after a %s attempt',
+      async (agentId, wanted, actual, setter) => {
+        const h = dispatch(actual ?? '', wanted, 'full', {
+          agentId,
+          missing: actual === null,
+          refuse: setter !== null,
+          synthetic: setter === 'mode',
+        })
+        const id = await h.start()
+        expect(h.setConfigCalls).toEqual(setter ? [{ optionId: setter, value: wanted }] : [])
+        if (actual !== null) expect(await h.sessions.toolMode(id)).toMatchObject({ id: actual })
+        expect((await h.sessions.snapshot(id)).entries).toContainEqual(
+          expect.objectContaining({
+            kind: 'notice',
+            noticeCopy: expect.objectContaining({
+              kind: 'lost_values',
+              subject: 'start',
+              held: false,
+              items: [expect.objectContaining({ wanted, actual })],
+            }),
+          }),
+        )
+        await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+      },
+    )
+
+    it('stops before the first prompt when Kimi refuses to leave Full access', async () => {
+      const h = dispatch('auto', undefined, 'commands', { refuse: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'native_permission', value: 'default' })
+      expect(h.onPrompt).not.toHaveBeenCalled()
+    })
+
+    it('accepts a successful legacy mode change without a separate update', async () => {
+      const h = dispatch('default', 'auto', 'full', { synthetic: true })
+      expect(await h.sessions.toolMode(await h.start())).toMatchObject({ id: 'auto' })
+      expect(h.setConfigCalls).toEqual([{ optionId: 'mode', value: 'auto' }])
+    })
+
+    it('keeps the native default when no mode was requested and there is no cap', async () => {
+      const h = dispatch('yolo')
+      expect(await h.sessions.toolMode(await h.start())).toMatchObject({ id: 'yolo' })
+      expect(h.setConfigCalls).toEqual([])
+    })
+
+    it('holds a capped job when Kimi reports no native mode', async () => {
+      const h = dispatch('auto', undefined, 'commands', { missing: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.onPrompt).not.toHaveBeenCalled()
+    })
+
+    it('holds the native default under a commands grant', async () => {
+      const h = dispatch('auto', 'yolo', 'commands')
+      const id = await h.start()
+      expect(await h.sessions.toolMode(id)).toMatchObject({ id: 'default' })
+      expect(h.sessions.surfaceAccessOf(id).fullAccess).toBe(false)
+    })
+  })
+
   it('launches owner main-origin bot_work in native full/auto/accept-edits modes instead of trapping in default, while keeping external non-full bot_work scoped', async () => {
     const cases: Array<{
       agentId: Bot['agentId']
@@ -3464,6 +3673,46 @@ describe("A Bot main chat's permissions in its workspace", () => {
       expect((await bots.workOf(readBot.id)).find((r) => r.id === readHand.requestId)?.level).toBe(
         'read',
       )
+
+      const reassignLevel = async (handoffId: string | undefined, botId: string) => {
+        if (handoffId === undefined) throw new Error('Expected a live handoff')
+        const { handoff } = await bots.reassign({ handoffId, target: { kind: 'bot', botId } })
+        expect(handoff?.reassignedFrom?.handoffId).toBe(handoffId)
+        const work = await bots.workOf(botId)
+        return work.find((r) => r.source.kind === 'handoff' && r.source.handoffId === handoff?.id)
+          ?.level
+      }
+
+      // Recheck the local native caller and apply the new Bot's lower ceiling.
+      expect(await reassignLevel(fullHand.handoffId, commandsBot.id)).toBe('commands')
+
+      const capped = await bots.handoff({
+        botId: fullBot.id,
+        sessionId: topPi.id,
+        text: 'Read only, even after reassignment',
+        allowedByOwner: true,
+      })
+      expect(await reassignLevel(capped.handoffId, commandsBot.id)).toBe('read')
+
+      // The same session ID on a different host cannot inherit the local Pi session's access.
+      const remote = await bots.acceptRemoteAgentHandoff({
+        botId: fullBot.id,
+        sourceSessionId: topPi.id,
+        sourceHostId: 'other-host',
+        text: 'Report from another computer',
+        callerLevel: 'full',
+        origin: 'owner',
+        chain: [],
+        fromBotId: null,
+      })
+      expect(await reassignLevel(remote.handoffId, commandsBot.id)).toBe('read')
+
+      const unavailable = vi.spyOn(hPiNative.sessions, 'nativeCallerLevel').mockReturnValue(null)
+      try {
+        expect(await reassignLevel(cmdHand.handoffId, fullBot.id)).toBe('read')
+      } finally {
+        unavailable.mockRestore()
+      }
 
       // Unknown caller and read-only derived Pi child remain fail-closed to 'read'.
       const unknownHand = await bots.handoff({

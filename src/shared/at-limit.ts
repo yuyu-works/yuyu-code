@@ -74,3 +74,14 @@ export function isQuotaLimitLastTurn<T extends Pick<LastTurn, 'reason' | 'failur
   if (lastTurn.reason === 'limit') return true
   return lastTurn.reason === 'failed' && lastTurn.failureReason === 'usage_limit'
 }
+
+/** Only the fallback timer has neither a reset nor an explicit retry time. */
+export function isProvisionalLimitWait(turn: LastTurn | null | undefined): boolean {
+  return (
+    isQuotaLimitLastTurn(turn) &&
+    typeof turn.continuesAt === 'number' &&
+    Number.isFinite(turn.continuesAt) &&
+    turn.limit?.resetsAt == null &&
+    turn.retryAt == null
+  )
+}

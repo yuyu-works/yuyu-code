@@ -85,16 +85,13 @@ import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
   buildGitStatusHints,
-  evaluateTurnChangeGroupDirtyState,
   groupTurnChanges,
   matchLiveGitStatus,
   resolveFileOpenTarget,
   resolveTurnChangeGroupActions,
-  resolveTurnUndoCardState,
   type GitStatusHint,
   type GroupedTurnChange,
   type TurnChangeCommitAction,
-  type TurnChangeGroupDirtyState,
   type TurnChangeGroupGitLiveState,
   type TurnChangeOpenFileAction,
   type TurnChangePrimaryAction,
@@ -481,18 +478,6 @@ export const ChangesCard = memo(function ChangesCard({
     }
     return out
   }, [grouping.groups, groupStatusMatches, repoChangesByGroup])
-  const groupDirtyStates = useMemo(() => {
-    const out: Record<string, TurnChangeGroupDirtyState> = {}
-    for (const group of grouping.groups) {
-      if (!group.git || group.gitRoot === null) continue
-      out[group.key] = evaluateTurnChangeGroupDirtyState(group, groupLiveStates[group.key])
-    }
-    return out
-  }, [grouping.groups, groupLiveStates])
-  const undoCardState = useMemo(
-    () => resolveTurnUndoCardState(grouping.groups, groupDirtyStates),
-    [grouping.groups, groupDirtyStates],
-  )
   const orderedPaths = useMemo(() => ordered.map((change) => change.path), [ordered])
   const undone = undoneLocally || undoneFromEntries
   const openUndo = (): void => {
@@ -504,17 +489,15 @@ export const ChangesCard = memo(function ChangesCard({
     sessionStatus === 'awaiting_permission' ||
     sessionStatus === 'starting'
   if (changes.length === 0) return null
-  const showUndo = !botWork && undoCardState.visibility !== 'hidden'
-  const undoPartiallyCommitted = undoCardState.visibility === 'disabled'
-  const undoDisabled = busy || undone || undoPartiallyCommitted || keptUnavailable
+  // Git omits ignored files and committed edits. The preview checks the recorded content.
+  const showUndo = !botWork
+  const undoDisabled = busy || undone || keptUnavailable
   const undoLabel = undone ? t('changes.undone') : t('changes.undo')
   const undoTitle = undone
     ? t('changes.alreadyUndone')
-    : undoPartiallyCommitted
-      ? t('changes.undoPartiallyCommitted')
-      : busy
-        ? t('changes.undoBusy')
-        : t('changes.undo')
+    : busy
+      ? t('changes.undoBusy')
+      : t('changes.undo')
 
   const deletedOf = (change: TurnChange, repoRoot: string | null = root): boolean =>
     isChangeDeleted({

@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -17,10 +18,14 @@ import {
 import {
   Archive02Icon,
   ArchiveArrowDownIcon,
+  ArrowDown01Icon,
   ArrowTurnBackwardIcon,
+  ArrowUp01Icon,
   Attachment01Icon,
   Cancel01Icon,
+  Copy01Icon,
   Delete02Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PROMPT_STASH_SHORTCUT } from '@shared/prompt-stash'
@@ -34,11 +39,13 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, menuCollisionPadding, platform } from '@renderer/lib/platform'
+import { useCopied } from '@renderer/lib/use-copied'
 import {
   formatStashedPromptFullText,
   formatStashedPromptPreview,
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
+import { browserAnnotationLabel } from './browser-annotations'
 import { setStashPreview } from './stash-preview'
 import { undoStashRemoval, useStashUndoStore, type StashUndo } from './stash-undo'
 import { useBoxText, type StashDraft } from './use-prompt-box'
@@ -120,6 +127,7 @@ export interface PromptStashControlProps {
   scopeKey: string
   items: readonly StashedPrompt[]
   draft: StashDraft
+  starting?: boolean
   disabled: boolean
   onStash: () => void
   onRestore: (id: string) => void
@@ -131,6 +139,7 @@ export const PromptStashControl = memo(function PromptStashControl({
   scopeKey,
   items,
   draft,
+  starting,
   disabled,
   onStash,
   onRestore,
@@ -215,6 +224,9 @@ export const PromptStashControl = memo(function PromptStashControl({
     [input],
   )
 
+  if (starting && items.length === 0 && !undo) return null
+
+  const canStash = hasDraft && !disabled
   const shortcut = formatShortcut(PROMPT_STASH_SHORTCUT)
   const ariaShortcut = toAriaKeyShortcuts(PROMPT_STASH_SHORTCUT, platform)
   const count = items.length
@@ -229,7 +241,7 @@ export const PromptStashControl = memo(function PromptStashControl({
 
   return (
     <span className="ks-stash-controls">
-      {hasDraft && (
+      {hasDraft && !starting && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -268,11 +280,11 @@ export const PromptStashControl = memo(function PromptStashControl({
                 type="button"
                 className="ks-stash-trigger focus-ring"
                 data-kettu-slot="composer-stash-trigger"
-                data-count={count > 0 ? count : undefined}
+                data-count={count > 0 || undo ? count : undefined}
                 aria-label={
                   count > 0 ? t('stash.regionLabel', { count }) : t('stash.triggerBoxLabel')
                 }
-                aria-keyshortcuts={hasDraft ? undefined : ariaShortcut}
+                aria-keyshortcuts={canStash ? undefined : ariaShortcut}
               />
             }
           >
@@ -284,7 +296,7 @@ export const PromptStashControl = memo(function PromptStashControl({
             )}
           </TooltipTrigger>
           <TooltipContent>
-            {phone || hasDraft ? t('stash.triggerBoxLabel') : withShortcut('triggerBoxTooltip')}
+            {phone || canStash ? t('stash.triggerBoxLabel') : withShortcut('triggerBoxTooltip')}
           </TooltipContent>
         </Tooltip>
         <PopoverContent
@@ -347,7 +359,7 @@ function StashMenu({
   onRemove,
   onClearAll,
 }: Omit<PromptStashControlProps, 'onStash'> & {
-  undo: StashUndo | undefined
+  undo: readonly StashUndo[] | undefined
   /** Whether the box holds something, which taking an entry then puts in its place. */
   swaps: boolean
   phone: boolean
@@ -457,15 +469,23 @@ function StashMenu({
     }
   }
 
-  const undoButton = undo && (
-    <button
-      type="button"
-      className="ks-stash-end ks-stash-undo"
-      onClick={() => change(0, () => undoStashRemoval(scopeKey))}
-    >
-      <Glyph icon={ArrowTurnBackwardIcon} size={15} />
-      <span>{t(undo.kind === 'cleared' ? 'stash.undoClear' : 'stash.undoRemove')}</span>
-    </button>
+  const undoButtons = undo && (
+    <div className="ks-stash-undos">
+      {undo.map((step) => (
+        <button
+          key={step.order}
+          type="button"
+          className="ks-stash-end ks-stash-undo"
+          onClick={() => change(0, () => undoStashRemoval(scopeKey, step))}
+        >
+          <Glyph icon={ArrowTurnBackwardIcon} size={15} />
+          <span>
+            {t(step.kind === 'cleared' ? 'stash.undoClear' : 'stash.undoRemove')}
+            {undo.length > 1 && ` #${step.order}`}
+          </span>
+        </button>
+      ))}
+    </div>
   )
 
   return (
@@ -480,7 +500,7 @@ function StashMenu({
       {count === 0 ? (
         <div className="ks-stash-empty" data-undo={undo ? '' : undefined}>
           <p>{t('stash.emptyTitle')}</p>
-          {undoButton || (
+          {undoButtons || (
             <p className="ks-stash-empty__hint">
               {phone
                 ? t('stash.emptyBodyTouch')
@@ -490,7 +510,7 @@ function StashMenu({
         </div>
       ) : (
         <>
-          {swaps && <div className="ks-stash-label">{t('stash.swapLabel')}</div>}
+          {swaps && !disabled && <div className="ks-stash-label">{t('stash.swapLabel')}</div>}
           <div ref={lockWidth} className="ks-stash-list" role="list">
             {current !== -1 && (
               <span
@@ -519,9 +539,10 @@ function StashMenu({
               />
             ))}
           </div>
-          {(undoButton || count > 1) && (
+          {(undoButtons || count > 1) && (
             <div className="ks-stash-foot">
-              {undoButton || (
+              {undoButtons}
+              {count > 1 && (
                 <button
                   type="button"
                   className="ks-stash-end ks-stash-clear"
@@ -557,14 +578,28 @@ function StashRow({
   onRemove: () => void
 }) {
   const { t } = useTranslation('composer')
+  const { t: prompt } = useTranslation('routines')
+  const [expanded, setExpanded] = useState(false)
+  const bodyId = useId()
+  const expandLabel = prompt(expanded ? 'routine.collapsePrompt' : 'routine.expandPrompt')
   const text = formatStashedPromptPreview(entry)
   const held = heldParts(entry, t).join(' · ')
+  const names = [
+    ...entry.attachments.map(({ attachment }) => attachment.name),
+    ...entry.artifacts.map((artifact) => artifact.title),
+    ...entry.browserAnnotations.map(browserAnnotationLabel),
+  ].join(' · ')
+  const details = names ? `${names} · ${held}` : held
+  const [copied, copy] = useCopied()
+  const copyLabel = t(copied ? 'stash.copied' : 'stash.copy')
   return (
     <div className="ks-stash-row" role="listitem" onFocus={onFocus} onBlur={onBlur}>
       <button
         type="button"
         className="ks-stash-row__main"
         tabIndex={tabIndex}
+        title={names || undefined}
+        aria-label={text && names ? `${text} · ${names}` : undefined}
         aria-disabled={disabled || undefined}
         data-fallback={text ? undefined : ''}
         onClick={() => {
@@ -572,19 +607,43 @@ function StashRow({
         }}
       >
         <span className="ks-stash-row__text" dir="auto">
-          {text || held}
+          {text || details}
         </span>
       </button>
       <span className="ks-stash-row__end">
         {text && held && (
-          <span className="ks-stash-row__held" role="img" aria-label={held} title={held}>
+          <span className="ks-stash-row__held" role="img" aria-label={held} title={details}>
             <Glyph icon={Attachment01Icon} size={13} />
             {heldCount(entry)}
           </span>
         )}
+        {text && (
+          <button
+            type="button"
+            className="ks-stash-row__action ks-stash-row__expand"
+            tabIndex={tabIndex}
+            aria-label={expandLabel}
+            title={expandLabel}
+            aria-expanded={expanded}
+            aria-controls={expanded ? bodyId : undefined}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <Glyph icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} size={14} />
+          </button>
+        )}
         <button
           type="button"
-          className="ks-stash-row__remove"
+          className="ks-stash-row__action ks-stash-row__copy"
+          tabIndex={tabIndex}
+          aria-label={copyLabel}
+          title={copyLabel}
+          onClick={() => copy(formatStashedPromptFullText(entry) || held)}
+        >
+          <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+        </button>
+        <button
+          type="button"
+          className="ks-stash-row__action ks-stash-row__remove"
           tabIndex={tabIndex}
           aria-label={t('stash.delete')}
           title={t('stash.delete')}
@@ -593,6 +652,11 @@ function StashRow({
           <Glyph icon={Cancel01Icon} size={14} />
         </button>
       </span>
+      {expanded && (
+        <div id={bodyId} className="ks-stash-row__full" dir="auto">
+          {formatStashedPromptFullText(entry)}
+        </div>
+      )}
     </div>
   )
 }

@@ -8,6 +8,7 @@ import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
 import { LiveActivityReport } from '../agent-host/live-activity'
 import { IslandBridge, type HelperProcess } from './island/bridge'
+import { desktopIslandSwitches } from './island/driver'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { DISPLAY_FEATURE, ISLAND_PROTOCOL } from './island/protocol'
 import {
@@ -784,6 +785,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     rmSync(tempDir, { recursive: true, force: true })
   })
 
@@ -898,6 +900,13 @@ describe('IslandBridge snapshot integration across platforms', () => {
       detailPath: '/home/dev/workspace/firmware/src/display.cpp',
       forbiddenPrefix: '/home/dev',
     },
+    {
+      platform: 'darwin' as const,
+      hostName: 'Desktop Mac',
+      projectPath: '/Users/dev/workspace/firmware',
+      detailPath: '/Users/dev/workspace/firmware/src/display.cpp',
+      forbiddenPrefix: '/Users/dev',
+    },
   ])(
     'exports multi-host snapshot on $platform without spawning the macOS helper, reconnects local host, and writes offline on quit (#13301)',
     async ({ platform, hostName, projectPath, detailPath, forbiddenPrefix }) => {
@@ -933,8 +942,8 @@ describe('IslandBridge snapshot integration across platforms', () => {
 
       const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
       const bridge = new IslandBridge({
-        enabled: () => false,
-        snapshotEnabled: () => true,
+        // yuyu: exercise the actual desktop wiring while the native helper is unavailable.
+        ...desktopIslandSwitches(platform, () => platform !== 'darwin'),
         allowed: () => true,
         windowFocused: () => false,
         colorMode: () => 'dark',
@@ -1051,7 +1060,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       expect(JSON.stringify(live)).not.toContain('secret123')
       expect(JSON.stringify(live)).not.toContain(forbiddenPrefix)
 
-      // Local agent-host restart reconnects on non-macOS while snapshot export is active.
+      // Snapshot export reconnects after a local agent-host restart, even without the helper.
       clock += 5_000
       bridge.localHostDown()
       bridge.localHostReady()
@@ -1088,6 +1097,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   )
 
   it('keeps exporting snapshot on macOS after notch helper turns off, and disconnects when snapshotEnabled turns off', async () => {
+    vi.useFakeTimers()
     let clock = NOW
     let islandEnabled = true
     let snapshotOn = true
@@ -1166,10 +1176,11 @@ describe('IslandBridge snapshot integration across platforms', () => {
       `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.112' })}\n`,
     )
     for (const listener of stdoutListeners) listener(readyChunk)
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(30)
     await writer.flush()
 
     expect(bridge.showing()).toBe(true)
+    expect(bridge.state()).toEqual({ state: 'running' })
     const whileRunning = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
     expect(whileRunning.summary.running).toBe(1)
 
@@ -1177,6 +1188,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     islandEnabled = false
     bridge.settingsChanged()
     expect(bridge.showing()).toBe(false)
+    expect(bridge.state()).toEqual({ state: 'off' })
     expect(closedConnections).toBe(0)
 
     const schedule = vi.spyOn(writer, 'schedule')
@@ -1275,6 +1287,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   })
 
   it('sends display preference in hello, pushes live display updates, and forwards windowDisplay', async () => {
+    const status = vi.fn()
     let display:
       | { mode: 'follow' }
       | { mode: 'cursor' }
@@ -1310,7 +1323,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       open: () => {},
       updateStatus: () => null,
       noticeAction: () => {},
-      status: () => {},
+      status,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
 
@@ -1319,6 +1332,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     await Promise.resolve()
     expect(written[0]?.type).toBe('hello')
     expect(written[0]?.display).toEqual({ mode: 'follow' })
+    expect(bridge.state()).toEqual({ state: 'starting' })
 
     const readyChunk = new TextEncoder().encode(
       `${JSON.stringify({
@@ -1330,6 +1344,8 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
     for (const listener of stdoutListeners) listener(readyChunk)
 
+    expect(bridge.state()).toEqual({ state: 'running', supportsDisplay: true })
+    expect(status).toHaveBeenLastCalledWith(bridge.state())
     display = { mode: 'cursor' }
     bridge.settingsChanged()
     expect(
@@ -1357,6 +1373,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
 
     bridge.quit()
+    expect(status).toHaveBeenLastCalledWith({ state: 'off' })
   })
 
   it('reconciles style/display changes made during handshake and replays cached windowDisplay on ready', async () => {
@@ -1487,6 +1504,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
     for (const listener of stdoutListeners) listener(readyChunk)
 
+    expect(bridge.state()).toEqual({ state: 'running' })
     display = { mode: 'cursor' }
     bridge.settingsChanged()
     bridge.windowDisplayChanged(1)

@@ -1047,6 +1047,46 @@ describe("Kettu's extension for Pi", () => {
     expect(plainHandlers).toEqual([])
   })
 
+  it('starts resumed text immediately and waits only for a requested MCP server on rewind', async () => {
+    process.env.KETTU_MCP_SERVERS = JSON.stringify(
+      ['broken', 'resources', 'dbx'].map((name) => ({ name, config: { url: 'https://example' } })),
+    )
+    process.env[MCP_RESUME_WAIT_VARIABLE] = '1'
+    const extension = await written()
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>()
+    const tools: string[] = []
+    extension({
+      getAllTools: () => tools,
+      registerMcpServer(name: string) {
+        if (name === 'broken') throw new Error('offline')
+      },
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+        handlers.set(name, handler)
+      },
+    })
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const elapsed = async (prompt: string) => {
+      const start = Date.now()
+      const finished = Promise.resolve(handlers.get('before_agent_start')!({ prompt }, {})).then(
+        () => Date.now() - start,
+      )
+      await vi.runAllTimersAsync()
+      return finished
+    }
+    expect(await elapsed('Explain the previous answer')).toBe(0)
+    const rewind = handlers.get('session_tree')!
+    rewind({}, {})
+    expect(await elapsed('Tell me more')).toBe(0)
+    rewind({}, {})
+    expect(await elapsed('Use mcp__broken__query')).toBe(0)
+    rewind({}, {})
+    setTimeout(() => tools.push('mcp__dbx__query'), 30)
+    expect(await elapsed('Use mcp__dbx__query')).toBe(50)
+  })
+
   it('waits briefly for enabled 3rd-party MCP servers on resume/rewind without blocking fresh sessions (#11245)', async () => {
     const servers = [
       ...piServers([
@@ -1086,7 +1126,9 @@ describe("Kettu's extension for Pi", () => {
       tools = [{ name: 'mcp__kettu__set_plan' }, { name: 'mcp__dbx__dbx_query' }]
     }, 30)
     const t0 = Date.now()
-    const resumed = Promise.resolve(beforeStart({}, {})).then((result) => ({
+    // yuyu: exercise the bounded wait with a request for the tool, not a plain text turn.
+    const request = { prompt: 'Use mcp__dbx__dbx_query' }
+    const resumed = Promise.resolve(beforeStart(request, {})).then((result) => ({
       result,
       ready: tools.some((t) => t.name === 'mcp__dbx__dbx_query'),
       elapsed: Date.now() - t0,
@@ -1100,7 +1142,7 @@ describe("Kettu's extension for Pi", () => {
     // 2. Subsequent turns in the same session do not wait even if a tool list changes.
     tools = [{ name: 'mcp__kettu__set_plan' }]
     const t1 = Date.now()
-    await beforeStart({}, {})
+    await beforeStart(request, {})
     expect(Date.now() - t1).toBeLessThan(40)
 
     // 3. Rewind/branch navigation (`session_tree`) re-arms the bounded wait and returns cleanly at the cap.
@@ -1122,16 +1164,15 @@ describe("Kettu's extension for Pi", () => {
 
     // Fresh empty session without resume flag does not wait.
     const freshStart = Date.now()
-    await boundedHandlers.get('before_agent_start')![0]!(
-      {},
-      { sessionManager: { getBranch: () => [] } },
-    )
+    await boundedHandlers.get('before_agent_start')![0]!(request, {
+      sessionManager: { getBranch: () => [] },
+    })
     expect(Date.now() - freshStart).toBeLessThan(40)
 
     // After session_tree (rewind), waits up to the bounded timeout and returns cleanly.
     boundedHandlers.get('session_tree')![0]!({}, {})
     const boundedStart = Date.now()
-    const bounded = Promise.resolve(boundedHandlers.get('before_agent_start')![0]!({}, {}))
+    const bounded = Promise.resolve(boundedHandlers.get('before_agent_start')![0]!(request, {}))
     const finishedAt = bounded.then(() => Date.now())
     await vi.advanceTimersByTimeAsync(120)
     expect((await finishedAt) - boundedStart).toBe(120)

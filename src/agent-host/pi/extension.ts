@@ -807,7 +807,18 @@ export default function kettu(pi) {
       }
     })
   }
-  const thirdPartyPrefixes = thirdPartyMcpPrefixes(held.servers)
+  if (typeof pi.registerMcpServer !== 'function') return
+  const registered = []
+  for (const server of held.servers) {
+    try {
+      pi.registerMcpServer(server.name, server.config)
+      registered.push(server)
+    } catch (error) {
+      // Pi does not start with an extension that throws; the session goes on without the server.
+      console.error('Kettu could not add the MCP server ' + server.name + ': ' + error)
+    }
+  }
+  const thirdPartyPrefixes = thirdPartyMcpPrefixes(registered)
   if (thirdPartyPrefixes.length > 0 && typeof pi.on === 'function') {
     pi.on('session_start', (event) => {
       if (event?.reason === 'resume' || event?.reason === 'fork') {
@@ -822,26 +833,23 @@ export default function kettu(pi) {
         held.mcpWaitPending === true || (!held.mcpFirstTurnChecked && hasPriorSessionHistory(ctx))
       held.mcpFirstTurnChecked = true
       held.mcpWaitPending = false
-      if (!shouldWait) return undefined
+      if (!shouldWait || typeof event?.prompt !== 'string') return undefined
+      // A resource-only server may never expose a tool. Only delay a turn naming one.
+      const names = event.prompt.match(/mcp__[A-Za-z0-9_]+/g)
+      if (!names) return undefined
+      const requested = thirdPartyPrefixes.filter((prefix) =>
+        names.some((name) => name.startsWith(prefix) && name.length > prefix.length),
+      )
       try {
         await waitForThirdPartyMcp(
           pi,
-          thirdPartyPrefixes,
+          requested,
           held.mcpResumeWaitMs,
           event?.signal ?? ctx?.signal,
         )
       } catch {}
       return undefined
     })
-  }
-  if (typeof pi.registerMcpServer !== 'function') return
-  for (const server of held.servers) {
-    try {
-      pi.registerMcpServer(server.name, server.config)
-    } catch (error) {
-      // Pi does not start with an extension that throws; the session goes on without the server.
-      console.error('Kettu could not add the MCP server ' + server.name + ': ' + error)
-    }
   }
 }
 `

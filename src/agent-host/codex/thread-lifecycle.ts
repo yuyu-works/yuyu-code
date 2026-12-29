@@ -55,7 +55,7 @@ type ThreadPlace = 'active' | 'archived' | 'missing' | 'unknown'
 
 export interface ThreadLifecycleHost {
   readonly isClosed: boolean
-  call<T>(method: string, params?: unknown): Promise<T>
+  call<T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>
   /** Settles when Codex says it closed the thread, after `ms`, or when `signal` aborts. */
   closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void>
   noteHeld?(threadId: string, error: unknown): void
@@ -148,7 +148,7 @@ export class ThreadLifecycle {
     for (;;) {
       signal?.throwIfAborted()
       try {
-        return await this.host.call<ThreadResponse>('thread/resume', params)
+        return await this.host.call<ThreadResponse>('thread/resume', params, signal)
       } catch (error) {
         this.host.noteHeld?.(params.threadId, error)
         if (
@@ -201,7 +201,7 @@ export class ThreadLifecycle {
   ): Promise<T> {
     return this.run(
       threadId,
-      () => this.host.call<T>(method, extra ? { threadId, ...extra } : { threadId }),
+      () => this.host.call<T>(method, extra ? { threadId, ...extra } : { threadId }, signal),
       { until, signal },
     )
   }

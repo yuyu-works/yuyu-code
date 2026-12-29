@@ -2754,7 +2754,8 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
     return root
   }
 
-  it('blocks preview and apply when turn edits are already committed in Git', async () => {
+  // yuyu: Undo reverses matching edits in the worktree without touching history or the index.
+  it('reverses a committed turn only in the worktree', async () => {
     const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
     const fileA = path.join(root, 'a.ts')
     const fileB = path.join(root, 'b.ts')
@@ -2784,11 +2785,10 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
     ]
 
     const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
-    expect(preview.canApply).toBe(false)
-    expect(preview.conflicts).toEqual([
-      { path: 'a.ts', reason: 'already_committed' },
-      { path: 'b.ts', reason: 'already_committed' },
-    ])
+    expect(preview.canApply).toBe(true)
+    expect(preview.conflicts).toEqual([])
+    const head = git(root, 'rev-parse', 'HEAD')
+    const index = git(root, 'write-tree')
 
     const applied = await applyTurnUndo({
       workRoot: root,
@@ -2796,12 +2796,14 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
       expectedDigests: preview.fileDigests,
       platform: process.platform,
     })
-    expect(applied.status).toBe('conflict')
-    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
-    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+    expect(applied.status).toBe('applied')
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(root, 'write-tree')).toBe(index)
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 1\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 1\n')
   })
 
-  it('blocks whole-turn undo without writing either file when only one file was committed', async () => {
+  it('reverses matching files together after a partial commit', async () => {
     const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
     const fileA = path.join(root, 'a.ts')
     const fileB = path.join(root, 'b.ts')
@@ -2831,14 +2833,10 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
     ]
 
     const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
-    expect(preview.canApply).toBe(false)
-    expect(preview.affectedFiles.find((f) => f.path === 'a.ts')).toMatchObject({
-      status: 'conflict',
-      reason: 'already_committed',
-    })
-    expect(preview.affectedFiles.find((f) => f.path === 'b.ts')).toMatchObject({
-      status: 'ready',
-    })
+    expect(preview.canApply).toBe(true)
+    expect(preview.conflicts).toEqual([])
+    const head = git(root, 'rev-parse', 'HEAD')
+    const index = git(root, 'write-tree')
 
     const applied = await applyTurnUndo({
       workRoot: root,
@@ -2846,12 +2844,15 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
       expectedDigests: preview.fileDigests,
       platform: process.platform,
     })
-    expect(applied.status).toBe('conflict')
-    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
-    expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
+    expect(applied.status).toBe('applied')
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(root, 'write-tree')).toBe(index)
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 1\n')
+    expect(await readFile(fileB, 'utf8')).toBe('export const b = 1\n')
   })
 
-  it('rechecks Git state on confirm and mid-apply rollback when files are committed after preview', async () => {
+  // yuyu: A concurrent edit must stop the undo even if it was also committed.
+  it('rechecks content on confirm and rolls back concurrent commits during a write', async () => {
     const root = await initRepo({ 'a.ts': 'export const a = 1\n', 'b.ts': 'export const b = 1\n' })
     const fileA = path.join(root, 'a.ts')
     const fileB = path.join(root, 'b.ts')
@@ -2882,7 +2883,8 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
     const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
     expect(preview.canApply).toBe(true)
 
-    // 2. User commits a.ts externally without changing disk bytes; confirm must reject cleanly.
+    // 2. A new edit outside the original hunk invalidates the preview.
+    await writeFile(fileA, 'export const a = 2\n// later\n', 'utf8')
     git(root, 'add', 'a.ts')
     git(root, 'commit', '-m', 'commit after preview')
     const afterCommit = await applyTurnUndo({
@@ -2891,11 +2893,8 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
       expectedDigests: preview.fileDigests,
       platform: process.platform,
     })
-    expect(afterCommit.status).toBe('conflict')
-    if (afterCommit.status === 'conflict') {
-      expect(afterCommit.preview.conflicts).toEqual([{ path: 'a.ts', reason: 'already_committed' }])
-    }
-    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
+    expect(afterCommit.status).toBe('stale')
+    expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n// later\n')
     expect(await readFile(fileB, 'utf8')).toBe('export const b = 2\n')
 
     // 3. Mid-apply TOCTOU race: commit b.ts after a.ts is written -> rolls back a.ts too.
@@ -2941,12 +2940,17 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
         }
       },
     })
-    expect(raced.status).toBe('conflict')
+    // yuyu: The refreshed preview can now be retried. Explain why it was interrupted.
+    expect(raced).toMatchObject({
+      status: 'stale',
+      changedPaths: ['b.ts'],
+      preview: { canApply: true },
+    })
     expect(await readFile(fileA2, 'utf8')).toBe('export const a = 2\n')
     expect(await readFile(fileB2, 'utf8')).toBe('export const b = 2\n')
   })
 
-  it('allows undo for staged, untracked, gitignored, literal-glob, unborn, and worktree dirty files, and blocks committed deletions', async () => {
+  it('undoes staged, untracked and ignored changes, committed deletions and worktree edits', async () => {
     const root = await initRepo({
       '.gitignore': 'ignored_dir/\n*.log\n',
       'staged.ts': 'const s = 1\n',
@@ -2996,7 +3000,7 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
     expect(await exists(untrackedFile)).toBe(false)
     expect(await exists(ignoredFile)).toBe(false)
 
-    // Committed deletion must be blocked rather than resurrecting the deleted file.
+    // yuyu: Restore a recorded deletion only if the path is still absent.
     await rm(goneFile)
     git(root, 'add', 'gone.ts')
     git(root, 'commit', '-m', 'remove gone.ts')
@@ -3012,8 +3016,8 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
       entries: deleteEntry,
       platform: process.platform,
     })
-    expect(delPreview.canApply).toBe(false)
-    expect(delPreview.conflicts).toEqual([{ path: 'gone.ts', reason: 'already_committed' }])
+    expect(delPreview.canApply).toBe(true)
+    expect(delPreview.conflicts).toEqual([])
 
     // Unborn repo (0 commits) allows undo cleanly.
     const unborn = await makeWorkspace()
@@ -3057,7 +3061,8 @@ describe('turn-undo live Git working-tree verification (#11353)', () => {
       entries: wtEntries,
       platform: process.platform,
     })
-    expect(wtCommitted.canApply).toBe(false)
-    expect(wtCommitted.conflicts).toEqual([{ path: 'staged.ts', reason: 'already_committed' }])
+    // yuyu: A linked worktree has the same content checks after commit.
+    expect(wtCommitted.canApply).toBe(true)
+    expect(wtCommitted.conflicts).toEqual([])
   })
 })

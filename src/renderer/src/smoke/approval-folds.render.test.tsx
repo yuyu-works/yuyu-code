@@ -44,7 +44,10 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import * as platform from '@renderer/lib/platform'
-import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import {
+  findHiddenProtectedEntry,
+  queryProtectedEntryControl,
+} from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -488,21 +491,25 @@ describe('Approval fold gate (see everything before allowing)', () => {
     expect(queryProtectedEntryControl('fa-1', '.fa-files')).toBeNull()
   })
 
-  it('expands clamped routine prompt and clipped bot role markdown before confirming', async () => {
+  it.each([
+    { action: 'create', projectPath: '/Users/me/code/app', agentId: 'claude-code' },
+    { action: 'run', projectPath: '/Users/me/code/app', agentId: 'codex' },
+    { action: 'run', projectPath: '/Users/me/work/app', agentId: 'claude-code' },
+  ] as const)('reveals the routine before $action in $projectPath', async (run) => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400)
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80)
 
     const routineEntry: RoutineChangeEntryModel = {
       kind: 'routine_change',
       id: 'rc-fold',
-      action: 'create',
-      routineId: null,
+      action: run.action,
+      routineId: run.action === 'run' ? 'routine-1' : null,
       routine: {
         name: 'Daily audit',
         prompt: 'Check every repository and send summary.\n'.repeat(10),
         schedule: { kind: 'every', minutes: 60, from: 0 },
-        projectPath: '/Users/me/code/app',
-        agentId: 'claude-code',
+        projectPath: run.projectPath,
+        agentId: run.agentId,
         model: null,
         effort: null,
         scope: { level: 'read', web: false },
@@ -523,9 +530,17 @@ describe('Approval fold gate (see everything before allowing)', () => {
     )
     await settle()
 
+    const rows = queryProtectedEntryControl(routineEntry.id, '.ks-routine-rows')!
+    expect(rows.textContent).toContain(run.projectPath)
+    expect(rows.textContent).toContain(run.agentId)
+    const prompt = rows.querySelector('.ks-routine-rows__prompt-text')!
+    expect(prompt.textContent).toBe(routineEntry.routine.prompt)
+    expect(prompt.hasAttribute('data-clamped')).toBe(true)
+
     fireEvent.click(queryProtectedEntryControl('rc-fold', '.ui-prc__btn--primary')!)
     await settle()
     expect(calls).toEqual([])
+    expect(prompt.hasAttribute('data-clamped')).toBe(false)
 
     later(ANSWER_PAUSE_MS + 50)
     fireEvent.click(queryProtectedEntryControl('rc-fold', '.ui-prc__btn--primary')!)
@@ -534,9 +549,80 @@ describe('Approval fold gate (see everything before allowing)', () => {
       method: 'routines.answerChange',
       params: { sessionId: SESSION, entryId: 'rc-fold', decision: 'confirm' },
     })
+  })
 
-    cleanup()
-    calls = []
+  it.each([
+    ['create', undefined, undefined],
+    ['create', undefined, 'standalone'],
+    ['update', undefined, 'on_error'],
+    ['update', 'on_error', 'never'],
+    ['update', 'never', 'always'],
+    ['update', undefined, 'always'],
+    ['update', 'standalone', undefined],
+    ['update', 'never', 'standalone'],
+  ] as const)('shows Bot routine reports on %s from %s to %s', async (action, from, to) => {
+    const routine: RoutineChangeEntryModel['routine'] = {
+      name: 'Nightly audit',
+      prompt: 'Check status.',
+      botId: 'audit-bot',
+      projectPath: null,
+      agentId: 'codex',
+      schedule: { kind: 'every', minutes: 60, from: 0 },
+      model: null,
+      effort: null,
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 15,
+      enabled: true,
+    }
+    type Policy = typeof from | typeof to
+    const fields = (policy: Policy) => {
+      if (policy === 'standalone') return { ...routine, botId: null }
+      return policy ? { ...routine, reportPolicy: policy } : routine
+    }
+    const value = (policy: Policy) =>
+      policy === 'standalone'
+        ? i18n.t('session:routineChange.noBot')
+        : i18n.t(`yuyu:routineReportPolicy.${policy ?? 'always'}`)
+    const entry: RoutineChangeEntryModel = {
+      kind: 'routine_change',
+      id: 'routine-reports',
+      action,
+      routineId: action === 'create' ? null : 'routine-1',
+      routine: fields(to),
+      before: action === 'create' ? null : fields(from),
+      sessions: null,
+      expiresAt: 9_999_999_999_999,
+      outcome: null,
+      after: null,
+    }
+    seedEntry(entry)
+    render(
+      <TooltipProvider>
+        <RoutineChangeEntry sessionId={SESSION} entryId={entry.id} agentName="Claude" />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    for (const locale of ['en', 'zh-CN'] as const) {
+      await act(() => applyLanguage(locale))
+      const rows = queryProtectedEntryControl(entry.id, '.ks-routine-rows')!
+      const label = within(rows).queryByText(i18n.t('yuyu:routineReportPolicy.label'))
+      if (action === 'create' ? to === 'standalone' : !from && to === 'always') {
+        expect(label).toBeNull()
+        continue
+      }
+      expect(label).not.toBeNull()
+      const row = label!.closest('li')!
+      expect(row.querySelector('del')?.textContent).toBe(
+        action === 'create' ? undefined : value(from),
+      )
+      expect(row.querySelector('ins')?.textContent).toBe(value(to))
+    }
+  })
+
+  it('expands clipped bot role markdown before confirming', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80)
 
     const botEntry: BotChangeEntryModel = {
       kind: 'bot_change',
@@ -1176,6 +1262,9 @@ describe('Approval fold gate (see everything before allowing)', () => {
     await settle()
 
     // Card is offscreen -> Enter & Confirm only scroll into view, never approve.
+    // yuyu: only simulated time should count toward the reveal pause on a busy test host.
+    const start = performance.now()
+    vi.mocked(performance.now).mockImplementation(() => start + skipped)
     expect(pressKey('enter')).toBe(true)
     expect(pressKey('confirm')).toBe(true)
     await settle()
@@ -1183,9 +1272,13 @@ describe('Approval fold gate (see everything before allowing)', () => {
     expect(scrollSpy).toHaveBeenCalled()
 
     // Scroll card back into viewport -> still paused for 600ms.
+    const anchor = findHiddenProtectedEntry(entry.id)!
+    expect(anchor).toBeTruthy()
     cardTop = 100
-    act(() => void window.dispatchEvent(new Event('scroll')))
+    // yuyu: scroll the actual ancestor so geometry updates even after the initial frames stop.
+    fireEvent.scroll(anchor.parentElement!)
     await settle()
+    expect(findHiddenProtectedEntry(entry.id)).toBeNull()
     later(300)
     expect(pressKey('enter')).toBe(true)
     await settle()

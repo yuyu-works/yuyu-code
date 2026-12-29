@@ -318,12 +318,9 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   'bypass_permissions',
 ]
 
-export function isFullAccessMode(value: string | undefined, agent?: AgentId): boolean {
-  if (value === undefined) return false
-  if (agent !== undefined && harnessOf(agent) === 'kimi') {
-    if (value === 'auto') return true
-    if (value === 'yolo') return false
-  }
+export function isFullAccessMode(value: string | boolean | undefined, agent?: AgentId): boolean {
+  if (typeof value !== 'string') return false
+  if (value === 'auto' && agent !== undefined && harnessOf(agent) === 'kimi') return true
   return FULL_ACCESS_MODES.includes(value)
 }
 

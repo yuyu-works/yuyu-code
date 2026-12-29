@@ -10,6 +10,7 @@ public struct TeamAccount: Sendable {
   let bytes: Data
   var api: TeamServer
   var window = TeamRequestWindow()
+  var restoreClock = TeamRestoreClock()
   var owner: PairingAccount?
   /// Reads who the server says it is. Nil when it does not answer, or answers as another one.
   let identify: @Sendable () async -> InstanceDiscovery?
@@ -86,6 +87,8 @@ public actor TeamSync {
     /// What is on the disk.
     fileprivate var written: (team: SavedTeam?, commits: SavedCommits?)
     var readInFullAt: ContinuousClock.Instant?
+    /// Only automatic reads wait. Reopening the app always starts with a fresh look.
+    var restoreRetryAt: ContinuousClock.Instant?
     var leaveReview: UUID?
     /// The team uses the empty scope name, just as in SavedTeam.
     var sendingLeave: String?
@@ -130,8 +133,7 @@ public actor TeamSync {
     let api: TeamServer
     /// The team in the account's list, nil when it is not in there.
     let listed: TeamWire.Team?
-    /// Whether the server says of any team of the account that it is being restored from a backup.
-    let isRestoring: Bool
+    var isRestoring: Bool { listed?.restoreReplayMode == true }
     /// Checks the records again from their first commit on.
     let isRecheck: Bool
     /// What was still on its way in the looks before this one is not waited for any longer.
@@ -150,12 +152,11 @@ public actor TeamSync {
     var unopened: [String: Held.Unopened] = [:]
 
     init(
-      api: TeamServer, listed: TeamWire.Team? = nil, isRestoring: Bool = false, isRecheck: Bool = false, isLast: Bool,
+      api: TeamServer, listed: TeamWire.Team? = nil, isRecheck: Bool = false, isLast: Bool,
       isBrief: Bool = false
     ) {
       self.api = api
       self.listed = listed
-      self.isRestoring = isRestoring
       self.isRecheck = isRecheck
       self.isLast = isLast
       self.isBrief = isBrief
@@ -180,10 +181,6 @@ public actor TeamSync {
   /// that cannot be opened here is not asked for again.
   static let slowPace: Duration = .seconds(600)
 
-  /// How long the server's word is not taken for a removal after it was being restored without this account in the
-  /// team. Its teams come back one by one, and some wait days for a computer.
-  private static let restoreTime: TimeInterval = 7 * 86_400
-
   /// All teams, each time something about one of them changed.
   public nonisolated let changes: AsyncStream<[TeamDetail]>
   private nonisolated let publisher: AsyncStream<[TeamDetail]>.Continuation
@@ -205,6 +202,7 @@ public actor TeamSync {
   private var opened: String?
   private var running: Task<Listing, Never>?
   private var next: Task<Listing, Never>?
+  private var nextIsTimed = false
   private var turns: [String: [CheckedContinuation<Void, Never>]] = [:]
   nonisolated let requests: TeamRequestBudget
   /// Making new keys, by team.
@@ -253,34 +251,49 @@ public actor TeamSync {
   /// Reads the teams again. What does not come stays as it was last known.
   ///
   /// - Parameter open: the team on the screen, which is read first and in full.
+  /// - Parameter timed: a periodic poll, which can skip teams waiting for a restore.
   /// - Returns: how the list of teams came. Until it was read, no teams here does not mean that there are none.
   @discardableResult
-  public func refresh(open: String? = nil) async -> Listing {
+  public func refresh(open: String? = nil, timed: Bool = false) async -> Listing {
+    guard !Task.isCancelled, !isOver else { return .unreached }
     opened = open
-    if let next { return await next.value }
+    while let next {
+      // An explicit refresh also takes precedence when it joins a queued poll.
+      if !timed { nextIsTimed = false }
+      let answer = await next.value
+      // A new foreground read may have joined a poll that was just stopped.
+      if !next.isCancelled || Task.isCancelled || isOver { return answer }
+    }
+    nextIsTimed = timed
     let before = running
     let one = Task {
       _ = await before?.value
+      self.running = self.next
       self.next = nil
-      return await self.pass()
+      return await self.pass(timed: self.nextIsTimed)
     }
     next = one
-    running = one
-    return await one.value
+    return await withTaskCancellationHandler {
+      await one.value
+    } onCancel: {
+      one.cancel()
+    }
   }
 
   /// Checks a paused team again from its first commit on. It goes on only when all of it passes. Nothing that is saved
   /// is given up for this, and an alarm stands until then.
   public func check(again id: String) async -> Recheck {
-    guard !isOver else { return .unreached }
+    guard !isOver, !Task.isCancelled else { return .unreached }
     if order == nil { load() }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
+      guard !Task.isCancelled else { return .unreached }
       show(id, reach: TeamReach(error))
       return .unreached
     }
     return await inTurn(id) {
+      guard !isOver, !Task.isCancelled else { return .unreached }
       let look = await visit(id, api, listed, isRecheck: true)
       guard let held = teams[id], held.saved.scopes.values.contains(where: { $0.pause != nil }) else { return .passed }
       return look.failed.isEmpty && !look.gaps.isEmpty ? .unreached : .stillPaused
@@ -309,6 +322,7 @@ public actor TeamSync {
   /// Puts it behind that this phone was taken out of a team, so that it can ask to be let in again.
   public func startOver(_ team: String) {
     guard let held = teams[team], held.saved.detail.ending?.why == .revoked else { return }
+    held.restoreRetryAt = nil
     held.saved = held.saved.startingOver(name: held.saved.detail.name)
     save(held)
   }
@@ -342,7 +356,7 @@ public actor TeamSync {
   }
 
   /// Gives up on what is still on its way from the server, and on the keys that are being made.
-  func stopWaiting() {
+  public func stopWaiting() {
     running?.cancel()
     next?.cancel()
     for work in renewing.values { work.cancel() }
@@ -374,13 +388,19 @@ public actor TeamSync {
 
   // MARK: - One pass
 
-  private func pass() async -> Listing {
-    guard !isOver else { return .unreached }
+  func waitingForRestore(_ id: String) -> Bool {
+    guard let retry = teams[id]?.restoreRetryAt else { return false }
+    return time.now() < retry
+  }
+
+  private func pass(timed: Bool) async -> Listing {
+    guard !isOver, !Task.isCancelled else { return .unreached }
     load()
     let before = Set(order ?? [])
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
+      guard !Task.isCancelled else { return .unreached }
       // Also when the server itself will not say: only a list that was read tells who is not in it.
       for id in order ?? [] { show(id, reach: TeamReach(error)) }
       return switch error {
@@ -389,7 +409,7 @@ public actor TeamSync {
       case .refused: .refused
       }
     }
-    guard !isOver, let known = order else { return .unreached }
+    guard !isOver, !Task.isCancelled, let known = order else { return .unreached }
     // A leave can finish while the list is on its way.
     let removed = before.subtracting(known)
     let ids = listed.map(\.id).filter { !removed.contains($0) && TeamIDs.bytes($0) != nil }
@@ -398,7 +418,11 @@ public actor TeamSync {
       Logger.teams.error("Could not save which teams there are: \(error.localizedDescription)")
     }
     for id in all.filter({ $0 == opened }) + all.filter({ $0 != opened }) {
-      await inTurn(id) { _ = await visit(id, api, listed) }
+      guard !isOver, !Task.isCancelled else { return .unreached }
+      await inTurn(id) {
+        if Task.isCancelled || (timed && waitingForRestore(id)) { return }
+        _ = await visit(id, api, listed)
+      }
     }
     return .read
   }
@@ -409,16 +433,15 @@ public actor TeamSync {
     _ id: String, _ api: TeamServer, _ listed: [TeamWire.Team], isRecheck: Bool = false, isBrief: Bool = false
   ) async -> Look {
     let row = listed.first { $0.id == id }
-    let isRestoring = listed.contains { $0.restoreReplayMode == true }
     var turn = 1
     while true {
-      let look = Look(
-        api: api, listed: row, isRestoring: isRestoring, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
+      let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
+      if Task.isCancelled { return look }
       if !look.isBehind {
-        if let held = teams[id], held.saved[nil].departure == nil {
+        if let held = teams[id], held.saved[nil].departure == nil, !held.saved.detail.isRestoring {
           await report(held, api)
-          if look.gaps.isEmpty { renewLater(held) }
+          if !Task.isCancelled, look.gaps.isEmpty { renewLater(held) }
         }
         return look
       }
@@ -428,7 +451,7 @@ public actor TeamSync {
 
   /// Looks at one team: its record first, then this phone's place in it, and last what is in it.
   private func visit(_ id: String, _ look: Look) async {
-    guard !isOver, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
+    guard !isOver, !Task.isCancelled, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
     let held: Held
     do { held = try hold(id) } catch {
       // Neither the Keychain nor the disk says anything now, so nothing is known of the team.
@@ -444,15 +467,27 @@ public actor TeamSync {
       }
     }
     if let ending = held.saved.detail.ending {
-      // Only this phone was taken out, so the team is still in the list. It says so until somebody has read it.
-      if ending.why == .revoked, look.listed == nil { held.saved.detail.ending?.why = .removed }
-      guard ending.why != .revoked, let listed = look.listed else { return save(held) }
+      if ending.why == .revoked {
+        if look.listed == nil { await checkRevokedPhone(held, look) }
+        return
+      }
+      guard let listed = look.listed else { return save(held) }
       held.saved = held.saved.startingOver(name: Self.name(listed.name))
     }
     guard let identity = await identity() else { return show(held, .unreached, look) }
     let before = look.isRecheck ? 0 : held.commits.team.count
     let pulled: (commits: [TeamRecord.Commit], end: TeamWire.Head?)
     do { pulled = try await pull(look.api, id, from: before) } catch {
+      if case .refused(let refusal) = error, refusal.status == 409, refusal.code == "restore_replay_mode" {
+        // The record can already be unavailable while the account's list still includes the team.
+        look.missed(nil)
+        held.restoreRetryAt = time.now() + Self.slowPace
+        held.saved.missedAt = account.restoreClock.start(held.place, time: time)
+        held.saved.detail.name = held.saved.detail.name ?? Self.name(look.listed?.name)
+        held.saved.detail.isRestoring = true
+        held.saved.detail.reach = .current
+        return save(held)
+      }
       if error.deniesAccess, look.listed == nil { return await wentMissing(held, identity, look) }
       return show(held, error, look)
     }
@@ -487,15 +522,6 @@ public actor TeamSync {
       return show(held, .unreached, look)
     }
     guard !isOver, let record = held.record else { return }
-    if let listed = look.listed {
-      held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
-      held.saved.detail.isRestoring = listed.restoreReplayMode ?? false
-      held.saved.missedAt = nil
-    } else if held.device == nil {
-      // The server knows of the open invite again.
-      held.saved.detail.isRestoring = false
-    }
-
     if let device = held.device {
       guard let own = record.state.devices[device.id] else {
         // The keys here prove that the record was longer once. One cut short is no proof of a removal, and these
@@ -507,10 +533,26 @@ public actor TeamSync {
     }
     // A server with less of the record than this phone went back to a time before the rest. What it says of the team
     // is from then as well, such as who is in which project, so nothing goes by that until it has caught up.
-    let isServerBehind = pulled.end.map { $0.seq < record.commits.count - 1 } ?? false
-    if isServerBehind { look.missed(nil) }
+    let isServerBehind = (pulled.end?.seq ?? -1) < record.commits.count - 1
+    let hasUnverifiedHead =
+      held.saved.missedAt != nil && (pulled.end == nil || pulled.end?.seq != record.commits.last?.seq)
+    if isServerBehind || hasUnverifiedHead {
+      look.missed(nil)
+      held.saved.detail.reach = .current
+      return save(held)
+    }
+    held.restoreRetryAt = nil
+    if let listed = look.listed {
+      held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
+      held.saved.detail.isRestoring = look.isRestoring
+      held.saved.missedAt = nil
+      account.restoreClock.clear(held.place)
+    } else if held.device == nil {
+      // The server knows of the open invite again.
+      held.saved.detail.isRestoring = false
+    }
     // While it is paused, only its record is read on, to learn whether this phone is still in it.
-    if isServerBehind || (held.isPaused() && !look.isRecheck) {
+    if held.isPaused() && !look.isRecheck {
       held.saved.detail.reach = .current
       return save(held)
     }
@@ -537,9 +579,31 @@ public actor TeamSync {
     save(held)
   }
 
-  /// Whether the server is being restored, which it also says when none of the account's teams tells. Nil when that is
-  /// not known.
+  /// Older servers may only report a restore when asked to create a team. An inconclusive answer protects the cache.
   func isRestoring(_ look: Look) async -> Bool? { look.isRestoring ? true : await look.api.isRestoring() }
+
+  /// The account can still approve another phone. Change the reason only when both checks agree.
+  private func checkRevokedPhone(_ held: Held, _ look: Look) async {
+    do {
+      _ = try await look.api.chain(held.place.team, from: 0)
+      guard !Task.isCancelled, held.saved.detail.ending?.why == .revoked else { return }
+      held.restoreRetryAt = nil
+    } catch {
+      guard !Task.isCancelled, held.saved.detail.ending?.why == .revoked else { return }
+      if case .refused(let refusal) = error, refusal.status == 409, refusal.code == "restore_replay_mode" {
+        held.restoreRetryAt = time.now() + Self.slowPace
+        return
+      }
+      guard error.deniesAccess, let restoring = await isRestoring(look), !isOver, !Task.isCancelled,
+        held.saved.detail.ending?.why == .revoked
+      else { return }
+      held.restoreRetryAt = restoring ? time.now() + Self.slowPace : nil
+      if !restoring {
+        held.saved.detail.ending?.why = .removed
+        save(held)
+      }
+    }
+  }
 
   /// The server refuses the record of a team, and the account's list does not have it either. That is a removal,
   /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
@@ -569,11 +633,15 @@ public actor TeamSync {
     let mayBeOut = owner != nil && owner != account.bytes
     let wasIn = held.device != nil || known?.state.members[account.bytes] != nil
     guard let isRestoring = await isRestoring(look) else { return show(held, .unreached, look) }
-    guard !isOver else { return }
-    if isRestoring { held.saved.missedAt = time.date() }
-    let isRecent = held.saved.missedAt.map { time.date().timeIntervalSince($0) < Self.restoreTime } ?? false
+    guard !isOver, !Task.isCancelled else { return }
+    if isRestoring {
+      held.saved.missedAt = account.restoreClock.start(held.place, time: time)
+    } else {
+      held.restoreRetryAt = nil
+    }
     // Nothing brings back an invite that was taken after the backup.
-    held.saved.detail.isRestoring = isRestoring || mayBeOut && wasIn && isRecent
+    held.saved.detail.isRestoring =
+      isRestoring || mayBeOut && wasIn && account.restoreClock.protectsMissingMember(held.place, at: time.now())
     held.saved.detail.reach = .current
     guard !held.saved.detail.isRestoring else { return save(held) }
     if isGuest {
@@ -598,6 +666,7 @@ public actor TeamSync {
       try vault.forget(held.place)
       try files.forget(held.place)
       marks.remove(held.place)
+      account.restoreClock.clear(held.place)
       teams[detail.id] = nil
       let held = try hold(detail.id)
       (held.saved.needsDigits, held.saved.past) = (true, past)
@@ -785,6 +854,15 @@ public actor TeamSync {
     if needsDigits { held.saved.needsDigits = true }
     if isDamaged { held.saved[nil].pause = TeamPause(.damaged, since: time.date()) }
     fillIn(held)
+    if let since = held.saved.missedAt {
+      let start = account.restoreClock.resume(place, since: since, time: time)
+      if start != since {
+        held.saved.missedAt = start
+        do { try persist(held) } catch {
+          Logger.teams.error("Could not save the restore date: \(error.localizedDescription)")
+        }
+      }
+    }
     teams[id] = held
     return held
   }
@@ -835,6 +913,7 @@ public actor TeamSync {
     try vault.forget(held.place)
     try files.forget(held.place)
     marks.remove(held.place)
+    account.restoreClock.clear(held.place)
     teams[id] = nil
     try keep(order: (order ?? []).filter { $0 != id })
   }

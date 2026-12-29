@@ -2089,6 +2089,85 @@ describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)',
     }
   })
 
+  it('recognizes only static PowerShell status calls and literal annotation searches', () => {
+    const ctx = makeCtx({
+      cwd: 'C:\\Users\\dev\\project',
+      homeDir: 'C:\\Users\\dev',
+      agentHome: 'C:\\Users\\dev',
+      platform: 'win32',
+      shell: 'powershell',
+      tempDirs: ['C:\\Temp'],
+    })
+    const action = (CommandLine: string) =>
+      evaluateAgyPermission(call('run_command', { CommandLine }), ctx).action
+    for (const cmd of [
+      '& git status',
+      "& 'git' status",
+      "rg '@deprecated' src",
+      "git grep '@Override'",
+    ]) {
+      expect(action(cmd), cmd).toBe('allow')
+    }
+    for (const cmd of [
+      '& $program status',
+      '& git restore .',
+      '& git add .',
+      '& git status; git status',
+      '& git status | git restore .',
+      "& 'git' status > result.txt",
+      'rg @deprecated src',
+      'git grep @Override',
+      "rg '@deprecated' @args",
+      "git grep '@Override' @args",
+      "rg '@deprecated' src; git restore .",
+    ]) {
+      expect(action(cmd), cmd).toBe('ask')
+    }
+  })
+
+  it('recognizes fish no-config status without accepting other opaque commands', () => {
+    const ctx = makeCtx()
+    for (const flags of ['-Nc', '-N -c']) {
+      const run = (body: string) =>
+        evaluateAgyPermission(call('run_command', { CommandLine: `fish ${flags} '${body}'` }), ctx)
+      expect(run('git status')).toMatchObject({ action: 'allow' })
+      for (const body of [
+        'git add .',
+        'git restore .',
+        'git status; git status',
+        'git status | git restore .',
+      ]) {
+        expect(run(body).action, body).toBe('ask')
+      }
+    }
+  })
+
+  it('allows git status with or without the zsh -d startup flag', () => {
+    const ctx = makeCtx()
+    for (const flags of ['-fc', '-dfc', '-d -fc']) {
+      const command = call('run_command', { CommandLine: `zsh ${flags} 'git status'` })
+      const decision = evaluateAgyPermission(command, ctx)
+      expect(decision, flags).toEqual({ action: 'allow', source: 'auto' })
+    }
+  })
+
+  it('still checks the command inside zsh -dfc', () => {
+    const command = call('run_command', { CommandLine: "zsh -dfc 'git restore .'" })
+    expect(evaluateAgyPermission(command, makeCtx())).toMatchObject({
+      action: 'ask',
+      risk: 'destructive',
+      sessionGrant: null,
+    })
+  })
+
+  it('keeps the startup flag exception specific to zsh -d', () => {
+    const ctx = makeCtx()
+    for (const wrapper of ['bash -dfc', 'sh -dfc', 'zsh +d -fc']) {
+      const command = call('run_command', { CommandLine: `${wrapper} 'git status'` })
+      expect(evaluateAgyPermission(command, ctx).action, wrapper).toBe('ask')
+    }
+  })
+
   it('still allows benign commands wrapped in shell interpreters with safe flags', () => {
     const posixCtx = makeCtx()
     const winCtx = makeCtx({

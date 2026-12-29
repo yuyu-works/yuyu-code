@@ -1,7 +1,7 @@
 // The permission mode menu, ported from Kettu for iOS ComposerMenus.swift: a heading, then each
 // mode's icon, name and what it allows, the current one checked. Full access comes last in red.
 
-import { isBotPermissionModeAllowed, wordedText } from '@yuyu/kit';
+import { isBotFullAccessMode, isBotPermissionModeAllowed, wordedText } from '@yuyu/kit';
 import type { BotGrantLevel, ConfigChoice, SessionConfig } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -11,9 +11,9 @@ import { modePendingShortHintText } from '../yuyu/YuyuSessionText';
 import { MenuRule } from './ComposerParts';
 
 /** A mode's icon, from its value or name: ask, accept edits, plan, auto or full access. */
-export function modeIconOf(value: string, name: string): string {
+export function modeIconOf(value: string, name: string, agentId: string): string {
   const text = `${value} ${name}`.toLowerCase();
-  if (isFullAccessMode(value, name)) return 'alert';
+  if (isFullAccessMode(value, name, agentId)) return 'alert';
   if (text.includes('plan') || text.includes('read')) return 'eye';
   if (text.includes('accept')) return 'edit';
   if (text.includes('auto')) return 'shield-check';
@@ -21,9 +21,8 @@ export function modeIconOf(value: string, name: string): string {
 }
 
 /** A mode that never asks, which the menu draws in red. */
-export function isFullAccessMode(value: string, name: string): boolean {
-  const text = `${value} ${name}`.toLowerCase();
-  return ['bypass', 'full', 'yolo', 'danger'].some((word: string): boolean => text.includes(word));
+export function isFullAccessMode(value: string, name: string, agentId: string): boolean {
+  return isBotFullAccessMode(value, agentId, name);
 }
 
 @Component
@@ -48,11 +47,11 @@ export struct ModeMenuCard {
   }
 
   private plain(): ConfigChoice[] {
-    return this.option.choices.filter((choice: ConfigChoice): boolean => !isFullAccessMode(choice.value, choice.name));
+    return this.option.choices.filter((choice: ConfigChoice): boolean => !isFullAccessMode(choice.value, choice.name, this.botAgentId));
   }
 
   private full(): ConfigChoice[] {
-    return this.option.choices.filter((choice: ConfigChoice): boolean => isFullAccessMode(choice.value, choice.name));
+    return this.option.choices.filter((choice: ConfigChoice): boolean => isFullAccessMode(choice.value, choice.name, this.botAgentId));
   }
 
   private isChoicePending(choice: ConfigChoice): boolean {
@@ -126,7 +125,7 @@ export struct ModeMenuCard {
   private ModeRow(choice: ConfigChoice, full: boolean) {
     Row({ space: 11 }) {
       YuyuIcon({
-        icon: modeIconOf(choice.value, choice.name),
+        icon: modeIconOf(choice.value, choice.name, this.botAgentId),
         iconSize: 18,
         tint: full ? this.palette.dangerStrong : this.palette.iconInk,
       })

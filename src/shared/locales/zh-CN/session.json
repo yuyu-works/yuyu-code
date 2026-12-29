@@ -166,7 +166,7 @@
     "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
-    "post_inbox": "发送总览评审",
+    "post_inbox": "发送到收件箱",
     "save_card": "做卡片",
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
@@ -399,6 +399,7 @@
       "denyAlways": "始终拒绝",
       "unlisted": "这里没列出它要哪些权限，弄清楚再允许。",
       "truncated": "内容太长，只显示了开头。",
+      "truncatedArgs": "参数太长，后面没有显示。",
       "hiddenText": "有看不见的字符，已经标出来。",
       "changesOmitted": "改动内容没有带过来，到<a>工作会话</a>里看。",
       "touches": "涉及的内容",
@@ -995,10 +996,10 @@
     },
     "decisionUndo": "撤回了上一次选择",
     "inboxAnswer": {
-      "withLabel": "来自总览的回复：{{label}}",
-      "withLabelAndNote": "来自总览的回复：{{label}} — {{note}}",
-      "withNote": "来自总览的回复：{{note}}",
-      "bare": "来自总览的回复"
+      "withLabel": "来自收件箱的回复：{{label}}",
+      "withLabelAndNote": "来自收件箱的回复：{{label}} — {{note}}",
+      "withNote": "来自收件箱的回复：{{note}}",
+      "bare": "来自收件箱的回复"
     },
     "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
     "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
@@ -3140,6 +3141,7 @@
     "more": "更多",
     "rename": "重命名",
     "keep": "转为独立会话",
+    "keepReadOnly": "转为独立会话会从只读切换到主对话的权限。请先在权限菜单核对档位，选择「跟随主对话」。",
     "delete": "删除",
     "hide": "收起",
     "waiting": "等你允许",
@@ -3902,7 +3904,10 @@
       "body": "正文",
       "edit": "编辑正文",
       "tones": "短一点, 正式一点, 换个说法",
-      "send": "发送",
+      "send": "请助手发送",
+      "useEdit": "请助手采用修改稿",
+      "asking": "正在请求助手…",
+      "editRequested": "已请助手采用修改稿",
       "use": "就用这份",
       "saySend": "发出去吧",
       "saySendNamed": "发出去吧（{{name}}）",
@@ -3913,7 +3918,7 @@
       "sayChange": "草稿{{how}}",
       "sayChangeNamed": "草稿{{how}}（{{name}}）",
       "nth": "第 {{n}} 份",
-      "sent": "已发送",
+      "sent": "已请助手发送",
       "used": "用这份"
     },
     "form": {

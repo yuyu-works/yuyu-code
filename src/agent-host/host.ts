@@ -578,6 +578,7 @@ import { routineBots } from './host/routine-bots'
 import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { cancelTask } from './workflow/cancel'
+import { workflowStopsFile } from './workflow/remote-stop-store'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import { TaskUpdates } from './workflow/updates'
@@ -939,6 +940,7 @@ export class AgentHost {
     send: (message) => this.options.send(message),
     log: (level, message) => this.diagnostics.log(level, message),
     lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateHandoff: (hostId, id, data) => this.bots.remoteHandoffs.onLateReceipt(hostId, id, data),
     lateBotTargets: (data) => this.bots.lateTargets(data),
     lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
     mainPaused: () => this.mainPaused(),
@@ -2897,10 +2899,10 @@ export class AgentHost {
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
       office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
-      write: (project, relative, bytes, replace, expectedStamp) =>
-        this.filesCall(project, (root) =>
-          this.files.save(root, relative, bytes, replace, expectedStamp),
-        ),
+      write: (project, file, bytes, replace, stamp) =>
+        this.filesCall(project, (root) => this.files.save(root, file, bytes, replace, stamp)),
+      exportStamp: (project, relative, limit) =>
+        this.filesCall(project, (root) => this.files.exportStamp(root, relative, limit)),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
@@ -2910,8 +2912,8 @@ export class AgentHost {
       },
       bytes: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
-      remove: (project, relative) =>
-        this.filesCall(project, (root) => this.files.delete(root, [relative], true)),
+      remove: (project, file, stamp) =>
+        this.filesCall(project, (root) => this.files.removeIfUnchanged(root, file, stamp)),
       lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
@@ -3143,6 +3145,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      childWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
@@ -4014,6 +4017,7 @@ export class AgentHost {
       providers: () => this.providerLibrary.list(),
       listComplete: () => this.providerLibrary.listComplete,
       trustList: () => this.providerLibrary.trustList(),
+      sessionRecords: () => (this.sessions.listIncomplete ? null : this.sessions.allRecords()),
       allBound: () =>
         Object.values(this.agentProvidersData.agents).flatMap((config) =>
           (config?.bindings ?? []).map((binding) => binding.providerId),
@@ -4080,6 +4084,9 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
+      canFinishRoutine: (id) =>
+        this.routines.waitingForChildren(id) &&
+        this.folderChange.state().current?.phase === 'waiting',
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4958,7 +4965,13 @@ export class AgentHost {
               title,
               body,
               ...(request?.allow && !main
-                ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
+                ? {
+                    allowOnce: {
+                      requestId: request.id,
+                      optionId: request.allow.optionId,
+                      ...(meta?.parts?.kind === 'run' ? { targetInTitle: true as const } : {}),
+                    },
+                  }
                 : {}),
               ...(request && !main ? { request } : {}),
               front: this.front(sessionId),
@@ -5010,7 +5023,7 @@ export class AgentHost {
         ...routineSessions(
           this.sessions,
           () => this.env.ready(),
-          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId),
+          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId, 'reporting'),
         ),
         recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
@@ -5080,17 +5093,6 @@ export class AgentHost {
             ...templates,
           }),
       },
-    })
-    this.userSends = new BotWorkUserSends(this.sessions, {
-      rearmForRework: (...args) => this.bots.rearmForRework(...args),
-    })
-    this.terminalRuns = new TerminalRuns({
-      runsHeld: () => this.runsHeld(),
-      sessions: this.sessions,
-      projects: this.projects,
-      agents: this.agents,
-      userSends: this.userSends,
-      terminalCall: (call) => this.terminalCall(call),
     })
     const channelCredentials: BotChannelCredentials = {
       loaded: () => this.botChannelSecretsLoaded,
@@ -5480,6 +5482,8 @@ export class AgentHost {
       toolsGiven: (items) => botLibrary.given(items),
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
+      routineWaitingForChildren: (id) => this.routines.waitingForChildren(id),
+      onRoutineSlotAvailable: () => this.routines.wakeReports(),
       onRoutineChildWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       notify: ({
         botId,
@@ -5546,6 +5550,15 @@ export class AgentHost {
         fetch: net,
       },
       log,
+    })
+    this.userSends = new BotWorkUserSends(this.sessions, this.bots)
+    this.terminalRuns = new TerminalRuns({
+      runsHeld: () => this.runsHeld(),
+      sessions: this.sessions,
+      projects: this.projects,
+      agents: this.agents,
+      userSends: this.userSends,
+      terminalCall: (call) => this.terminalCall(call),
     })
     this.webhookConnector = new WebhookConnector({
       url: connectorUrl,
@@ -5665,13 +5678,12 @@ export class AgentHost {
     routineHooks.current = this.routines.hooks
     const threads = this.threads
     this.tasks = new TaskEngine({
-      store: threads
-        ? {
-            put: (task) => threads.task('put', { task }),
-            all: () => threads.task('all', undefined),
-            remove: (taskId) => threads.task('remove', { taskId }),
-          }
-        : { put: async () => null, all: async () => [], remove: async () => null },
+      remoteStopsFile: workflowStopsFile(options.userDataPath, log),
+      store: {
+        put: (task) => threads?.task('put', { task }) ?? Promise.resolve(null),
+        all: () => threads?.task('all', undefined) ?? Promise.resolve([]),
+        remove: (taskId) => threads?.task('remove', { taskId }) ?? Promise.resolve(null),
+      },
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
@@ -6054,16 +6066,13 @@ export class AgentHost {
     })
     this.env.onSystemProxy(() => {
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
-      void this.agents?.systemProxyChanged().catch(() => {})
+      void this.agents.systemProxyChanged().catch(() => {})
     })
-    // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
-    // tools are probed again by setEnvironment above.
+    // The login shell may find programs that the fallback PATH missed.
     this.env.onRecovered(() => {
-      this.agents
-        .redetect()
-        .catch((error: unknown) =>
-          log('warn', `Could not detect the agents again: ${(error as Error).message}`),
-        )
+      this.agents.redetect().catch((error: unknown) => {
+        log('warn', `Could not detect the agents again: ${(error as Error).message}`)
+      })
       void this.usage.refreshEnvs()
     })
     this.git =
@@ -6208,22 +6217,30 @@ export class AgentHost {
         writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
       })
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
-    const { value: interruptedIds } = await startup.bounded(
+    const interrupted = await startup.bounded(
       'interrupted-sessions',
       () =>
         host.sessions.reconcileInterruptedOnStartup(
-          pendingUpdateResume,
+          pendingUpdateResume.value,
           given.replacesSilent === true,
+          pendingUpdateResume.timedOut ? pendingUpdateResume.completion : undefined,
         ),
       {
+        // A slow marker has already used its startup budget.
+        timeoutMs: pendingUpdateResume.timedOut ? 0 : undefined,
         fallback: [] as string[],
         onError: (error) =>
           writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`),
       },
     )
-    if (interruptedIds.length > 0) {
-      writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
+    if (interrupted.value.length > 0) {
+      writeLog(
+        'info',
+        'host',
+        `Flagged ${interrupted.value.length} interrupted session(s) on startup`,
+      )
     }
+    const fileRecovery = platform === 'darwin' ? host.sessions.startupChanges.watch() : null
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
       options.userDataPath,
@@ -6392,7 +6409,7 @@ export class AgentHost {
       userDataPath,
       pre,
       providerRunsGate,
-      pendingFileAccessReopen,
+      pendingFileAccessReopen: pendingFileAccessReopen.completion,
       hooks: options.startup,
       log: startupLog,
       reconcileRoutines: () => host.routines.reconcileActiveRuns(),
@@ -6401,9 +6418,10 @@ export class AgentHost {
       },
       loadAutofix: () => host.autofix.load(),
       claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
-      probeFileAccess: () => host.probeFileAccess(),
+      probeFileAccess: () => (host.stopping ? Promise.resolve('unknown') : host.probeFileAccess()),
       reconcileFileAccessReopen: (pending) =>
-        host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
+        host.sessions.reconcileFileAccessReopenOnStartup(pending, true, fileRecovery?.changed),
+      fileAccessFinished: fileRecovery?.stop,
     })
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
@@ -6430,10 +6448,14 @@ export class AgentHost {
         void host.sessions.importTitles.fill()
       },
       onWorktreesChecked: () => host.idleArchiver.start(),
-      ...(pendingUpdateResume && interruptedIds.length > 0
+      ...(pendingUpdateResume.value || pendingUpdateResume.timedOut
         ? {
             scheduleUpdateAutoResume: () =>
-              host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected),
+              host.scheduleUpdateAutoResume(
+                interrupted.completion,
+                worktreesChecked,
+                agentsDetected,
+              ),
           }
         : {}),
     })
@@ -6703,6 +6725,7 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     const notices = this.limitNotices
     const limitAccount = this.accountId
+    this.sessions.updateLimitResets(status)
     for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {
@@ -7216,7 +7239,7 @@ export class AgentHost {
       this.tasks.recheck()
     }
     if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
+      this.sessions.atLimitSettingChanged(previous)
     }
     if (previous.routinePausePercent !== next.routinePausePercent) {
       this.routines.pausePercentChanged()
@@ -8638,7 +8661,11 @@ export class AgentHost {
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
+    const previous = this.mcpRouter.state(server)
     const changed = (check: McpCheck): McpCheck => {
+      if (check.state === 'connected' && previous.state === 'error') {
+        check = { ...check, sessionErrorAt: previous.at }
+      }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(server.id)
@@ -9895,17 +9922,18 @@ export class AgentHost {
    * `update-resume.json`, waiting until worktree and agent detection finish first.
    */
   private scheduleUpdateAutoResume(
-    interruptedIds: readonly string[],
+    interruptedIds: Promise<readonly string[]>,
     worktreesChecked: Promise<void>,
     agentsDetected: Promise<void>,
   ): void {
     this.updateResumePromise = Promise.all([
+      interruptedIds,
       worktreesChecked.catch(() => {}),
       agentsDetected.catch(() => {}),
     ])
-      .then(() => {
-        if (this.stopping) return
-        return this.sessions.autoResumeAfterUpdate(interruptedIds)
+      .then(([ids]) => {
+        if (this.stopping || !ids.length) return
+        return this.sessions.autoResumeAfterUpdate(ids)
       })
       .catch((error: unknown) => {
         this.diagnostics.log('warn', `Post-update auto-resume failed: ${String(error)}`)
@@ -11662,6 +11690,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.dispatcher.stopReconciliation()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -12330,8 +12359,8 @@ export class AgentHost {
         this.promoteGenUi(sessionId, entryId, state),
       'decisions.answer': (params, { portId, device }) =>
         this.sessions.answerDecision(params, portId, fromDevice(device)),
-      'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
-        this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
+      'decisions.undo': (p, { portId, device }) =>
+        this.sessions.undoDecision(p.sessionId, p.entryId, portId, fromDevice(device), p),
       'agentInbox.list': (params, { portId }) => this.inboxController.list(params, portId),
       'agentInbox.answer': (params, { portId, device }) => {
         const open = this.agentInbox.requireAnswerable(params.id, params.answer)
@@ -12702,7 +12731,7 @@ export class AgentHost {
             }
             for (const id of modeOptionIds) {
               const raw = params.options[id]
-              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
                 throw new HostError(
                   'restricted',
                   `${this.agents.name(params.agentId)} mode ${raw} exceeds the remote caller's permission ceiling.`,
@@ -13409,15 +13438,16 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected, note),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId, skipUnread, keepHere, confirmOffline }, { device }) => {
-        if (keepHere === undefined) return this.bots.moveHome(botId, hostId, skipUnread)
+      'bots.moveHome': (p, { device }) => {
+        if (p.keepHere === undefined) return this.bots.moveHome(p.botId, p.hostId, p.skipUnread)
         if (device) throw new HostError('restricted', 'Keep the Bot from its home computer.')
-        return this.bots.keepHere(botId, keepHere, confirmOffline === true)
+        return this.bots.keepHere(p.botId, p.keepHere, p.confirmArrived, p.keepThere)
       },
-      'bots.moveIn': (bundle, { device }) => {
-        // Only another computer moving its Bot here sends this, never a window of this one.
+      'bots.moveIn': (p, { device }) => {
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
-        return this.bots.moveIn(bundle, device.id)
+        if ('cancelMove' in p)
+          return this.bots.cancelMoveIn(p.botId, p.cancelMove, device, p.withdraw)
+        return this.bots.moveIn(p, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
@@ -13816,9 +13846,10 @@ export class AgentHost {
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
       'permissions.respond': async (
-        { sessionId, requestId, optionId, note, answers, values },
+        { sessionId, requestId, version, optionId, note, answers, values },
         { device },
       ) => {
+        if (version !== undefined) this.sessions.checkPermissionVersion(sessionId, requestId, version)
         const answer = answers
           ? { answers }
           : values
@@ -14060,16 +14091,14 @@ export class AgentHost {
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted, types }, { device }) => {
-        const [list, synced, office] = await Promise.all([
+        const [list, filesFor] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
-          this.artifactProjectFiles.all(),
-          this.artifactProjectFiles.allOffice(),
+          this.artifactProjectFiles.summaries(),
         ])
         return list.map((artifact) => ({
           ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
-          projectFile: synced.get(artifact.id) ?? null,
-          officeFile: office.get(artifact.id) ?? null,
+          ...filesFor(artifact.id),
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
@@ -14163,8 +14192,8 @@ export class AgentHost {
         changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
-      'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
-        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+      'artifacts.saveToProject': async ({ path: file, ...params }) => ({
+        path: await this.artifactProjectFiles.save({ ...params, file }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
@@ -14174,17 +14203,9 @@ export class AgentHost {
         this.openOfficeFile(projectPath, file, sync),
       'artifacts.officeSummary': ({ projectPath, path: file }) =>
         this.officeFileSummary(projectPath, file),
-      'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
-        await artifacts.reaches(id)
-        return {
-          path: await this.artifactProjectFiles.saveBack({
-            id,
-            version,
-            ...(sync !== undefined && { sync }),
-            ...(ask !== undefined && { ask }),
-            ...(replace !== undefined && { replace }),
-          }),
-        }
+      'artifacts.saveBack': async (params) => {
+        await artifacts.reaches(params.id)
+        return { path: await this.artifactProjectFiles.saveBack(params) }
       },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)
@@ -14632,7 +14653,13 @@ export class AgentHost {
           deviceId: device.id,
           sourceSessionId,
           action,
-        }).catch(() => null)
+        }).catch((error: unknown) => {
+          if (!windowHold) throw error
+          return null
+        })
+        if (!windowHold && screenAnswer && !screenAnswer.ok) {
+          throw new HostError('internal', screenAnswer.message)
+        }
         const screenHold =
           screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
             ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)

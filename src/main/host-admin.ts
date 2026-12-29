@@ -648,7 +648,8 @@ export class HostAdmin {
     } else if ('taskId' in message) {
       attention = { kind: message.kind, taskId: message.taskId, title, body }
     } else {
-      const target = message.inboxItemId ? attentionTarget(message)?.command : undefined
+      const target = attentionTarget(message)?.command
+      const sideSessionId = target?.kind === 'open-session' ? target.sideSessionId : undefined
       attention = {
         kind: message.kind,
         sessionId: message.sessionId,
@@ -660,7 +661,10 @@ export class HostAdmin {
         ...(message.backgroundTasks !== undefined
           ? { backgroundTasks: message.backgroundTasks }
           : {}),
-        ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
+        ...(sideSessionId ? { sideSessionId } : {}),
+        ...(message.allowOnce && message.sideSessionId === undefined
+          ? { allowOnce: message.allowOnce }
+          : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
         ...(target?.kind === 'open-inbox-item' ? { inboxItemId: target.itemId } : {}),
       }

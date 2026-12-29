@@ -5,6 +5,7 @@
 import { grantLevelForTarget } from '@shared/bot-grants'
 import {
   BOT_TERMINAL_STATUSES,
+  isWorkingSessionStatus,
   type Bot,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -15,8 +16,10 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import type { BotManagerDeps } from './manager-deps'
+import type { WorkSessionUpdate } from './manager-state'
 import { queuedBotIds } from './queue-drainer'
 import { elevateWorkPermission } from './request-worker'
+import { plannedLimitContinueAt } from './work-state'
 
 /** Clears any lingering waiting/escalation pointers on a Bot work request; true if anything changed. */
 export function clearWorkEscalationState(request: BotRequest): boolean {
@@ -48,15 +51,40 @@ export function clearWorkEscalationState(request: BotRequest): boolean {
   return changed
 }
 
-/**
- * Settles `waiting_user` and `approval_timeout` requests to terminal `cancelled` and clears all
- * escalation pointers when a Bot work request is archived, closed, or detached. Leaves non-waiting
- * requests (such as `running` archived directly) with their status intact while still clearing
- * stale escalation fields.
- */
-export function settleClosedOrArchivedWaitingState(request: BotRequest, now: number): boolean {
+/** A non-cascading stop is resumable until the owner archives the idle work. */
+function archivedPause(
+  request: BotRequest,
+  sessions: BotManagerDeps['sessions'],
+  update?: WorkSessionUpdate,
+): boolean {
+  const id = request.sessionId
+  if (!id || request.status !== 'paused' || request.delivery?.triaging) return false
+  if (request.delivery?.steps.some((step) => step.state === 'running')) return false
+  if (request.targetHostId === null) {
+    if (sessions.isWorkSessionActive?.(id) || sessions.isSessionRunning(id)) return false
+    update ??= sessions.workState?.(id) ?? undefined
+  } else if (!update) return false
+  return (
+    !isWorkingSessionStatus(update?.status) &&
+    !update?.workPending &&
+    !update?.permissionCount &&
+    plannedLimitContinueAt(update) === null
+  )
+}
+
+/** Settle an archived pause or waiting approval without cancelling a running request. */
+export function settleArchivedWork(
+  request: BotRequest,
+  now: number,
+  sessions?: BotManagerDeps['sessions'],
+  update?: WorkSessionUpdate,
+): boolean {
   let changed = clearWorkEscalationState(request)
-  if (request.status === 'waiting_user' || request.status === 'approval_timeout') {
+  if (
+    request.status === 'waiting_user' ||
+    request.status === 'approval_timeout' ||
+    (sessions && archivedPause(request, sessions, update))
+  ) {
     request.status = 'cancelled'
     request.endedAt = now
     changed = true
@@ -253,7 +281,7 @@ export async function settleDetachedWork(
     host.wakeBoundaries.delete(req.id)
     host.clearWorkStallMonitor(req.id)
     host.dropPendingReport(req.botId, req.id)
-    const clearedWaiting = settleClosedOrArchivedWaitingState(req, now)
+    const clearedWaiting = settleArchivedWork(req, now)
     const newlyArchived = req.archivedAt === null
     if (newlyArchived) req.archivedAt = now
     if (!clearedWaiting && !newlyArchived) continue

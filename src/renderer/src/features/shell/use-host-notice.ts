@@ -74,8 +74,11 @@ export function useHostNoticeSpot(): 'bar' | 'corner' | null {
   const hidden = useViewStore((s) =>
     narrow ? !s.sidebarDrawer : s.sidebarCollapsed && s.sidebarPeek === null,
   )
-  // Settings covers the sidebar and says it at the foot of its own.
+  const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
   const settings = useViewStore((s) => s.settings.open)
-  if (!hidden || phone || settings) return null
+  // Both settings navigations own a card inside the modal. Onboarding makes the sidebar inert.
+  if (phone || settings) return null
+  if (onboarding) return 'corner'
+  if (!hidden) return null
   return activity && !narrow ? 'bar' : 'corner'
 }

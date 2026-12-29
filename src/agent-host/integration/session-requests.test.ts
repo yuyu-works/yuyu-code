@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { AgentRequestError } from '../connection'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -124,9 +125,20 @@ it("carries the tool the running turn calls in the session's summary", async () 
   const entry = entries[0]
   expect(entry?.kind === 'tool' && entry.id).toBe(activity?.entryId)
   if (entry?.kind !== 'tool' || !entry.permission) throw new Error('No request')
+  // yuyu: A late click on a different revision cannot settle the current request.
+  expect(entry.permission.version).toBeGreaterThan(0)
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: id,
+      requestId: entry.permission.requestId,
+      version: entry.permission.version! + 1,
+      optionId: 'allow-once',
+    }),
+  ).rejects.toMatchObject({ code: 'not_found' })
   await window.request('permissions.respond', {
     sessionId: id,
     requestId: entry.permission.requestId,
+    version: entry.permission.version,
     optionId: 'reject-once',
   })
   await window.until(() => window.summary(id)?.status === 'ready')
@@ -369,6 +381,36 @@ it('drops a reached notice if the account changes during the merge delay', async
   const second = { key: expect.stringMatching(/:second$/) }
   await vi.waitFor(() => expect(reached().at(-1)).toMatchObject(second))
   expect(reached()).toMatchObject([{ ...second, limitAccount: 'two' }])
+})
+
+it('replaces a provisional retry when the agent supplies the missing reset', async () => {
+  const { window, id } = await readySession(0)
+  const { agents } = hosts.at(-1)!.host
+  const { connection } = await agents.ensureReady('fake-agent')
+  const reading = (state: 'ok' | 'reached', resetsAt: number | null) => ({
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: state === 'ok' ? 20 : 100,
+    resetsAt,
+    state,
+    observedAt: Date.now(),
+  })
+  agents.setLimit('fake-agent', reading('ok', null))
+  vi.spyOn(connection, 'prompt').mockRejectedValueOnce(
+    new AgentRequestError('agent_error', 'RESOURCE_EXHAUSTED (code 429): quota reached'),
+  )
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'Read the quota' }],
+  })
+  await window.until(() => typeof window.summary(id)?.lastTurn?.continuesAt === 'number')
+  const fallback = window.summary(id)!.lastTurn!.continuesAt!
+  const reset = Date.now() + 5 * 60_000
+  expect(fallback).toBeGreaterThan(reset)
+  agents.setLimit('fake-agent', reading('reached', null))
+  agents.setLimit('fake-agent', reading('reached', reset))
+  await vi.waitFor(() => expect(window.summary(id)?.lastTurn?.continuesAt).toBe(reset))
+  expect(window.summary(id)?.lastTurn?.limit?.resetsAt).toBe(reset)
 })
 
 it('names the limit a notice ties to a failed turn, unless a turn started since', async () => {
@@ -727,6 +769,8 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     toolKind: 'execute',
     locations: [],
     rawInput: 'rm -r out',
+    // yuyu: the session's actual folder wins over the registered project snapshot.
+    workProjectPath: '/registered-project',
     permission: {
       requestId: 'req-command-title',
       options: [
@@ -741,9 +785,10 @@ it('routes notification answerPermission for bot_work through BotManager and sur
       .slice(beforeCommand)
       .find((m) => m.type === 'host:attention' && m.kind === 'permission'),
   ).toMatchObject({
+    title: expect.stringContaining('Mac · ' + host.project),
     body: 'Wants to run rm -r out',
     parts: { kind: 'run', command: 'rm -r out' },
-    allowOnce: { requestId: 'req-command-title', optionId: 'allow-once' },
+    allowOnce: { requestId: 'req-command-title', optionId: 'allow-once', targetInTitle: true },
   })
 
   // Bot work edits omit allowOnce on notifications whether or not change contents are included.

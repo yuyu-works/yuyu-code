@@ -84,6 +84,53 @@ interface AgentInboxStore extends AgentInboxStoreState {
   ): Promise<AgentInboxArchiveReportsResult>
 }
 
+// Events, another action, or a disconnect can replace the row before the reply arrives.
+async function changeItem(
+  hostId: string | null,
+  previous: AgentInboxItem | undefined,
+  optimistic: AgentInboxItem | undefined,
+  send: (
+    current: () => boolean,
+    followRefresh: (item: AgentInboxItem) => void,
+  ) => Promise<{ item: AgentInboxItem }>,
+): Promise<AgentInboxItem> {
+  const store = useAgentInboxStore
+  if (optimistic) {
+    store.setState((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
+  }
+  let expected = optimistic
+  function current() {
+    const { hosts, byId } = store.getState()
+    return !!expected && hosts[expected.id] === hostId && byId[expected.id] === expected
+  }
+  function settle(item: AgentInboxItem) {
+    if (item.id !== expected?.id || !current()) return
+    learnAgentInboxHost(item.id, hostId)
+    store.setState(applyAgentInboxEvent(store.getState(), hostId, { item }))
+  }
+  try {
+    const { item } = await send(current, (refreshed) => {
+      expected = refreshed
+    })
+    settle(item)
+    return item
+  } catch (error) {
+    if (previous && expected === optimistic) settle(previous)
+    throw error
+  }
+}
+
+// Restoring a session can refresh the archive and read flags, but must not switch questions.
+function restoredMessage(item: AgentInboxItem) {
+  return JSON.stringify({
+    ...item,
+    sessionArchived: undefined,
+    wasArchived: undefined,
+    updatedAt: undefined,
+    unread: undefined,
+  })
+}
+
 export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   ...createEmptyAgentInboxState(),
   loaded: false,
@@ -204,9 +251,9 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       (sessionArchived(useSessionsStore.getState().byId, prev.sessionId) ||
         prev.sessionArchived === true),
     )
+    let optimistic: AgentInboxItem | undefined
     if (prev) {
       const at = Date.now()
-      let optimistic: AgentInboxItem
       if (typeof answer === 'object' && answer.items && answer.items.length > 0 && prev.items) {
         const answersById = new Map(answer.items.map((entry) => [entry.itemId, entry]))
         const nextItems = prev.items.map((sub) => {
@@ -266,18 +313,23 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           },
         }
       }
-      set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
-    const callAnswer = () =>
-      hostAt(hostId, 'agentInbox.answer', {
-        id,
-        answer,
-        ...(wireLabel ? { label: wireLabel } : {}),
-      })
-    try {
-      let item: AgentInboxItem
+    return changeItem(hostId, prev, optimistic, async (current, followRefresh) => {
+      const callAnswer = async () => {
+        try {
+          return await hostAt(hostId, 'agentInbox.answer', {
+            id,
+            answer,
+            ...(wireLabel ? { label: wireLabel } : {}),
+          })
+        } catch (error) {
+          // The winning answer may have arrived without a corresponding event.
+          if (errorCode(error) === 'conflict' && current()) await get().load(hostId)
+          throw error
+        }
+      }
       try {
-        ;({ item } = await callAnswer())
+        return await callAnswer()
       } catch (firstErr) {
         const code = errorCode(firstErr)
         const msg = errorMessage(firstErr)
@@ -289,7 +341,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           prev !== undefined &&
           code === 'unavailable' &&
           /no longer available/i.test(msg)
-        if (!legacyArchivedRefusal) throw firstErr
+        if (!legacyArchivedRefusal || !current()) throw firstErr
         // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
         // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
         try {
@@ -297,31 +349,30 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         } catch {
           throw firstErr
         }
-        ;({ item } = await callAnswer())
+        if (!current()) {
+          const { byId, hosts } = get()
+          const latest = byId[id]
+          if (
+            hosts[id] !== hostId ||
+            latest?.status !== 'open' ||
+            restoredMessage(latest) !== restoredMessage(prev)
+          ) {
+            throw firstErr
+          }
+          followRefresh(latest)
+        }
+        return callAnswer()
       }
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
-      return item
-    } catch (caught) {
-      if (prev) {
-        set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
-      }
-      throw caught
-    }
+    })
   },
 
   async markRead(id, unread = false) {
     const prev = get().byId[id]
     if (!prev || prev.unread === unread) return
     const hostId = get().hosts[id] ?? null
-    set((state) => applyAgentInboxEvent(state, hostId, { item: { ...prev, unread } }))
-    try {
-      const { item } = await hostAt(hostId, 'agentInbox.markRead', { id, unread })
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
-    } catch {
-      set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
-    }
+    await changeItem(hostId, prev, { ...prev, unread }, () =>
+      hostAt(hostId, 'agentInbox.markRead', { id, unread }),
+    ).catch(() => {})
   },
 
   async markAllRead() {
@@ -342,64 +393,21 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
     const targetUntil = until ?? Date.now() + AGENT_INBOX_DEFAULT_LATER_MS
-    if (prev) {
-      set((state) =>
-        applyAgentInboxEvent(state, hostId, {
-          item: {
-            ...prev,
-            unread: false,
-            laterAt: targetUntil,
-            updatedAt: Date.now(),
-          },
-        }),
-      )
-    }
-    try {
-      const { item } = await hostAt(hostId, 'agentInbox.later', {
-        id,
-        ...(until !== undefined ? { until } : {}),
-      })
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
-      return item
-    } catch (caught) {
-      if (prev) {
-        set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
-      }
-      throw caught
-    }
+    const optimistic = prev
+      ? { ...prev, unread: false, laterAt: targetUntil, updatedAt: Date.now() }
+      : undefined
+    return changeItem(hostId, prev, optimistic, () =>
+      hostAt(hostId, 'agentInbox.later', { id, ...(until !== undefined ? { until } : {}) }),
+    )
   },
 
   async reopen(id) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
-    const optimistic: AgentInboxItem | null = prev
-      ? {
-          ...prev,
-          status: 'open',
-          done: undefined,
-          laterAt: undefined,
-          updatedAt: Date.now(),
-        }
-      : null
-    if (optimistic) {
-      set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
-    }
-    try {
-      const { item } = await hostAt(hostId, 'agentInbox.reopen', { id })
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
-      return item
-    } catch (caught) {
-      if (prev && optimistic) {
-        set((state) =>
-          state.byId[id] === optimistic
-            ? applyAgentInboxEvent(state, hostId, { item: prev })
-            : state,
-        )
-      }
-      throw caught
-    }
+    const optimistic: AgentInboxItem | undefined = prev
+      ? { ...prev, status: 'open', done: undefined, laterAt: undefined, updatedAt: Date.now() }
+      : undefined
+    return changeItem(hostId, prev, optimistic, () => hostAt(hostId, 'agentInbox.reopen', { id }))
   },
 
   async muteSender(hostId, sender, muted) {
@@ -511,35 +519,24 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   async archive(id) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
-    if (prev) {
-      const at = Date.now()
-      const optimistic: AgentInboxItem = {
-        ...prev,
-        status: 'done',
-        unread: false,
-        laterAt: undefined,
-        updatedAt: at,
-        done: {
-          answer: 'archive',
-          at,
-          label: AGENT_INBOX_ARCHIVED_LABEL,
-          outcome: AGENT_INBOX_ARCHIVED_LABEL,
-          ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
-        },
-      }
-      set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
-    }
-    try {
-      const { item } = await hostAt(hostId, 'agentInbox.archive', { id })
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
-      return item
-    } catch (caught) {
-      if (prev) {
-        set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
-      }
-      throw caught
-    }
+    const at = Date.now()
+    const optimistic: AgentInboxItem | undefined = prev
+      ? {
+          ...prev,
+          status: 'done',
+          unread: false,
+          laterAt: undefined,
+          updatedAt: at,
+          done: {
+            answer: 'archive',
+            at,
+            label: AGENT_INBOX_ARCHIVED_LABEL,
+            outcome: AGENT_INBOX_ARCHIVED_LABEL,
+            ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
+          },
+        }
+      : undefined
+    return changeItem(hostId, prev, optimistic, () => hostAt(hostId, 'agentInbox.archive', { id }))
   },
 
   async archiveReports(options = {}) {

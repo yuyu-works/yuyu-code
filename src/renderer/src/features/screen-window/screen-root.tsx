@@ -79,7 +79,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         routeKind={target.routeKind ?? 'direct'}
         attach={attach}
         cornered={isMac}
-        hideDisconnect
+        hideRouteTools
         onThumbnail={sendLastFrame}
         barEnd={
           hasCaptionButtons && (

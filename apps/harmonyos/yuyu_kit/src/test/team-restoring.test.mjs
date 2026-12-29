@@ -29,6 +29,127 @@ const stateOf = ({ team, pauses, safe }) =>
 
 const waits = [true, 'online', '', {}, 1];
 
+function pauseTeam(world) {
+  world.answer = ({ path }) => (path.includes(`${world.teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : null);
+}
+
+test('a first read can report a restore before the list does, without ever showing a removal', async () => {
+  const { world, chen } = await paymentsTeam();
+  const phone = new Phone(world, chen);
+  const farewells = [];
+  phone.sync.changed = () => {
+    if (phone.team?.farewell) farewells.push(phone.team.farewell.reason);
+  };
+  pauseTeam(world);
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content, farewells], [[true, 'online', '', {}, 0], null, []]);
+  assert.equal(await obstacleOf(phone.ask('HUAWEI Mate 70')), 'restoring');
+  forgetEverybody(world);
+  await phone.sync.refresh();
+  assert.equal(phone.team.isRestoring, true);
+  await phone.restart();
+  assert.equal(phone.team.isRestoring, true);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.isRestoring, phone.team.farewell], [true, null]);
+  rememberEverybody(world);
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.isRestoring, phone.content.people.length], [false, 2]);
+});
+
+test('only the exact team restore response starts a wait', async () => {
+  const { phone, world } = await approvedPhone();
+  for (const response of [reply(409, { error: 'team_conflict' }),
+    reply(503, { error: 'restore_replay_mode' }), reply(409, '<html>restore_replay_mode</html>')]) {
+    world.answer = ({ path }) => path.includes(`${world.teamId}/chain/`) ? response : null;
+    await phone.sync.refresh();
+    assert.deepEqual([phone.team.isRestoring, phone.team.farewell, (await phone.saved()).rows.missedAt],
+      [false, null, 0]);
+  }
+});
+
+test('a restore reported by the team keeps its keys, receipts and offline content across restarts', async () => {
+  const { phone, world } = await approvedPhone();
+  const before = await phone.saved();
+  const [keyFile] = phone.files.find('/keys');
+  const sealedKeys = phone.files.all.get(keyFile);
+  const content = structuredClone(phone.content);
+  forgetEverybody(world);
+  pauseTeam(world);
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), waits);
+  phone.now += 5 * DAY;
+  await phone.sync.refresh();
+  assert.equal(world.seen.some(({ method }) => method === 'POST'), false);
+  const saved = await phone.saved();
+  assert.equal(saved.rows.missedAt, phone.now);
+  assert.deepEqual(saved.rows.scopes, before.rows.scopes);
+  assert.ok(sealedKeys && phone.files.all.get(keyFile) === sealedKeys);
+  assert.equal(saved.content, before.content);
+  world.answer = null;
+  phone.now += 7 * DAY - 10 * MINUTE;
+  await phone.restart();
+  assert.deepEqual([stateOf(phone), phone.content], [[true, 'waiting', '', {}, 1], content]);
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content], [waits, content]);
+  phone.now += 10 * MINUTE - 1;
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content], [waits, content]);
+  phone.now += 1;
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
+});
+
+test('a signed removal ends the wait even within a week of the team reporting a restore', async () => {
+  const { phone, world, chen, lin } = await approvedPhone();
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), waits);
+  rememberEverybody(world);
+  await world.remove(chen);
+  world.answer = (request) => (request.path.includes('/chain/') ? world.route(request, lin) : null);
+  phone.now += DAY;
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
+});
+
+test('a list alone cannot end the restore window if the record is unreadable after restart', async () => {
+  const { phone, world } = await approvedPhone();
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  const missed = phone.now;
+  phone.now += DAY;
+  await phone.restart();
+  rememberEverybody(world);
+  world.answer = ({ path }) => path.includes(`${world.teamId}/chain/`)
+    ? reply(503, { error: 'unavailable' }) : null;
+  await phone.sync.refresh();
+  assert.equal((await phone.saved()).rows.missedAt, missed);
+  forgetEverybody(world);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), waits);
+});
+
+test('a page polling during a restore keeps the request without bringing the next check forward', async () => {
+  const { world, phone } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { requestId } = phone.asking;
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  await phone.check();
+  await phone.sync.checkWaiting(world.teamId);
+  assert.equal(world.seen.length, 0);
+  assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), 'restoring');
+  assert.equal(phone.asking.requestId, requestId);
+});
+
 test('a team that a restored server does not know yet stays, and for a week after that', async () => {
   const { phone, world } = await approvedPhone();
   const before = structuredClone(phone.content);
@@ -42,9 +163,12 @@ test('a team that a restored server does not know yet stays, and for a week afte
     [['/api/v1/teams', '{}']]);
   // It takes changes again before the last team is back.
   world.isRestoring = false;
-  phone.now += 7 * DAY - 1;
+  phone.now += 7 * DAY - 10 * MINUTE;
   await phone.restart();
   assert.deepEqual(stateOf(phone), [true, 'waiting', '', {}, 1]);
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content, world.alarms], [waits, before, []]);
+  phone.now += 10 * MINUTE - 1;
   await phone.sync.refresh();
   assert.deepEqual([stateOf(phone), phone.content, world.alarms], [waits, before, []]);
   phone.now += 1;
@@ -90,7 +214,7 @@ test('once the team is back, all goes on, and whoever is taken out then is out',
   assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
 });
 
-test('another team of the account tells as well that the server is being restored', async () => {
+test('another team being restored does not prevent a removal after the fallback probe', async () => {
   const { phone, world } = await approvedPhone();
   const other = { id: '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701', name: '会员组', role: 'member', restoreReplayMode: true };
   forgetEverybody(world);
@@ -98,7 +222,8 @@ test('another team of the account tells as well that the server is being restore
     (method === 'GET' && path === '/api/v1/teams' ? reply(200, { teams: [other] }) : null);
   world.seen.length = 0;
   await phone.sync.refresh();
-  assert.deepEqual([stateOf(phone), world.seen.some(({ method }) => method === 'POST')], [waits, false]);
+  assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
+  assert.equal(world.seen.some(({ method, path }) => method === 'POST' && path === '/api/v1/teams'), true);
 });
 
 test('without a clear answer about a restore nobody is taken for removed', async () => {

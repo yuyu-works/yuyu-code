@@ -29,6 +29,8 @@ export interface RoutineSessionHooks {
   sessionCreated(sessionId: string, routine: RoutineRef): void
   /** A turn of the run started. */
   turnStarted(sessionId: string): void
+  /** Leave a report queued when another run has taken the idle parent's slot. */
+  canResume?(sessionId: string, wake: () => void): boolean
   /** A permission request waits in it, or the last one was answered; `title` names the tool. */
   waiting(sessionId: string, waiting: boolean, title?: string): void
   /** A turn ended; an `allowSubsessions` run may stay active waiting on `report: true` children. */

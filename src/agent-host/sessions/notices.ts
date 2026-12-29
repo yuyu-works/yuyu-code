@@ -2,8 +2,19 @@
 
 import { template, type NoticeTemplates } from '@shared/message-templates'
 import type { AgentStatus, LastTurn, LastTurnLimit, PlanLimit } from '@shared/agent-host'
-import { chooseAtLimitWait, isQuotaLimitLastTurn, resolveAtLimitRule } from '@shared/at-limit'
-import { isNonLimitTurnError, resetTimeText } from '@shared/plan-limits'
+import {
+  chooseAtLimitWait,
+  isProvisionalLimitWait,
+  isQuotaLimitLastTurn,
+  resolveAtLimitRule,
+} from '@shared/at-limit'
+import {
+  isLimitExhausted,
+  isNonLimitTurnError,
+  limitsHoldingModel,
+  resetTimeText,
+} from '@shared/plan-limits'
+import { sessionModel } from '@shared/session-groups'
 import { sanitizeRetryAt } from '@shared/session-failure'
 import type { HostSettings } from '@shared/settings'
 import {
@@ -22,6 +33,7 @@ import type { Live } from './live'
 import {
   canUpgradeTurnLimit,
   lastTurnLimit,
+  limitActivityOwner,
   limitWindowOf,
   markPause,
   sameLimitWindow,
@@ -414,8 +426,7 @@ export class AtLimitController {
     this.retryTold.delete(sessionId)
   }
 
-  private ruleFor(record: SessionRecord) {
-    const settings = this.host.deps.settings()
+  private ruleFor(record: SessionRecord, settings = this.host.deps.settings()) {
     return resolveAtLimitRule({
       agentId: record.agentId,
       atLimit: settings.atLimit,
@@ -495,11 +506,39 @@ export class AtLimitController {
     return selected
   }
 
+  /** A window can gain a reset without a new "reached" notice, even after the merge delay. */
+  updateLimitResets(status: AgentStatus): void {
+    if (!this.continueDue.size || status.officialDisabled) return
+    const now = this.host.now()
+    const exhausted = (limit: PlanLimit) =>
+      sanitizeRetryAt(limit.resetsAt, now) !== undefined && isLimitExhausted(limit, now)
+    if (!status.limits.some(exhausted)) return
+    const options = this.host.deps.options?.get(status.id) ?? undefined
+    // Replacing a timer reinserts its key, so iterate over a snapshot.
+    for (const id of [...this.continueDue.keys()]) {
+      const record = this.host.records.get(id)
+      if (!record || record.agentId !== status.id) continue
+      const turn = record.lastTurn
+      if (!turn || !isProvisionalLimitWait(turn)) continue
+      const owner = limitActivityOwner(this.host.deps.limitAccount?.(), id, turn.endedAt)
+      if (record.limitActivityOwner !== owner) continue
+      const model = sessionModel(options, record.model ?? null)
+      const window = turn.limit?.window
+      const held = limitsHoldingModel(status.limits, model).filter(
+        (item) => item.observedAt >= turn.endedAt && exhausted(item),
+      )
+      const limit =
+        held.find((item) => item.window === window) ??
+        ((!window || window === 'quota') && held.length === 1 ? held[0] : undefined)
+      if (limit) this.turnLimited(id, status, limit, false)
+    }
+  }
+
   /**
    * Upgrades a `failed` turn, or enriches a `limit` turn that lacked a reset time, once a live
-   * quota reading confirms exhaustion. Returns true when an at-limit notification was emitted.
+   * quota reading confirms exhaustion. Returns true when the controller handled the notice.
    */
-  turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit): boolean {
+  turnLimited(sessionId: string, status: AgentStatus, limit: PlanLimit, notify = true): boolean {
     const live = this.host.live.get(sessionId)
     const record = live?.record ?? this.host.records.get(sessionId)
     const last = record?.lastTurn
@@ -536,7 +575,7 @@ export class AtLimitController {
       failureReason: 'usage_limit',
       ...(retryAt !== undefined ? { retryAt } : {}),
     }
-    const outcome = this.planContinue(record, { notify: true })
+    const outcome = this.planContinue(record, { notify })
     if (live) this.host.persist(live)
     else this.host.saveIndex(sessionId)
     this.host.touch(sessionId)
@@ -708,6 +747,11 @@ export class AtLimitController {
       return
     }
     // Still used up with no reset to go by: fall back to another try in 30 minutes.
+    const turn = record.lastTurn
+    if (isQuotaLimitLastTurn(turn)) {
+      turn.limit = { ...limit, resetsAt: null }
+      if (turn.retryAt !== undefined && turn.retryAt <= this.host.now()) delete turn.retryAt
+    }
     this.replanOrDrop(record)
   }
 
@@ -822,11 +866,13 @@ export class AtLimitController {
   }
 
   /** Reconciles waiting/stopped sessions after per-agent `atLimit` or legacy settings change. */
-  settingChanged(): void {
+  settingChanged(previous?: HostSettings): void {
     let indexDirty = false
     for (const record of this.host.records.values()) {
       const turn = record.lastTurn
       if (!isQuotaLimitLastTurn(turn)) continue
+      if (record.manualContinue) continue
+      if (previous && this.ruleFor(record, previous).mode === this.ruleFor(record).mode) continue
       if (record.origin === 'subagent' || this.host.isArchived(record)) continue
       if (record.origin === 'bot_work' && this.host.deps.botWorkSuperseded?.(record.id)) continue
 
@@ -842,7 +888,7 @@ export class AtLimitController {
         record.lastTurn = { ...turn, continuesAt: null }
         delete record.lastTurn.continuePaused
         this.clearSession(record.id)
-      } else if (this.planContinue(record) !== 'waiting' || turn.continuesAt === before) {
+      } else if (before != null || this.planContinue(record) !== 'waiting') {
         continue
       }
       if (live) this.host.persist(live)

@@ -857,7 +857,8 @@ final class AppModel {
     cellularOnly = cellular
     DeviceNetwork.current = Self.deviceNetwork(path)
     let nowOffline = path.status == .unsatisfied
-    if offline != nowOffline { offline = nowOffline }
+    let availabilityChanged = offline != nowOffline
+    if availabilityChanged { offline = nowOffline }
     let cost = ThreadReadAhead.Network(isExpensive: path.isExpensive, isConstrained: path.isConstrained)
     if networkCost != cost {
       networkCost = cost
@@ -866,6 +867,10 @@ final class AppModel {
     let now =
       path.status == .satisfied ? path.availableInterfaces.map(\.name) + path.gateways.map(\.debugDescription) : []
     defer { lastNetwork = now }
+    if availabilityChanged || lastNetwork.map({ $0 != now }) == true {
+      companyWatch.restart(refreshingTeams: true)
+      if nowOffline { teams.pause() } else { teams.restart() }
+    }
     // 首次拿到网络路径仅同步“仅蜂窝”标志，不额外触发重连；后续路径改变才通知各主机切网验证与并行重拨。
     guard let lastNetwork else {
       allHosts.forEach { host in Task { await host.remote?.setCellularOnly(cellular) } }
@@ -877,8 +882,6 @@ final class AppModel {
       Task { [regions = account.regions] in await regions.networkChanged() }
     }
     if !nowOffline { Task { [account] in await account.wake() } }
-    companyWatch.restart()
-    teams.restart()
     allHosts.forEach { host in Task { await host.remote?.networkChanged(cellularOnly: cellular) } }
     allHosts.forEach { $0.networkChanged(costOnly: false) }
   }
@@ -1506,7 +1509,7 @@ final class AppModel {
       showListing(welcomeListing)
     }
     applyInstancePolicy()
-    companyWatch.restart()
+    companyWatch.restart(refreshingTeams: true)
     teams.restart()
   }
 
@@ -1530,11 +1533,11 @@ final class AppModel {
     account.setForeground(foreground)
     if foreground {
       refreshInstancePolicy()
-      companyWatch.restart()
+      companyWatch.restart(refreshingTeams: true)
       teams.restart()
     } else {
       companyWatch.stop()
-      teams.stop()
+      teams.pause()
     }
     // While iOS still runs the app after it leaves, the hosts hear the background pace and their
     // pings are answered, so a quick switch keeps the connections.

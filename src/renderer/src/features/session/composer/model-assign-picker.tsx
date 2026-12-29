@@ -41,6 +41,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { ensureHostModelProviders, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentsOn, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { pendingHostWake, wakeOnDemandHost } from '@renderer/stores/hosts'
 import { isDelegatableAgentStatus } from './delegation'
 import { useAllMentionableHosts } from './host-mentions'
 import { TargetComputerPanelBody } from './model-assign-host-panel'
@@ -73,7 +74,7 @@ function PermissionModePanelBody({
   focusOnMount = false,
   showActiveOnMount = false,
 }: {
-  agentId?: AgentId
+  agentId: AgentId
   modes: TargetAgentModes
   selectedModeId: string | null
   onPick: (choice: ModelMentionModeChoice) => void
@@ -439,6 +440,8 @@ export function ModelAssignPopover({
 
   useEffect(() => {
     if (!open || effectiveTargetHostId === null) return
+    // The port opening refreshes agents and options after an explicit wake.
+    if (pendingHostWake(effectiveTargetHostId)) return
     if (!targetHostLoaded) void readHostAgents(effectiveTargetHostId)
     void readHostAgentOptions(effectiveTargetHostId)
     ensureHostModelProviders(effectiveTargetHostId)
@@ -692,7 +695,7 @@ export function ModelAssignPopover({
     return false
   }, [activeFlyout, closeFlyoutPanel, onEscapeMenu])
 
-  const showModeRow = !inBotChat && targetModes.allModes.length > 0
+  const showModeRow = !inBotChat && targetModes.allowedModes.length > 0
   const showExtraSettings = showHostRow || showModeRow
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id, activeAgentForMode) : 'asks'
   const modeIsFull = effectiveMode
@@ -822,6 +825,7 @@ export function ModelAssignPopover({
               }
               showActiveOnMount={activeFlyout?.trigger === 'keyboard'}
               onPick={(picked) => {
+                if (picked.status === 'standby') wakeOnDemandHost(picked.clientHostId)
                 setSelectedClientHostId(picked.clientHostId)
                 setModeByAgent({})
                 closeFlyoutPanel(activeFlyout?.trigger === 'keyboard')

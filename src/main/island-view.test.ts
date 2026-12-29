@@ -22,6 +22,7 @@ import {
   buildView,
   collapsedViewChanged,
   diffView,
+  mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type HostState,
 } from './island/view'
@@ -120,6 +121,49 @@ describe('the name of the Bot whose work a session is', () => {
     const here = { ...makeHost([work('req-gone')]), botNames: new Map([['bot-1', 'Local']]) }
     expect(titleOf([here, computer(OTHER, 'Synced')])).toBe('Old · Fix login')
   })
+})
+
+it('resolves an older forwarded request on the work host and rechecks the project', () => {
+  const chat = makeSession('chat', { status: 'awaiting_permission', permissionCount: 1 })
+  const entry: BotWorkRequestEntry = {
+    kind: 'bot_work_request',
+    id: 'edit',
+    workSessionId: 'work',
+    workSessionTitle: 'Edit',
+    workHostId: 'remote',
+    workHostName: 'Studio',
+    workAgentId: 'codex',
+    toolTitle: 'Edit',
+    toolKind: 'edit',
+    locations: [{ path: '/remote/app/a.ts' }],
+    permission: {
+      requestId: 'request',
+      options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }],
+    },
+    permissionResult: null,
+    after: null,
+  }
+  const requests = pendingRequests([entry])
+  const owner = {
+    ...makeHost([chat, makeSession('work', { projectPath: '/local/app' })]),
+    requests: new Map([[chat.id, { requests, askedAt: {} }]]),
+  }
+  const remote = (projectPath: string) =>
+    makeHost([makeSession('work', { projectPath })], {
+      key: 'remote',
+      host: { id: 'remote', name: 'Studio', offline: false },
+    })
+  const hosts = [owner, remote('/remote/app')]
+  const built = buildView(hosts, NOW)
+  const card = built.view.requests[0]!
+  const sent = built.requests.get(card.key)!
+  const id = card.options[0]!.id
+  expect(card.lines.join(' ')).toContain('Studio · /remote/app')
+  expect(sent.projectPath).toBe('/remote/app')
+  expect(mayStillAnswer(sent, id, requests[0]!, undefined, hosts)).toBe(true)
+  const moved = [owner, remote('/other/app')]
+  expect(mayStillAnswer(sent, id, requests[0]!, undefined, moved)).toBe(false)
+  expect(buildView([owner], NOW).view.requests[0]!.options).toEqual([])
 })
 
 describe('a request for access the island does not list', () => {
@@ -792,6 +836,8 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
     vi.useFakeTimers()
     let clock = NOW
     const helper = new FakeIslandHelper()
+    const open = vi.fn()
+    let focused = false
     let remoteInitial: SessionSummary[] = [
       makeSession('remote-1', {
         status: 'running',
@@ -811,7 +857,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
     const bridge = new IslandBridge({
       enabled: () => true,
       allowed: () => true,
-      windowFocused: () => false,
+      windowFocused: () => focused,
       colorMode: () => 'dark',
       version: '0.1.89',
       locale: () => 'en',
@@ -827,7 +873,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
         return []
       },
       openRemotes: () => ['mac-mini'],
-      open: () => {},
+      open,
       updateStatus: () => null,
       noticeAction: () => {},
       status: () => {},
@@ -1009,6 +1055,31 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
       type: 'pop',
       label: 'Replied',
       body: 'Replied, 2 background tasks still running \u00b7 Started the build.',
+    })
+
+    const sideNotice = {
+      kind: 'permission',
+      sessionId: 'remote-1',
+      sideSessionId: 'side',
+      title: 'Side chat',
+      body: 'Review',
+    } as const
+    // Only the focused window knows which of the remote side chats it has open.
+    focused = true
+    const beforeSide = helper.sent.length
+    expect(bridge.remoteAttention('mac-mini', sideNotice)).toBe(false)
+    expect(helper.sent).toHaveLength(beforeSide)
+    focused = false
+    expect(bridge.remoteAttention('mac-mini', sideNotice)).toBe(true)
+    const pop = helper.sent.at(-1)
+    if (pop?.type !== 'pop' || !pop.action) throw new Error('Missing side navigation')
+    expect(pop.row).toBeNull()
+    helper.emit({ type: 'notice', notice: pop.action })
+    expect(open).toHaveBeenCalledWith({
+      kind: 'session',
+      hostKey: 'mac-mini',
+      sessionId: 'remote-1',
+      sideSessionId: 'side',
     })
 
     remoteInitial = []
@@ -1298,6 +1369,81 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
       expect(scrollableEdge?.options).toHaveLength(2)
       expect(scrollableEdge?.whole).toBeTruthy()
       expect(scrollableEdge?.lines[0]).toBe(asSent35)
+    },
+  )
+
+  it.each([
+    ['en', 'Wants to use Yuyu Code: ', 'Wants to use mcp__kettu__'],
+    ['zh-CN', '想使用 鱼鱼 Code：', '想使用 mcp__kettu__'],
+  ] as const)(
+    'deducts the unbranded merged title length from the 200k view budget while drawing branded text in %s (#2227)',
+    (locale, shownPrefix, asSentPrefix) => {
+      setLocale(locale)
+      const toolSuffix = 'A'.repeat(25)
+      const shownTitle = `${shownPrefix}${toolSuffix}`
+      const asSentTitle = `${asSentPrefix}${toolSuffix}`
+      expect(shownTitle.length).toBeLessThan(asSentTitle.length)
+
+      const makeToolEntry = (
+        id: string,
+        title: string,
+        rawInput: string,
+        titleTemplate?: ToolEntry['titleTemplate'],
+      ): ToolEntry => ({
+        kind: 'tool',
+        id,
+        title,
+        ...(titleTemplate ? { titleTemplate } : {}),
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        rawInput,
+        permission: {
+          requestId: `req-${id}`,
+          options: [
+            { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+            { id: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      })
+
+      const first = makeToolEntry('budget-0', 'Tool request', '{"arg":1}', {
+        key: 'attention.wantsToUse',
+        params: { tool: `mcp__kettu__${toolSuffix}` },
+      })
+      // Unbranded merged card consumes (asSentTitle.length + 1) + ('arg: 1'.length + 1).
+      const unbrandedFirstCost = asSentTitle.length + 1 + 'arg: 1'.length + 1
+      // Ten filler cards each consume 19,900 chars of the 200,000-char view budget.
+      const fillerLen = 19_900 - 'arg: ""'.length - 1
+      const fillerRaw = JSON.stringify({ arg: 'x'.repeat(fillerLen) })
+      const fillers = Array.from({ length: 10 }, (_, i) =>
+        makeToolEntry(`budget-fill-${i}`, 'Filler', fillerRaw),
+      )
+      const mainlineRemaining = 200_000 - unbrandedFirstCost - 10 * 19_900
+      // Exceeds mainline's remaining budget by 1 char, yet fits if only the shorter branded title
+      // was deducted.
+      const lastRaw = JSON.stringify({
+        arg: 'y'.repeat(mainlineRemaining + 1 - 'arg: ""'.length),
+      })
+      const last = makeToolEntry('budget-last', 'Last', lastRaw)
+
+      const entries = [first, ...fillers, last]
+      const host: HostState = {
+        ...makeHost([
+          makeSession('s-budget', {
+            status: 'awaiting_permission',
+            permissionCount: entries.length,
+          }),
+        ]),
+        requests: new Map([['s-budget', { requests: pendingRequests(entries), askedAt: {} }]]),
+      }
+      const view = buildView([host], NOW, null, 'used', [], true).view
+      expect(view.requests[0]?.lines[0]).toBe(shownTitle)
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      const lastReq = view.requests.at(-1)
+      expect(lastReq?.options.map((o) => o.style)).toEqual(['deny'])
     },
   )
 })

@@ -260,6 +260,8 @@ export interface KnownHostsSummary {
   userMatches: KnownHostEntry[]
   kettuMatches: KnownHostEntry[]
   revokedMatches: KnownHostEntry[]
+  /** Configured OpenSSH file locations for probe diagnostics only. A CA is never a trusted host key. */
+  caSources: string[]
 }
 
 /** Collects all known_hosts entries matching `hostPattern` across user, global, and Kettu files. */
@@ -272,6 +274,7 @@ export async function findKnownHostEntries(options: {
   const userMatches: KnownHostEntry[] = []
   const kettuMatches: KnownHostEntry[] = []
   const revokedMatches: KnownHostEntry[] = []
+  const caSources: string[] = []
   const seenFiles = new Set<string>()
 
   const scan = async (filePath: string, target: KnownHostEntry[]): Promise<void> => {
@@ -280,9 +283,10 @@ export async function findKnownHostEntries(options: {
     seenFiles.add(key)
     const entries = parseKnownHostsText(await readKnownHostsFile(filePath), filePath)
     for (const entry of entries) {
-      if (entry.marker === '@cert-authority') continue
       if (!matchKnownHostsPattern(entry.hostPatterns, options.hostPattern)) continue
-      if (entry.marker === '@revoked') {
+      if (entry.marker === '@cert-authority') {
+        if (target === userMatches) caSources.push(`${filePath}:${entry.lineNumber}`)
+      } else if (entry.marker === '@revoked') {
         revokedMatches.push(entry)
       } else {
         target.push(entry)
@@ -294,7 +298,7 @@ export async function findKnownHostEntries(options: {
   for (const file of options.globalFiles ?? []) await scan(file, userMatches)
   await scan(options.kettuFile, kettuMatches)
 
-  return { userMatches, kettuMatches, revokedMatches }
+  return { userMatches, kettuMatches, revokedMatches, caSources }
 }
 
 function evaluateKnownHostsSummary(
@@ -515,9 +519,11 @@ export async function buildEffectiveKnownHostsFiles(options: {
 }): Promise<{
   userKnownHostsFiles: string[]
   overriddenUserConflict: boolean
+  caSources?: string[]
   cleanup?: () => Promise<void>
 }> {
-  const { userMatches, kettuMatches } = await findKnownHostEntries(options)
+  const { userMatches, kettuMatches, revokedMatches, caSources } =
+    await findKnownHostEntries(options)
   const kettuFingerprints = new Set(kettuMatches.map((e) => e.fingerprint))
   const hasUserConflictWithKettu =
     kettuMatches.length > 0 && userMatches.some((u) => !kettuFingerprints.has(u.fingerprint))
@@ -526,6 +532,9 @@ export async function buildEffectiveKnownHostsFiles(options: {
     return {
       userKnownHostsFiles: [...options.userFiles, options.kettuFile],
       overriddenUserConflict: false,
+      ...(!userMatches.length && !kettuMatches.length && !revokedMatches.length && caSources.length
+        ? { caSources }
+        : {}),
     }
   }
 

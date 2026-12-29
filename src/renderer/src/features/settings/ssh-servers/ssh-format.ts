@@ -61,8 +61,7 @@ export function effectiveServerStatus(
   if (checkingIds.has(server.id)) return 'checking'
   if (
     serverSignInMode(server) === 'credential' &&
-    !server.credentialId &&
-    server.syncCredentialIssue
+    (server.missingCredentialSecret || (!server.credentialId && server.syncCredentialIssue))
   ) {
     return 'signin_failed'
   }
@@ -263,6 +262,7 @@ export function formatSignInStatusLabel(
   t: TFunction<'settings'>,
   tSsh: TFunction<'ssh'>,
 ): string {
+  if (server.missingCredentialSecret) return t('sshServers.status.waitingCredentialSync')
   if (serverSignInMode(server) === 'credential' && !server.credentialId) {
     if (server.syncCredentialIssue === 'waiting_credential') {
       return t('sshServers.status.waitingCredentialSync')
@@ -289,6 +289,37 @@ export function formatSignInStatusLabel(
   }
 }
 
+/** Describe the requested login from its metadata, never its internal id or a local namesake. */
+export function formatSyncCredentialHint(
+  server: ManagedSshServer,
+  t: TFunction<'settings'>,
+): string | null {
+  const hint = server.syncCredentialHint
+  const missing = server.missingCredentialSecret
+  const issue = server.syncCredentialIssue
+  if (!issue && !missing && !hint) return null
+  const authType = missing ?? hint?.authType
+  const type =
+    authType === 'managed_key'
+      ? t('sshServers.login.originSyncedKey')
+      : authType === 'managed_password'
+        ? t('sshServers.login.originSyncedPassword')
+        : t('sshServers.fix.credential')
+  const credential = [
+    hint?.name ? t('sshServers.fix.namedCredential', { type, name: hint.name }) : type,
+    authType === 'managed_key' && hint?.keyFingerprint && compactFingerprint(hint.keyFingerprint),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  if (issue === 'source_conflict') {
+    return t('sshServers.fix.credentialSourceConflict', { credential })
+  }
+  if (missing || issue) return t('sshServers.fix.waitingCredentialSync', { credential })
+  return hint?.name || authType
+    ? t('sshServers.fix.otherCredential', { credential })
+    : t('sshServers.fix.unknownOtherCredential')
+}
+
 /** Formats a clear localized failure explanation shown under a failed server row. */
 export function formatProbeErrorSummary(
   server: ManagedSshServer,
@@ -297,13 +328,9 @@ export function formatProbeErrorSummary(
 ): string {
   const mode = serverSignInMode(server)
   const alias = sshServerDisplayName(server)
-  if (mode === 'credential' && !server.credentialId) {
-    if (server.syncCredentialIssue === 'waiting_credential') {
-      return t('sshServers.fix.waitingCredentialSync', { alias })
-    }
-    if (server.syncCredentialIssue === 'source_conflict') {
-      return t('sshServers.fix.credentialSourceConflict', { alias })
-    }
+  if (mode === 'credential' && (server.missingCredentialSecret || server.syncCredentialIssue)) {
+    const detail = formatSyncCredentialHint(server, t)
+    if (detail) return detail
   }
   const code = resolveProbeErrorCode(server)
   switch (code) {

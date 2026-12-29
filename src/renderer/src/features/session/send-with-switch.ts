@@ -4,11 +4,12 @@
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
+import { fingerprint } from '@shared/pending-send'
 import { providerHandoffTarget, resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { QueuedComments, UserContent } from '@shared/thread'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { sendOnce } from '@renderer/lib/send-once'
+import { pendingSendRoute, sendOnce } from '@renderer/lib/send-once'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   setPendingSwitch,
@@ -25,14 +26,20 @@ export interface StagedSwitch {
   target: RetrySwitchAgentParams
 }
 
+export function stagedChoices(sessionId: string) {
+  const { pending, providers } = useAgentSwitchStore.getState()
+  return { pending: pending[sessionId], provider: providers[sessionId] }
+}
+
 /**
  * Resolves any staged agent/role switch or staged provider handoff waiting on `sessionId` into
  * parameters for `sessions.switchAgent` / `sessions.retry`, or returns null if none is staged.
  */
-export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
-  const { pending: pendingMap, providers: providerMap } = useAgentSwitchStore.getState()
+export function stagedSwitchTarget(
+  sessionId: string,
+  { pending, provider: providerSwitch }: ReturnType<typeof stagedChoices>,
+): StagedSwitch | null {
   const language = i18n.language || undefined
-  const pending = pendingMap[sessionId] ?? null
   if (pending) {
     return {
       kind: 'agent',
@@ -49,7 +56,6 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
     }
   }
 
-  const providerSwitch = providerMap[sessionId] ?? null
   if (providerSwitch?.mode !== 'handoff') return null
   const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
   const summary = useSessionsStore.getState().byId[sessionId]
@@ -91,12 +97,15 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
   }
 }
 
-/** Clears the staged switch state corresponding to a completed `sessions.switchAgent` / retry. */
-export function clearStagedSwitch(sessionId: string, kind: StagedSwitch['kind']): void {
-  if (kind === 'agent') {
+/** A choice made while the host was answering belongs to the next message. */
+export function clearStagedSwitch(
+  sessionId: string,
+  { pending, provider }: Partial<ReturnType<typeof stagedChoices>>,
+): void {
+  if (pending && useAgentSwitchStore.getState().pending[sessionId] === pending) {
     setPendingSwitch(sessionId, null)
-    setProviderSwitch(sessionId, null)
-  } else {
+  }
+  if (provider && useAgentSwitchStore.getState().providers[sessionId] === provider) {
     setProviderSwitch(sessionId, null)
   }
 }
@@ -206,8 +215,8 @@ export function beginArchivedSend(sessionId: string, archivedRestore: boolean) {
 export interface SendSessionMessageOptions {
   sessionId: string
   content: UserContent[]
-  /** RPC used when no staged agent switch or provider handoff is active. */
-  method: 'prompt' | 'queue'
+  /** Queue-current keeps a staged handoff for the next idle turn. */
+  method: 'prompt' | 'queue' | 'queue-current' | 'queue-file'
   /** Deduplication place label passed to `sendOnce` when `requestId` is omitted. */
   place: string
   /** Deduplication payload passed to `sendOnce` when `requestId` is omitted. */
@@ -222,7 +231,7 @@ export interface SendSessionMessageOptions {
   /** Pre-allocated idempotency key; skips `sendOnce` wrapper when supplied. */
   requestId?: string
   /** Hook invoked immediately before dispatching the host request. */
-  beforeSend?: (info: { again: boolean; switching: boolean }) => void
+  beforeSend?: (info: { again: boolean; switching: boolean; requestId: string }) => void
   /** Invoked when a timed-out send is later confirmed to have arrived on the host. */
   onArrived?: () => void
 }
@@ -252,12 +261,20 @@ export async function sendSessionMessage(
     beforeSend,
     onArrived,
   } = options
-  const staged = stagedSwitchTarget(sessionId)
+  const choices = stagedChoices(sessionId)
+  const file = method === 'queue-current' || method === 'queue-file'
+  const target = stagedSwitchTarget(sessionId, choices)
+  // An unanswered file question stays on its original route across busy/idle transitions.
+  // A live update can also clear a switch already accepted by the host.
+  const prior = file ? pendingSendRoute(place, sessionId, sent) : undefined
+  const route = file && target ? fingerprint(target) : undefined
+  const queueCurrent = prior === '' || (method === 'queue-current' && (!route || prior !== route))
+  const staged = queueCurrent ? null : target
   const shouldUnarchive =
     explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
   const dispatch = async (reqId: string, again: boolean): Promise<SendSessionMessageResult> => {
-    beforeSend?.({ again, switching: staged !== null })
+    beforeSend?.({ again, switching: staged !== null, requestId: reqId })
     if (staged) {
       await withLegacyUnarchiveFallback(
         sessionId,
@@ -278,7 +295,7 @@ export async function sendSessionMessage(
             requestId: reqId,
           }),
       )
-      clearStagedSwitch(sessionId, staged.kind)
+      clearStagedSwitch(sessionId, choices)
       return { itemId: null, switched: true }
     }
     if (method === 'prompt') {
@@ -288,8 +305,8 @@ export async function sendSessionMessage(
         () => host('sessions.prompt', { sessionId, content, unarchive: true, requestId: reqId }),
         () => host('sessions.prompt', { sessionId, content, requestId: reqId }),
       )
-      if (useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol') {
-        setProviderSwitch(sessionId, null)
+      if (choices.provider?.mode === 'same-protocol') {
+        clearStagedSwitch(sessionId, { provider: choices.provider })
       }
       return { itemId: null, switched: false }
     }
@@ -315,11 +332,8 @@ export async function sendSessionMessage(
         }),
     )
     const itemId = result?.itemId ?? null
-    if (
-      itemId === null &&
-      useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol'
-    ) {
-      setProviderSwitch(sessionId, null)
+    if (!queueCurrent && itemId === null && choices.provider?.mode === 'same-protocol') {
+      clearStagedSwitch(sessionId, { provider: choices.provider })
     }
     return { itemId, switched: false }
   }
@@ -332,10 +346,11 @@ export async function sendSessionMessage(
     place,
     hostId: sessionHost(sessionId),
     scope: sessionId,
-    sent: staged ? [sent, staged] : sent,
+    sent: staged && !file ? [sent, staged] : sent,
+    route: staged ? route : prior,
     send: dispatch,
     onArrived: () => {
-      if (staged) clearStagedSwitch(sessionId, staged.kind)
+      if (staged) clearStagedSwitch(sessionId, choices)
       onArrived?.()
     },
   })

@@ -242,7 +242,22 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     )
   }
 
-  const openForward = async (): Promise<{
+  const report = (forward: SshPortForward, reused: boolean): CallToolResult => {
+    auditRecord(ctx, server, {
+      action: 'port_forward',
+      summary: `${reused ? 'Reused' : 'Started'} port forward ${forward.id}: ${forward.remoteHost}:${forward.remotePort} -> 127.0.0.1:${forward.localPort}`,
+      ok: true,
+    })
+    const verb = reused ? 'Reusing active SSH port forward' : 'Forwarded'
+    return ctx.reply(
+      `${verb} ${server.alias} ${forward.remoteHost}:${forward.remotePort} -> ${forward.previewUrl} (id: ${forward.id}). Open ${forward.previewUrl} with browser_navigate or close with ssh_stop_forward.`,
+      { ...forward, reused },
+    )
+  }
+
+  const openForward = async (
+    approval?: string,
+  ): Promise<{
     result: CallToolResult
     forward?: SshPortForward
     error?: string
@@ -259,6 +274,7 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
           serverAlias: server.alias,
           remoteHost,
           remotePort,
+          approval,
           ...(rawLocalPort !== undefined ? { localPort: rawLocalPort } : {}),
           acquireLease: () =>
             ctx.pool.acquireForForward({
@@ -280,19 +296,7 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
         'exec',
         open,
       )
-      auditRecord(ctx, server, {
-        action: 'port_forward',
-        summary: `${reused ? 'Reused' : 'Started'} port forward ${forward.id}: ${forward.remoteHost}:${forward.remotePort} -> 127.0.0.1:${forward.localPort}`,
-        ok: true,
-      })
-      const verb = reused ? 'Reusing active SSH port forward' : 'Forwarded'
-      return {
-        forward,
-        result: ctx.reply(
-          `${verb} ${server.alias} ${forward.remoteHost}:${forward.remotePort} -> ${forward.previewUrl} (id: ${forward.id}). Open ${forward.previewUrl} with browser_navigate or close with ssh_stop_forward.`,
-          { ...forward, reused },
-        ),
-      }
+      return { forward, result: report(forward, reused) }
     } catch (error) {
       const result =
         error instanceof SshPortForwardPolicyError
@@ -307,9 +311,21 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     return (await openForward()).result
   }
 
+  const targets = ctx.toEntryTargets([server], ctx.snap.routes)
+  const { mode, tier, outside } = ctx.sessionInfo
+  const lease =
+    !ctx.bot && !outside && (mode === 'ask' || mode === 'auto')
+      ? ctx.leases.leaseFor(ctx.sessionId, server.id, { confirmed: true })
+      : null
+  // Match the confirmed lease and the target on the card. The listener owns its actual local port.
+  const approval =
+    lease?.level === 'exec'
+      ? JSON.stringify([ctx.sessionId, lease.id, mode, tier, targets, remoteHost, remotePort])
+      : undefined
+
   const draft = buildSshForwardAskDraft({
     server,
-    targets: ctx.toEntryTargets([server], ctx.snap.routes),
+    targets,
     remoteHost,
     remotePort,
     localPort: rawLocalPort,
@@ -324,6 +340,11 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
       servers: [server.alias],
     },
     async (setStage) => {
+      // Let an in-turn retry consume its pending result before looking for an older listener.
+      if (approval) {
+        const active = ctx.portForwards.findApproved(approval, rawLocalPort)
+        if (active) return report(active, true)
+      }
       const asked = ctx.deps.askExec(ctx.sessionId, draft)
       if (!asked) return ctx.failed('This session cannot display an SSH execution approval card.')
 
@@ -354,7 +375,7 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
 
       const startedAt = Date.now()
       setStage('running', { startedRunningAt: startedAt })
-      const opened = await openForward()
+      const opened = await openForward(approval)
       const durationMs = Date.now() - startedAt
       const outcome: SshExecOutcome = opened.forward
         ? {

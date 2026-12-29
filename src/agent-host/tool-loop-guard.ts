@@ -214,9 +214,14 @@ export class ToolCallLoopGuard {
     return { kind: 'none' }
   }
 
-  reset(): void {
+  /** An incomparable result ends a run without renewing the turn's nudge or abort. */
+  breakStreak(): void {
     this.lastSignature = null
     this.streak = 0
+  }
+
+  reset(): void {
+    this.breakStreak()
     this.nudged = false
     this.aborted = false
   }

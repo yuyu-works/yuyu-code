@@ -300,6 +300,7 @@ function ThemeHomeInner({
   } | null>(null)
 
   const [draftCss, setDraftCss] = useState('')
+  const pendingCss = useRef<string | null>(null)
   const [cssLoaded, setCssLoaded] = useState(false)
   const [cssExpanded, setCssExpanded] = useState(() => storedRecord?.hasCss === true)
   const [bgRegion, setBgRegion] = useState<ThemeBackgroundRegion>('window')
@@ -383,6 +384,7 @@ function ThemeHomeInner({
                 return { ...prev, baseKey: savedKey }
               })
             }
+            if (next.cssText === pendingCss.current) pendingCss.current = null
             receiveThemes(result.state, { forceCssResync: next.cssText !== undefined })
             return true
           } catch (error) {
@@ -410,20 +412,21 @@ function ThemeHomeInner({
     }
   }, [])
 
-  // Load user's tweak theme.css when mounted or when external sync changes hasCss.
+  // Follow synced CSS replacements, but never overwrite edits made while the read was pending.
   useEffect(() => {
+    if (pendingCss.current !== null) return
     let cancelled = false
     void window.kettu.themes
       .readTweakCss(id)
       .then((css) => {
-        if (!cancelled) {
+        if (!cancelled && pendingCss.current === null) {
           setDraftCss(css)
           setCssLoaded(true)
           if (css.trim().length > 0) setCssExpanded(true)
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && pendingCss.current === null) {
           setDraftCss('')
           setCssLoaded(true)
         }
@@ -431,7 +434,7 @@ function ThemeHomeInner({
     return () => {
       cancelled = true
     }
-  }, [id, storedRecord?.hasCss])
+  }, [id, storedRecord?.hasCss, storedRecord?.cssHash])
 
   const commitTweak = useCallback(
     (updater: (next: ThemeTweak) => void, immediate = false) => {
@@ -477,6 +480,8 @@ function ThemeHomeInner({
 
   const commitCss = useCallback(
     (nextCss: string, immediate = false) => {
+      pendingCss.current = nextCss
+      setCssLoaded(true)
       setDraftCss(nextCss)
       if (nextCss.trim().length > 0) {
         const checked = validateThemeCss(nextCss, availableAssetsMap, { file: 'theme.css' })
@@ -639,6 +644,7 @@ function ThemeHomeInner({
     try {
       const nextState = await window.kettu.themes.clearTweak(id)
       setLocalDraft(null)
+      pendingCss.current = null
       setDraftCss('')
       setCssExpanded(false)
       receiveThemes(nextState, { forceCssResync: true })

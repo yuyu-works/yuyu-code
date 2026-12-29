@@ -513,17 +513,70 @@ test('an undelivered team leave keeps local data through a restore and restart',
   assert.equal(posts.length, 0);
 });
 
-test('another team can report the restore during a pending team or project leave', async () => {
+test('a listed team can report a restore when settling an undelivered leave', async () => {
+  const team = await example();
+  const { app, world, teamId, store } = team;
+  await disconnectBeforeLeave(team, null);
+  const answer = world.answer;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : answer(request);
+  world.seen.length = 0;
+  await app.desk.refresh();
+  assert.equal(await store.departure(teamId), null);
+  assert.equal((await store.read(teamId)).rows.missedAt, app.now);
+  assert.equal(world.seen.filter(({ path }) => path === '/api/v1/teams').length, 1);
+});
+
+test('a listed team with an unreadable record keeps its restore date after an undelivered leave', async () => {
+  const team = await example();
+  const { app, world, teamId, store, current, posts } = team;
+  const before = await store.read(teamId);
+  await disconnectBeforeLeave(team, null);
+  const answer = world.answer;
+  world.isMember = () => false;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : answer(request);
+  await app.desk.refresh();
+  const missed = app.now;
+  assert.equal((await store.read(teamId)).rows.missedAt, missed);
+
+  app.now += DAY;
+  delete world.isMember;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(503, { error: 'unavailable' }) : answer(request);
+  await app.desk.refresh();
+  assert.equal(await store.departure(teamId), null);
+  assert.equal((await store.read(teamId)).rows.missedAt, missed);
+
+  world.isMember = () => false;
+  world.answer = answer;
+  await app.desk.refresh();
+  const held = await store.read(teamId);
+  assert.equal(held.rows.missedAt, missed);
+  assert.equal(held.keys.device?.id, before.keys.device.id);
+  assert.equal(held.content, before.content);
+  assert.deepEqual(held.rows.scopes, before.rows.scopes);
+  assert.equal(current().team.farewell, null);
+  assert.equal(current().team.isRestoring, true);
+
+  delete world.isMember;
+  await app.desk.refresh();
+  assert.equal((await store.read(teamId)).rows.missedAt, 0);
+  assert.equal(current().team.content.projects.length, 2);
+  assert.equal(posts.length, 0);
+});
+
+test('the team record can report a restore during a pending team or project leave', async () => {
   for (const project of [false, true]) {
     const team = await example();
     const { app, world, who, checkout, store, teamId, posts } = team;
     await disconnectBeforeLeave(team, project ? checkout.project : null);
     world.isMember = () => false;
-    app.others = [{
-      id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
-    }];
+    world.answer = ({ path }) => path.includes(`${teamId}/chain/`)
+      ? reply(409, { error: 'restore_replay_mode' }) : null;
     await app.desk.refresh();
-    app.others = [];
+    assert.equal((await store.read(teamId)).rows.missedAt, app.now);
+    world.answer = null;
     app.now += HOUR;
     app.start();
     await app.use(SHANQUE, who);
@@ -531,6 +584,28 @@ test('another team can report the restore during a pending team or project leave
     assert.ok((await store.read(teamId)).keys.device);
     assert.equal(posts.length, 0);
   }
+});
+
+test('a restore elsewhere neither blocks a project leave nor hides a confirmed absence', async () => {
+  const team = await example();
+  const { app, world, checkout, store, teamId, prepare, posts } = team;
+  const other = {
+    id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
+  };
+  const answer = world.answer;
+  world.answer = (request, who) => {
+    if (request.method !== 'GET' || request.path !== '/api/v1/teams') return answer(request);
+    const { teams } = JSON.parse(world.route(request, who).body);
+    return reply(200, { teams: [...teams, other] });
+  };
+  assert.equal(typeof (await prepare(checkout.project)).confirm, 'function');
+  await disconnectBeforeLeave(team, null);
+  app.logged.length = 0;
+  world.isMember = () => false;
+  await app.desk.refresh();
+  assert.deepEqual(app.logged, []);
+  assert.equal((await store.teams()).includes(teamId), false);
+  assert.equal(posts.length, 0);
 });
 
 test('a lost reply followed by a restore keeps the team hidden for a week without replay', async () => {
@@ -549,8 +624,11 @@ test('a lost reply followed by a restore keeps the team hidden for a week withou
   await app.use(SHANQUE, who);
   assert.equal(current().team.content, null);
   world.isRestoring = false;
-  app.now += 7 * DAY - 1;
+  app.now += 7 * DAY - 10 * MINUTE;
   await app.desk.setInFront(true);
+  assert.ok((await store.read(teamId)).keys.device);
+  app.now += 10 * MINUTE - 1;
+  await app.desk.refresh();
   assert.ok(current());
   assert.equal(current().team.content, null);
   assert.ok((await store.read(teamId)).keys.device);

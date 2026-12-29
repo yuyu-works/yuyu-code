@@ -28,6 +28,7 @@ import {
   swapStashedPrompt,
   takeStashedPrompt,
   usePromptStashStore,
+  useStashUndoStore,
   type StashedPrompt,
   type StashedPromptInput,
 } from '@renderer/stores/prompt-stash'
@@ -370,7 +371,7 @@ export function usePromptStash({
 
   // Single dual-purpose Alt+Shift+S:
   // - non-empty composer -> stash draft, clear, focus;
-  // - empty composer -> toggle ONLY this composer's stash menu (including empty state).
+  // - empty or read-only composer -> toggle ONLY this composer's stash menu.
   const onShortcut = useEffectEvent(() => {
     if (!focusedRef.current) return
     const text = box.editor.current?.text() ?? box.source.text
@@ -381,11 +382,17 @@ export function usePromptStash({
         draftArtifactAttachments(box.draft),
         draftBrowserAnnotations(box.draft),
       ) || commentsOf(box.draft).length > 0
-    if (hasCurrent) {
-      if (!effectiveDisabled) stashCurrent()
+    if (hasCurrent && !effectiveDisabled) {
+      stashCurrent()
       return
     }
-    if (effectiveDisabled && stashedPromptsForScope(scopeKey).length === 0) return
+    if (
+      effectiveDisabled &&
+      stashedPromptsForScope(scopeKey).length === 0 &&
+      !useStashUndoStore.getState().byScope[scopeKey]
+    ) {
+      return
+    }
     emitAppEvent({ kind: 'stash-menu', scopeKey, paneId, action: 'toggle' })
   })
 

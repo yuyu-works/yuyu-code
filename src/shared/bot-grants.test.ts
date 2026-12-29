@@ -877,9 +877,9 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
       }),
     ).toBe('commands')
 
-    // Kimi Code (#13529): auto is Full access ('full'), yolo is Ask When Needed ('commands')
+    // Both Kimi modes require Full access.
     expect(requestedModeGrantLevel('kimi', 'auto')).toBe('full')
-    expect(requestedModeGrantLevel('kimi', 'yolo')).toBe('commands')
+    expect(requestedModeGrantLevel('kimi', 'yolo')).toBe('full')
     expect(requestedModeGrantLevel('kimi', 'default')).toBe('read')
     expect(requestedModeGrantLevel('kimi', 'plan')).toBe('read')
     expect(requestedModeGrantLevel('zcode', 'yolo')).toBe('full')
@@ -896,10 +896,10 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
         requestedMode: 'yolo',
         scope: fullScope,
       }),
-    ).toBe('commands')
+    ).toBe('full')
     expect(
       botWorkExecutionLevel('kimi', { level: 'full', scope: fullScope }, [modeOption('yolo')]),
-    ).toBe('commands')
+    ).toBe('full')
     expect(
       botWorkExecutionLevel('kimi', { level: 'full', scope: fullScope }, [modeOption('auto')]),
     ).toBe('full')

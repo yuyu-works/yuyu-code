@@ -36,6 +36,7 @@
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
       "busy": "上一个侧聊问题还没答完",
+      "keepReadOnly": "本轮侧聊只能查看。请等回答结束，或先在权限菜单选择「跟随主对话」。",
       "queueFull": "侧聊最多同时排队 {{max}} 条问题",
       "pickAgent": "{{agent}} 不能侧聊，请选一个智能体来答",
       "cannotAnswer": "{{agent}} 不能替别的会话回答侧聊",
@@ -218,6 +219,7 @@
         "answered": "这个方案已经回答过了",
         "invalidOption": "所选方案不存在",
         "noteRequired": "请先写下修改意见，再让它改一版",
+        "changed": "决策卡已更新，请看过新版再选择。",
         "cannotUndo": "这个选择当前无法撤回"
       },
       "routine": {
@@ -545,6 +547,7 @@
     }
   },
   "attention": {
+    "projectUnknown": "未提供项目路径",
     "expiry": {
       "generic": "这个智能体",
       "days": "{{agent}} {{count}} 天后到期",
@@ -646,6 +649,9 @@
     "unnamed": "定时任务",
     "ended": "已完成",
     "failed": "{{name}} 没跑成",
+    "childWorkFailed": "委派的子任务失败了。",
+    "sessionAuthRequired": "定时任务所在的会话需要登录。",
+    "sessionFailed": "定时任务所在的会话运行失败。",
     "timedOut": "运行达到了时间上限",
     "runAt": "运行时间：{{time}}",
     "chatBlocked": "这个渠道不能把结果发到这个会话，请重新选择。",

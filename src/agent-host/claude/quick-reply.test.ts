@@ -330,7 +330,8 @@ describe('promoteQuickReply unread-steer ordering and race handling (#13214)', (
 
     expect(readState).toBe(true)
     expect(send).toHaveBeenCalledWith([{ type: 'text', text: 'status update' }], 'next')
-    expect(session.foregroundSteer.moving.get('fg-next-1')).toBe(false)
+    // yuyu: The move now stores the fallback alongside the original queued flag.
+    expect(session.foregroundSteer.moving.get('fg-next-1')?.queued).toBe(false)
     expect(session.turn!.pendingSteers.has('fg-next-1')).toBe(true)
     expect(requeue).not.toHaveBeenCalled()
   })

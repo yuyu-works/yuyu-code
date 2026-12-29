@@ -1,7 +1,7 @@
 // Coordinates Bot-first triage and chat-based settlement of waiting/stuck worktree deliveries.
 // When a rule-based delivery stops short or fails a step and its completion report is routed to
 // an active Bot chat, the delivery stays out of Waiting for you while that chat turn runs:
-// - If the Bot chat finishes normally, the delivery settles as handled in chat (`passedAt`).
+// - If the Bot chat finishes normally, the delivery settles as handled in chat (`passedInChat`).
 // - If reporting is skipped/fails, the Bot pauses, the chat is closed/archived, or the turn
 //   fails/cancels, `triaging` clears so the card falls back to Waiting for you and notifies once.
 
@@ -16,6 +16,7 @@ export interface DeliveryTriageHost {
   readonly bots: Map<string, Bot>
   readonly requests: RequestLedger
   isChatRunning(sessionId: string): boolean
+  awaitsTurn?(sessionId: string, text: string): boolean
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
   persistRequests(): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
@@ -25,11 +26,17 @@ export interface DeliveryTriageHost {
   noteDeliveryStuck(bot: Bot, request: BotRequest, waited: boolean): void
 }
 
+interface ReportBatch {
+  ids: string[]
+  report?: string
+  waitingAt?: string | number
+}
+
 export class DeliveryTriage {
   /** Triaging requests queued in `pendingReports` awaiting flush to a Bot chat. */
   private readonly pending = new Set<string>()
-  /** Per-chat FIFO queue of turns, each holding the triaging request IDs sent for that turn. */
-  private readonly queues = new Map<string, string[][]>()
+  /** Several report batches may reach the agent together in a single chat turn. */
+  private readonly queues = new Map<string, ReportBatch[]>()
   /** Chat sessions with a tracked turn running or just sent, ready to settle on `turnEnded`. */
   private readonly armed = new Set<string>()
 
@@ -43,12 +50,42 @@ export class DeliveryTriage {
     return this.pending.has(requestId)
   }
 
+  /** The queued report may have finished while a work message was being sent. */
+  restoreAfterRework(
+    request: BotRequest,
+    hadPendingReport: boolean,
+    reschedule: (bot: Bot) => boolean,
+  ): boolean {
+    if (hadPendingReport) {
+      const bot = this.host.bots.get(request.botId)
+      const eligible = bot && request.archivedAt === null && request.status !== 'cancelled'
+      if (!eligible || !reschedule(bot)) this.clear(request.id)
+    }
+    if (!request.delivery?.triaging || this.hasPending(request.id)) return false
+    for (const queue of this.queues.values()) {
+      if (queue.some((batch) => batch.ids.includes(request.id))) return false
+    }
+    request.delivery = deliveryEndTriage(request.delivery)
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
+    return true
+  }
+
+  /** A retry leaves the old worktree available for inspection and protected discard. */
+  onReplaced(request: BotRequest): void {
+    if (!request.delivery?.triaging) return
+    this.clear(request.id)
+    request.delivery = deliveryEndTriage(request.delivery)
+    const bot = this.host.bots.get(request.botId)
+    if (bot) this.host.syncDeliveryCard(bot, request)
+    void this.host.syncRemoteDelivery(request).catch(() => {})
+  }
+
   /** Drops tracking for a request whose delivery moved on (re-reported, merged, discarded, etc.). */
   clear(requestId: string): void {
     this.pending.delete(requestId)
     for (const [sessionId, queue] of this.queues) {
       let changed = false
-      for (const slot of queue) {
+      for (const { ids: slot } of queue) {
         const idx = slot.indexOf(requestId)
         if (idx >= 0) {
           slot.splice(idx, 1)
@@ -73,6 +110,7 @@ export class DeliveryTriage {
   reconcileOnStart(pendingReportIds: ReadonlySet<string>): boolean {
     let dirty = false
     for (const req of this.host.requests.values()) {
+      if (this.restoreClosedCard(req)) dirty = true
       if (req.delivery?.triaging !== true) continue
       if (
         req.status === 'delivered' &&
@@ -97,32 +135,18 @@ export class DeliveryTriage {
   beforeSend(
     sessionId: string,
     requestIds: readonly string[],
+    report: string,
   ): (options?: { requeue?: boolean }) => Promise<void> {
     const ids = requestIds.filter(
-      (id) => this.pending.has(id) && this.host.requests.get(id)?.delivery?.triaging === true,
+      (id) => this.pending.delete(id) && this.host.requests.get(id)?.delivery?.triaging === true,
     )
     const queue = this.queues.get(sessionId) ?? []
-    const running = this.host.isChatRunning(sessionId)
-    if (ids.length === 0) {
-      if (queue.length === 0 && !running) return async () => {}
-      const addedPlaceholder = queue.length === 0 && running
-      if (addedPlaceholder) queue.push([])
-      queue.push([])
-      this.queues.set(sessionId, queue)
-      this.armed.add(sessionId)
-      return async () => {
-        const current = this.queues.get(sessionId)
-        if (current && current.length > 0 && current[current.length - 1]!.length === 0) {
-          current.pop()
-          if (addedPlaceholder && current.length === 1 && current[0]!.length === 0) current.pop()
-          this.pruneSession(sessionId, current)
-        }
-      }
-    }
-    for (const id of ids) this.pending.delete(id)
+    // Only bridges without queue visibility need a placeholder for an earlier turn.
+    const running = !this.host.awaitsTurn && this.host.isChatRunning(sessionId)
+    if (!ids.length && (this.host.awaitsTurn || (!queue.length && !running))) return async () => {}
     const addedPlaceholder = queue.length === 0 && running
-    if (addedPlaceholder) queue.push([])
-    const slot = [...ids]
+    if (addedPlaceholder) queue.push({ ids: [] })
+    const slot = { ids, report }
     queue.push(slot)
     this.queues.set(sessionId, queue)
     this.armed.add(sessionId)
@@ -131,7 +155,7 @@ export class DeliveryTriage {
       if (current) {
         const idx = current.lastIndexOf(slot)
         if (idx >= 0) current.splice(idx, 1)
-        if (addedPlaceholder && current.length === 1 && current[0]!.length === 0) current.pop()
+        if (addedPlaceholder && current.length === 1 && !current[0]!.ids.length) current.pop()
         this.pruneSession(sessionId, current)
       }
       if (options?.requeue) {
@@ -151,10 +175,14 @@ export class DeliveryTriage {
 
   /**
    * Called when a Bot chat turn finishes. On normal completion, settles the turn's triaging
-   * deliveries as handled in chat (`passedAt`). On failure or cancellation (which pauses queued
+   * deliveries as handled in chat (`passedInChat`). On failure or cancellation (which pauses queued
    * prompts), escalates all queued triaging deliveries for that chat to Waiting for you.
    */
-  async onChatTurnEnded(sessionId: string, ok: boolean): Promise<void> {
+  async onChatTurnEnded(
+    sessionId: string,
+    ok: boolean,
+    turn?: string | number | null,
+  ): Promise<void> {
     if (!this.armed.has(sessionId)) return
     const queue = this.queues.get(sessionId)
     if (!queue || queue.length === 0) {
@@ -162,26 +190,62 @@ export class DeliveryTriage {
       return
     }
     if (!ok) {
-      const ids = queue.flat()
+      const ids = queue.flatMap((batch) => batch.ids)
       this.queues.delete(sessionId)
       this.armed.delete(sessionId)
       if (ids.length > 0) await this.escalateRequests(ids)
       return
     }
-    const slot = queue.shift() ?? []
-    this.pruneSession(sessionId, queue)
-    if (this.queues.has(sessionId)) this.armed.add(sessionId)
-    if (slot.length > 0) await this.settleTriagedRequests(slot)
+    const { awaitsTurn } = this.host
+    const read: string[] = []
+    const pending = queue.filter((batch, index) => {
+      // A duplicate end can arrive after the next turn has taken this report.
+      if (turn != null && batch.waitingAt === turn) return true
+      if (awaitsTurn ? batch.report && awaitsTurn(sessionId, batch.report) : index > 0) {
+        if (turn != null) batch.waitingAt = turn
+        return true
+      }
+      read.push(...batch.ids)
+      return false
+    })
+    this.pruneSession(sessionId, pending)
+    if (read.length) await this.settleTriagedRequests(read)
   }
 
-  /** Escalates all triaging deliveries attached to a chat that was archived, deleted, or detached. */
+  /** The summary quieted the task, but its only action buttons were in the closed chat. */
+  private restoreClosedCard(req: BotRequest): boolean {
+    if (
+      !req.cardSessionId ||
+      req.status !== 'delivered' ||
+      req.archivedAt !== null ||
+      req.supersededBy ||
+      !req.delivery?.passedInChat ||
+      !botDeliveryCanAct(req.delivery)
+    ) {
+      return false
+    }
+    const bot = this.host.bots.get(req.botId)
+    if (!bot || this.host.chatSessionOfRequest(bot, req)) return false
+    const delivery = { ...req.delivery }
+    delete delivery.passedInChat
+    delete delivery.passedAt
+    if (!botDeliveryWaits(delivery)) return false
+    req.delivery = delivery
+    req.updatedAt = Math.max(req.updatedAt, this.host.now())
+    return true
+  }
+
+  /** Escalates deliveries attached to a chat that was archived, deleted, or detached. */
   async onChatUnavailable(sessionId: string): Promise<void> {
-    const queue = this.queues.get(sessionId)
-    if (!queue) return
-    const ids = queue.flat()
+    const ids = this.queues.get(sessionId)?.flatMap((batch) => batch.ids) ?? []
     this.queues.delete(sessionId)
     this.armed.delete(sessionId)
     if (ids.length > 0) await this.escalateRequests(ids)
+    const restored: BotRequest[] = []
+    for (const req of this.host.requests.values()) {
+      if (req.cardSessionId === sessionId && this.restoreClosedCard(req)) restored.push(req)
+    }
+    await this.commitSettled(restored)
   }
 
   /** Escalates any pending (not yet sent) triaging deliveries belonging to `botId`. */
@@ -226,11 +290,12 @@ export class DeliveryTriage {
     }
   }
 
-  /** Settles triaging deliveries as handled in chat (`passedAt`) after the Bot chat turn finishes. */
+  /** Settles triaging deliveries as handled in chat (`passedInChat`) after the Bot chat turn finishes. */
   private async settleTriagedRequests(requestIds: readonly string[]): Promise<void> {
     if (this.host.disposed() || requestIds.length === 0) return
     const now = this.host.now()
     const settled: BotRequest[] = []
+    const withoutCard: string[] = []
     for (const id of requestIds) {
       this.pending.delete(id)
       const req = this.host.requests.get(id)
@@ -238,12 +303,19 @@ export class DeliveryTriage {
         continue
       }
       if (!req.delivery || req.delivery.triaging !== true) continue
+      // A summary can follow the default chat, but a card stays in its original chat.
+      const bot = this.host.bots.get(req.botId)
+      if (!bot || !this.host.chatSessionOfRequest(bot, req)) {
+        withoutCard.push(id)
+        continue
+      }
       const next = deliveryPassed(req.delivery, now, { inChat: true })
       if (next === req.delivery) continue
       req.delivery = next
       req.updatedAt = Math.max(req.updatedAt, now)
       settled.push(req)
     }
+    if (withoutCard.length) await this.escalateRequests(withoutCard)
     await this.commitSettled(settled)
   }
 
@@ -316,8 +388,8 @@ export class DeliveryTriage {
     }
   }
 
-  private pruneSession(sessionId: string, queue: string[][]): void {
-    const hasIds = queue.some((slot) => slot.length > 0)
+  private pruneSession(sessionId: string, queue: ReportBatch[]): void {
+    const hasIds = queue.some((slot) => slot.ids.length > 0)
     if (queue.length === 0 || (!hasIds && !this.host.isChatRunning(sessionId))) {
       this.queues.delete(sessionId)
       this.armed.delete(sessionId)

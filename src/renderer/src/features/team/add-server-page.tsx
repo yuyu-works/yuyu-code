@@ -25,6 +25,7 @@ import {
 } from '@shared/instances'
 import { canShow } from '@renderer/app/history'
 import { isWeb } from '@renderer/lib/platform'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   applyInstancesSnapshot,
   cancelInstanceSignIn,
@@ -91,8 +92,8 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   const [expectedFp, setExpectedFp] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [copiedFp, setCopiedFp] = useState(false)
-  const [copiedDetails, setCopiedDetails] = useState(false)
+  const [copiedFp, setCopiedFp] = useTimedValue(false, 1800)
+  const [copiedDetails, setCopiedDetails] = useTimedValue(false, 1800)
   const [signingInId, setSigningInId] = useState<string | null>(null)
   const [offline, setOffline] = useState(
     typeof navigator !== 'undefined' && navigator.onLine === false,
@@ -365,7 +366,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         needsManualPin ? markPageFingerprint(cert.sha256) : cert.sha256,
       )
       setCopiedFp(true)
-      window.setTimeout(() => setCopiedFp(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -386,7 +386,6 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     try {
       await navigator.clipboard.writeText(markPageFingerprint(lines.join('\n')))
       setCopiedDetails(true)
-      window.setTimeout(() => setCopiedDetails(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }

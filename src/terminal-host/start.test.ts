@@ -379,6 +379,62 @@ describe('startTerminalHost shutdown (#7049)', () => {
     )
   })
 
+  it.each(['create', 'signIn'])('stays busy while %s resolves its directory', async (method) => {
+    const control = createFakeControl()
+    const directory = Promise.withResolvers<void>()
+    const canonicalizeProject = vi.fn(async (path: string) => {
+      await directory.promise
+      return path
+    })
+    const spawn = vi.fn(() => new FakePty(5500, 'bash'))
+    const host = startTerminalHost(control.channel, {
+      env: { SHELL: '/bin/bash' },
+      findOnPath: async () => null,
+      canonicalizeProject,
+      loadPty: async () => spawn,
+      exit: () => {},
+    })
+    const init = initMessage('linux', '/work/app')
+    if (init.type !== 'terminal-host:init') throw new Error('Expected initialization')
+    control.deliver({ ...init, authCommands: ['example login'] })
+    const client = createFakePort()
+    host.connect(client.port, 1)
+    const request = client.request(1, `terminals.${method}`, {
+      ...(method === 'create' ? { projectPath: '/work/app' } : { command: 'example login' }),
+      cols: 80,
+      rows: 24,
+    })
+    try {
+      // One lookup registers the project, the other belongs to the pending request.
+      await vi.waitFor(() => expect(canonicalizeProject).toHaveBeenCalledTimes(2))
+      control.deliver({ type: 'terminal-host:idle-check', requestId: 1 })
+      await vi.waitFor(() => {
+        expect(control.sent.some((msg) => msg.type === 'terminal-host:idle-status')).toBe(true)
+      })
+      directory.resolve()
+      const reply = await request
+      if (reply?.type !== 'response') throw new Error('Expected a terminal')
+      expect(spawn).toHaveBeenCalledOnce()
+      expect(control.sent).toContainEqual({
+        type: 'terminal-host:idle-status',
+        requestId: 1,
+        idle: false,
+      })
+      await client.request(2, 'terminals.kill', { id: (reply.result as { id: string }).id })
+      control.deliver({ type: 'terminal-host:idle-check', requestId: 2 })
+      await vi.waitFor(() => {
+        expect(control.sent).toContainEqual({
+          type: 'terminal-host:idle-status',
+          requestId: 2,
+          idle: true,
+        })
+      })
+    } finally {
+      directory.resolve()
+      control.deliver({ type: 'terminal-host:shutdown' })
+    }
+  })
+
   it('answers terminal-host:alive and terminal-host:idle-check over the control channel without allocating MessagePorts (#13187)', async () => {
     const ptys: FakePty[] = []
     const exitCallbacks: Array<(event: { exitCode: number }) => void> = []

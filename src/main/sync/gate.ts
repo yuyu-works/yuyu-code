@@ -1,7 +1,7 @@
 // Local approval gate for synced executable assets:
 // All synced local stdio MCP servers, plugins with scripts/native binaries/permissions, and
 // workflows enter pending approval before activation; any change to execution, environment,
-// enablement, scope, or permission checksums automatically re-triggers local approval.
+// scope or permissions requires approval. An approved item can be switched off directly.
 
 import type { McpRun, McpValue } from '@shared/marketplace'
 import type { PluginSettingValue } from '@shared/plugins'
@@ -11,7 +11,7 @@ import {
   type PendingExecutableKind,
 } from '@shared/config-sync'
 import { readJsonFile, UnreadFileError } from '../json-file'
-import { computeSyncChecksum } from './merge'
+import { canonicalJson, computeSyncChecksum } from './merge'
 import { withOriginalSource } from './plugin-ids'
 import type {
   PortableMcpItem,
@@ -348,6 +348,84 @@ export function inspectExecutableCandidate(
   return null
 }
 
+export interface GateEvaluationOptions {
+  reconsiderRejected?: boolean
+  /** Only available on an ordinary pull, never on an explicit conflict resolution. */
+  change?: { previous: unknown; local: unknown; incoming: unknown }
+}
+
+/** Reconstruct a v1 receipt before field checksums, only from a verified local baseline. */
+function legacyChecksum(before: ExecutableCandidate, item: unknown): string | null {
+  if (before.kind === 'mcp_stdio') {
+    const { spec } = item as Extract<PortableMcpItem, { kind: 'server' }>
+    if (spec.type !== 'stdio' || !Array.isArray(spec.env)) return null
+    const { command, args, runtime, env } = spec
+    return executableCandidateChecksum({
+      ...before,
+      payload: { command, args, runtime: runtime ?? null, envKeys: env.map((e) => e.name).sort() },
+    })
+  }
+  if (before.kind !== 'plugin_code') return null
+  const { source, version, revision, hasScript, hasNativeBinary, permissions } =
+    before.payload as Record<string, unknown>
+  return executableCandidateChecksum({
+    ...before,
+    payload: { source, version, revision, hasScript, hasNativeBinary, permissions },
+  })
+}
+
+/** Compare the approved version and what actually runs here before carrying a decision. */
+function canCarryApproval(
+  entry: StoredApprovalEntry,
+  candidate: ExecutableCandidate,
+  change: GateEvaluationOptions['change'],
+): boolean {
+  const { domain, itemId, kind } = candidate
+  if (!change || (kind !== 'mcp_stdio' && kind !== 'plugin_code')) return false
+  if (entry.status !== 'approved' || entry.decidedAt == null) return false
+  if (entry.domain !== domain || entry.itemId !== itemId || entry.kind !== kind) return false
+
+  const { previous, local, incoming } = change
+  const before = inspectExecutableCandidate(domain, itemId, previous, null)
+  if (!before || before.kind !== kind || !incoming || typeof incoming !== 'object') return false
+  const old = previous as Record<string, unknown>
+  const next = incoming as Record<string, unknown>
+  if (!local || typeof local !== 'object') return false
+  // Applying an MCP update always keeps this computer's own project paths.
+  const here = kind === 'mcp_stdio' ? { ...local, projects: old.projects } : local
+  if (canonicalJson(here) !== canonicalJson(old)) return false
+  if (entry.checksum !== executableCandidateChecksum(before)) {
+    if (entry.fieldChecksums || entry.checksum !== legacyChecksum(before, old)) return false
+    // Registry titles can travel with a catalog version. A plugin version identifies code.
+    const title = { ...old, title: next.title }
+    const catalog = kind === 'mcp_stdio' && old.source === 'kettu'
+    const renamed = catalog ? { ...title, version: next.version } : title
+    if (
+      typeof next.title === 'string' &&
+      (next.title !== old.title ||
+        (catalog && typeof next.version === 'string' && next.version !== old.version)) &&
+      canonicalJson(renamed) === canonicalJson(next)
+    ) {
+      return true
+    }
+  }
+  // A catalog update can arrive in the same pull as a project edit or shutdown.
+  const applied = kind === 'mcp_stdio' ? { ...old, projects: next.projects } : old
+  if (kind === 'mcp_stdio' && old.source === 'kettu') {
+    if (typeof next.title === 'string') applied.title = next.title
+    if (typeof next.version === 'string') applied.version = next.version
+  }
+  if (
+    kind === 'mcp_stdio' &&
+    canonicalJson(old.projects) !== canonicalJson(next.projects) &&
+    canonicalJson(applied) === canonicalJson(next)
+  ) {
+    return true
+  }
+  const flag = kind === 'mcp_stdio' ? 'on' : 'enabled'
+  return old[flag] === true && canonicalJson({ ...applied, [flag]: false }) === canonicalJson(next)
+}
+
 /**
  * Persistent executable approval gate managing pending, approved, and rejected records and
  * automatically re-holding items when their checksum mutates.
@@ -385,6 +463,28 @@ export class ExecutableApprovalGate {
     await writeForSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, GATE_FILE_MODE)
   }
 
+  /** Update a matching decision only. Never open an approval for an already installed value. */
+  carryApproval(
+    candidate: ExecutableCandidate,
+    change: GateEvaluationOptions['change'],
+  ): Promise<GateEvaluationResult> | null {
+    const id = approvalIdFor(candidate.domain, candidate.itemId)
+    const existing = this.entries.get(id)
+    if (!existing || !canCarryApproval(existing, candidate, change)) return null
+    const updated = {
+      ...existing,
+      checksum: executableCandidateChecksum(candidate),
+      fieldChecksums: candidate.fieldChecksums,
+      updatedAt: this.now(),
+    }
+    this.entries.set(id, updated)
+    return this.save().then(() => ({
+      allowed: true,
+      approval: toPublicApproval(updated),
+      retriggered: false,
+    }))
+  }
+
   /**
    * Evaluates a remote executable asset:
    * - First seen -> held pending;
@@ -393,7 +493,7 @@ export class ExecutableApprovalGate {
    */
   async evaluate(
     candidate: ExecutableCandidate,
-    options?: { reconsiderRejected?: boolean },
+    options?: GateEvaluationOptions,
   ): Promise<GateEvaluationResult> {
     await this.load()
     const id = approvalIdFor(candidate.domain, candidate.itemId)
@@ -413,6 +513,9 @@ export class ExecutableApprovalGate {
         retriggered: false,
       }
     }
+
+    const carried = this.carryApproval(candidate, options?.change)
+    if (carried) return carried
 
     const retriggered = existing !== undefined
     const changedFields = retriggered

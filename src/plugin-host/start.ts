@@ -38,7 +38,10 @@ interface Forwarded {
 }
 
 function asError(error: unknown): PluginError {
-  if (error instanceof PluginRequestError) return { code: error.code, message: error.message }
+  if (error instanceof PluginRequestError) {
+    const { code, message, scriptReadRetryAt } = error
+    return { code, message, ...(scriptReadRetryAt !== undefined ? { scriptReadRetryAt } : {}) }
+  }
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) }
 }
 

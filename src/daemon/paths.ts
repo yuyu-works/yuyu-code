@@ -22,13 +22,13 @@ export function safeHome(
   readHome: () => string = os.homedir,
 ): string | undefined {
   try {
-    const resolved = readHome().trim()
-    if (resolved) return resolved
+    const resolved = readHome()
+    if (resolved.trim()) return resolved
   } catch {
     // Node throws ERR_SYSTEM_ERROR (uv_os_homedir ENOENT) when HOME is unset and UID has no passwd entry.
   }
-  const fromEnv = env.HOME?.trim()
-  return fromEnv || undefined
+  const fromEnv = env.HOME
+  return fromEnv?.trim() ? fromEnv : undefined
 }
 
 /** The login name; undefined where the UID has no `/etc/passwd` entry, as in some containers. */

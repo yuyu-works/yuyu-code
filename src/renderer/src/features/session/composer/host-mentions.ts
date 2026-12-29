@@ -27,7 +27,7 @@ import {
   foldedHost,
   hostDisplayName,
   hostOriginalName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   isHostOnline,
   type HostConnection,
   type HostStatus,
@@ -35,7 +35,12 @@ import {
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
-import { localHostLabel, useHostsStore, type OtherHost } from '@renderer/stores/hosts'
+import {
+  localHostLabel,
+  useHostsStore,
+  wakeOnDemandHost,
+  type OtherHost,
+} from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -143,6 +148,7 @@ export function addDraftHostMention(
     draft,
     addStoredRefs(current, [created], currentText, TOKEN_RE, MAX_STORED_HOST_MENTIONS),
   )
+  if (input.status === 'standby') wakeOnDemandHost(input.clientHostId)
   return hostMentionToken(id)
 }
 
@@ -161,7 +167,7 @@ function connectionMentionStatus(
 ): HostMentionStatus {
   if (!connection) return 'offline'
   if (isHostOnline(connection)) return 'online'
-  if (standbySource && isHostOnDemandStandby(standbySource)) return 'standby'
+  if (standbySource && isHostOnDemandWakeable(standbySource)) return 'standby'
   if (connection.state === 'connecting') return 'connecting'
   return 'offline'
 }

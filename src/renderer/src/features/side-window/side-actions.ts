@@ -5,7 +5,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { splitLeadingThinking } from '@shared/leading-thinking'
 import { mayHaveArrived } from '@shared/pending-send'
 import type { SideQuote } from '@shared/prompt-stash'
-import { hostOfSessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, sessionKey } from '@shared/session-keys'
 import type { SideAccess, SidePassage, SideSessions } from '@shared/side-sessions'
 import type { ThreadState } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -374,6 +374,21 @@ export function newSide(sessionId: string): void {
   openSide(sessionId, { fresh: true })
 }
 
+/** A notification may arrive before the parent's list, or after a side chat moved out. */
+export function pickNoticeSide(main: string, rawId: string): void {
+  const id = sessionKey(hostOfSessionKey(main), rawId)
+  if (useSessionsStore.getState().byId[id]) {
+    if (validSide(main, id)) pickSide(main, id)
+    return
+  }
+  const seq = nextOpenSeq(main)
+  void loadSides(main)
+    .then(() => {
+      if (openSeq.get(main) === seq && validSide(main, id)) pickSide(main, id)
+    })
+    .catch(tellSideError)
+}
+
 export function pickSide(sessionId: string, sideId: string): void {
   cancelSideQuestion(sessionId)
   nextOpenSeq(sessionId)
@@ -413,8 +428,15 @@ export async function setSideAccess(sideId: string, access: SideAccess): Promise
 /** Makes the side chat a session of its own, which the main area opens. */
 export async function keepSide(sessionId: string, sideId: string): Promise<void> {
   if (pageIsKept(sessionId) || pageIsKept(sideId)) return
-  if (useSessionsStore.getState().byId[sideId]?.side?.of !== sessionId) return
+  const side = useSessionsStore.getState().byId[sideId]?.side
+  if (side?.of !== sessionId || updatingAccess.has(sideId)) return
   if (!asksHere(sideWindowOf(sessionId).setup)) return
+  // Older hosts switch to the main conversation's permissions as part of keeping.
+  // The access menu shows the current mode and lets the user explicitly choose it.
+  if (side.access === 'read') {
+    toast(i18n.t('session:side.keepReadOnly'), undefined, { tone: 'warning' })
+    return
+  }
   try {
     const kept = await host('sessions.sideKeep', { sessionId: sideId })
     nextOpenSeq(sessionId)

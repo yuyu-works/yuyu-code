@@ -322,7 +322,7 @@ describe('Bot work archive, close, and detach permission cleanup (#12665)', () =
 })
 
 describe('Resumable stop_session(cascade: false) and in-place full-grant elevation (#12653)', () => {
-  it('marks stop_session(cascade: false) as resumable paused rather than cancelled and resumes via rearmForRework', async () => {
+  async function pauseWork() {
     const bot = await manager.create({
       name: 'DevBot',
       handle: 'devbot',
@@ -371,6 +371,54 @@ describe('Resumable stop_session(cascade: false) and in-place full-grant elevati
       lastTurnReason: 'cancelled',
     })
     expect((await manager.workOf(bot.id, req.id))[0]?.status).toBe('paused')
+    return { bot, req, workSessionId }
+  }
+
+  it.each(['request', 'session'])('settles paused work on %s archive', async (via) => {
+    const { bot, req, workSessionId } = await pauseWork()
+    const next = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/repo/app',
+      title: 'Follow-up',
+      prompt: 'Continue',
+      after: req.id,
+    })
+    expect(next.status).toBe('queued')
+    if (via === 'request') await manager.archiveRequest(req.id)
+    else
+      await manager.onLocalSessionUpdate({
+        sessionId: workSessionId,
+        status: 'closed',
+        permissionCount: 0,
+        archivedAt: clock,
+      })
+    expect((await manager.workOf(bot.id, req.id))[0]?.status).toBe('cancelled')
+    await vi.waitFor(async () => {
+      expect((await manager.workOf(bot.id, next.id))[0]?.status).toBe('failed')
+    })
+    const deps = manager['deps']
+    await manager.dispose()
+    manager = new BotManager(deps)
+    await manager.load()
+    expect(manager.hasUnfinishedRequestForWorkSession(workSessionId)).toBe(false)
+    expect((await manager.deleteRequests([req.id])).deletedRequestIds).toContain(req.id)
+  })
+
+  it('leaves a paused request unfinished when the archived session still has work', async () => {
+    const { req, workSessionId } = await pauseWork()
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'closed',
+      permissionCount: 0,
+      workPending: true,
+      archivedAt: clock,
+    })
+    await expect(manager.deleteRequests([req.id])).rejects.toMatchObject({ code: 'restricted' })
+  })
+
+  it('marks stop_session(cascade: false) as resumable paused rather than cancelled and resumes via rearmForRework', async () => {
+    const { bot, req, workSessionId } = await pauseWork()
 
     // Rollback on rearmForRework restores paused cleanly.
     const handle1 = await manager.rearmForRework(null, workSessionId)

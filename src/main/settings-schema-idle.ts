@@ -1,4 +1,4 @@
-// Field validators for the `idleSessions` settings section.
+// Field validators and migration for the `idleSessions` settings section.
 
 import {
   IDLE_COMPACT_LEAD_MINUTES,
@@ -30,4 +30,15 @@ export const IDLE_SESSIONS_FIELDS: Record<string, Check> = {
   compactMinPercent: oneOf(...IDLE_COMPACT_MIN_PERCENTS),
   compactLeadMinutes: oneOf(...IDLE_COMPACT_LEAD_MINUTES),
   compactShortCache: isBoolean,
+}
+
+export function restoreIdleCompaction(
+  value: Record<string, unknown>,
+  target: Record<string, unknown>,
+  version: unknown,
+): void {
+  // Older desktops compacted short caches whenever idle compaction was enabled.
+  if (value.compact === true && !('compactShortCache' in value)) {
+    target.compactShortCache = version === undefined
+  }
 }

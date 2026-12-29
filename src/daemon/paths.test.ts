@@ -38,6 +38,15 @@ describe('daemon safe home/user lookup under arbitrary container UIDs (#12497)',
     expect(safeHome({}, () => '/home/alice')).toBe('/home/alice')
   })
 
+  it.each(['/home/user ', '/home/user\u3000'])('preserves the exact home path %j', (home) => {
+    expect(safeHome({}, () => home)).toBe(home)
+    expect(safeHome({ HOME: home }, throwingHome)).toBe(home)
+    expect(safeHome({ HOME: home }, () => '   ')).toBe(home)
+    const input = { platform: 'linux' as const, home: safeHome({}, () => home), env: {}, cwd: '/' }
+    expect(dataPath(input)).toBe(`${home}/.local/share/${DAEMON_XDG_FOLDER}`)
+    expect(logFolderPath(input)).toBe(`${home}/.local/state/${DAEMON_XDG_FOLDER}/logs`)
+  })
+
   it('guards os.userInfo username and uid lookups without throwing', () => {
     expect(safeSystemUser(throwingUserInfo)).toBeUndefined()
     expect(safeSystemUser(() => ({ username: '   ' }))).toBeUndefined()

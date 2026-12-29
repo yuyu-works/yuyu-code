@@ -1,7 +1,7 @@
 // Messages of one channel conversation that arrive together: one chat or work holds them all, in the
 // order they came, whatever becomes of the Bot or of the message before while they wait.
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -304,6 +304,35 @@ describe('messages of one channel conversation', () => {
     expect(sent).toHaveLength(4)
   })
 
+  it('answers another chat after a move stops waiting for a channel attachment', async () => {
+    const { botId, say } = await onTelegram()
+    const held = holdSave('slow.txt')
+    const incoming = say('with a file', file('slow.txt'))
+    try {
+      await saveBegan('slow.txt')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const move = manager.moveHome(botId, 'laptop').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(manager['moves'].isMoving(botId)).toBe(false)
+      vi.useRealTimers()
+      expect(await move).toMatchObject({
+        code: 'conflict',
+        message: expect.stringMatching(/saving/i),
+      })
+      const bot = await manager.get(botId)
+      expect(bot.paused).toBe(false)
+      expect(bot.pendingMove).toBeUndefined()
+      expect(await say('elsewhere', { chatId: 'dm-2' })).toMatchObject({ accepted: true })
+      expect(sent.map((item) => item.text)).toEqual(['elsewhere'])
+    } finally {
+      vi.useRealTimers()
+      held.open()
+      await incoming
+    }
+    expect(await incoming).toMatchObject({ accepted: true })
+  })
+
   it('goes on after a message that failed', async () => {
     const { botId, say } = await onTelegram()
     const held = holdSave('a.txt')
@@ -384,6 +413,22 @@ describe('messages of one channel conversation', () => {
     expect(saving).toEqual(['a.txt'])
     expect(sent).toEqual([])
     expect((await manager.list()).bots).toEqual([])
+  })
+
+  it('does not recreate a deleted workspace when a late attachment resumes', async () => {
+    const { botId, say } = await onTelegram()
+    const held = holdSave('late.txt')
+    const incoming = say('late', file('late.txt'))
+    try {
+      await saveBegan('late.txt')
+      await manager.delete(botId)
+    } finally {
+      held.open()
+    }
+    expect(await incoming).toMatchObject({ accepted: false, reason: 'bot_not_found' })
+    await expect(stat(path.join(dir, 'bots', botId, 'workspace'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   })
 
   it('holds a waiting message to what its sender may do by then', async () => {

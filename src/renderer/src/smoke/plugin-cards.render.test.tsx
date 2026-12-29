@@ -1,15 +1,19 @@
-// Plugins declaring the retired `overview.card` slot still load cleanly without crashing Inbox,
-// render no card in Inbox, and are not advertised in Marketplace summaries while `usage.card`
-// keeps working as before.
+// yuyu: Overview hosts plugin cards below its list again, so Marketplace lists the slot too.
+// Neither the Inbox tab nor the standalone Inbox owns these cards.
 
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PluginContents } from '@shared/plugins'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { contentsCan } from '@renderer/features/marketplace/plugin-can'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -49,9 +53,10 @@ function makePluginContents(slots: NonNullable<PluginContents['slots']>): Plugin
   }
 }
 
-beforeEach(() => {
-  applyLanguage('en')
+beforeEach(async () => {
+  await applyLanguage('en')
   seedStores()
+  useOverviewUiStore.getState().resetForTests()
   openOverview()
   act(() =>
     usePluginSurfacesStore.setState({
@@ -71,6 +76,7 @@ beforeEach(() => {
               missing: [],
             },
           ],
+          pages: [],
           settings: [],
           installed: ['legacy-card-plugin'],
           names: {},
@@ -102,13 +108,58 @@ beforeEach(() => {
           loaded: true,
         },
       },
-    } as never),
+    }),
   )
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  useOverviewUiStore.getState().setTab('overview')
+  usePluginSurfacesStore.setState(usePluginSurfacesStore.getInitialState())
+})
 
-describe('retired overview.card plugin slot', () => {
+async function showOverview() {
+  render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
+  await settle()
+}
+
+describe('overview.card plugin slot', () => {
+  it('shows the card after all Overview rows and hides it on the Inbox tab', async () => {
+    await showOverview()
+    const list = document.querySelector('.k-ov-list')!
+    const entries = [...list.querySelectorAll('[data-overview-row], .k-slot-card')]
+    expect(list.querySelector('[data-overview-row]')).toBeTruthy()
+    expect(entries.at(-1)).toBe(screen.getByRole('region', { name: 'Legacy Overview Card' }))
+
+    fireEvent.click(screen.getByRole('tab', { name: /Inbox/ }))
+    await settle()
+    expect(document.querySelector('[data-kettu-region="overview-inbox"]')).toBeTruthy()
+    expect(document.querySelector('.k-slot-card')).toBeNull()
+  })
+
+  it('shows the card on an empty Overview and leaves no block after removal', async () => {
+    useSessionsStore.getState().setAll([])
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    await showOverview()
+    const empty = '[data-kettu-region="overview-empty"]'
+    expect(document.querySelector(empty)).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Legacy Overview Card' })).toBeTruthy()
+
+    act(() => {
+      const local = usePluginSurfacesStore.getState().byHost['']!
+      usePluginSurfacesStore.setState({
+        byHost: { '': { ...local, plugins: [], installed: [], slots: {} } },
+      })
+    })
+    expect(document.querySelector('.k-slot-cards')).toBeNull()
+    expect(document.querySelector(empty)!.nextElementSibling).toBeNull()
+  })
+
   it('loads cleanly with Inbox without crashing or rendering a slot card', async () => {
     render(
       <TooltipProvider>
@@ -121,8 +172,7 @@ describe('retired overview.card plugin slot', () => {
     expect(document.querySelector('.k-slot-card')).toBeNull()
   })
 
-  // yuyu: Overview still hosts cards, so its slot stays visible in the plugin summary.
-  it('lists overview.card alongside usage.card in Marketplace summaries', () => {
+  it('lists overview.card and usage.card in Marketplace summaries', () => {
     const t = i18n.getFixedT('en', 'marketplace')
     const contents = makePluginContents([
       {

@@ -33,6 +33,7 @@ import {
   type PluginInstallStay,
 } from '@shared/marketplace-computers'
 import {
+  PLUGIN_PLAN_MS,
   declaredSettings,
   missingSettings,
   settingTitle,
@@ -58,7 +59,7 @@ import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { storageBytes } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
@@ -568,6 +569,8 @@ const intoView = (box: HTMLElement | null): void => box?.scrollIntoView({ block:
 /** The one card an install asks for: what it adds, where it connects, what its script may do. */
 export function PluginConsent({
   plan,
+  inspectedAt,
+  onRecheck,
   meta,
   stay,
   onInstalled,
@@ -578,6 +581,8 @@ export function PluginConsent({
   onCancelRest,
 }: {
   plan: PluginPlan
+  inspectedAt?: number
+  onRecheck?: () => Promise<PluginPlan | null>
   meta: PluginMeta
   /** Keeps the current page open instead of opening the plugin's page after installing. */
   stay?: PluginInstallStay
@@ -652,6 +657,31 @@ export function PluginConsent({
     releaseInitialPlan()
     onClose()
   }
+  const installReviewed = async () => {
+    if (!onRecheck) return installPlan(scope, plan)
+    if (inspectedAt === undefined || Date.now() - inspectedAt < PLUGIN_PLAN_MS) {
+      try {
+        return await installPlan(scope, plan)
+      } catch (e) {
+        // A fifth inspection can evict an earlier token before its time limit.
+        if (errorCode(e) !== 'not_found') throw e
+      }
+    }
+    onInFlightChange?.(false)
+    const fresh = await onRecheck()
+    if (!fresh) return null
+    if (!mountedRef.current) {
+      discardPlan(scope, fresh.token)
+      return null
+    }
+    onInFlightChange?.(true)
+    try {
+      return await installPlan(scope, fresh)
+    } catch (e) {
+      discardPlan(scope, fresh.token)
+      throw e
+    }
+  }
   const install = async () => {
     if (busy || needsUpgrade || plan.blocked !== null) return
     if (folds.interceptAllow(true)) return
@@ -659,7 +689,8 @@ export function PluginConsent({
     onInFlightChange?.(true)
     setError(null)
     try {
-      const plugin = await installPlan(scope, plan)
+      const plugin = await installReviewed()
+      if (!plugin) return
       done.current = true
       onSettled?.()
       useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))

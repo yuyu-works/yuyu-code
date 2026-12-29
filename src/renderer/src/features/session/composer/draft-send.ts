@@ -17,10 +17,22 @@ import { emitAppEvent } from '@renderer/app/events'
 import { askWhetherSent } from '@renderer/lib/send-once'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { commentsOf, keepComments, removeComments } from '@renderer/stores/reply-comments'
-import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
-import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-annotations'
-import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
-import { quoteFingerprint, setDraftQuotes } from './draft-quotes'
+import {
+  draftArtifactAttachments,
+  hydrateDraftArtifactAttachments,
+  setDraftArtifactAttachments,
+} from './artifact-attachments'
+import {
+  draftBrowserAnnotations,
+  hydrateDraftBrowserAnnotations,
+  setDraftBrowserAnnotations,
+} from './browser-annotations'
+import {
+  draftDelegateTarget,
+  hydrateDraftDelegateTarget,
+  setDraftDelegateTarget,
+} from './delegation'
+import { hydrateDraftQuotes, quoteFingerprint, setDraftQuotes } from './draft-quotes'
 import {
   clearDraft,
   type DraftPendingSend,
@@ -32,11 +44,11 @@ import {
   writeDraft,
   writePendingSend,
 } from './drafts'
-import { setDraftHostMentions } from './host-mentions'
-import { setDraftModelMentions } from './model-mentions'
-import { setDraftMentions } from './plugin-mentions'
+import { hydrateDraftHostMentions, setDraftHostMentions } from './host-mentions'
+import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
+import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
-import { setDraftSessionMentions } from './session-mentions'
+import { hydrateDraftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import type { Taken } from './use-prompt-box'
 
 type Message = Pick<
@@ -82,6 +94,30 @@ export function showsDraft(draft: string, text: () => string): () => void {
     shown.delete(text)
     if (shown.size === 0 && boxes.get(draft) === shown) boxes.delete(draft)
   }
+}
+
+/** A box or a file being added can be ahead of the stored draft. */
+export function canRestoreDraft(draft: string): boolean {
+  return (
+    !readDraft(draft) &&
+    !draftAttachments(draft).length &&
+    ![...(boxes.get(draft) ?? [])].some((text) => text())
+  )
+}
+
+export function showRestoredDraft(draft: string, hostId: string): void {
+  if (!boxes.has(draft)) return
+  hydrateDraftMentions(draft)
+  hydrateDraftQuotes(draft)
+  hydrateDraftSessionMentions(draft)
+  hydrateDraftModelMentions(draft)
+  hydrateDraftHostMentions(draft)
+  hydrateDraftArtifactAttachments(draft)
+  hydrateDraftBrowserAnnotations(draft)
+  hydrateDraftDelegateTarget(draft)
+  emitAppEvent({ kind: 'draft-written', draft })
+  emitAppEvent({ kind: 'send-state', draft, state: pendingSendStateOf(draft) })
+  watchDraftSend(draft, hostId)
 }
 
 function stillHolds(draft: string, message: string): boolean {

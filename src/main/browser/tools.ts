@@ -87,7 +87,13 @@ function isName(value: string): value is BrowserToolName {
   return (BROWSER_TOOL_NAMES as readonly string[]).includes(value)
 }
 
+interface PreparingAsk {
+  callId: number
+  answer?: { outcome: ControlOutcome; tab: string | null }
+}
+
 export class BrowserTools {
+  private readonly preparingAsks = new Map<string, PreparingAsk>()
   readonly controls: SurfaceControls
   readonly cdp: BrowserCdp
   /** Sessions that already had their page opened for an agent's navigation. */
@@ -252,7 +258,11 @@ export class BrowserTools {
     if (tabId !== undefined && tabId !== null && this.currentControlledTab(sessionId) !== tabId) {
       return false
     }
-    return this.controls.answer(sessionId, outcome)
+    if (this.controls.answer(sessionId, outcome)) return true
+    const ask = this.preparingAsks.get(sessionId)
+    if (tabId != null || !ask || ask.answer) return false
+    ask.answer = { outcome, tab: this.currentControlledTab(sessionId) }
+    return true
   }
 
   private isIsolated(sessionId: string, explicitIsolated = false): boolean {
@@ -284,16 +294,18 @@ export class BrowserTools {
 
   /** The turn that used the session's page ended: the page is nobody's, and waiting calls end. */
   turnEnded(sessionId: string): void {
+    this.preparingAsks.delete(sessionId)
     this.controls.turnEnded(sessionId)
     this.deps.external?.turnEnded(sessionId)
   }
 
+  activeSessions(): string[] {
+    return [...new Set([...this.controls.keys(), ...this.preparingAsks.keys()])]
+  }
+
   /** The agent host went away: no turn uses any page now. */
-  endTurns(sessionIds: readonly string[] = this.controls.keys()): void {
-    for (const sessionId of sessionIds) {
-      this.controls.turnEnded(sessionId)
-      this.deps.external?.turnEnded(sessionId)
-    }
+  endTurns(sessionIds: readonly string[] = this.activeSessions()): void {
+    for (const sessionId of sessionIds) this.turnEnded(sessionId)
   }
 
   /** Whether an input event a tab's page reports right now is the agent's own. */
@@ -318,6 +330,7 @@ export class BrowserTools {
 
   /** The session's page crashed or stopped responding: its call in flight fails now. */
   pageFailed(sessionId: string, kind: 'crashed' | 'unresponsive', message: string): void {
+    this.preparingAsks.delete(sessionId)
     this.cdp.pageFailed(sessionId, kind, message)
   }
 
@@ -361,6 +374,7 @@ export class BrowserTools {
   }
 
   private bumpClosed(sessionId: string): void {
+    this.preparingAsks.delete(sessionId)
     if (!this.closingByAgent.has(sessionId)) {
       this.closeGeneration.set(sessionId, (this.closeGeneration.get(sessionId) ?? 0) + 1)
     }
@@ -370,7 +384,20 @@ export class BrowserTools {
    * Runs a call the agent host forwarded, and answers its result or error. `waiting` hears that
    * the call waits on a new origin, in place of `deps.waiting`, for a call of another host's.
    */
-  async call(
+  async call(...params: Parameters<BrowserTools['runCall']>): Promise<BrowserCallAnswer> {
+    const [callId, sessionId, tool] = params
+    if (tool !== 'browser_ask_user') return this.runCall(...params)
+    // The thread offers Done and Skip before either tab preparation or the origin check.
+    const ask: PreparingAsk = { callId }
+    this.preparingAsks.set(sessionId, ask)
+    try {
+      return await this.runCall(...params)
+    } finally {
+      if (this.preparingAsks.get(sessionId) === ask) this.preparingAsks.delete(sessionId)
+    }
+  }
+
+  private async runCall(
     callId: number,
     sessionId: string,
     tool: string,
@@ -387,6 +414,7 @@ export class BrowserTools {
     },
   ): Promise<BrowserCallAnswer> {
     const startedAt = Date.now()
+    const ask = tool === 'browser_ask_user' ? this.preparingAsks.get(sessionId) : undefined
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
@@ -486,6 +514,17 @@ export class BrowserTools {
         waiting: wait,
       }
       const callOpts = {
+        takeEarlyAnswer: () => {
+          if (!ask || ask.callId !== callId || this.preparingAsks.get(sessionId) !== ask) {
+            throw new ControlWait('gone')
+          }
+          this.preparingAsks.delete(sessionId)
+          const tab = ask.answer?.tab
+          if (tab != null && tab !== this.currentControlledTab(sessionId)) {
+            throw new ControlWait('gone')
+          }
+          return ask.answer?.outcome
+        },
         isWaiting: () => waits > 0,
         onWaitChange: (listener: (waiting: boolean) => void) => {
           waitListeners.add(listener)

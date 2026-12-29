@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentsApi,
@@ -14,14 +14,18 @@ import type {
   BotTargetAccessEntry,
   BotWorkRequestEntry,
   PendingPermission,
+  ProjectMcpEntry,
   ToolEntry,
   ToolKind,
 } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
-import { resetInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
+import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
+import { entryToInboxItem, isEntryWaiting } from '@renderer/features/inbox/requests-model'
+import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { resetSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -256,6 +260,30 @@ function renderRow({
 }
 
 describe('ChatWaitingRow', () => {
+  it('leaves cancelled Bot work out of the count for today, as its list does', () => {
+    const now = new Date(2026, 11, 23, 15).getTime()
+    function request(id: string, overrides: Partial<BotRequest>): BotRequest {
+      return {
+        id,
+        botId: BOT_ID,
+        title: id,
+        status: 'running',
+        createdAt: now - 60_000,
+        updatedAt: now,
+        startedAt: now - 50_000,
+        endedAt: null,
+        archivedAt: null,
+        ...overrides,
+      } as BotRequest
+    }
+    const requests = [
+      request('works', {}),
+      request('done', { status: 'delivered', endedAt: now }),
+      request('cancelled', { status: 'cancelled', endedAt: now }),
+    ]
+    expect(botTodayCount(botTaskLists(requests, now), now)).toBe(2)
+  })
+
   it('shows the waiting question or command approval in English', async () => {
     const fullQuestion = 'Should we cut v0.2.15 now? Release notes are ready.'
     installRequestsMock(async () => ({
@@ -442,6 +470,28 @@ describe('ChatWaitingRow', () => {
       'Should we notify the release channel?',
     )
     expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+
+    const { chatShown } = useBotsStore.getState()
+    const { target } = useRevealStore.getState()
+    try {
+      act(() => {
+        useBotsStore.getState().showChat(BOT_ID, 'other')
+        useRevealStore.setState({ target: null })
+      })
+      fireEvent.click(view.container.querySelector('.kbp-ask__acts button')!)
+      expect(useBotsStore.getState().chatShown[BOT_ID]).toBe('main')
+      const shown = { sessionId: SESSION_ID, entryId: 'direct-q-1' }
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+
+      act(() => useRevealStore.setState({ target: null }))
+      fireEvent.keyDown(view.container.querySelector('.kbp-ask')!, { key: 'Enter' })
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+    } finally {
+      act(() => {
+        useBotsStore.setState({ chatShown })
+        useRevealStore.setState({ target })
+      })
+    }
   })
 
   it('falls back to the chat title while loading, offline, or when reading fails', async () => {
@@ -559,5 +609,96 @@ describe('ChatWaitingRow', () => {
     expect(deleteNode?.textContent).not.toContain('top-secret')
     expect(deleteNode?.getAttribute('title')).toBe('delete_credential')
     expect(deleteNode?.getAttribute('title')).not.toContain('top-secret')
+  })
+})
+
+describe('Inbox request titles', () => {
+  it('excludes notices and completed project setup cards', () => {
+    const entry: ProjectMcpEntry = {
+      kind: 'project_mcp',
+      id: 'pmcp-1',
+      servers: [{ name: 'local-tool', target: 'npx tool' }],
+      decision: null,
+      after: null,
+    }
+    const notice: ProjectMcpEntry = { ...entry, notice: true }
+    const summary = makeSummary()
+    expect(isEntryWaiting(notice)).toBe(false)
+    expect(entryToInboxItem(notice, summary, 1)).toBeNull()
+    expect(isEntryWaiting(entry)).toBe(true)
+    expect(entryToInboxItem(entry, summary, 1)?.entryId).toBe(entry.id)
+    expect(isEntryWaiting({ ...entry, decision: 'skip' })).toBe(false)
+  })
+
+  it('keeps JSON parameters out of execute and delete titles', () => {
+    const tool = (kind: ToolKind, title: string, rawInput: string) =>
+      entryToInboxItem(toolApprovalEntry('tool', kind, title, rawInput), makeSummary(), 1)
+    const secret = '{"secret":"top-secret"}'
+    const execute = tool('execute', 'Run vault_lookup', secret)
+    expect(execute?.title).toBe('vault_lookup')
+    expect(execute?.title).not.toContain('top-secret')
+    expect(execute?.monoTitle).toBe(false)
+    const labeled = tool(
+      'execute',
+      'Run vault_lookup',
+      '{"secret":"top-secret","toolSummary":"Check signing key"}',
+    )
+    expect(labeled?.title).toBe('Check signing key')
+    expect(labeled?.title).not.toContain('top-secret')
+    const deleted = tool('delete', 'delete_credential', secret)
+    expect(deleted?.title).toBe('delete_credential')
+    expect(deleted?.title).not.toContain('top-secret')
+    const command = tool('execute', 'Bash', 'pnpm test')
+    expect(command?.title).toBe('pnpm test')
+    expect(command?.monoTitle).toBe(true)
+  })
+
+  it('uses the built-in display names in session and delegated request titles', () => {
+    const summary = makeSummary()
+    const title = (entry: ToolEntry | BotWorkRequestEntry) =>
+      entryToInboxItem(entry, summary, 1)?.title
+    const mixed = title(
+      toolApprovalEntry('mixed', 'other', 'kettu.a_tool_added_later, github.search_issues'),
+    )
+    expect(mixed).toContain('a_tool_added_later')
+    expect(mixed).toContain('github: search_issues')
+    expect(mixed).not.toMatch(/kettu/i)
+    const mcp = toolApprovalEntry('mcp', 'execute', 'mcp__kettu__browser_click', '{"ref":"e1"}')
+    expect(title(mcp)).not.toMatch(/kettu/i)
+
+    const toolName = 'kettu: read_kettu_guide'
+    for (const entry of [
+      toolApprovalEntry('tool', 'other', toolName),
+      { ...escalatedWorkEntry('work', ''), toolKind: 'other' as const, toolTitle: toolName },
+    ]) {
+      const serverTitle = (server: string) =>
+        title({
+          ...entry,
+          permission: {
+            ...permission('elicit'),
+            elicitation: { kind: 'form', server, message: '', fields: [] },
+          },
+        })
+      expect(serverTitle('kettu')).not.toMatch(/kettu/i)
+      expect(serverTitle('kettu-fork')).toContain('kettu-fork')
+      const question = title({
+        ...entry,
+        permission: {
+          ...permission('q'),
+          questions: [
+            {
+              header: '',
+              question: '',
+              multiSelect: false,
+              options: [],
+              allowsText: false,
+              secret: false,
+            },
+          ],
+        },
+      })
+      expect(question).toContain('read_guide')
+      expect(question).not.toMatch(/kettu/i)
+    }
   })
 })

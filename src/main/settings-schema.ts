@@ -183,7 +183,7 @@ import {
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import { isLimitRule } from '@shared/at-limit'
-import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
+import { IDLE_SESSIONS_FIELDS, restoreIdleCompaction } from './settings-schema-idle'
 import { NOTIFICATIONS_FIELDS } from './settings-schema-notifications'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
@@ -3569,6 +3569,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     }
     const fields: Record<string, Check> = SECTION_FIELDS[section]
     const target = settings[section] as Record<string, unknown>
+    if (section === 'idleSessions') restoreIdleCompaction(value, target, raw.idleCompactVersion)
     // yuyu: 0.2.6 and earlier showed the pins or the Bots of every computer in one list; whoever
     // chose that keeps one list, which is now a single choice for the whole sidebar.
     if (
@@ -3616,6 +3617,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       const problem = check(value[key], `${section}.${key}`)
       if (problem) problems.push(problem)
       else target[key] = value[key]
+    }
+    if (section === 'general' && value.runningSendChoice === 'quickReply') {
+      if (value.runningSend === 'queue') target.runningSend = 'quickReply'
     }
     if (section === 'appearance') {
       const hasAnyToolbar =

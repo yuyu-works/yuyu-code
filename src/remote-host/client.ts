@@ -1915,18 +1915,11 @@ class HostLink {
       return
     }
     if (result.kind !== 'open') {
-      if (route && forward) {
-        await forward.settle(500, trying.signal)
-        if (this.closed || this.trying !== trying) return
-      }
+      if (route && forward) return this.failedSsh(route, forward, trying)
       this.trying = null
-      const sshFailure = route
-        ? sshConnectionFailure(forward!.problem(), forward!.detail())
-        : undefined
-      if (route && this.mayAskPort(forward!.problem())) return this.askPort(route, sshFailure)
       if (wslRoute && this.mayAskWslPort(wslForward!.problem())) return this.askWslPort(wslRoute)
       const problem = result.kind === 'unreachable' ? result.relay : undefined
-      return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined), sshFailure)
+      return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined))
     }
     this.trying = null
     if ('relay' in result.via) this.lastRelay = result.via.relay
@@ -2746,28 +2739,51 @@ class HostLink {
     this.standby = this.setAside(result.channel, result.via)
   }
 
-  /**
-   * Whether to ask the daemon for its port: once between two connections, when ssh got through
-   * but the channel did not, as when the daemon started again on another port.
-   */
+  /** Only a refused or silent forward may mean the daemon moved to a different port. */
   private mayAskPort(problem: SshProblem | null): boolean {
-    return !this.askedPort && (problem === 'refused' || problem === null)
+    return problem === 'refused' || problem === null
   }
 
-  /** Runs the setup script for the port alone, and tries it at once when it changed. */
-  private async askPort(route: SshRoute, initialFailure?: SshConnectionFailure): Promise<void> {
-    this.askedPort = true
-    const trying = (this.trying = new AbortController())
-    const setup = await this.client.sshSetup(route, null, trying.signal)
-    if (this.trying !== trying) return
-    this.trying = null
-    const info = setup?.report.host
-    const host = this.host
-    if (host?.ssh && info && info.publicKey === host.publicKey && info.port !== host.ssh.port) {
-      this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
-      return this.connect()
+  /** Collect late diagnostics while checking the daemon's port once per connection. */
+  private async failedSsh(
+    route: SshRoute,
+    forward: SshForward,
+    trying: AbortController,
+  ): Promise<void> {
+    const settled = forward.settle(500, trying.signal)
+    let setupFailure: SshConnectionFailure | undefined
+    if (!this.askedPort && this.mayAskPort(forward.problem())) {
+      this.askedPort = true
+      // Late SSH errors take precedence over a pending probe and leave the next try eligible.
+      void settled.then(() => {
+        if (this.trying !== trying || this.mayAskPort(forward.problem())) return
+        this.askedPort = false
+        trying.abort()
+      })
+      const setup = await this.client.sshSetup(route, null, trying.signal)
+      if (this.closed || this.trying !== trying) return
+      setupFailure = sshSetupConnectionFailure(setup)
+      const info = setup?.report.host
+      const host = this.host
+      if (
+        host?.ssh &&
+        info &&
+        info.publicKey === host.publicKey &&
+        info.port !== host.ssh.port &&
+        !setupFailure &&
+        this.mayAskPort(forward.problem())
+      ) {
+        this.trying = null
+        this.client.options.hosts.update(this.id, { ssh: { ...host.ssh, port: info.port } })
+        return this.connect()
+      }
     }
-    this.failed(undefined, sshSetupConnectionFailure(setup) ?? initialFailure)
+    await settled
+    if (this.closed || this.trying !== trying) return
+    this.trying = null
+    const problem = forward.problem()
+    const failure = sshConnectionFailure(problem, forward.detail())
+    this.failed(undefined, this.mayAskPort(problem) ? (setupFailure ?? failure) : failure)
   }
 
   private mayAskWslPort(problem: WslProblem | null): boolean {

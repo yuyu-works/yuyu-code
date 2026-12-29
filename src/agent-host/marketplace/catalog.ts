@@ -3,9 +3,7 @@
 
 import path from 'node:path'
 import {
-  EXA_KEYLESS_MCP_URL,
   EXA_MCP_ID,
-  EXA_OAUTH_MCP_URL,
   FIGMA_LOCAL_MCP_URL,
   FIGMA_MCP_ID,
   MARKET_KEPT_MS,
@@ -19,7 +17,7 @@ import { hostFetch } from '../network'
 import { isPublicHost } from '../plugin-runtime/network'
 import { JsonFile, type LogFn } from '../storage'
 import { LocalizedError, logText } from '../localized-error'
-import { catalogServer as readCatalogServer, REGISTRY_URL, type Listing } from './registry'
+import { catalogServer, REGISTRY_URL, type Listing } from './registry'
 
 const SEARCH_MS = 5 * 60_000
 const SEARCHES = 50
@@ -390,22 +388,6 @@ function matchesCuratedMetadata(id: string, listing: Listing, key: string): bool
 
 function curatedEntry(id: string, entries: Record<string, unknown>): unknown {
   return LISTINGS[id]?.entry ?? (Object.hasOwn(entries, id) ? entries[id] : undefined)
-}
-
-/** Only Exa's standard public endpoint needs the login query. Keep registry headers intact. */
-function catalogServer(entry: unknown, listing?: Listing): CatalogServer | null {
-  const server = readCatalogServer(entry, listing)
-  if (
-    server?.id !== EXA_MCP_ID ||
-    server.spec.type !== 'http' ||
-    server.spec.url !== EXA_KEYLESS_MCP_URL
-  ) {
-    return server
-  }
-  return {
-    ...server,
-    spec: { ...server.spec, url: EXA_OAUTH_MCP_URL, oauth: { flow: 'browser' } },
-  }
 }
 
 /** Builds the sections from bundled entries and registry replies. */

@@ -2,7 +2,7 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
-import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { cutText } from '@shared/whole-text'
 import { HostError, isHostError } from '../errors'
@@ -14,6 +14,7 @@ import {
   BOT_DELIVERY_SUMMARY_CHARS,
   botDeliveryCanAct,
   botDeliveryHasSteps,
+  botDeliveryInto,
   botDeliveryMerged,
   botDeliveryPr,
   botDeliveryStuck,
@@ -174,14 +175,30 @@ export function deliveryFromReport(
     change.files === 0 &&
     change.uncommitted === 0
   // Steps reported before keep their state unless the session reports them again. After a waiting
-  // card was handled outside the card (passedAt), drop unfinished/failed steps from the superseded
+  // card was handled outside the card, drop unfinished/failed steps from the superseded
   // attempt while preserving any steps that already completed.
   const previousSteps =
-    previous?.passedAt !== undefined
+    previous?.passedAt !== undefined || previous?.passedInChat
       ? (previous.steps ?? []).filter((step) => step.state === 'done')
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
-  for (const step of report.steps) known.set(step.kind, step)
+  const into = known.get('merge')?.into
+  const nextInto = report.steps.find((step) => step.kind === 'merge')?.into
+  const retargeted =
+    into !== undefined &&
+    nextInto !== undefined &&
+    normalizeWorktreeBaseBranch(into) !== normalizeWorktreeBaseBranch(nextInto)
+  const pr = known.get('pr')?.pr
+  const nextPr = report.steps.find((step) => step.kind === 'pr')?.pr
+  if (retargeted) known.delete('pr')
+  const replaced = pr !== undefined && nextPr !== undefined && pr !== nextPr
+  if ((retargeted || replaced) && known.has('ci')) {
+    known.set('ci', { kind: 'ci', state: 'todo' })
+  }
+  // A status-only report must not turn the old PR into a candidate for another branch.
+  for (const step of report.steps) {
+    known.set(step.kind, step.kind === 'merge' && !step.into && into ? { ...step, into } : step)
+  }
   const progressedReported = [...known.values()].some(
     (step) => step.kind !== 'cleanup' && step.state !== 'todo',
   )
@@ -257,7 +274,10 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
  */
 export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery {
   const marked = { ...delivery, stoppedAt: now }
-  return botDeliveryStuck(marked) && !botDeliveryStuck(delivery) ? marked : delivery
+  if (delivery.stoppedAt !== undefined || !botDeliveryStuck(marked)) return delivery
+  return !botDeliveryStuck(delivery) || delivery.steps.some((step) => step.state === 'running')
+    ? marked
+    : delivery
 }
 
 /**
@@ -293,20 +313,40 @@ export function deliveryPassed(
     ? botDeliveryWaits(delivery) || delivery.triaging === true
     : botDeliveryCanAct(delivery) || delivery.triaging === true
   if (!eligible) return delivery
-  const next: BotDelivery = {
-    ...delivery,
-    passedAt: now,
-    ...(inChat ? { passedInChat: true as const } : {}),
+  const next = { ...delivery }
+  if (inChat) {
+    next.passedInChat = true
+    delete next.passedAt
+  } else {
+    next.passedAt = now
+    delete next.passedInChat
+    delete next.stoppedAt
   }
-  if (!inChat) delete next.passedInChat
-  delete next.stoppedAt
   delete next.triaging
   return next
+}
+
+/** A PR and its checks belong to the target of the previous attempt. */
+export function deliveryChangesTarget(delivery: BotDelivery): boolean {
+  const into = botDeliveryInto(delivery)
+  return into !== undefined && normalizeWorktreeBaseBranch(into) !== delivery.base
 }
 
 /** A session's delivery with the answers its Bot's home has; what the session reported stays. */
 export function deliverySynced(current: BotDelivery | undefined, home: BotDelivery): BotDelivery {
   const next = { ...(current ?? home) }
+  // A retry and its send rollback replace the plan for that report only. Even on the same
+  // branch a worker reporting just the next step must not inherit the previous failed step.
+  if (
+    current?.reportedAt === home.reportedAt &&
+    (home.choice === 'merge' ||
+      home.choice === 'push_pr' ||
+      current.choice === 'merge' ||
+      current.choice === 'push_pr')
+  ) {
+    next.steps = home.steps
+    next.base = home.base
+  }
   if (home.held) next.held = true
   else delete next.held
   if (home.choice) next.choice = home.choice
@@ -315,7 +355,7 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
   else delete next.cleanedAt
   if (home.triaging === true) next.triaging = true
   else delete next.triaging
-  if (home.passedAt !== undefined) next.passedAt = home.passedAt
+  if (home.passedAt !== undefined && !home.passedInChat) next.passedAt = home.passedAt
   else delete next.passedAt
   if (home.passedInChat === true) next.passedInChat = true
   else delete next.passedInChat
@@ -339,25 +379,32 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'push_pr': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
+      const pr = deliveryChangesTarget(delivery) ? null : botDeliveryPr(delivery)
       return {
         ...delivery,
         choice: 'push_pr',
         steps: [
           existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
-          { kind: 'pr', state: 'todo' },
+          { kind: 'pr', state: 'todo', ...(pr !== null ? { pr } : {}) },
         ],
       }
     }
     case 'merge': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
-      const existingPr = delivery.steps.find((step) => step.kind === 'pr')
+      if (!delivery.base) {
+        const target = normalizeWorktreeBaseBranch(botDeliveryInto(delivery))
+        if (target && isValidBaseRef(target)) delivery.base = target
+      }
+      const retargeted = deliveryChangesTarget(delivery)
+      const existingPr = retargeted ? undefined : delivery.steps.find((step) => step.kind === 'pr')
       const existingCi = delivery.steps.find((step) => step.kind === 'ci')
-      const existingMerge = delivery.steps.find((step) => step.kind === 'merge')
-      const into = existingMerge?.into ?? delivery.base ?? undefined
+      const into = delivery.base
       const steps: BotDeliveryStep[] = [
         existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
       ]
-      if (existingPr && (existingPr.state === 'done' || existingPr.pr !== undefined)) {
+      if (retargeted && existingCi) {
+        steps.push({ kind: 'ci', state: 'todo' })
+      } else if (existingPr && (existingPr.state === 'done' || existingPr.pr !== undefined)) {
         steps.push(existingPr)
         if (existingCi) {
           steps.push(existingCi.state === 'done' ? existingCi : { kind: 'ci', state: 'todo' })
@@ -423,6 +470,9 @@ export function deliveryNextText(delivery: BotDelivery): string {
   ) {
     return 'Recorded. All reported delivery steps are done; end your turn with a short note.'
   }
+  if (!delivery.held && (delivery.choice === 'merge' || delivery.choice === 'push_pr')) {
+    return `Recorded. ${baseDeliveryActionText(delivery.choice, delivery)}`
+  }
   const hold = delivery.held
     ? ' The user asked you to hold before merging: do not merge; stop once the steps before the merge are done.'
     : ''
@@ -450,21 +500,34 @@ export function deliveryActionText(
 function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery): string | null {
   const base = delivery.base ?? 'the base branch'
   switch (action) {
-    case 'push_pr':
+    case 'push_pr': {
+      const pr = botDeliveryPr(delivery)
+      const check =
+        pr === null
+          ? ''
+          : `Check PR #${pr} with gh first. Only consider it if both branches match. ` +
+            'If a matching PR was merged, stop and report that. ' +
+            'If it was closed unmerged, check for a replacement before opening another. '
       return (
         `[${PRODUCT_NAME}] The user chose to push this change and open a pull request into ${base}. ` +
-        'Push the branch and open the pull request with git and gh, report each step with ' +
+        check +
+        'Push the branch with git. Reuse any matching open PR from this branch into the target ' +
+        'branch, or open one with gh if none exists. Report each step with ' +
         'report_delivery (push, then pr with its number), and do not merge it.'
       )
+    }
     case 'merge': {
       const pr = botDeliveryPr(delivery)
-      return pr !== null
-        ? `[${PRODUCT_NAME}] The user chose to merge pull request #${pr} into ${base}. Merge it the way ` +
-            'this project merges, with git and gh, and report each step with report_delivery ' +
-            `(keeping PR #${pr}, then merge). ${PRODUCT_NAME} removes the worktree afterwards.`
-        : `[${PRODUCT_NAME}] The user chose to merge this change into ${base}. Merge it the way this ` +
-            'project merges, with git and gh, and report each step with report_delivery (push, then ' +
-            `merge). ${PRODUCT_NAME} removes the worktree afterwards.`
+      const change = pr === null ? 'this change' : `pull request #${pr}`
+      const ci = delivery.steps.some((step) => step.kind === 'ci' && step.state === 'todo')
+      return (
+        `[${PRODUCT_NAME}] The user chose to merge ${change} into ${base}. ` +
+        'Only reuse a PR and its checks if gh confirms both source and target branches match. ' +
+        (ci ? 'Recheck CI for this target before merging. ' : '') +
+        'Merge it the way this project merges, with git and gh, and report each step with ' +
+        'report_delivery (push or confirm the matching PR, then merge). ' +
+        `${PRODUCT_NAME} removes the worktree afterwards.`
+      )
     }
     case 'hold':
       return (
@@ -516,8 +579,9 @@ const DELIVERY_HEADING_RE =
 const PERSONA_LINE_RE =
   /^(?:you\s+(?:are|only|act\s+as|serve\s+as)\b|your\s+(?:role|job|responsibility|responsibilities|duty|duties)\s+(?:is|are)\b|as\s+(?:a|an|the|my)\b|act\s+as\b|你(?:是|只|作为|担任|主要负责|专门负责|的职责|的角色|的定位)|作为(?:我的|一个|一名|本)?)/i
 
+// Tool names can also be the stem of a source or test file in a verification command.
 const ORCHESTRATION_TOOL_RE =
-  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b/i
+  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b(?!\.(?:test|spec|[cm]?[jt]sx?|py|go|rs|sh|kt|swift)\b)/i
 
 const NON_WORKER_CONTEXT_RE =
   /\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
@@ -561,6 +625,35 @@ function isOrchestrationFenceLine(line: string): boolean {
     NON_WORKER_CONTEXT_RE.test(line) ||
     IMPERATIVE_DISPATCH_RE.test(line)
   )
+}
+
+// Strip only standalone routing or reporting instructions. An unfamiliar clause
+// may contain a prerequisite for pushing, merging or releasing the work.
+const SEPARATE_COORDINATOR_CLAUSES = [
+  /^(?:不必|无需|不用)(?:使?用|调用)?\s*send_message\s*请示$/i,
+  /^(?:使?用|调用)\s*start_session\s*派发工作会话$/i,
+  /^(?:then\s+)?(?:call|use)\s+send_message\s+to\s+report\s+(?:status|progress)$/i,
+]
+
+// A coordinator clause can share a list item with a worker's own delivery instructions.
+function deliveryClauses(line: string): string {
+  if (!ORCHESTRATION_TOOL_RE.test(line)) return line
+  const content = line.trimStart().replace(LEADING_MARKERS_RE, '')
+  const parts: string[] = []
+  for (const part of content.split(/(?<=[,，;；。])/)) {
+    if (!ORCHESTRATION_TOOL_RE.test(part)) {
+      parts.push(part)
+      continue
+    }
+    const clause = part
+      .trim()
+      .replace(/`/g, '')
+      .replace(/[,，;；。.]+$/, '')
+    if (!SEPARATE_COORDINATOR_CLAUSES.some((pattern) => pattern.test(clause))) return line
+  }
+  const kept = parts.join('').trim()
+  if (!DELIVERY_LINE_RE.test(kept)) return line
+  return line.slice(0, -content.length) + kept.replace(/[,，;；]$/, '')
 }
 
 function isOrchestrationOrPersonaLine(trimmed: string, inDeliverySection = false): boolean {
@@ -780,14 +873,16 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 
     const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
     const indent = indentWidth(rawLine)
+    const line = deliveryClauses(rawLine)
+    const worker = line.trim()
     if (blockState !== null) {
       if (indent > blockState.indent) {
         if (blockState.kind === 'skip') continue
-        if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+        if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
           if (LIST_ITEM_RE.test(trimmed)) blockState = { kind: 'skip', indent }
           continue
         }
-        pushKeptLine(rawLine)
+        pushKeptLine(line)
         continue
       }
       blockState = null
@@ -796,20 +891,20 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
     if (currentMode === 'excluded' || currentMode === 'work_rules') continue
 
     const isList = LIST_ITEM_RE.test(trimmed)
-    if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+    if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
       if (isList) blockState = { kind: 'skip', indent }
       continue
     }
 
     if (currentMode === 'delivery') {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
       continue
     }
 
-    const content = trimmed.replace(LEADING_MARKERS_RE, '')
+    const content = worker.replace(LEADING_MARKERS_RE, '')
     if (DELIVERY_LINE_RE.test(content)) {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
     }
   }
