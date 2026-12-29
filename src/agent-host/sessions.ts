@@ -2134,7 +2134,6 @@ export class SessionManager {
     this.now = clock.now
     this.atLimit = new AtLimitController({
       deps,
-      nonLimitFailedTurns: this.nonLimitFailedTurns,
       records: this.records,
       live: this.live,
       now: this.now,
@@ -29025,7 +29024,6 @@ export class SessionManager {
       delete record.noForkRewind
       delete record.manualContinue
       delete record.cancelledLimit
-      this.nonLimitFailedTurns.delete(live.id)
       this.atLimit.clearSession(live.id)
       if (back) {
         record.acpSessionId = back.acpSessionId
@@ -31739,8 +31737,7 @@ export class SessionManager {
     // What waits for the user does not hold up what comes while the turn runs.
     const { queue, queuePaused } = live.thread.session
     const goesOn = queuePaused && queue.every((item) => this.waitsForUser(live, item))
-    this.nonLimitFailedTurns.delete(live.id)
-    this.atLimit.clearTimer(live.id)
+    this.atLimit.clearTurn(live.id)
     this.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
       this.deps.task?.current?.turnStarted(live.id, { byUser: !byAgent && live.userTurn })
@@ -35494,18 +35491,6 @@ export class SessionManager {
     this.atLimit.updateLimitResets(status)
   }
 
-  private readonly nonLimitFailedTurns = new Set<string>()
-
-  private recordFailedTurn(live: Live, turn: LastTurn, allowLimit: boolean) {
-    live.record.lastTurn = turn
-    if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
-    // yuyu: remember which account hit the quota, even if the user schedules a retry later.
-    if (turn.reason === 'failed' && turn.failureReason === 'usage_limit') {
-      markPause(live.record, this.deps.limitAccount?.(), turn.endedAt)
-    }
-    return this.atLimit.planContinue(live.record, { notify: true })
-  }
-
   /**
    * Carries a session on once the window that stopped its last turn has reset. A window that still
    * holds the model, such as the weekly one behind the 5-hour one, is waited for instead.
@@ -36713,7 +36698,7 @@ export class SessionManager {
       }
     }
     if (processExited) this.convergeSubagentsOnProcessExit(live)
-    const atLimitOutcome = this.recordFailedTurn(live, nextLastTurn, allowLimit)
+    const atLimitOutcome = this.atLimit.recordFailedTurn(live.record, nextLastTurn, allowLimit)
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
@@ -37231,7 +37216,7 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: turn.interSession } : {}),
     })
-    this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
+    this.atLimit.recordFailedTurn(live.record, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
     this.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
@@ -48621,7 +48606,6 @@ export class SessionManager {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)
-        this.nonLimitFailedTurns.delete(item.id)
       }
       const ownSentById = new Map(
         all.map((item) => [item.id, sessionOwnSentRefs(item, this.live.get(item.id))]),
@@ -49124,7 +49108,6 @@ export class SessionManager {
     for (const record of orderedRemoved) {
       await this.decisions.withdrawSessionDecisions(record.id)
       this.atLimit.clearSession(record.id)
-      this.nonLimitFailedTurns.delete(record.id)
     }
     if (orderedRemoved.length > 0) {
       const ownSent = this.ownSentRefsOf(orderedRemoved)
