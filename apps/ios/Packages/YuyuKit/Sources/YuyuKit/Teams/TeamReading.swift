@@ -263,7 +263,7 @@ extension TeamSync {
   // MARK: - What the team's keys open
 
   private func readContent(_ held: Held, _ record: TeamRecord, _ look: Look, projects listed: [String]?) async {
-    let teamKeys = await readKeys(held, record, look, project: nil)
+    let teamKeys = await readKeys(held, record, look, project: nil) ?? held.keys[nil]
     let team = Area(
       held: held, look: look, project: nil, record: record,
       reader: TeamReader(record: record, team: nil, keys: teamKeys), effective: nil)
@@ -331,7 +331,7 @@ extension TeamSync {
 
   /// Fetches the keys this account may have and this phone has not, and keeps them before anything is opened.
   private func readKeys(_ held: Held, _ record: TeamRecord, _ look: Look, project: String?) async
-    -> [UInt64: TeamSecret]
+    -> [UInt64: TeamSecret]?
   {
     let state = record.state
     var usable = held.keys[project]
@@ -360,7 +360,15 @@ extension TeamSync {
         envelopes += page.envelopes
         next = page.nextEpoch.flatMap { $0 > epoch ? $0 : nil }
       }
-    } catch { look.missed(project, error) }
+    } catch {
+      look.missed(project, error)
+      // Retain the last readable project. The ordinary rotation still visits later
+      // projects and its first unread project takes precedence on the next pass.
+      if let project, case .refused(let reason) = error, reason.status == 429 {
+        if held.saved.nextProject == nil { held.saved.nextProject = project }
+        return nil
+      }
+    }
     guard !isOver else { return usable }
     let opened = record.openKeys(envelopes, for: device)
     var keys = held.keys
@@ -439,7 +447,7 @@ extension TeamSync {
     }
     held.saved[id].isLeft = false
 
-    let projectKeys = await readKeys(held, record, look, project: id)
+    guard let projectKeys = await readKeys(held, record, look, project: id) else { return nil }
     let area = Area(
       held: held, look: look, project: id, record: record,
       reader: TeamReader(record: record, team: team, keys: projectKeys), effective: effective)

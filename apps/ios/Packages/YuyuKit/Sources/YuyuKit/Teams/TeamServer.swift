@@ -243,7 +243,10 @@ public struct TeamServer: Sendable {
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw .unreached }
         return answer
       }
-      guard let refusal = Self.refusal(data, response, teamLeave: teamLeave) else { throw .unreached }
+      guard let refusal = Self.refusal(data, response, teamLeave: teamLeave) else {
+        // A plain 429 starts the same wait as a structured response, including on the first read.
+        throw response.statusCode == 429 ? limited : .unreached
+      }
       if refusal.status == 401 {
         guard retryUnauthorized, finalPass == nil, refused == nil else { throw .signInNeeded }
         refused = token
@@ -339,7 +342,9 @@ extension TeamServer {
   func envelopes(_ team: String, project: String? = nil, device: String, from epoch: Int)
     async throws(TeamServerError) -> TeamWire.Envelopes
   {
-    try await get("\(Self.path(team, project))/devices/\(device)/envelopes/from/\(epoch)")
+    // Pages of one project's keys share a wait, never a different project's.
+    let scope = Self.path(team, project)
+    return try await send("GET", "\(scope)/devices/\(device)/envelopes/from/\(epoch)", operation: "read keys \(scope)")
   }
 
   func resources(_ team: String, project: String? = nil) async throws(TeamServerError) -> [TeamWire.Resource] {
