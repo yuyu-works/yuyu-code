@@ -52,7 +52,8 @@ it('keeps a slow dial on bandwidth changes and redials on online', async () => {
   const dial = vi.fn<(signal?: AbortSignal) => Promise<never>>(() => new Promise(() => {}))
   const started = new Error('stop before mounting')
   const start = HostLink.prototype.start
-  vi.spyOn(HostLink.prototype, 'start').mockImplementationOnce(function (this: HostLink) {
+  type Link = InstanceType<typeof HostLink>
+  vi.spyOn(HostLink.prototype, 'start').mockImplementationOnce(function (this: Link) {
     start.call(this)
     throw started
   })

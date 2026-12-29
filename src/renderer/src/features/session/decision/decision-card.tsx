@@ -229,8 +229,8 @@ export function DecisionFullCard({
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
       if (pendingAnswer(entryKey(sessionId, entry.id))) return
-      // The enlarged reader owns the pause from the moment it opens.
-      if (canRespond ? !canRespond() : performance.now() < revision.current.until) return
+      // The reader may still be opening. The shared send hook also guards revisions.
+      if (canRespond?.() === false) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
