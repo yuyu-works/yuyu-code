@@ -29,7 +29,16 @@ struct StatsView: View {
               model.choose(metric: $0)
             }
             if board.needsHours {
-              Text("Reading…").foregroundStyle(Palette.ink3)
+              if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
+                Text("Reading…").foregroundStyle(Palette.ink3)
+              } else if hosts.contains(where: \.state.isConnected) {
+                HStack {
+                  Text("By hour").foregroundStyle(Palette.ink3)
+                  UsageAction(title: Text("Try again")) { model.load() }
+                }
+              } else {
+                Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
+              }
             } else if !board.isPreview {
               UsageTrendCard(
                 board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
@@ -38,7 +47,8 @@ struct StatsView: View {
             }
             if !board.isPreview {
               UsageBreakdownCard(
-                board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
+                board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }),
+                drill: drill)
             }
             if !board.isPreview { UsageActivityCard(board: board) }
             if !board.isPreview, let hours = board.hours {

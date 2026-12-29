@@ -5111,7 +5111,7 @@ public actor RemoteChannel: HostChannel {
     } catch let error as HostRequestError where error.code == "unavailable" {
       throw PushError.unsupported
     }
-    guard let state = NotificationsState(json: result) else { throw PushError.invalidState }
+    guard let state = NotificationsState(json: result, hostVersion: host.version) else { throw PushError.invalidState }
     // A host on the relay is known by the same key there, so its notifications name the same id.
     if let relay = host.relay, relay.id != state.hostId { throw PushError.invalidState }
     if host.signingKey != state.hostKey {
