@@ -885,7 +885,9 @@ describe('ArtifactProjectFiles', () => {
     expect(await store.synced(ID)).toBeNull()
     expect(stopped).toEqual([`${ID} plan.md`])
     const save = { id: ID, version: 2, file: 'plan.md', sync: true }
-    await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({ code: 'conflict' })
+    await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+      code: 'conflict',
+    })
     await store.save({ ...save, replace: true })
     await newVersion('resumed')
     expect(await readFile(file, 'utf8')).toBe('resumed')
