@@ -2150,7 +2150,7 @@ object YuyuStrings {
         m["%@; the preview shows files up to %@."] = "%1\$@；预览只显示 %2\$@ 以内的文件。"
         m["%@: %@"] = "%1\$@：%2\$@"
         m["%@: %@ is outside %lld to %lld."] = "%1\$@：%2\$@ 超出 %3\$lld 到 %4\$lld。"
-        m["%@: %@ used"] = "%1\$@用了%2\$@"
+        m["%@: %@ used"] = "%1\$@用了 %2\$@"
         m["%@: choose a time in the future."] = "%@：选择一个将来的时间。"
         m["%@: choose at least one day."] = "%@：至少选择一天。"
         m["%@: done"] = "%@：已完成"

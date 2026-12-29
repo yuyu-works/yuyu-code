@@ -4145,7 +4145,9 @@ private fun PlanWindowDetailRow(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
+                    text = if (subscriptionPlansEnabled && !window.limit.scope.isNullOrBlank()) {
+                        localizedPlanLimitLabel(window.limit.label.substringBefore(" · "), window.limit.window)
+                    } else localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
                     style = YuyuType.rowTitle,
                     color = colors.ink,
                     maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,

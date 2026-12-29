@@ -1240,7 +1240,7 @@ function brandTable(source) {
     ['Usage windows', '限额窗口'],
     ['Limits are unavailable after the plan ends', '停了以后读不到'],
     ['Last read %@: %@.', '最后一次是%1$@ 读的：%2$@。'],
-    ['%@: %@ used', '%1$@用了%2$@'],
+    ['%@: %@ used', '%1$@用了 %2$@'],
     ['Plan: Try again', '再试'],
     ['Plan stopped · %@', '%@ 发现订阅已停'],
     ['The plan ended or a payment failed.', '没续费，或者扣款没成。'],

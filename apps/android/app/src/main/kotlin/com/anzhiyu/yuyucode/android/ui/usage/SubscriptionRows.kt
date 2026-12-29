@@ -17,12 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -140,8 +142,7 @@ private fun SubscriptionRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth()) {
-                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Layout(modifier = Modifier.weight(1f), content = {
                     Column(Modifier.padding(end = 8.dp)) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
                             itemVerticalAlignment = Alignment.CenterVertically) {
@@ -151,7 +152,24 @@ private fun SubscriptionRow(
                         if (card.isProvider) card.subtitle?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
                         Text(hosts, style = YuyuType.facts, color = colors.ink3)
                     }
-                    if (words != null) DueColumn(words, status.attention(today))
+                    if (words != null) DueLines(words, status.attention(today))
+                }) { children, constraints ->
+                    // Measure both date lines at the full available width before deciding where they fit.
+                    val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                    val identity = children.first().measure(loose)
+                    val dates = children.drop(1).map { it.measure(loose) }
+                    val combined = identity.width + (dates.maxOfOrNull { it.width } ?: 0)
+                    val width = constraints.constrainWidth(combined)
+                    val stacked = combined > width
+                    val dateTop = if (stacked) identity.height + 4.dp.roundToPx() else 0
+                    layout(width, maxOf(identity.height, dateTop + dates.sumOf { it.height })) {
+                        identity.placeRelative(0, 0)
+                        var y = dateTop
+                        for (line in dates) {
+                            line.placeRelative(if (stacked) 0 else width - line.width, y)
+                            y += line.height
+                        }
+                    }
                 }
                 YuyuIconView(YuyuIcon.ChevronRight, Modifier.padding(top = 3.dp, start = 2.dp),
                     size = 14.dp, tint = colors.faint)
@@ -188,20 +206,18 @@ internal fun PlanTier(tier: String) {
 }
 
 @Composable
-private fun DueColumn(words: SubscriptionText, attention: PlanAttention?) {
+private fun DueLines(words: SubscriptionText, attention: PlanAttention?) {
     val colors = Palette.colors
-    Column(horizontalAlignment = Alignment.End) {
-        if (attention != null) {
-            val stopped = attention == PlanAttention.STOPPED
-            Text(words.top, Modifier.background(if (stopped) colors.dangerTint else colors.attTint,
-                RoundedCornerShape(6.dp)).padding(horizontal = 8.dp), style = YuyuType.tag.tabular,
-                fontSize = 12.sp, lineHeight = 20.sp, color = if (stopped) colors.danger else colors.att)
-        } else {
-            Text(words.top, style = YuyuType.facts.tabular, fontSize = 13.5.sp, lineHeight = 21.sp,
-                color = if (words.missingDate) colors.control else colors.ink)
-        }
-        words.bottom?.let { Text(it, style = YuyuType.facts.tabular, color = colors.ink3) }
+    if (attention != null) {
+        val stopped = attention == PlanAttention.STOPPED
+        Text(words.top, Modifier.background(if (stopped) colors.dangerTint else colors.attTint,
+            RoundedCornerShape(6.dp)).padding(horizontal = 8.dp), style = YuyuType.tag.tabular,
+            fontSize = 12.sp, lineHeight = 20.sp, color = if (stopped) colors.danger else colors.att)
+    } else {
+        Text(words.top, style = YuyuType.facts.tabular, fontSize = 13.5.sp, lineHeight = 21.sp,
+            color = if (words.missingDate) colors.control else colors.ink)
     }
+    words.bottom?.let { Text(it, style = YuyuType.facts.tabular, color = colors.ink3) }
 }
 
 @Composable

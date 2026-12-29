@@ -8312,7 +8312,7 @@ fun AgentDetailScreen(
                         }
 
                         if (subscriptionPlansEnabled && (plan != null || a.account?.kind == "account")) {
-                            Spacer(Modifier.height(10.dp))
+                            if (!integrated || limits.isNotEmpty() || supportsDeviceCode) Spacer(Modifier.height(10.dp))
                             if (integrated) PlanDivider() else HostCardDivider(startIndent = 0.dp)
                             if (integrated) PlanLinkRow(YuyuStrings.t("View usage for this account")) {
                                 onNavigate(AppRoute.Usage(host.id, a.id, a.planKey(host.id)))

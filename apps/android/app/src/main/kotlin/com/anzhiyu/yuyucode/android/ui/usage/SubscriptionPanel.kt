@@ -202,15 +202,17 @@ private fun PlanDateDialog(
         TextButton(onClick = onDismiss) { Text(t("Cancel")) }
     }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            val hosts = targets.distinctBy { it.hostId }.joinToString(", ") { it.hostName }
-            Text(if (hosts.isEmpty()) t("No computer that can edit this account is online")
-                else tf("Choose the date shown on the website. It stays on %@ and isn’t sent elsewhere.", hosts),
-                Modifier.padding(16.dp), style = YuyuType.facts, color = Palette.colors.ink2)
             if (chosen != null && chosen.isBefore(LocalDate.now())) {
                 Text(t("This date has passed. You can still save it."), Modifier.padding(horizontal = 16.dp),
                     color = Palette.colors.warning)
             }
-            DatePicker(state = state, colors = calendarColors)
+            DatePicker(state = state, colors = calendarColors, title = {
+                val hosts = targets.distinctBy { it.hostId }.joinToString(", ") { it.hostName }
+                Text(if (hosts.isEmpty()) t("No computer that can edit this account is online")
+                    else tf("Choose the date shown on the website. It stays on %@ and isn’t sent elsewhere.", hosts),
+                    Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp),
+                    style = YuyuType.facts, color = Palette.colors.ink2)
+            })
             if (sub.date?.source == "user") {
                 TextButton(enabled = enabled, onClick = { save(null) }) { Text(t("Clear date")) }
             }
