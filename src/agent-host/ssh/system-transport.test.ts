@@ -1814,6 +1814,29 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect((await probe(evidence, ca, 'host_unknown')).status).not.toBe('verified')
   })
 
+  it.each([true, false])('checks the configured global CA file (listed=%s)', async (listed) => {
+    const global = path.join(dir, 'global_ca')
+    await writeFile(global, `@cert-authority 10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)
+    const diagnostic =
+      "debug1: Host '10.0.1.11' is known and matches the ED25519-CERT host certificate.\n" +
+      `debug1: Found CA key in ${global}:1\n`
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('host_ca', '', { FAKE_SSH_CA_DIAGNOSTIC: diagnostic }),
+      resolve: async (alias) => {
+        const { stdout } = await makeResolver(path.join(dir, 'empty'))(alias)
+        return { stdout: `${stdout}\nglobalknownhostsfile ${listed ? global : 'none'}` }
+      },
+      home: dir,
+      platform: 'linux',
+    })
+    const server = makeServer()
+    const result = await transport.probe(server)
+    expect(result.status).toBe(listed ? 'verified' : 'new_fingerprint')
+    expect(result.fingerprint).toBeUndefined()
+    expect(await transport.isHostKeyTrusted(server)).toBe(false)
+  })
+
   it('probes Windows cmd.exe servers via fallback shell check for key and interactive flows without retrying known SSH errors (#12200)', async () => {
     const userKh = path.join(dir, 'win_user_kh')
     await writeFile(userKh, `10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)

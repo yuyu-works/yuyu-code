@@ -260,7 +260,7 @@ export interface KnownHostsSummary {
   userMatches: KnownHostEntry[]
   kettuMatches: KnownHostEntry[]
   revokedMatches: KnownHostEntry[]
-  /** User file locations for probe diagnostics only. A CA is never a trusted host key. */
+  /** Configured OpenSSH file locations for probe diagnostics only. A CA is never a trusted host key. */
   caSources: string[]
 }
 
@@ -285,7 +285,7 @@ export async function findKnownHostEntries(options: {
     for (const entry of entries) {
       if (!matchKnownHostsPattern(entry.hostPatterns, options.hostPattern)) continue
       if (entry.marker === '@cert-authority') {
-        if (options.userFiles.includes(filePath)) caSources.push(`${filePath}:${entry.lineNumber}`)
+        if (target === userMatches) caSources.push(`${filePath}:${entry.lineNumber}`)
       } else if (entry.marker === '@revoked') {
         revokedMatches.push(entry)
       } else {
