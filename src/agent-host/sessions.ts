@@ -30208,10 +30208,7 @@ export class SessionManager {
     // A retry must not undo an archive made after the original send.
     const itemId = await this.sends.once(sessionId, options?.requestId, async () => {
       const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
-      const result = options?.unarchive
-        ? await this.sendWithOptionalUnarchive(sessionId, true, send)
-        : await send()
-      return result.itemId
+      return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
     })
     return { itemId }
   }
