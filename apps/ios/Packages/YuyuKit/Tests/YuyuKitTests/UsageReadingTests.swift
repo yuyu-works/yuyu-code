@@ -3,6 +3,43 @@ import Testing
 @testable import YuyuKit
 
 struct UsageReadingTests {
+  private func keepsWeek(
+    changed: Bool = true, reading: Bool = true, hasCurrent: Bool = false, sameRecords: Bool = true,
+    today: Double = 86_400_000, preview: Bool = false, focused: Bool = false
+  ) -> Bool {
+    UsagePageMerge.keepPrevious(
+      changed: changed, reading: reading, hasCurrent: hasCurrent, sameRecords: sameRecords,
+      previousDay: 86_400_000, today: today, preview: preview, focused: focused)
+  }
+
+  @Test func thePreviousWeekStaysWhileBothComputersReadTheMonth() {
+    #expect(keepsWeek())
+    #expect(keepsWeek(preview: true))
+    #expect(!keepsWeek(changed: false))
+  }
+
+  @Test func theFirstMatchingReadingOrPreviewReplacesTheWeek() {
+    #expect(!keepsWeek(hasCurrent: true))
+    #expect(!keepsWeek(hasCurrent: true, preview: true))
+  }
+
+  @Test func thePreviousWeekDisappearsWhenAllComputersFail() {
+    #expect(!keepsWeek(reading: false))
+  }
+
+  @Test func clearedOrReplacedRecordsCannotKeepThePreviousWeek() {
+    #expect(!keepsWeek(sameRecords: false))
+  }
+
+  @Test func midnightEndsThePreviousPageEvenDuringASwitch() {
+    #expect(!keepsWeek(today: 172_800_000))
+  }
+
+  @Test func anAgentCannotInheritAnAnonymousPreview() {
+    #expect(!keepsWeek(preview: true, focused: true))
+    #expect(keepsWeek(focused: true))
+  }
+
   @Test @MainActor func aConnectionChangeKeepsThePendingLogSync() async {
     let starts = UsageLogStarts()
     let (status, reply) = AsyncStream<Bool>.makeStream()

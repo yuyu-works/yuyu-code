@@ -125,6 +125,8 @@ final class UsagePageModel {
     let revision: Int
   }
   @ObservationIgnored private var connected: [String: Connection] = [:]
+  /// Includes offline computers, whose records can also be cleared while the page is open.
+  @ObservationIgnored private var boardRecords: [String: Connection] = [:]
   @ObservationIgnored private var savedDates: [String: Date] = [:]
   @ObservationIgnored private var pace: [String: UsageReadPace] = [:]
   @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
@@ -158,6 +160,7 @@ final class UsagePageModel {
   var busy: Bool { readingLimits || syncing }
   /// The figures still answer the filters of a moment ago.
   var behind: Bool { board.map { $0.ask != ask } ?? false }
+  var canExport: Bool { !behind && board?.empty == false && page != nil }
   var neverCounted: Bool {
     UsagePageMerge.neverCounted(first: board?.first, plain: board?.ask.plain, focused: focus != nil)
   }
@@ -827,10 +830,26 @@ final class UsagePageModel {
     }
     let all = merge { $1.base }
     showStatus()
-    if used != all.used { used = all.used }
     showingSaved = !current.isEmpty && fresh.isEmpty
     if showingSaved { readAt = current.keys.compactMap { savedDates[$0] }.max() }
     if current.isEmpty { readAt = nil }
+    let records = Dictionary(uniqueKeysWithValues: hosts.map {
+      ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+    })
+    let sameRecords = boardRecords == records && owner?.isCurrent != false
+    if !current.isEmpty, used != all.used { used = all.used }
+    if current.isEmpty, !sameRecords, !used.isEmpty { used = [:] }
+    if let board {
+      let today = UsageCalendar().day(of: Self.now)
+      if UsagePageMerge.keepPrevious(
+        changed: behind, reading: queries.values.contains(Query(ask: ask, today: today)), hasCurrent: !current.isEmpty,
+        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview, focused: focus != nil)
+      {
+        // Keep the display in place without letting export use the old answers.
+        page = nil
+        return
+      }
+    }
     let names = UsageNames(hosts: hosts)
     func own(_ id: String, _ page: UsagePage?) -> UsagePage? {
       guard var page, let focus else { return page }
@@ -865,6 +884,7 @@ final class UsagePageModel {
     let metricModels = rawModels?.selectingCost(activeCurrency)
     let metricProjects = rawProjects?.selectingCost(activeCurrency)
     let metricEarlier = mergedEarlier?.selectingCost(activeCurrency)
+    boardRecords = records
     board = UsageBoard(
       ask: ask, page: metricPage, wide: metricWide, models: metricModels, projects: metricProjects,
       earlier: metricEarlier, focus: focus, metric: metric, names: names, now: Self.now,

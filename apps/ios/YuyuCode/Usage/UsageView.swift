@@ -237,7 +237,7 @@ struct UsageView: View {
   }
 
   private func export(_ format: UsageExport.Format, _ names: UsageNames) {
-    guard let page = model.page, let board = model.board else { return }
+    guard model.canExport, let page = model.page, let board = model.board else { return }
     let place = hosts.count == 1 ? hosts[0].displayName : String(localized: "All computers")
     let file = UsageExport(
       page: page, board: board, window: model.window, focus: model.focus, metric: model.metric, place: place,

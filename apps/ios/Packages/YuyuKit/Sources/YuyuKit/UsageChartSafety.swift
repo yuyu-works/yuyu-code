@@ -111,6 +111,15 @@ public enum UsagePageMerge {
     hosts.map(\.stateKey)
   }
 
+  /// A different query can leave the previous figures on screen, never in the new sum.
+  /// An exact preview counts as a match, as does the first computer to answer.
+  public static func keepPrevious(
+    changed: Bool, reading: Bool, hasCurrent: Bool, sameRecords: Bool,
+    previousDay: Double, today: Double, preview: Bool, focused: Bool
+  ) -> Bool {
+    changed && reading && !hasCurrent && sameRecords && previousDay == today && !(preview && focused)
+  }
+
   /// Merges per-host pages covering the same day boundaries, prioritizing online hosts and
   /// falling back to cached offline pages without leaking data from hosts outside `hosts`.
   public static func merge(
