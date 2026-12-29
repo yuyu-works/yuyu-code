@@ -856,6 +856,7 @@ struct BrowserLiveView: View {
 
   /// The control RPC settles the action. Tab events take precedence over this background read.
   private func refreshControlState() {
+    host.browserTabs.controlChanged(for: sessionId)
     Task {
       _ = await host.refreshBrowserTabs(for: sessionId)
       reconcileLocalControlOverrides()
