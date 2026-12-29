@@ -146,6 +146,7 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     ...load('theme/HostAdminStrings.ets'),
     ...load('theme/ProvidersThemesStrings.ets'),
     ...load('theme/RelayComboStrings.ets'),
+    projectStrings: () => ({ customizeIcon: 'Customize icon' }),
   };
   const { HostViewPage } = load('pages/HostViewPage.ets', parts);
 
