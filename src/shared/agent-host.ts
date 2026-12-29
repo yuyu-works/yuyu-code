@@ -240,7 +240,7 @@ import type {
 } from './agent-inbox'
 import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
-import type { OfficeSummary } from './artifact-office-file'
+import type { OfficeSaveBack, OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
 import type {
   ArtifactContent,
@@ -4965,7 +4965,7 @@ export interface HostContract
   // outside Kettu since it was opened or last written is `conflict` unless `replace`; one that was
   // not all read in, which the `officeFile`'s `lost` says, is refused either way.
   'artifacts.saveBack': {
-    params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
+    params: OfficeSaveBack
     result: { path: string }
   }
   // Permanently only from Recently deleted.

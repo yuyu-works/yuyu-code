@@ -369,16 +369,15 @@ export interface PushTo {
   remote: string
   branch: string
   setUpstream: boolean
-  /** Optional local tag names pushed atomically alongside the branch via explicit refs/tags/<name>. */
+  /** Empty after a plain push check, omitted for branch-only pushes, otherwise explicit tags. */
   tags?: readonly string[]
 }
 
 /**
  * Pushes the local branch, not HEAD, to the branch the status named, so neither a checkout since
- * then nor `push.default` can send it somewhere else. Always passes `--no-follow-tags` so
- * `push.followTags` cannot implicitly publish annotated tags on a branch-only push or push
- * unselected tags; when `to.tags` is non-empty, pushes the branch and explicit `refs/tags/<name>`
- * refspecs atomically (including lightweight tags).
+ * then nor `push.default` can send it somewhere else. Let Git honor `push.followTags` only on a
+ * plain push. Explicit selections, legacy clients and new branches keep the branch-only boundary
+ * plus any explicitly selected tags.
  */
 export async function push(exec: Exec, cwd: string, branch: string, to: PushTo): Promise<string> {
   const remote = checkRemoteName(to.remote)
@@ -393,7 +392,7 @@ export async function push(exec: Exec, cwd: string, branch: string, to: PushTo):
       'push',
       '--porcelain',
       '--progress',
-      '--no-follow-tags',
+      ...(to.tags?.length === 0 && !to.setUpstream ? [] : ['--no-follow-tags']),
       ...(tags.length > 0 ? ['--atomic'] : []),
       ...(to.setUpstream ? ['--set-upstream'] : []),
       '--',

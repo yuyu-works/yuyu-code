@@ -292,6 +292,149 @@ it('shows a reminder toast with Review instead of interrupting when user moved t
   await waitFor(() => expect(discarded).toEqual(['tok-away']))
 })
 
+it('rechecks expired plugin consent after leaving and submits only the fresh token', async () => {
+  const first = deferred<PluginPlan>()
+  const host = makeHost(() => first.promise)
+  const plan = { ...makePlan('old'), digest: 'same-package' }
+  render(<Harness scope={host.scope} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Leave marketplace' }))
+  await act(async () => {
+    first.resolve(plan)
+    await first.promise
+  })
+  const review = await screen.findByRole('button', { name: 'Review' })
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000)
+  host.request.mockImplementation(async (method) => {
+    if (method === 'plugins.inspect') return { ...plan, token: 'fresh' }
+    if (method === 'plugins.install') return installedTheme()
+    return undefined
+  })
+  fireEvent.click(review)
+  fireEvent.click(within(await findConsent()).getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(consent()).toBeNull())
+  const installs = host.request.mock.calls.filter(([method]) => method === 'plugins.install')
+  expect(installs.map(([, params]) => params.token)).toEqual(['fresh'])
+})
+
+it.each(['same', 'changed', 'wrong archive', 'wrong plugin'])(
+  'rechecks expired local zip consent on the original computer (%s)',
+  async (change) => {
+    const source = { kind: 'local', path: '/downloads/widgets.zip', zip: 'theme-widgets' } as const
+    const plan = { ...makePlan('old'), source, digest: 'original' }
+    const host = makeHost(async () => plan)
+    function FromZip() {
+      const install = usePluginInstall()
+      const copy = { kind: 'local', path: '/copies/old' } as const
+      return (
+        <button type="button" onClick={() => void install.start(copy, { scope: host.scope })}>
+          Install archive
+        </button>
+      )
+    }
+    render(
+      <HostScopeContext.Provider value={LOCAL_SCOPE}>
+        <PluginInstallHost />
+        <FromZip />
+      </HostScopeContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Install archive' }))
+    const original = await findConsent()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000)
+    host.request.mockClear().mockImplementation(async (method) => {
+      if (method === 'market.inspectLocal') {
+        const unpackedFrom = change === 'wrong archive' ? '/downloads/other.zip' : source.path
+        const copy = { valid: true, subpath: '', localPath: '/copies/new', unpackedFrom }
+        return { path: source.path, isFile: true, items: [{ ...copy, kind: 'agent-plugin' }] }
+      }
+      if (method === 'plugins.inspect') {
+        const zip = change === 'wrong plugin' ? 'other' : source.zip
+        return {
+          ...plan,
+          source: { ...source, zip },
+          contents: { ...plan.contents, name: zip },
+          token: 'fresh',
+          digest: change === 'same' ? plan.digest : 'changed',
+        }
+      }
+      if (method === 'plugins.install') return installedTheme()
+      return undefined
+    })
+    fireEvent.click(within(original).getByRole('button', { name: 'Install' }))
+    await waitFor(() =>
+      expect(host.request).toHaveBeenCalledWith('market.inspectLocal', { path: source.path }),
+    )
+    if (change === 'wrong archive') {
+      await waitFor(() =>
+        expect(host.request).toHaveBeenCalledWith('market.releaseLocal', { path: '/copies/new' }),
+      )
+      expect(host.request.mock.calls.some(([method]) => method === 'plugins.inspect')).toBe(false)
+    } else {
+      await waitFor(() =>
+        expect(host.request).toHaveBeenCalledWith('plugins.inspect', {
+          ...INSPECT,
+          source: { kind: 'local', path: '/copies/new' },
+        }),
+      )
+      if (change === 'same') await waitFor(() => expect(consent()).toBeNull())
+      if (change === 'changed') {
+        await waitFor(() => expect(consent()).not.toBe(original))
+        await findConsent()
+      }
+      if (change === 'wrong plugin') {
+        await waitFor(() =>
+          expect(host.request).toHaveBeenCalledWith('plugins.discard', { token: 'fresh' }),
+        )
+      }
+    }
+    const installs = host.request.mock.calls.filter(([method]) => method === 'plugins.install')
+    expect(installs.map(([, params]) => params.token)).toEqual(change === 'same' ? ['fresh'] : [])
+  },
+)
+
+it('shows expired plugin consent again when the host evicted a package that changed', async () => {
+  const plan = { ...makePlan('old'), digest: 'original' }
+  const host = makeHost(async () => plan)
+  render(<Harness scope={host.scope} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
+  const original = await findConsent()
+  const attempts: string[] = []
+  host.request.mockImplementation(async (method, params) => {
+    if (method === 'plugins.inspect') return { ...plan, token: 'fresh', digest: 'changed-script' }
+    if (method === 'plugins.install') {
+      attempts.push(params.token as string)
+      if (params.token === 'old') throw Object.assign(new Error('expired'), { code: 'not_found' })
+      return installedTheme()
+    }
+    return undefined
+  })
+  fireEvent.click(within(original).getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(consent()).not.toBe(original))
+  const fresh = await findConsent()
+  expect(attempts).toEqual(['old'])
+  fireEvent.click(within(fresh).getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(consent()).toBeNull())
+  expect(attempts).toEqual(['old', 'fresh'])
+})
+
+function installedTheme() {
+  return {
+    id: 'kettu:theme-widgets',
+    source: SOURCE,
+    development: false,
+    enabled: true,
+    installedAt: Date.now(),
+    updatedAt: Date.now(),
+    revision: '1.0.0',
+    origin: '@acme/theme-widgets',
+    contents: makePlan('tok-mini', 'Theme Widgets').contents,
+    kept: { skills: [], servers: [], workflows: [] },
+    previous: null,
+    held: null,
+    updateError: null,
+  }
+}
+
 it('shows a failure toast even after leaving the Marketplace when inspect fails', async () => {
   const inspect = deferred<PluginPlan>()
   const host = makeHost(() => inspect.promise)
@@ -381,21 +524,7 @@ it('keeps inspecting and waiting plans across hostFilter switches and installs t
     }
     if (method === 'plugins.install') {
       installedTokens.push(params.token as string)
-      return {
-        id: 'kettu:theme-widgets',
-        source: SOURCE,
-        development: false,
-        enabled: true,
-        installedAt: Date.now(),
-        updatedAt: Date.now(),
-        revision: '1.0.0',
-        origin: '@acme/theme-widgets',
-        contents: makePlan('tok-mini', 'Theme Widgets').contents,
-        kept: { skills: [], servers: [], workflows: [] },
-        previous: null,
-        held: null,
-        updateError: null,
-      }
+      return installedTheme()
     }
     return undefined
   })

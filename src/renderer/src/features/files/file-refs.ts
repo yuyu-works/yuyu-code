@@ -533,7 +533,7 @@ export function FileRefPendingEffect({
 }
 
 /** Fast syntactic pre-check for strings that can possibly resolve as outside/agent absolute paths. */
-const OUTSIDE_OR_AGENT_PREFIX = /^(?:\/|~[\\/]|[a-z]:[\\/]|file:|%)/i
+const OUTSIDE_OR_AGENT_PREFIX = /^(?:\/|~[\\/]|[a-z](?::|%3a)[\\/]|file:|%)/i
 
 export function mightBeOutsideOrAgentPath(text: string | null): boolean {
   if (!text) return false

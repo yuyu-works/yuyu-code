@@ -158,9 +158,21 @@ describe('Marketplace curated catalog', () => {
     ])
   })
 
-  it('pins Exa MCP to the ?login OAuth entrypoint while keeping public HTTPS guards enforced (#13481)', () => {
+  it('keeps the anonymous Exa endpoint on a new catalog install', () => {
     const sections = catalogSections({
       [EXA_MCP_ID]: registryEntry(EXA_MCP_ID, 'Exa Search', EXA_KEYLESS_MCP_URL),
+    })
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items[0]?.spec).toMatchObject({
+      url: EXA_KEYLESS_MCP_URL,
+      oauth: { flow: 'browser' },
+    })
+  })
+
+  it('keeps explicit Exa ?login OAuth and public HTTPS guards (#13481)', () => {
+    // yuyu: The user can choose the sign-in endpoint without changing the anonymous one.
+    const sections = catalogSections({
+      [EXA_MCP_ID]: registryEntry(EXA_MCP_ID, 'Exa Search', EXA_OAUTH_MCP_URL),
     })
 
     const search = sections.find((section) => section.id === 'search')

@@ -9,8 +9,13 @@ import { inAppToastDurationMs } from '@shared/attention-toast'
 import { createPluginRetryQueue, type PluginInstallStay } from '@shared/marketplace-computers'
 import type { MarketServer } from '@shared/marketplace'
 import { createPluginInstallCoordinator } from '@shared/plugin-install-queue'
-import type { InstalledYuyuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
-import { pluginItem } from '@shared/plugins'
+import {
+  pluginItem,
+  sameInspectedPackage,
+  type InstalledYuyuPlugin,
+  type PluginPlan,
+  type PluginSource,
+} from '@shared/plugins'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, eventToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -26,6 +31,7 @@ import { resolveHostLabel } from '@renderer/stores/hosts'
 import { setBusy as markBusy } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openMarketplace, useViewStore, type MarketplaceTab } from '@renderer/stores/view'
+import { releaseLocalItems } from './actions'
 import { registerPluginRetryHost } from './computer-failures'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
@@ -119,6 +125,35 @@ const pluginInstallCoordinator = createPluginInstallCoordinator<PluginPlan, Wait
   },
 })
 
+/** The host releases a zip's unpacked copy as soon as it finishes inspecting the plugin. */
+async function inspectZipAgain(scope: HostScope, path: string, name: string): Promise<PluginPlan> {
+  const found = await scope.request('market.inspectLocal', { path })
+  const item = found.items.length === 1 ? found.items[0] : undefined
+  if (
+    !found.isFile ||
+    found.path !== path ||
+    !item?.valid ||
+    item.kind !== 'agent-plugin' ||
+    item.subpath !== '' ||
+    item.unpackedFrom !== path ||
+    !item.localPath
+  ) {
+    releaseLocalItems(scope, found.items)
+    throw new Error(item?.problem || found.problem || tm('pluginConsent.stale'))
+  }
+  const plan = await inspectPlugin(scope, { kind: 'local', path: item.localPath })
+  if (
+    plan.source.kind !== 'local' ||
+    plan.source.path !== path ||
+    plan.source.zip !== name ||
+    plan.contents.name !== name
+  ) {
+    discardPlan(scope, plan.token)
+    throw new Error(tm('pluginConsent.stale'))
+  }
+  return plan
+}
+
 function startPluginInstall(
   defaultScope: HostScope,
   source: PluginSource,
@@ -134,6 +169,7 @@ function startPluginInstall(
   const key = sourceKey(source)
   const readKey = `${targetScope.hostId ?? ''}|${key}`
   const market = targetScope.useMarketplaceStore
+  let archive: { path: string; name: string } | undefined
   return pluginInstallCoordinator.start(
     readKey,
     targetScope.hostId,
@@ -146,7 +182,20 @@ function startPluginInstall(
     {
       beginBusy: () => markBusy(market, pluginBusy(key), true),
       endBusy: () => markBusy(market, pluginBusy(key), false),
-      inspect: () => inspectPlugin(targetScope, source),
+      inspect: async () => {
+        if (archive) return inspectZipAgain(targetScope, archive.path, archive.name)
+        const plan = await inspectPlugin(targetScope, source)
+        if (
+          source.kind === 'local' &&
+          plan.source.kind === 'local' &&
+          plan.source.zip &&
+          plan.source.zip === plan.contents.name &&
+          /\.zip$/i.test(plan.source.path)
+        ) {
+          archive = { path: plan.source.path, name: plan.source.zip }
+        }
+        return plan
+      },
       onClose: options.onClose,
     },
   )
@@ -237,6 +286,8 @@ export function usePluginRetryHost(): ReactNode {
         <PluginConsent
           key={headKey}
           plan={head.plan}
+          inspectedAt={head.inspectedAt}
+          onRecheck={() => pluginInstallCoordinator.recheck(head, sameInspectedPackage)}
           meta={head.context.meta}
           stay={head.context.stay}
           onInstalled={head.context.onInstalled}

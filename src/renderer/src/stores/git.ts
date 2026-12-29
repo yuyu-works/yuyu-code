@@ -1733,7 +1733,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         projectPath,
         remote: request.remote,
         branch: request.branch,
-        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+        ...(request.tags ? { tags: request.tags } : {}),
       })
     case 'publishBranch':
       return host('git.publishBranch', {

@@ -11,6 +11,8 @@ export interface PluginInstallWaiting<Plan extends { token: string }, Context> {
   /** Target host id (`null` for this computer). */
   hostId: string | null
   plan: Plan
+  inspectedAt: number
+  inspect: () => Promise<Plan>
   context: Context
   onClose?: () => void
 }
@@ -71,6 +73,11 @@ export interface PluginInstallCoordinator<Plan extends { token: string }, Contex
     context: Context,
     hooks: PluginInstallStartHooks<Plan>,
   ) => Promise<boolean>
+  /** Returns a replacement token for unchanged consent, or presents the new plan in place. */
+  recheck: (
+    waiting: PluginInstallWaiting<Plan, Context>,
+    matches: (before: Plan, after: Plan) => boolean,
+  ) => Promise<Plan | null>
   /** Opens the waiting confirmation queue now (e.g. from the away toast's Review button). */
   present: () => void
   /** Reacts to navigation changes: opens queued confirmations once the user returns to Marketplace. */
@@ -242,6 +249,8 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
             readKey,
             hostId,
             plan,
+            inspectedAt: Date.now(),
+            inspect: hooks.inspect,
             context,
             onClose: hooks.onClose,
           }
@@ -271,6 +280,33 @@ export function createPluginInstallCoordinator<Plan extends { token: string }, C
           if (mounted) deps.onError(error)
         },
       })
+    },
+
+    async recheck(waiting, matches) {
+      const { hostId, context } = waiting
+      const plan = await waiting.inspect()
+      const inspectedAt = Date.now()
+      // A host disconnect or window close can release this card while inspection runs.
+      if (!mounted || queue.entries[0] !== waiting) {
+        deps.discard(context, plan.token)
+        return null
+      }
+      const oldKey = planKeyOf(hostId, waiting.plan.token)
+      const old = activePlans.get(oldKey)
+      if (old) discardActive(old)
+      if (matches(waiting.plan, plan)) return plan
+
+      activePlans.delete(oldKey)
+      activePlans.set(planKeyOf(hostId, plan.token), {
+        token: plan.token,
+        hostId,
+        context,
+        settled: false,
+        inFlight: false,
+      })
+      queue = { entries: [{ ...waiting, plan, inspectedAt }, ...queue.entries.slice(1)] }
+      emit()
+      return null
     },
 
     present,
