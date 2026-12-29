@@ -1195,4 +1195,65 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
       expect(speeds(true).filter((ms, n) => ms - free[n]! > 30)).toEqual([])
     }
   })
+
+  it('re-probes a failed relay region within 10 minutes while the hosted web page stays in front', async () => {
+    vi.useFakeTimers()
+    try {
+      const pinged: string[] = []
+      let failHk = true
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const { origin, pathname } = new URL(String(input))
+        if (pathname === '/v1') {
+          return new Response(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              regions: [],
+              features: ['regions', 'relay-tokens'],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (pathname === '/v1/regions') {
+          return new Response(JSON.stringify(vectors.regions.signed), {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"42"' },
+          })
+        }
+        if (pathname === '/v1/ping') {
+          pinged.push(origin)
+          if (origin === HK && failHk) return new Response(null, { status: 503 })
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === '/api/v1/relay/token') {
+          return new Response(
+            JSON.stringify({ token: 'relay-token', expiresAt: Date.now() + 3_600_000 }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 404 })
+      }) as unknown as typeof fetch
+
+      const account = {
+        accountId: 'acct-1',
+        accessToken: async () => 'access-1',
+      } as unknown as HostedAccount
+      const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      await relay.start()
+      await relay.refreshSpeeds()
+
+      expect(relay.times.failed({ url: HK })).toBe(true)
+      expect(relay.times.rtt({ url: HK })).toBeNull()
+
+      failHk = false
+      pinged.length = 0
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(pinged).toContain(HK)
+      expect(relay.times.rtt({ url: HK })).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

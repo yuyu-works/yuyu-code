@@ -72,7 +72,7 @@ const EXCHANGE_MAX_BACKOFF_MS = 15 * 60_000
 /** How long what the main relay offers is taken as read. */
 const FEATURES_MS = 10 * 60_000
 /** How often the regions are timed again when due and a report is looked for. */
-const TICK_MS = 60 * 60_000
+const TICK_MS = 10 * 60_000
 const TIMEOUT_MS = 15_000
 const STATS = 'relay-stats'
 export const RELAY_REST_STORAGE_KEY = 'yuyu.relayRest'
