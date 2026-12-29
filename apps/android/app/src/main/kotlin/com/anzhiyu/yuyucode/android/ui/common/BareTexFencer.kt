@@ -454,9 +454,8 @@ internal object BareTexFencer {
     private fun skipOptionalBracketArg(text: String, start: Int): Int {
         val i = skipWsAndComments(text, start)
         if (i >= text.length || text[i] != '[') return start
-        var depth = 0
         var braceDepth = 0
-        var j = i
+        var j = i + 1
         while (j < text.length) {
             val ch = text[j]
             if (ch == '\\') {
@@ -473,13 +472,8 @@ internal object BareTexFencer {
             } else if (ch == '}') {
                 if (braceDepth > 0) braceDepth -= 1
                 j += 1
-            } else if (ch == '[' && braceDepth == 0) {
-                depth += 1
-                j += 1
             } else if (ch == ']' && braceDepth == 0) {
-                depth -= 1
-                if (depth == 0) return j + 1
-                j += 1
+                return j + 1
             } else {
                 j += codePointStep(text, j)
             }

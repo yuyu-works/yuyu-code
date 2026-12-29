@@ -581,6 +581,7 @@ test('checks newline text arguments and rejects ampersands inside optional brack
     '\\begin{aligned} \\sqrt[a & b]{c} &= 1 \\end{aligned}',
     '\\begin{aligned} A \\xrightarrow[a & b]{c} B &= 1 \\end{aligned}',
     '\\begin{aligned} \\smash[a & b]{c} &= 1 \\end{aligned}',
+    'A \\xrightarrow[\\left[a, b\\right]]{f} B = \\frac{1}{2}',
   ];
   for (const input of rejected) {
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `invalid text/opt-arg TeX must stay plain text: ${input}`);
@@ -593,6 +594,15 @@ test('checks newline text arguments and rejects ampersands inside optional brack
     '\\begin{aligned} \\sqrt[a + [b]]{c} &= 1 \\end{aligned}',
     '\\begin{aligned} \\sqrt[{a + [b]}]{c} &= 1 \\end{aligned}',
     '\\begin{aligned} \\sqrt[\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}]{x} &= 1 \\end{aligned}',
+    'A \\xrightarrow[x \\in [0, 1)]{\\text{unif}} B = \\frac{1}{2}',
+    'A \\xrightarrow[t \\in [0, \\infty)]{f} B = \\frac{1}{2}',
+    'A \\xleftarrow[t \\in [0, T)]{g} B = \\frac{1}{2}',
+    'A \\xleftrightarrow[x \\in [a, b)]{h} B = \\frac{1}{2}',
+    '\\begin{aligned}\n  f_n &\\xrightarrow[x \\in [0, 1)]{\\text{unif}} f \\\\\n  g_n &\\xrightarrow[t \\in [0, \\infty)]{L^2} g\n\\end{aligned}',
+    'A \\xhookrightarrow[x \\in [0, 1)]{i} B = \\frac{1}{2}',
+    'A \\xRightarrow[x \\in [0, 1)]{g} B = \\frac{1}{2}',
+    'A \\xmapsto[x \\in [0, 1)]{T} B = \\frac{1}{2}',
+    '\\sqrt[x \\in [0, 1)]{2} = \\frac{1}{2}',
   ];
   for (const input of accepted) {
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), `$$\n${input}\n$$`, `valid text/opt-arg TeX must stay wrapped: ${input}`);

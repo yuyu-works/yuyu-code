@@ -427,9 +427,8 @@ function skipBalancedBraces(text: string, start: number): number {
 function skipOptionalBracketArg(text: string, start: number): number {
   const i = skipWsAndComments(text, start);
   if (i >= text.length || text[i] !== '[') return start;
-  let depth = 0;
   let braceDepth = 0;
-  let j = i;
+  let j = i + 1;
   while (j < text.length) {
     const ch = text[j];
     if (ch === '\\') {
@@ -446,13 +445,8 @@ function skipOptionalBracketArg(text: string, start: number): number {
     } else if (ch === '}') {
       if (braceDepth > 0) braceDepth -= 1;
       j += 1;
-    } else if (ch === '[' && braceDepth === 0) {
-      depth += 1;
-      j += 1;
     } else if (ch === ']' && braceDepth === 0) {
-      depth -= 1;
-      if (depth === 0) return j + 1;
-      j += 1;
+      return j + 1;
     } else {
       j += codePointStep(text, j);
     }

@@ -466,9 +466,8 @@ public enum BareTex {
   private static func skipOptionalBracketArg(_ scalars: [Unicode.Scalar], start: Int) -> Int {
     let i = skipWsAndComments(scalars, start: start)
     guard i < scalars.count, scalars[i] == "[" else { return start }
-    var depth = 0
     var braceDepth = 0
-    var j = i
+    var j = i + 1
     while j < scalars.count {
       let ch = scalars[j]
       if ch == "\\" {
@@ -483,11 +482,8 @@ public enum BareTex {
         braceDepth += 1
       } else if ch == "}" {
         if braceDepth > 0 { braceDepth -= 1 }
-      } else if ch == "[" && braceDepth == 0 {
-        depth += 1
       } else if ch == "]" && braceDepth == 0 {
-        depth -= 1
-        if depth == 0 { return j + 1 }
+        return j + 1
       }
       j += 1
     }
