@@ -4648,8 +4648,8 @@ export class AgentHost {
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
-      botWorkHasActiveRequest: (sessionId) =>
-        this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
+      botWorkHasActiveRequest: (id) => this.bots?.hasActiveRequestForWorkSession(id) ?? false,
+      reserveBotLimitSlot: (id, wake) => this.bots.reserveLimitSlot(id, wake),
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {

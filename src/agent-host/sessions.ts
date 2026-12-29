@@ -787,7 +787,6 @@ import {
 import {
   MAX_DISMISSED_REFERENCES,
   MAX_SESSION_PULL_REQUESTS,
-  type CancelledLimitWindow,
   type JsonFile,
   type PendingCarry,
   type PromptPrefixPayload,
@@ -16862,7 +16861,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     due?: () => boolean,
-    options?: StepSendOptions & { source?: TurnSource },
+    options?: StepSendOptions & { source?: TurnSource; immediateOnly?: boolean },
   ): Promise<StepSendDelivery> {
     const content: UserContent[] = [{ type: 'text', text }]
     this.refuseIfClosing(sessionId)
@@ -16902,7 +16901,7 @@ export class SessionManager {
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
       throw busyError(status)
     }
-    if (due && !due()) return 'dropped'
+    if (options?.immediateOnly || (due && !due())) return 'dropped'
     const id = randomUUID()
     const meta: YuyuQueuedMeta = {
       ...(due ? { due } : {}),
@@ -35342,12 +35341,8 @@ export class SessionManager {
   private planContinue(record: SessionRecord): void {
     const turn = record.lastTurn
     if (turn?.reason !== 'limit' || !turn.limit?.resetsAt) return
-    const currentWindow: CancelledLimitWindow = {
-      window: turn.limit.window,
-      resetsAt: turn.limit.resetsAt,
-    }
     if (record.cancelledLimit) {
-      if (sameLimitWindow(record.cancelledLimit, currentWindow)) {
+      if (sameTurnLimitWindow(record.cancelledLimit, turn.limit)) {
         // 同一限额窗口已被用户主动取消自动继续：保持 continuesAt: null，不重新排期。
         if (record.origin !== 'subagent' && !this.isArchived(record)) {
           turn.continuesAt = null
@@ -35590,44 +35585,49 @@ export class SessionManager {
       }
       return
     }
-    // A failed reconnect never delivered the prompt. Retry it before any queued follow-up.
-    if (unsent) {
-      if (
-        !this.isLiveCurrent(sessionId, live) ||
-        this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId) ||
-        live.turn ||
-        live.opening ||
-        this.waitsForWorktree(live)
-      ) {
-        this.dropContinue(sessionId)
+    const due = () => this.records.get(sessionId)?.lastTurn === current
+    const reserve = live.record.origin === 'bot_work' ? this.deps.reserveBotLimitSlot : undefined
+    const release = reserve?.(sessionId, () => {
+      if (due()) this.scheduleContinue(sessionId, this.now())
+    })
+    const retry = () => this.scheduleContinue(sessionId, this.now() + CONTINUE_RETRY_MS)
+    if (release === false) return retry()
+    try {
+      // Retry an undelivered prompt before any queued follow-up.
+      if (unsent) {
+        if (
+          !this.isLiveCurrent(sessionId, live) ||
+          this.hasActiveTransition(live) ||
+          this.isTeardownPending(sessionId) ||
+          live.turn ||
+          live.opening ||
+          this.waitsForWorktree(live)
+        ) {
+          this.dropContinue(sessionId)
+          return
+        }
+        this.retryUnsentPrompt(live, unsent)
         return
       }
-      this.retryUnsentPrompt(live, unsent)
-      return
-    }
-    if (queue.length > 0) {
-      this.resumeBackgroundQueue(live)
-      this.drainQueue(live)
-      if (live.turn) return
-    }
-    try {
-      // Dropped when the user carried the session on meanwhile, so it does not go twice.
-      await this.sendFromKettu(
-        sessionId,
-        CONTINUE_PROMPT,
-        () => {
-          const last = this.records.get(sessionId)?.lastTurn
-          return last?.reason === 'limit' && last.endedAt === current.endedAt
-        },
-        { source: 'resume' },
-      )
+      if (queue.length > 0) {
+        this.resumeBackgroundQueue(live)
+        this.drainQueue(live)
+        if (live.turn) return
+      }
+      // A queued message would outlive the slot held for this send.
+      const sent = await this.sendFromKettu(sessionId, CONTINUE_PROMPT, due, {
+        source: 'resume',
+        immediateOnly: !!release,
+      })
+      if (release && sent === 'dropped' && due()) retry()
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
         `Could not carry session ${sessionId} on: ${(error as Error).message}`,
       )
       this.dropContinue(sessionId)
+    } finally {
+      release?.()
     }
   }
 
