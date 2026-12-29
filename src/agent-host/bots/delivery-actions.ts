@@ -1,4 +1,3 @@
-import { realpath as fsRealpath } from 'node:fs/promises'
 import type { Project } from '@shared/agent-host'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
@@ -22,7 +21,7 @@ import {
 import type { WorktreeInspection } from '@shared/git'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { HostError, isHostError, notFound } from '../errors'
-import { canonicalizePath, samePath } from '../paths'
+import { samePath } from '../paths'
 import {
   deliveryActionText,
   deliveryAfterAction,
@@ -45,7 +44,7 @@ import {
   LEFT_WORK_RETRY_MS,
   UNDELIVERED_KEEP_MS,
 } from './manager-timings'
-import { resolveFetchTargets } from './delivery-fetch'
+import { fetchRepositoriesOnce } from './delivery-fetch'
 import {
   isPermanentDeliveryCleanupError,
   DELIVERY_CLEANUP_MAX_RETRIES,
@@ -704,37 +703,20 @@ export class DeliveryActions {
   /** Finds the local project entry matching `projectPath`, scanning once per pass when needed. */
   private async findProjectFor(
     projectPath: string,
-    needRepositories: boolean,
     projectsCache?: { scanned: readonly Project[] | null },
   ): Promise<Project | null> {
     const platform = this.host.deps.platform
-    let canonicalTarget: string | null | undefined
-    const canonicalOf = async (): Promise<string | null> => {
-      if (canonicalTarget !== undefined) return canonicalTarget
-      canonicalTarget =
-        platform === process.platform
-          ? await canonicalizePath(projectPath, platform, fsRealpath).catch(() => null)
-          : null
-      return canonicalTarget
-    }
-    const match = async (list: readonly Project[]): Promise<Project | null> => {
-      const direct = list.find((project) => samePath(project.path, projectPath, platform))
-      if (direct) return direct
-      const canonical = await canonicalOf()
-      if (!canonical) return null
-      return list.find((project) => samePath(project.path, canonical, platform)) ?? null
-    }
+    const match = (list: readonly Project[]): Project | null =>
+      list.find((project) => samePath(project.path, projectPath, platform)) ?? null
     const current = this.host.deps.projects?.() ?? []
-    const found = await match(current)
-    if (!needRepositories || found?.repositories !== undefined || !this.host.deps.projectsScanned) {
-      return found
-    }
+    const found = match(current)
+    if (found?.repositories !== undefined || !this.host.deps.projectsScanned) return found
     if (projectsCache) {
       projectsCache.scanned ??= await this.host.deps.projectsScanned().catch(() => current)
-      return (await match(projectsCache.scanned)) ?? found
+      return match(projectsCache.scanned) ?? found
     }
     const scanned = await this.host.deps.projectsScanned().catch(() => current)
-    return (await match(scanned)) ?? found
+    return match(scanned) ?? found
   }
 
   /** Fetches each local repository of a work request at most once per sweep/recheck pass. */
@@ -745,37 +727,23 @@ export class DeliveryActions {
   ): Promise<void> {
     const fetch = this.host.deps.fetchProject
     if (!fetch || this.host.disposed() || !request.projectPath) return
-    const worktreeRepos =
+    const worktreeRepositories =
       request.sessionId !== null
         ? (this.host.deps.sessions.worktreeRepositories?.(request.sessionId) ?? null)
         : null
-    const hasExplicit = Boolean(request.repositories && request.repositories.length > 0)
-    const hasWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
-    const project = await this.findProjectFor(
-      request.projectPath,
-      hasExplicit || !hasWorktree,
-      projectsCache,
-    )
-    if (this.host.disposed()) return
-    const targets = await resolveFetchTargets({
+    const project = worktreeRepositories?.some(Boolean)
+      ? null
+      : await this.findProjectFor(request.projectPath, projectsCache)
+    await fetchRepositoriesOnce({
       projectPath: request.projectPath,
-      requestedRepositories: request.repositories,
-      worktreeRepositories: worktreeRepos,
+      worktreeRepositories,
       project,
       platform: this.host.deps.platform,
+      fetched,
+      fetch,
+      disposed: () => this.host.disposed(),
       log: (level, message) => this.host.deps.log(level, message),
     })
-    for (const target of targets) {
-      if (this.host.disposed()) return
-      if (fetched.has(target.key)) continue
-      fetched.add(target.key)
-      await fetch(target.path).catch((error: unknown) => {
-        this.host.deps.log(
-          'info',
-          `Could not fetch ${target.path} before looking for merged work: ${String(error)}`,
-        )
-      })
-    }
   }
 
   /**

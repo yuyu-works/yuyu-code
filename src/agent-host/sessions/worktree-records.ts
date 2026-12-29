@@ -7,7 +7,7 @@ import {
 } from '@shared/workflow'
 import type { Platform } from '@shared/platform'
 import { isLegacyBotWorkRoleContext } from '../bots/delivery'
-import { resolveFetchTargets } from '../bots/delivery-fetch'
+import { fetchRepositoriesOnce } from '../bots/delivery-fetch'
 import { invalidParams } from '../errors'
 import { isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
 import type { PromptPrefixPayload, SessionRecord, WorktreeRecord } from '../storage'
@@ -201,26 +201,19 @@ export function sessionWorktreeRepositories(
   return [record.projectPath]
 }
 
-/** Fetches each validated repository of a session's worktree, ignoring per-repository failures. */
+/** Fetches each repository of a session's worktree, falling back to `record.projectPath`. */
 export async function fetchSessionWorktreeRepositories(
   git: { fetch(projectPath: string): Promise<unknown> } | null | undefined,
-  record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'worktree' | 'externalWorktree'>,
+  record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'>,
   platform: Platform,
   log?: (level: 'info' | 'warn', message: string) => void,
 ): Promise<void> {
   if (!git) return
-  const targets = await resolveFetchTargets({
-    projectPath: record.projectOwner ?? record.projectPath,
+  await fetchRepositoriesOnce({
+    projectPath: record.projectPath,
     worktreeRepositories: sessionWorktreeRepositories(record),
     platform,
+    fetch: (repoPath) => git.fetch(repoPath),
     log,
   })
-  for (const target of targets) {
-    await git.fetch(target.path).catch((error: unknown) => {
-      log?.(
-        'info',
-        `Could not fetch ${target.path} before looking for merged work: ${String(error)}`,
-      )
-    })
-  }
 }
