@@ -60,6 +60,7 @@ export function useAnswering(sessionId: string, respondSessionId?: string, ident
     kept ||
     respondKept
   const served = useWebHostStore((s) => s.host?.name ?? null)
+  const [answerIdentity, setAnswerIdentity] = useState(identity)
   const [answering, setAnswering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const inFlightRef = useRef<symbol | null>(null)
@@ -67,11 +68,15 @@ export function useAnswering(sessionId: string, respondSessionId?: string, ident
 
   // A decision can be answered and reopened in the very same component, even
   // before the receipt for the previous action arrives.
+  if (answerIdentity !== identity) {
+    setAnswerIdentity(identity)
+    if (identity !== undefined) {
+      setAnswering(null)
+      setError(null)
+    }
+  }
   useLayoutEffect(() => {
-    if (identity === undefined) return
-    inFlightRef.current = null
-    setAnswering(null)
-    setError(null)
+    if (identity !== undefined) inFlightRef.current = null
   }, [identity])
 
   // If a request already resolved (waiting for the thread patch to fold the card) and the remote
