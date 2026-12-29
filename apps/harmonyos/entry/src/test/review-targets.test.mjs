@@ -236,7 +236,7 @@ for (const change of ['auto', 'closed', 'reopened', 'left']) {
 test('inbox notes follow their message across decline, failure and late receipts', async () => {
   const { store } = openApp();
   const msg = { id: 'm', kind: 'hand_off', renderKind: 'approval' };
-  const page = component('pages/OverviewDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
+  const page = component('yuyu/parity/YuyuInboxDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
     agentInboxRecommendedOption: () => undefined, reviewItemFullSessionId: () => undefined,
     resolveHomeMessageSentFeedback: () => '', overviewStrings: () => ({}),
     AnswerNotShown: Error,

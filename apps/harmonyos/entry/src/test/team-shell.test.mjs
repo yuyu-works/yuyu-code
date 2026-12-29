@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
+import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { formatCount } from '../main/ets/state/CountWords.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
@@ -41,7 +42,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
   const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    ShellNav, IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
     notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),
@@ -115,7 +116,7 @@ test('the bar and the home of a team lead to what is about the app, and back is 
     for (let level = 0; level < levels; level++) assert.equal(page.onBackPress(), true, name);
     assert.equal(count('TeamHomePage'), 1, name);
   };
-  await opens('OverviewPage', () => press(page, 'overview'));
+  await opens('YuyuShellPage', () => press(page, 'overview'));
   // The user's picture has no words.
   await opens('SettingsPage', () => controls(page).find(({ label }) => label === '').press());
   assert.ok(isInTeam());
@@ -147,13 +148,13 @@ test('a page goes once this phone may not look into its team any more, and what 
   const { app, page, says, world, chen, count } = await mainPage();
   press(page, '成员与核准');
   page.routeExternalDeepLink({ kind: 'overview' });
-  assert.equal(count('OverviewPage'), 1);
+  assert.equal(count('YuyuShellPage'), 1);
   await app.desk.refresh();
   says();
   assert.deepEqual(page.navStack.map(({ kind }) => kind), ['team_page', 'overview']);
   await world.remove(chen);
   await app.desk.refresh();
-  assert.equal(count('OverviewPage'), 1);
+  assert.equal(count('YuyuShellPage'), 1);
   assert.equal(page.onBackPress(), true);
   has(says(), '你已被移出「支付组」');
 });
@@ -191,7 +192,7 @@ test('the inbox counts the devices that wait with everything else, wherever its 
   for (const [screen, name] of [[PHONE, 'HdsTabs'], [between, 'HomeSessionsTab'], [TABLET, 'HomeSessionsTab']]) {
     let overview;
     const { app, world, chen, page, says, count, pick, store, teamId } = await mainPage({
-      screen, before: ({ pages }) => { pages.parts.OverviewPage = (props) => { overview = props; }; },
+      screen, before: ({ pages }) => { pages.parts.YuyuShellPage = (props) => { overview = props; }; },
     });
     const inbox = () => /(?<=overview)(?: \d+)?/.exec(says())[0];
     assert.equal(inbox(), '');
@@ -206,13 +207,13 @@ test('the inbox counts the devices that wait with everything else, wherever its 
     // The approval opens over the inbox and leaves the underlying computer view in place.
     press(page, 'overview');
     says();
-    overview.onOpenWaiting(teamId, requestId);
+    overview.nav.openWaitingDevice(teamId, requestId);
     assert.equal(page.teamStep?.id, `device ${requestId}`);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     assert.equal(page.onBackPress(), true);
     assert.deepEqual(page.navStack.map(({ kind }) => kind), ['overview']);
     // A device that somebody has seen to is told of among the members, where nothing is to be approved any more.
-    overview.onOpenTeam(teamId);
+    overview.nav.openTeamMembers(teamId);
     assert.equal(page.teamStep, null);
     assert.deepEqual(page.navStack.map(({ kind, teamPage }) => [kind, teamPage]),
       [['overview', undefined], ['team_page', 'members']]);
