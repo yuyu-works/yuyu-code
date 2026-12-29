@@ -2,6 +2,7 @@
 // to agents when their sessions start. Keys never travel in these shapes; clients only learn that one
 // is set.
 
+import { isAppMcpName } from './yuyu/mcp-names' // yuyu: app names
 import type { AgentId } from './agents'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpConfigSource } from './mcp-discovery'
@@ -266,7 +267,7 @@ export function serverName(id: string, kept: readonly MarketServer[]): string {
 /** `base`, or `base-2`, `base-3`… when another server Kettu keeps or Kettu itself has it. */
 function uniqueName(base: string, kept: readonly MarketServer[]): string {
   const taken = new Set(kept.map((s) => s.name))
-  taken.add('kettu')
+  if (isAppMcpName(base)) taken.add(base) // yuyu: reserve app names
   if (!taken.has(base)) return base
   for (let n = 2; ; n++) {
     const name = `${base}-${n}`
