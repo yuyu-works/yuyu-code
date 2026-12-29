@@ -497,7 +497,8 @@ final class AppModel {
       now.hasServerRelayList != before.hasServerRelayList || now.allowedRelayOrigins != before.allowedRelayOrigins
         || now.blockingReasons != before.blockingReasons
     {
-      // A change of list can withdraw the path already in use, just like a change of account.
+      // Latch withdrawals before another discovery can restore the list, even for pending pairings.
+      account.relayAccess.recheckCompanyRelays()
       pairingLinks.accountChanged()
       allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
     }

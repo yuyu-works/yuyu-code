@@ -652,7 +652,9 @@ public final class ClientDataLane: Sendable {
           transport.close()
           throw TransportError.closed
         }
-        permits = { (access.account == nil || access.account?() == owner) && !access.barsOwnRelay(at: origin) }
+        permits = {
+          !relay.withdrawn && (access.account == nil || access.account?() == owner) && !access.barsOwnRelay(at: origin)
+        }
       } else {
         permits = nil
       }

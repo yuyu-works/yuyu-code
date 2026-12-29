@@ -585,7 +585,7 @@ public actor AccountPairing {
     let check: @Sendable (URL) throws -> Void
     let transport: any Transport
     var withdrawn = false
-    var permitted: Bool { !withdrawn && (try? check(url)) != nil }
+    var permitted: Bool { !withdrawn && !transport.relayWithdrawn && (try? check(url)) != nil }
   }
 
   private let host: AccountHost
