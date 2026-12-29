@@ -75,15 +75,7 @@ export class HostsClient {
     const answer = new Promise<unknown>((resolve, reject) => {
       const settle = { resolve, reject }
       cancel = () => {
-        for (const [id, entry] of this.inFlight) {
-          if (entry.settle !== settle) continue
-          this.inFlight.delete(id)
-          if (entry.via === 'direct') {
-            this.eventPort?.postMessage({ hostId, message: { type: 'cancel', id } })
-          }
-        }
-        this.queued = this.queued.filter((entry) => entry.settle !== settle)
-        reject(portError('unavailable', 'The request was given up'))
+        this.withdraw(settle, portError('unavailable', 'The request was given up'))
       }
       this.start(hostId, method, params, settle)
     })
@@ -92,6 +84,19 @@ export class HostsClient {
 
   request(hostId: string, method: string, params: unknown): Promise<unknown> {
     return new Promise((resolve, reject) => this.start(hostId, method, params, { resolve, reject }))
+  }
+
+  private withdraw(settle: Settle, error: PortRejection): void {
+    for (const [id, entry] of this.inFlight) {
+      if (entry.settle !== settle) continue
+      this.inFlight.delete(id)
+      entry.reject(error)
+      const port = entry.via === 'direct' ? this.eventPort : this.port
+      port?.postMessage({ hostId: entry.hostId, message: { type: 'cancel', id } })
+      return
+    }
+    const index = this.queued.findIndex((entry) => entry.settle === settle)
+    if (index !== -1) this.queued.splice(index, 1)[0]!.reject(error)
   }
 
   private start(hostId: string, method: string, params: unknown, settle: Settle): void {
@@ -120,13 +125,9 @@ export class HostsClient {
     let settled = false
     const expire = (): void => {
       if (settled) return
-      settled = true
-      for (const [id, entry] of this.inFlight) {
-        if (entry.resolve === limited.resolve) this.inFlight.delete(id)
-      }
-      this.queued = this.queued.filter((entry) => entry.resolve !== limited.resolve)
       const seconds = Math.round(limitMs / 1000)
-      pending.reject(
+      this.withdraw(
+        pending.settle,
         portError('timeout', `The remote host did not answer ${method} in ${seconds} s`),
       )
     }

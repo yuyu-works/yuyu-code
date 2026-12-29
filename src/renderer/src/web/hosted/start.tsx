@@ -497,6 +497,10 @@ async function showApp(
     }
     return {
       dial: relayDial(end.host().relay, () => relays.token(), missed, relays),
+      pairedRoute: (transport) => {
+        const url = relays.relayFor(transport)
+        return url ? routeTo(url) : undefined
+      },
       routes: () => {
         const { relay } = end.host()
         return relays

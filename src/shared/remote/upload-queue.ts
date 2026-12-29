@@ -1,12 +1,14 @@
-// One queue per welcomed connection. An upload occupies a place until the request names it:
-// even a finished stream counts against the host's per-device limit until then.
+// One queue per connection. The host counts even completed uploads until it has read
+// their files. Only the reply tells us that the request no longer needs those slots.
 import { BYTES_PER_FRAME } from './channel'
 import { DATA_LANE_IDLE_MS } from './data-lane'
 import { KEEPALIVE_VERSION } from './keepalive'
 import { givesWay, RelayPace, type DataLaneRouteKind, type PaceMemory } from './relay-pace'
 
 const HIGH_WATER = 256 * 1024
-const MAX_ACTIVE = 4
+// Leave two of the host's eight slots free for other connections of this device.
+const MAX_ACTIVE = 6
+export const PROGRESS_MS = 1_000
 
 interface UploadOptions {
   routeKind?: DataLaneRouteKind | null
@@ -21,14 +23,25 @@ interface Writer {
   drained(): Promise<void>
 }
 
+interface Job {
+  count: number
+  send(): Promise<void>
+  progress?(): void
+  refused(error: unknown): void
+}
+
 interface Turn {
+  job: Job
+  posted: boolean
   controller: AbortController
   streams: number[]
 }
 
 export class UploadQueue {
   private readonly active = new Map<object, Turn>()
-  private readonly waiting = new Map<object, () => void>()
+  private readonly waiting = new Map<object, Job>()
+  private used = 0
+  private toldAt = -Infinity
   private closed = false
   private pace: RelayPace | null = null
   private idle?: ReturnType<typeof setTimeout>
@@ -39,31 +52,70 @@ export class UploadQueue {
       !!options.routeKind && givesWay(options.routeKind) && options.protocol >= KEEPALIVE_VERSION
   }
 
-  run(owner: object, send: () => Promise<void>): void {
+  run(owner: object, job: Job): void {
     if (this.closed) return
-    const start = (): void => {
-      this.active.set(owner, { controller: new AbortController(), streams: [] })
-      void send().finally(() => this.release(owner))
-    }
-    if (this.active.size < MAX_ACTIVE) start()
-    else this.waiting.set(owner, start)
+    this.waiting.set(owner, job)
+    this.admit()
   }
 
-  private release(owner: object): void {
-    if (!this.active.delete(owner) || this.closed) return
-    const next = this.waiting.entries().next().value
-    if (!next) return
-    this.waiting.delete(next[0])
-    next[1]()
+  private admit(): void {
+    for (const [owner, job] of this.waiting) {
+      // Reserve all files together. Even a request larger than the budget must get a turn.
+      if (this.used && this.used + job.count > MAX_ACTIVE) break
+      this.waiting.delete(owner)
+      this.used += job.count
+      this.active.set(owner, { job, posted: false, controller: new AbortController(), streams: [] })
+      void job.send()
+    }
+  }
+
+  posted(owner: object): void {
+    const turn = this.active.get(owner)
+    if (!turn) return
+    turn.posted = true
+    this.checkIdle()
+  }
+
+  answered(owner: object): void {
+    if (!this.release(owner)) return
+    this.progress()
+    this.admit()
+  }
+
+  refused(stream: number, error: unknown): boolean {
+    for (const turn of this.active.values()) {
+      if (!turn.streams.includes(stream)) continue
+      turn.job.refused(error)
+      this.progress()
+      return true
+    }
+    return false
+  }
+
+  private progress(): void {
+    const now = performance.now()
+    if (now - this.toldAt < PROGRESS_MS) return
+    this.toldAt = now
+    for (const turn of this.active.values()) if (!turn.posted) turn.job.progress?.()
+    for (const job of this.waiting.values()) job.progress?.()
+  }
+
+  private release(owner: object): boolean {
+    const turn = this.active.get(owner)
+    if (!turn) return false
+    this.used -= turn.job.count
+    this.active.delete(owner)
+    this.checkIdle()
+    return true
   }
 
   cancel(owner: object, discard: (stream: number) => void): void {
-    if (this.waiting.delete(owner)) return
+    if (this.waiting.delete(owner)) return this.admit()
     const turn = this.active.get(owner)
     if (!turn) return
     turn.controller.abort()
     for (const stream of turn.streams) discard(stream)
-    this.release(owner)
+    if (this.release(owner)) this.admit()
   }
 
   close(): void {
@@ -84,7 +136,13 @@ export class UploadQueue {
   }
 
   get pacing(): boolean {
-    return this.paced && this.active.size > 0
+    return this.paced && [...this.active.values()].some((turn) => !turn.posted)
+  }
+
+  private checkIdle(): void {
+    if (!this.pace || this.idle || this.pacing) return
+    this.pace.close()
+    this.pace = null
   }
 
   private startPace(): RelayPace {
@@ -101,6 +159,7 @@ export class UploadQueue {
     bytes: Uint8Array,
     wire: Writer,
     send: (value: unknown) => void | Promise<void>,
+    afterEnd?: () => void,
   ): Promise<void> {
     const turn = this.active.get(owner)
     if (!turn) throw new Error('The upload ended')
@@ -118,13 +177,14 @@ export class UploadQueue {
         if (!size) throw new Error('The upload ended')
         clearTimeout(this.idle)
         this.idle = setTimeout(() => {
-          this.pace?.close()
-          this.pace = null
+          this.idle = undefined
+          this.checkIdle()
         }, DATA_LANE_IDLE_MS)
       }
       await wire.sendBytes(stream, bytes.subarray(offset, offset + size))
       offset += size
       signal.throwIfAborted()
+      this.progress()
       const buffered = wire.buffered()
       if (buffered > HIGH_WATER) {
         const since = performance.now()
@@ -135,6 +195,7 @@ export class UploadQueue {
     }
     const ended = send({ type: 'stream.end', stream })
     if (ended) await ended
+    afterEnd?.()
   }
 }
 

@@ -44,9 +44,17 @@ it.each(vectors.cases)('replays the $name main connection trace', async (trace) 
   for (const [i, [at, size]] of trace.uploads.entries()) {
     const owner = {}
     const start = () =>
-      queue.run(owner, async () => {
-        await queue.upload(owner, i * 2 + 1, new Uint8Array(size!), wire, () => {})
-        complete++
+      queue.run(owner, {
+        count: 1,
+        refused: () => {
+          throw new Error('Unexpected refusal')
+        },
+        async send() {
+          await queue.upload(owner, i * 2 + 1, new Uint8Array(size!), wire, () => {})
+          queue.posted(owner)
+          queue.answered(owner)
+          complete++
+        },
       })
     if (at) setTimeout(start, at)
     else start()

@@ -17,6 +17,7 @@ import {
 } from '@shared/host-sessions'
 import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
+import { findPlaces, isBinary } from '@shared/remote/places'
 import { DEVICE_ID } from '@shared/remote/device'
 import { isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
@@ -169,6 +170,7 @@ type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: Po
 
 /** Who hears an answer: a window under the id it gave, or main itself. */
 interface Asker {
+  clientId?: number
   window: Window | null
   answer(answer: Answer): void
   /** The answer keeps coming, in parts. */
@@ -176,6 +178,7 @@ interface Asker {
 }
 
 interface InFlight {
+  uploading: boolean
   hostId: string
   method: string
   asker: Asker
@@ -507,15 +510,29 @@ export class HostSessions {
         for (const other of this.windows) this.offerSignIn(other, claim)
       }, 500).unref()
     }
+    this.withdraw((_host, asker) => asker.window === window)
+  }
+
+  private cancelRequest(hostId: string, id: number): void {
+    try {
+      this.hosts.get(hostId)?.postMessage({ type: 'cancel', id })
+    } catch (error) {
+      log.warn(`Could not cancel a remote request: ${(error as Error).message}`)
+    }
+  }
+
+  private withdraw(matches: (hostId: string, asker: Asker) => boolean): void {
     for (const [mainId, request] of [...this.inFlight]) {
-      if (request.asker.window === window) {
+      if (matches(request.hostId, request.asker)) {
         clearTimeout(request.timer)
         this.inFlight.delete(mainId)
+        if (request.uploading) this.cancelRequest(request.hostId, mainId)
+        if (request.method === 'media.read') this.releaseMediaRead(request.hostId, mainId)
       }
     }
     for (const [hostId, list] of this.held) {
       const kept = list.filter((held) => {
-        if (held.asker.window !== window) return true
+        if (!matches(hostId, held.asker)) return true
         clearTimeout(held.timer)
         return false
       })
@@ -523,9 +540,10 @@ export class HostSessions {
       else this.held.delete(hostId)
     }
     for (const [hostId, list] of this.mediaReadQueue) {
-      const kept = list.filter((entry) => entry.asker.window !== window)
+      const kept = list.filter((entry) => !matches(hostId, entry.asker))
       if (kept.length > 0) this.mediaReadQueue.set(hostId, kept)
       else this.mediaReadQueue.delete(hostId)
+      this.drainMediaReads(hostId)
     }
   }
 
@@ -547,6 +565,11 @@ export class HostSessions {
     if (typeof data !== 'object' || data === null) return
     const { hostId, message } = data as { hostId?: unknown; message?: unknown }
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
+    if (type === 'cancel' && typeof id === 'number' && Number.isSafeInteger(id)) {
+      return this.withdraw(
+        (host, asker) => host === hostId && asker.window === window && asker.clientId === id,
+      )
+    }
     if (type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id)) {
       log.warn('Ignored a message for another host that is no request')
       return
@@ -624,6 +647,7 @@ export class HostSessions {
   private windowAsker(window: Window, hostId: string, id: number): Asker {
     return {
       window,
+      clientId: id,
       answer: (answer) => {
         if (!this.windows.has(window)) return
         const message = { ...answer, id } as HostSessionMessage
@@ -651,6 +675,7 @@ export class HostSessions {
     this.ask(
       {
         window: asker.window,
+        clientId: asker.clientId,
         answer: (answer) => {
           if (answer.type === 'error') return asker.answer(answer)
           const result = answer.result as { kind?: unknown; media?: Omit<MediaFile, 'path'> }
@@ -779,6 +804,7 @@ export class HostSessions {
       const pending = this.inFlight.get(mainId)
       if (!pending) return
       this.inFlight.delete(mainId)
+      if (pending.uploading) this.cancelRequest(hostId, mainId)
       const released = pending.method === 'media.read' && this.releaseMediaRead(hostId, mainId)
       pending.asker.answer({
         type: 'error',
@@ -791,7 +817,13 @@ export class HostSessions {
       if (released) this.drainMediaReads(hostId)
     }, timeoutMs)
     timer.unref?.()
-    const request: InFlight = { hostId, method, asker, timer }
+    const request: InFlight = {
+      hostId,
+      method,
+      asker,
+      timer,
+      uploading: findPlaces({ params }, 'params', isBinary).length > 0,
+    }
     if (method === 'agents.authenticate') {
       const signIn = params as InFlight['signIn']
       if (typeof signIn?.agentId === 'string') {
@@ -840,7 +872,10 @@ export class HostSessions {
     }
     if (message.type === 'progress') {
       const request = typeof message.id === 'number' ? this.inFlight.get(message.id) : undefined
-      if (request?.hostId === hostId) request.asker.progress?.()
+      if (request?.hostId === hostId) {
+        if (request.uploading) request.timer.refresh?.()
+        request.asker.progress?.()
+      }
       return
     }
     if (message.type === 'response' || message.type === 'error') {

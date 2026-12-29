@@ -332,10 +332,10 @@ async function showApp(
   // A host that moved to another relay is no longer reached from this page.
   const relayOf = (next: HostRelay | undefined, last: HostRelay): HostRelay =>
     next && throughHere(next) ? next : last
-  const throughRelay = (dial: Dial) => ({
-    dial,
-    routes: (): LinkRoute[] => [{ key: 'host', relay: true, routeKind: 'own-relay', dial }],
-  })
+  const throughRelay = (dial: Dial) => {
+    const route: LinkRoute = { key: 'host', relay: true, routeKind: 'own-relay', dial }
+    return { dial, routes: () => [route], pairedRoute: () => route }
+  }
   boot.step('found')
   const pool = await HostPool.start(
     {

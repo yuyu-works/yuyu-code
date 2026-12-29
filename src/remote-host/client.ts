@@ -3079,6 +3079,7 @@ class HostLink {
   /** A request from main goes now, or once the host is back; it is kept until answered. */
   private fromMain(data: unknown): void {
     const { type, id } = (data ?? {}) as { type?: unknown; id?: unknown }
+    if (type === 'cancel' && typeof id === 'number') return this.requests.cancel(id)
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       if (this.host?.ssh) this.sshIdle.observeRequest(data as Record<string, unknown>)
       return this.requests.request(data as Record<string, unknown>)

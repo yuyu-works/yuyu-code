@@ -297,6 +297,9 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     win.emitFromWindow({ hostId: HOST_A, message: cancel })
     win.emitFromWindow({ hostId: HOST_A, message: cancel })
     expect(cancelRequest.mock.calls).toEqual([[HOST_A, DIRECT_REQUEST_ID_BASE]])
+    win.emitFromWindow({ hostId: HOST_A, message: { ...request, method: 'attachments.add' } })
+    win.emitClose()
+    expect(cancelRequest).toHaveBeenLastCalledWith(HOST_A, DIRECT_REQUEST_ID_BASE + 1)
   })
 
   it('rejects MAIN_ONLY_REMOTE_METHODS, unknown methods, and invalid hostIds without forwarding', () => {

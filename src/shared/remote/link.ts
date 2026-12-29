@@ -48,7 +48,7 @@ import {
   shouldMove,
   type PathRef,
 } from './paths'
-import { bytesOf, isBinary } from './places'
+import { bytesOf, findPlaces, isBinary } from './places'
 import {
   COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
@@ -198,6 +198,7 @@ interface Outgoing {
   /** When it was made. */
   at: number
   id: number | null
+  progress?: () => void
   /** Session currently posting or uploading this request, preventing duplicate sends. */
   posting: Session | null
   /** Its caller gave it up: what its answer brings is cancelled, not read. */
@@ -369,6 +370,8 @@ export interface HostLinkOptions {
   dial: Dial
   /** The routes to race and move between, read at each try; `dial` alone, without a relay, when absent. */
   routes?: () => LinkRoute[]
+  /** Where pairing actually connected, independent of the current route rankings. */
+  pairedRoute?(transport: Transport): LinkRoute | undefined
   /**
    * Key of the user-selected relay route when manual relay preference is active, or null in
    * automatic mode. When set, background comparisons stay on the preferred relay (while direct
@@ -634,7 +637,12 @@ export class HostLink {
     }
     const adopted = this.options.adopt
     if (adopted) {
-      const route = adopted.route ?? this.routes()[0]!
+      const route = adopted.route ??
+        this.options.pairedRoute?.(adopted.opened.transport) ?? {
+          key: 'host',
+          relay: false,
+          dial: this.options.dial,
+        }
       this.times.sample(route.key, adopted.opened.channel.handshakeMs)
       this.welcomed(adopted.opened, adopted.welcome, adopted.later, false, route)
     } else void this.connect()
@@ -792,7 +800,12 @@ export class HostLink {
    * A request to the host. Once `signal` aborts, it fails at once: a request not sent yet is not
    * sent, and the byte streams of its answer, whether coming or still to come, are cancelled.
    */
-  request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  request(
+    method: string,
+    params: unknown,
+    signal?: AbortSignal,
+    progress?: () => void,
+  ): Promise<unknown> {
     if (this.stopped) {
       return Promise.reject(
         linkError('host_restarted', 'This browser no longer connects to the host'),
@@ -823,6 +836,7 @@ export class HostLink {
         at: this.current.kind === 'connecting' ? BEFORE_FIRST_CONNECTION : Date.now(),
         id: null,
         posting: null,
+        progress,
         aborted: false,
         streams: [],
       }
@@ -857,9 +871,7 @@ export class HostLink {
     if (outgoing.aborted || this.stopped) return
     outgoing.aborted = true
     if (outgoing.id === null) {
-      this.session?.uploads.cancel(outgoing, (stream) =>
-        this.send({ type: 'stream.cancel', stream }),
-      )
+      if (this.session) this.cancelUpload(this.session, outgoing)
     }
     const { reject } = outgoing.pending
     outgoing.pending = { resolve: () => {}, reject: () => {} }
@@ -867,6 +879,10 @@ export class HostLink {
     // Not sent, or sent and not answered yet: nothing more goes, and the answer finds it aborted.
     if (outgoing.id === null) this.settle(outgoing)
     for (const stream of outgoing.streams) this.cancelDownload(stream)
+  }
+
+  private cancelUpload(session: Session, outgoing: Outgoing): void {
+    session.uploads.cancel(outgoing, (stream) => this.send({ type: 'stream.cancel', stream }))
   }
 
   /** Gives up a download the page no longer wants, so the host stops sending it. */
@@ -1628,8 +1644,24 @@ export class HostLink {
     if (this.session !== session || !this.outgoing.has(outgoing)) return
     if (outgoing.posting === session) return
     outgoing.posting = session
-    if (hasBinary(outgoing.params, 0))
-      return session.uploads.run(outgoing, () => this.sendRequest(session, outgoing, true))
+    const count = findPlaces({ params: outgoing.params }, 'params', isBinary).length
+    if (count)
+      return session.uploads.run(outgoing, {
+        count,
+        send: () => this.sendRequest(session, outgoing, true),
+        progress: outgoing.progress,
+        refused: (error) => {
+          const reason = error as Partial<PortError> | undefined
+          this.cancelUpload(session, outgoing)
+          this.settle(outgoing).reject(
+            linkError(
+              typeof reason?.code === 'string' ? reason.code : 'internal',
+              typeof reason?.message === 'string' ? reason.message : 'The host gave up an upload',
+              reason?.data,
+            ),
+          )
+        },
+      })
     void this.sendRequest(session, outgoing, false)
   }
 
@@ -1643,9 +1675,11 @@ export class HostLink {
       const id = this.nextId++
       outgoing.id = id
       this.inFlight.set(id, outgoing)
+      if (binary) session.uploads.posted(outgoing)
       await session.channel.send({ type: 'request', id, method: outgoing.method, params })
     } catch (error) {
       if (this.session !== session || !this.outgoing.has(outgoing)) return
+      if (binary) this.cancelUpload(session, outgoing)
       this.settle(outgoing).reject(
         typeof error === 'object' && error !== null && 'code' in error
           ? (error as LinkError)
@@ -1765,6 +1799,7 @@ export class HostLink {
       }
       case 'stream.cancel': {
         const stream = message.stream as number
+        if (session.uploads.refused(stream, message.error)) return
         const download = this.downloads.get(stream)
         if (!download) return
         this.downloads.delete(stream)
@@ -1807,6 +1842,7 @@ export class HostLink {
     if (typeof id !== 'number') return null
     const outgoing = this.inFlight.get(id)
     if (!outgoing) return null
+    this.session?.uploads.answered(outgoing)
     this.settle(outgoing)
     return outgoing
   }
@@ -1858,17 +1894,6 @@ export class HostLink {
 /** Whether the host keeps this session through a drop and hears acknowledgements. */
 function resumable(session: Session): boolean {
   return session.welcome.protocol >= RESUME_VERSION
-}
-
-function hasBinary(value: unknown, depth: number): boolean {
-  if (isBinary(value)) return true
-  if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return false
-  if (Array.isArray(value)) {
-    for (const item of value) if (hasBinary(item, depth + 1)) return true
-    return false
-  }
-  for (const item of Object.values(value)) if (hasBinary(item, depth + 1)) return true
-  return false
 }
 
 function emit<T>(listeners: ReadonlySet<(event: T) => void>, event: T): void {

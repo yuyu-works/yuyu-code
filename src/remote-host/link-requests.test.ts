@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { desktopUploads, LinkRequests, type RequestWire } from './link-requests'
+import { frame, HOP_MS, line, Relay } from './testing/upload-relay'
 
 beforeEach(
   () =>
@@ -73,101 +74,7 @@ it('never sends it late, and says so', () => {
   expect(typed).toEqual(['ls\r'])
 })
 
-it('admits four uploads at a time in stream order even over a direct connection', async () => {
-  let stream = -1
-  const links = new LinkRequests({
-    toMain: () => {},
-    log: () => {},
-    nextStream: () => (stream += 2),
-  })
-  const open = new Set<number>()
-  const requests: number[] = []
-  let peak = 0
-  links.attach(
-    {
-      bytes: true,
-      buffered: () => 0,
-      drained: async () => {},
-      sendBytes: async () => {},
-      send(value) {
-        const message = value as { type: string; stream: number; params: { $stream: number } }
-        if (message.type === 'stream.open') open.add(message.stream)
-        if (message.type === 'request') {
-          requests.push(message.params.$stream)
-          open.delete(message.params.$stream)
-        }
-        peak = Math.max(peak, open.size)
-      },
-    },
-    0,
-  )
-  for (let id = 1; id <= 12; id++) {
-    links.request({ type: 'request', id, method: 'files.write', params: new Uint8Array(10) })
-  }
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  expect(requests).toEqual(Array.from({ length: 12 }, (_, i) => 2 * i + 1))
-  expect(peak).toBe(4)
-})
-
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
-const HOP_MS = 15
-type Pass = (bytes: number, arrive: () => void) => void
-
-/** One speed for all, first come, first served; of each socket one message at a time waits for it. */
-class Relay {
-  readonly bytesPerMs: number
-  private freeAt = -Infinity
-
-  constructor(mbps: number) {
-    this.bytesPerMs = (mbps * 1e6) / 8 / 1000 / 1.05
-  }
-
-  socket(): Pass {
-    const queue: { bytes: number; arrive: () => void }[] = []
-    let busy = false
-    const next = (): void => {
-      const message = queue.shift()
-      busy = message !== undefined
-      if (!message) return
-      const now = performance.now()
-      this.freeAt = Math.max(this.freeAt, now - 250) + message.bytes / this.bytesPerMs
-      setTimeout(
-        () => {
-          message.arrive()
-          next()
-        },
-        Math.max(0, Math.ceil(this.freeAt - now)),
-      )
-    }
-    return (bytes, arrive) => {
-      queue.push({ bytes, arrive })
-      if (!busy) next()
-    }
-  }
-}
-
-/** In order, `HOP_MS` later. */
-function hop(): (arrive: () => void) => void {
-  let due = 0
-  return (arrive) => {
-    const now = performance.now()
-    due = Math.max(due, now + HOP_MS)
-    setTimeout(arrive, Math.ceil(due - now))
-  }
-}
-
-/** One direction of a connection through `relay`. */
-function line(relay: Relay): Pass {
-  const near = hop()
-  const pass = relay.socket()
-  const far = hop()
-  return (bytes, arrive) => near(() => pass(bytes, () => far(arrive)))
-}
-
-/** A frame that holds `bytes`: padded to 256, 512 and so on, and sealed. */
-const frame = (bytes: number): number =>
-  Math.min(65_519, 2 ** Math.max(8, Math.ceil(Math.log2(bytes)))) + 16
-
 function taps(relay: Relay): number[] {
   const waits: number[] = []
   const up = line(relay)
@@ -208,7 +115,8 @@ async function measure(count: number, paced: boolean) {
       log: () => {},
       nextStream: () => 1,
       toMain: (value) => {
-        const { result } = value as { result: number }
+        const { result } = value as { result?: number }
+        if (result === undefined) return
         own.push(performance.now() - result - 4 * HOP_MS)
         setTimeout(tap, 100)
       },
@@ -367,8 +275,25 @@ it.each([
     ])
     expect(ping).not.toHaveBeenCalled()
     send(new Uint8Array(MAX_UPLOAD_BYTES + 1))
-    expect(answers).toMatchObject([{ type: 'error', error: { code: 'invalid_params' } }])
+    expect(answers.filter((a) => (a as { type: string }).type !== 'progress')).toMatchObject([
+      { type: 'error', error: { code: 'invalid_params' } },
+    ])
     expect(sent).toHaveLength(7)
+    send(new Uint8Array(0))
+    send({}, 'sessions.list')
+    expect(sent.slice(-3)).toMatchObject([
+      { type: 'stream.end' },
+      { method: 'files.write' },
+      { method: 'sessions.list' },
+    ])
+    send(new Uint8Array(1))
+    await Promise.resolve()
+    send({}, 'sessions.list')
+    expect(sent.slice(-3)).toMatchObject([
+      { type: 'stream.end' },
+      { method: 'files.write' },
+      { method: 'sessions.list' },
+    ])
     links.lose()
   },
 )
@@ -385,7 +310,7 @@ it('shares one pace, skips a cancelled upload and posts taps and text without wa
   send({ text: 'Hi' }, 'sessions.send')
   links.received({ type: 'response', id: 1, result: 'tap' })
   links.received({ type: 'response', id: 2, result: 'text' })
-  expect(answers).toMatchObject([
+  expect(answers.filter((a) => (a as { type: string }).type !== 'progress')).toMatchObject([
     { id: 3, result: 'tap' },
     { id: 4, result: 'text' },
   ])
@@ -431,3 +356,54 @@ it.each(['detach', 'replace', 'lose'])(
     expect(vi.getTimerCount()).toBe(0)
   },
 )
+
+it('keeps the pace alive across a suspended clock while a piece is pending', async () => {
+  const { links, send, answers } = desktop()
+  const { wire, sent, chunks } = uploadsOn('community-relay')
+  links.attach(wire, 0)
+  send(new Uint8Array(10000))
+  await tick()
+  expect(chunks).toHaveLength(1)
+  vi.advanceTimersByTime(61000)
+  await tick()
+  expect(chunks.map((c) => c.data.length).reduce((a, b) => a + b)).toBe(10000)
+  expect(sent.at(-1)).toMatchObject({ type: 'request' })
+  expect(answers).not.toContainEqual(expect.objectContaining({ type: 'error' }))
+  links.lose()
+})
+
+it('restarts all six interrupted files and the waiting file after reconnect', async () => {
+  const { links, send } = desktop()
+  const old = uploadsOn('community-relay')
+  links.attach(old.wire, 0)
+  for (let i = 0; i < 7; i++) send(new Uint8Array(10000 + i))
+  await tick()
+  links.detach()
+  const next = uploadsOn('direct')
+  links.attach(next.wire, 0)
+  await tick()
+  expect(old.chunks).toHaveLength(1)
+  expect(next.chunks.map((c) => c.data.length)).toEqual([10000, 10001, 10002, 10003, 10004, 10005])
+  links.received({ type: 'error', id: 1, error: { code: 'unavailable', message: 'Failed' } })
+  await tick()
+  expect(next.chunks.map((c) => c.data.length)).toEqual([
+    10000, 10001, 10002, 10003, 10004, 10005, 10006,
+  ])
+  links.lose()
+})
+
+it('releases a cancelled request on the response header without waiting for its body', async () => {
+  const { links, send } = desktop()
+  const { wire, sent, chunks } = uploadsOn('direct')
+  links.attach(wire, 0)
+  const id = send(Array.from({ length: 6 }, () => new Uint8Array(1)))
+  send(new Uint8Array(2))
+  await tick()
+  links.cancel(id)
+  expect(chunks).toHaveLength(6)
+  links.received({ type: 'response.stream', id: 1, stream: 2, size: 1 })
+  await tick()
+  expect(sent).toContainEqual({ type: 'stream.cancel', stream: 2 })
+  expect(chunks).toHaveLength(7)
+  links.lose()
+})

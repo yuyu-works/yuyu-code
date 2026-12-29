@@ -3,7 +3,7 @@
 // says of its browser and its artifacts' streams is main's alone there, so the page never hears it
 // here either; what needs the user goes to the page's own notifications.
 
-import { hostRequestLimit } from '@shared/host-request-limits'
+import { limited } from '@shared/remote/request-limit'
 import { isOtherHostMethod, type HostSessionChange } from '@shared/host-sessions'
 import type { HostEvent } from '@shared/agent-host'
 import type { YuyuApi } from '@shared/ipc'
@@ -53,7 +53,7 @@ const KEPT_EVENTS: ReadonlySet<string> = new Set([
 /** How a page reaches one host, all of `HostLinkOptions` that differs between the pages. */
 export type PoolRoute = Pick<
   HostLinkOptions,
-  'dial' | 'routes' | 'preferredRelay' | 'onRouteFailed' | 'peers' | 'punched'
+  'dial' | 'routes' | 'pairedRoute' | 'preferredRelay' | 'onRouteFailed' | 'peers' | 'punched'
 >
 
 /** Whose route it is, its link once there is one, and where the route says why it did not join. */
@@ -119,19 +119,6 @@ function base64(bytes: Uint8Array): string {
 }
 
 const inView = (): boolean => document.visibilityState === 'visible'
-
-/** The request's answer, or `timeout` once the limit a window gives its host passes. */
-function limited(method: string, answer: Promise<unknown>): Promise<unknown> {
-  const ms = hostRequestLimit(method)
-  if (ms === null) return answer
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(failure('timeout', `The host did not answer ${method} in ${ms / 1000} s`)),
-      ms,
-    )
-    answer.then(resolve, reject).finally(() => clearTimeout(timer))
-  })
-}
 
 export class HostPool {
   private readonly entries = new Map<string, Entry>()
@@ -261,7 +248,9 @@ export class HostPool {
     if (!entry.open && !(await this.opens(entry))) throw offline()
     return limited(
       method,
-      mediaRequest(entry.link, method, params) ?? entry.link.request(method, params),
+      (signal, progress) =>
+        mediaRequest(entry.link, method, params) ??
+        entry.link.request(method, params, signal, progress),
     )
   }
 

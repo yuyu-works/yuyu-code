@@ -114,6 +114,12 @@ function saveStoredPreference(
 }
 
 export class HostedRelay {
+  private readonly joined = new WeakMap<Transport, string>()
+
+  relayFor(transport: Transport): string | undefined {
+    return this.joined.get(transport)
+  }
+
   readonly source: RegionSource
   readonly sponsors: SponsorSource | null
   readonly times: RegionTimes
@@ -699,6 +705,7 @@ export class HostedRelay {
   }
 
   track(url: string, transport: Transport): void {
+    this.joined.set(transport, url)
     if (this.isOfficialUrl(url) || this.isSponsor(url)) this.devices.track(url, transport)
   }
 
