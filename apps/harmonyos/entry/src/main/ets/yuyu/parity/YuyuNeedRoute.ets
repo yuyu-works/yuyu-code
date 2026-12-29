@@ -174,14 +174,16 @@ export struct YuyuNeedRoute {
       let phase = source.phase;
       const missing = source.missing.slice();
       for (const item of items) {
-        if (item.hostId !== source.id || !item.sessionId || item.request) continue;
+        if (item.hostId !== source.id || !item.sessionId) continue;
         const ask = this.store.pendingAsksBySession[item.sessionId];
         const failure = ask?.failure ?? '';
-        if (failure.includes('sessions.requests') && (failure.includes('unknown_method') ||
+        if (item.request && !failure && ask?.readKey !== '') continue;
+        if (!item.request && failure.includes('sessions.requests') && (failure.includes('unknown_method') ||
           failure.includes('method_not_found') || isUnsupportedAgentInboxRpcError('', failure))) {
           if (!missing.includes('sessions.requests')) missing.push('sessions.requests');
-        } else if (failure) phase = 'failed';
-        else if (ask?.loading && phase === 'ready') phase = 'reading';
+        } else if (this.store.readingPendingAsks(item.sessionId)) {
+          if (phase === 'ready') phase = 'reading';
+        } else if (failure || ask?.readKey === '') phase = 'failed';
       }
       // Menus span computers. A card only needs a fresh guard when its own source or the lock changes.
       const cardVersion = JSON.stringify([source.generation, this.locks]);
@@ -242,9 +244,10 @@ export struct YuyuNeedRoute {
       if (source.request === 0 && !source.missing.includes('agentInbox.list') &&
         (!hostId || source.phase === 'failed')) void this.read(source);
       for (const item of items) {
-        if (item.hostId !== id || !item.sessionId || item.request || sessions.includes(item.sessionId)) continue;
+        if (item.hostId !== id || !item.sessionId || sessions.includes(item.sessionId)) continue;
         const ask = this.store.pendingAsksBySession[item.sessionId];
-        if (!ask?.loading && (!hostId || ask?.failure)) sessions.push(item.sessionId);
+        if (!ask?.failure && ask?.readKey !== '' && (hostId || item.request)) continue;
+        if (!this.store.readingPendingAsks(item.sessionId)) sessions.push(item.sessionId);
       }
     });
     if (sessions.length) this.store.refreshPendingAsks(sessions);

@@ -399,7 +399,8 @@ export struct YuyuInboxDetailPage {
     const need = item.needItem;
     if (!need?.sessionId) return true;
     const pending = this.store.pendingAsksBySession[need.sessionId];
-    return need.hostOnline && !pending?.failure && !this.store.readingPendingAsks(need.sessionId);
+    return need.hostOnline && !pending?.failure && pending?.readKey !== '' &&
+      !this.store.readingPendingAsks(need.sessionId);
   }
 
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */

@@ -1961,6 +1961,86 @@ function returnAsk({ client, call }, requestId) {
     result: { entries: [permissionEntry(requestId)], askedAt: { entry: 100 } } });
 }
 
+async function failedInboxReread(t, prime = false) {
+  const { store, sent, finish, review } = overviewBatch(t, 2);
+  delete store.refreshPendingAsks;
+  store.isHostConnected = () => true;
+  store.requestHost = async () => ({ items: [] });
+  if (prime) {
+    // Start with the exact wire result, including entry timestamps and read metadata.
+    store.refreshPendingAsks(['h1/s'], true);
+    returnAsk(sent.at(-1), 'token1');
+    await tick();
+  }
+  const start = sent.length;
+  const page = open(YuyuNeedRoute, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const read = id => sent.findIndex((frame, i) => i >= start && frame.client === store.clients.get(id));
+  returnAsk(sent[read('h2')], 'other');
+  finish(read('h1'), { code: 'unknown_method', message: 'sessions.requests' });
+  await tick();
+  assert.equal(sent.at(-1).call.method, 'sessions.snapshot');
+  finish(sent.length - 1, { code: 'internal', message: 'snapshot failed' });
+  await tick();
+  page.sync();
+  const visible = () => review().map(row => row.needItem.request.entry.permission.requestId).sort();
+  assert.deepEqual(visible(), ['other', 'token1']);
+  return { store, sent, page, visible };
+}
+
+test('recovering the identical approval publishes that the visible card can answer again', async t => {
+  const { store, sent, page } = await failedInboxReread(t, true);
+  const failed = store.pendingAsksBySession;
+  assert.equal(failed['h1/s'].readKey, '');
+  const need = store.globalNeedItems().find(item => item.hostId === 'h1');
+  const detail = detailFor(t, page, need);
+  const item = detail.view.item;
+  const check = detail.checkFor(item);
+  assert.equal(detail.mayAnswer(item), false);
+  page.refresh('h1');
+  returnAsk(sent.at(-1), 'token1');
+  await tick();
+  assert.notEqual(store.pendingAsksBySession, failed);
+  assert.notEqual(store.pendingAsksBySession['h1/s'].readKey, '');
+  page.sync();
+  assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
+  assert.equal(detail.mayAnswer(item), true);
+  assert.doesNotThrow(() => check('token1'));
+});
+
+test('a failed snapshot leaves the previous approval visible but only the other computer can answer', async t => {
+  const { store, page } = await failedInboxReread(t);
+  for (const id of ['h1', 'h2']) {
+    const need = store.globalNeedItems().find(item => item.hostId === id);
+    const detail = detailFor(t, page, need);
+    const item = detail.view.item;
+    const check = detail.checkFor(item);
+    const send = () => check(need.request.entry.permission.requestId);
+    assert.equal(detail.mayAnswer(item), id === 'h2');
+    if (id === 'h1') assert.throws(send, kit.AnswerNotShown);
+    else assert.doesNotThrow(send);
+  }
+});
+
+for (const retry of ['toolbar', 'failed computer']) {
+  test('inbox refresh replaces a retained approval after a failed read via the ' + retry, async t => {
+    const { store, sent, page, visible } = await failedInboxReread(t);
+    const before = sent.length;
+    if (retry === 'toolbar') page.refresh();
+    else {
+      assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'failed');
+      page.refresh('h1');
+    }
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent[before].client, store.clients.get('h1'));
+    returnAsk(sent[before], 'replacement');
+    await tick();
+    page.sync();
+    assert.deepEqual(visible(), ['other', 'replacement']);
+    assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
+  });
+}
+
 for (const change of ['account', 'server', 'pairing', 'pairing before the host list']) {
   test('pending approvals reload the same summary on a new ' + change, async t => {
     const { store, review, run, sent, versions, finish } = overviewBatch(t, 1);
