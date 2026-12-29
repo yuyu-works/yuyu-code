@@ -306,3 +306,31 @@ test('WorktreeRemovalSheet integrates loose blocking and branch creation while l
   const questions = readFileSync(questionsPath, 'utf8');
   assert.match(questions, /new WorktreeRemoval\([\s\S]*?inspected,\s*true\)/);
 });
+
+test('a task closes its terminals only after complete worktree removal', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('@yuyu/kit');
+  const copy = load('theme/WorktreeStrings.ets', kit);
+  const { taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', { ...kit, ...copy });
+  const tree = { lane: 'one', path: '/work/one', branch: 'task' };
+  for (const outcome of ['refused', 'partial', 'removed']) {
+    const calls = [];
+    const store = {
+      inspectTaskWorktree: async () => ({ exists: true, others: [] }),
+      async removeTaskWorktree(host, task, lane) {
+        calls.push([host, task, lane]);
+        if (outcome === 'refused') throw new Error('refused');
+        const kept = outcome === 'partial' ? [{ path: tree.path, why: 'uncommitted' }] : [];
+        return { kept, saved: [] };
+      },
+      async endWorktreeTerminals(host, path, sessions) { calls.push([host, path, sessions]); },
+    };
+    const { removal } = taskWorktreeQuestion(store, 'desk', 't1', tree, 'main', 'en');
+    await removal.read();
+    await removal.answer();
+    assert.equal(!!removal.removed, outcome !== 'refused');
+    const expected = [['desk', 't1', tree.lane]];
+    if (outcome === 'removed') expected.push(['desk', tree.path, []]);
+    assert.deepEqual(calls, expected, outcome);
+  }
+});

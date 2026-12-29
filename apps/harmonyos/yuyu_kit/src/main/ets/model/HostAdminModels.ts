@@ -967,6 +967,8 @@ export interface RichAgentStatus {
   releaseVersion?: string;
   apiKey?: AgentApiKeyInfo;
   account?: AgentAccountInfo;
+  /** The host explicitly reports no account, key or sign-in mechanism. */
+  accountFree?: boolean;
   signIn?: 'unknown' | 'signed-in' | 'required' | 'expired';
   credentialExpired?: boolean;
   /**

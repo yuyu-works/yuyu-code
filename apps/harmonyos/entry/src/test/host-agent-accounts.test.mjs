@@ -809,3 +809,167 @@ test('legacy logins survive draft restore only for the same registration and ema
     assert.equal(restored.accountUnavailable(), true);
   }
 });
+
+test('a settings timeout still starts the sole live agent without pinning a login', async () => {
+  for (const code of ['timeout', 'unknown_method']) {
+    const mac = await paired();
+    mac.agents = [account(A), { ...account(B), registered: false }];
+    mac.store.hostSettingsByHost = {};
+    mac.settingsError = code;
+    const page = await openComposer(mac);
+    assert.equal(page.explicitAgent, false);
+    assert.equal(page.accountUnavailable(), false);
+    assert.equal(page.preparedId, 'held-' + A);
+    await page.start();
+    assert.deepEqual(mac.calls.filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId), [A]);
+  }
+});
+
+test('a sole agent stops being automatic when a second choice arrives during a settings outage', async () => {
+  const mac = await paired();
+  mac.agents = [account(A)];
+  mac.store.hostSettingsByHost = {};
+  mac.settingsError = 'timeout';
+  const page = await openComposer(mac);
+  assert.equal(page.accountUnavailable(), false);
+  mac.agents.push(account(B));
+  await mac.store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  assert.equal(page.accountUnavailable(), true);
+  await page.start();
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+  mac.settingsError = undefined;
+  await mac.store.refreshHostSettings('h1');
+  page.syncAgentsFromStore();
+  assert.equal(page.accountUnavailable(), false);
+  await page.start();
+  assert.equal(mac.calls.filter(([m]) => m === 'sessions.create').length, 1);
+});
+
+test('a sole agent must still be unique after an incremental status update', async () => {
+  const mac = await paired();
+  mac.agents = [account(A)];
+  mac.store.hostSettingsByHost = {};
+  mac.settingsError = 'timeout';
+  const page = await openComposer(mac);
+  assert.equal(page.accountUnavailable(), false);
+  mac.store.clients.get('h1').receive({ type: 'agent.status', status: account(B) });
+  assert.equal(page.accountUnavailable(), true);
+  await page.start();
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+});
+
+test('a sole agent cannot override a disabled registration or a changed login after a settings timeout', async () => {
+  for (const disabled of [true, false]) {
+    const mac = await paired();
+    mac.agents = [account(A)];
+    if (disabled) mac.settings.disabledAgents = [A];
+    mac.store.hostSettingsByHost = {};
+    mac.settingsError = 'timeout';
+    const page = await openComposer(mac);
+    if (!disabled) {
+      page.chooseAgent(A);
+      mac.agents[0].account.id = 'new-login';
+      await mac.store.refreshHostAgents('h1');
+    }
+    await page.start();
+    assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+  }
+});
+
+test('legacy composer restores a sole account-free agent but not an omitted or ambiguous login', async () => {
+  const local = {
+    id: 'local', name: 'Local', state: 'ready', registered: true, signIn: 'unknown',
+    account: null, apiKey: null, authMethods: [], canLogout: false,
+  };
+  for (const [row, extra, automatic] of [
+    [local, [], true],
+    [local, [account(B)], false],
+    [{ ...local, state: 'starting' }, [], false],
+    [{ ...local, account: undefined }, [], false],
+    [{ ...local, signIn: 'signed-in' }, [], false],
+    [{ ...local, authMethods: [{ id: 'login', type: 'terminal' }] }, [], false],
+    [{ ...local, apiKey: { set: true } }, [], false],
+    [account(A), [], false],
+  ]) {
+    const mac = await paired();
+    mac.agents = [row, ...extra];
+    await mac.store.refreshHostAgents('h1');
+    const page = composer(mac.store);
+    const key = mac.store.newSessionDraftId;
+    mac.store.setDraft(key, page.prompt);
+    mac.store.setDraftOptions(key, { hostId: 'h1', agentId: row.id, noProject: true });
+    page.restoreOptions();
+    assert.equal(page.accountUnavailable(), !automatic, JSON.stringify(row));
+    page.keepOptions();
+    await page.start();
+    assert.deepEqual(mac.calls.filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId),
+      automatic ? [row.id] : []);
+  }
+});
+
+test('legacy composer rechecks a previously account-free registration before sending and on reopen', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  mac.agents = [{
+    id: 'local', name: 'Local', state: 'ready', registered: true, signIn: 'unknown',
+    account: null, apiKey: null, authMethods: [], canLogout: false,
+  }];
+  await store.refreshHostAgents('h1');
+  const page = composer(store);
+  const key = store.newSessionDraftId;
+  store.setDraft(key, page.prompt);
+  store.setDraftOptions(key, { hostId: 'h1', agentId: 'local', noProject: true });
+  page.restoreOptions();
+  assert.equal(page.accountUnavailable(), false);
+  page.keepOptions();
+  mac.agents[0].authMethods = [{ id: 'browser', type: 'agent' }];
+  await store.refreshHostAgents('h1');
+  const reopened = composer(store);
+  reopened.restoreOptions();
+  for (const current of [page, reopened]) {
+    assert.equal(current.accountUnavailable(), true);
+    await current.start();
+  }
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+});
+
+test('legacy composer retains a provider that loads after the first read timed out', async () => {
+  const mac = await paired();
+  const { store } = mac;
+  const provider = { providerId: 'custom', model: 'small' };
+  const key = store.newSessionDraftId;
+  store.setDraft(key, 'Test');
+  store.setDraftOptions(key, { hostId: 'h1', agentId: A, provider });
+  const page = composer(store);
+  page.restoreOptions();
+  assert.equal(page.accountUnavailable(), true);
+  page.keepOptions();
+  assert.deepEqual(store.draftOptions(key).provider, provider);
+  store.hostProvidersByHost.h1 = [{ id: 'custom' }];
+  page.chooseAgent(A);
+  await turn();
+  assert.deepEqual(page.providerArgForStart(), provider);
+});
+
+test('legacy composer reselecting the original registration keeps only its still available provider', async () => {
+  for (const choice of ['same', 'removed', 'different']) {
+    const mac = await paired();
+    const { store } = mac;
+    const provider = { providerId: 'custom', model: 'small' };
+    store.providerForHost = () => ({ id: 'custom' });
+    const page = composer(store);
+    store.setDraft(store.newSessionDraftId, page.prompt);
+    store.setDraftOptions(store.newSessionDraftId, { hostId: 'h1', agentId: A, provider });
+    page.restoreOptions();
+    assert.equal(page.accountUnavailable(), true);
+    if (choice === 'removed') store.providerForHost = () => undefined;
+    assert.equal(page.chooseAgent(choice === 'different' ? B : A), true);
+    await turn();
+    assert.equal(page.accountUnavailable(), false);
+    assert.deepEqual(store.draftOptions(store.newSessionDraftId).provider, choice === 'same' ? provider : undefined);
+    await page.start();
+    const created = mac.calls.find(([m]) => m === 'sessions.create')[1];
+    assert.deepEqual(created.provider, choice === 'same' ? provider : undefined);
+  }
+});
