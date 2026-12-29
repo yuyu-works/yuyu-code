@@ -1601,7 +1601,7 @@ struct NewSessionView: View {
         } else if ready, keeping != .sent, keeping != .separate {
           // The route is already gone. Its onChange may never run.
           let (draft, owner) = draftSnapshot(text: inserted.text)
-          _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision)
+          _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, editor: target.id)
         }
       })
     voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
@@ -1635,7 +1635,7 @@ struct NewSessionView: View {
     let (snapshot, owner) = draftSnapshot(text: prompt)
     let items = snapshot.items
     let documents = snapshot.surfaces
-    store.saveNewSession(snapshot, on: owner)
+    store.saveNewSession(snapshot, on: owner, editor: target.id)
     guard let pending = awaitingPlacement, let place, owner == place.id,
       app.canPlace(pending, on: place), !snapshot.isEmpty
     else { return }
@@ -1655,7 +1655,7 @@ struct NewSessionView: View {
         app.draftStore === store,
         app.canPlace(pending, on: place), prompt == snapshot.text, (drafts?.saved.items ?? []) == items,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
-        await store.saveNewSessionAndFlush(snapshot, on: place.id, ifUnchanged: revision),
+        await store.saveNewSessionAndFlush(snapshot, on: place.id, ifUnchanged: revision, editor: target.id),
         !Task.isCancelled, currentComposer, awaitingPlacement == pending, self.place === place,
         app.canPlace(pending, on: place), prompt == snapshot.text,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
