@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
+import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.concurrent.atomic.AtomicBoolean
@@ -105,8 +106,8 @@ class OverviewDecisionUndoTest {
     }
 
     @Test
-    fun `late replies respect reopened messages and removed computers`() = runTest {
-        for (failed in listOf(false, true)) {
+    fun `late replies respect answers from another device, reopened messages and removed computers`() = runTest {
+        suspend fun checkReply(failed: Boolean, latest: AgentInboxStatus?) {
             val gate = CompletableDeferred<Unit>()
             val channel = FixtureChannel()
                 .handle("agentInbox.list") {
@@ -125,15 +126,29 @@ class OverviewDecisionUndoTest {
                 launch { store.answer(host, "msg", AgentInboxAnswer.Decline) }
                 advanceUntilIdle()
                 assertEquals(AgentInboxStatus.DONE, store.state.value.itemFor(host.id, "msg")?.status)
-                val reopened = original.copy(updatedAt = 3000.0)
-                if (failed) store.removeHost(host.id)
-                else store.receive(host.id, AgentInboxChangedPayload(item = reopened))
+                val expected = when (latest) {
+                    AgentInboxStatus.DONE -> original.copy(
+                        status = AgentInboxStatus.DONE,
+                        unread = false,
+                        updatedAt = 3000.0,
+                        done = AgentInboxDone(AgentInboxAnswer.Response(text = "From the desktop"), at = 3000.0),
+                    )
+                    AgentInboxStatus.OPEN -> original.copy(updatedAt = 3000.0)
+                    null -> null
+                }
+                if (expected == null) store.removeHost(host.id)
+                else store.receive(host.id, AgentInboxChangedPayload(item = expected))
                 gate.complete(Unit)
                 advanceUntilIdle()
-                assertEquals(if (failed) null else reopened, store.state.value.itemFor(host.id, "msg"))
+                assertEquals(expected, store.state.value.itemFor(host.id, "msg"))
             } finally {
                 host.stop()
             }
+        }
+        for (failed in listOf(false, true)) {
+            checkReply(failed, AgentInboxStatus.DONE)
+            checkReply(failed, AgentInboxStatus.OPEN)
+            checkReply(failed, null)
         }
     }
 
