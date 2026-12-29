@@ -7,6 +7,28 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.ReplyCard
 
 class ReplyGalleryCardTest {
+    @Test
+    fun `a saved gallery exports just its own rows with the file paths intact`() {
+        val reply = """
+            Before
+
+            ```ui gallery
+            | File | Caption | Detail |
+            |---|---|---|
+            | `shots/one.png` | Light | wide |
+            | shots/two.png | Dark | narrow |
+            ```
+
+            After
+        """.trimIndent()
+        val gallery = parseMarkdownBlocks(reply, streaming = false).filterIsInstance<MdBlock.ReplyGallery>().single()
+        val table = gallery.asTable()
+        assertEquals(listOf("File", "Caption", "Detail"), table.headers)
+        assertEquals(
+            listOf(listOf("shots/one.png", "Light", "wide"), listOf("shots/two.png", "Dark", "narrow")),
+            table.rows,
+        )
+    }
 
     @Test
     fun `parseMarkdownBlocks produces MdBlock ReplyGallery for ui gallery fences`() {

@@ -160,6 +160,16 @@ internal fun formatExternalGalleryLabel(url: String): String {
     }
 }
 
+internal fun MdBlock.ReplyGallery.asTable(): MdBlock.Table {
+    val withDetail = items.any { it.detail.isNotEmpty() }
+    return MdBlock.Table(
+        headers = if (withDetail) listOf("File", "Caption", "Detail") else listOf("File", "Caption"),
+        rows = items.map {
+            if (withDetail) listOf(it.path, it.caption, it.detail) else listOf(it.path, it.caption)
+        },
+    )
+}
+
 /**
  * Native framed `ui gallery` reply card: shows uncropped screenshots loaded via `media.read`,
  * horizontal strip on phones (or 2–3 equal columns on wide screens), and external link pills.
@@ -282,6 +292,11 @@ internal fun ReplyGalleryCard(
             }
         }
 
+        if (block.items.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                MarkdownTableCopyAction(remember(block.items) { block.asTable() })
+            }
+        }
         if (!block.note.isNullOrBlank()) {
             Text(
                 text = block.note,
