@@ -265,6 +265,11 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
     self.insertions = insertions
     self.deletions = deletions
   }
+
+  /// A refresh can change the contents without changing the file's path or line counts.
+  public func acceptsDiff(from generation: UInt64, current: UInt64, files: [ChangedFile]) -> Bool {
+    generation == current && files.contains(self)
+  }
 }
 
 /// Why a large file diff could not provide a bounded unified patch preview.
