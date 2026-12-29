@@ -97,6 +97,7 @@ export class BackgroundPlugins {
   /** A one-time wake keeps its original due time on disk. Infinity means it is loading. */
   private readonly waiting = new WeakMap<Schedule, number>()
   private timer: ReturnType<typeof setTimeout> | null = null
+  private reread?: ReturnType<typeof setTimeout>
   private begun = false
   private ended = false
   private queue: Promise<unknown> = Promise.resolve()
@@ -124,7 +125,23 @@ export class BackgroundPlugins {
         this.failures.delete(id)
         this.deps.forget(id)
       }
-      for (const plugin of plugins) if (plugin.on) await this.follow(plugin)
+      let unread = false
+      for (const plugin of plugins) {
+        if (!plugin.on) continue
+        try {
+          await this.follow(plugin)
+        } catch (error) {
+          // A broken schedule file must not keep other plugins from starting.
+          this.deps.log(`Could not follow ${plugin.id}: ${(error as Error).message}`)
+          if (plugin.declared?.start) this.keepLoaded(plugin.id, 0)
+          unread = true
+        }
+      }
+      clearTimeout(this.reread)
+      if (unread && !this.ended) {
+        this.reread = setTimeout(() => void this.settle(), LOOK_MS)
+        this.reread.unref?.()
+      }
       this.look()
     })
   }
@@ -196,6 +213,7 @@ export class BackgroundPlugins {
 
   dispose(): void {
     this.ended = true
+    clearTimeout(this.reread)
     if (this.timer) clearTimeout(this.timer)
     for (const timer of this.loading.values()) if (timer) clearTimeout(timer)
     this.loading.clear()
@@ -342,24 +360,38 @@ export class BackgroundPlugins {
       if (error instanceof PluginRequestError) retryAt = error.scriptReadRetryAt
       this.deps.log(`Could not wake ${pluginId} for ${name}: ${(error as Error).message}`)
     }
-    const deliver = await this.queued(async () => {
+    const delivery = await this.queued(async () => {
       this.waiting.delete(schedule)
       const kept = this.kept.get(pluginId)
-      if (this.ended || !this.on(pluginId) || kept?.schedules.get(name) !== schedule) return false
+      if (this.ended || !this.on(pluginId) || kept?.schedules.get(name) !== schedule) return
       if (retryAt !== undefined) {
         this.waiting.set(schedule, retryAt)
         this.look()
-        return false
+        return
       }
       // Consume before dispatch. A failing handler may already have done the work.
+      const previous = kept.lastWokeAt
       kept.schedules.delete(name)
-      if (loaded) await this.woke(pluginId)
-      else await this.write(pluginId, kept)
-      return loaded
+      if (loaded) kept.lastWokeAt = this.now()
+      const saved = await this.write(pluginId, kept)
+      if (!loaded) return
+      if (!saved || this.ended || !this.on(pluginId)) {
+        kept.lastWokeAt = previous
+        kept.schedules.set(name, schedule)
+        if (!saved) {
+          // Disk still has the wake. Retry before dispatch so a restart cannot repeat it.
+          this.waiting.set(schedule, this.now() + LOOK_MS)
+          this.look()
+        } else if (this.deps.plugins().some((plugin) => plugin.id === pluginId)) {
+          // Disabled while writing. Restore the pending wake before settle forgets this plugin.
+          await this.persist(pluginId, kept)
+        }
+        return
+      }
+      // Start delivery before releasing the queue, but let the handler change its own schedules.
+      return { sent: this.deps.deliver(pluginId, { name, due: schedule.nextAt, missed: 0 }) }
     })
-    if (deliver && !this.ended && this.on(pluginId)) {
-      await this.deps.deliver(pluginId, { name, due: schedule.nextAt, missed: 0 })
-    }
+    await delivery?.sent
   }
 
   private async woke(pluginId: string): Promise<void> {
@@ -376,17 +408,23 @@ export class BackgroundPlugins {
     this.deps.changed()
   }
 
-  private async write(pluginId: string, kept: Kept): Promise<void> {
-    if (!this.on(pluginId)) return
+  private async write(pluginId: string, kept: Kept): Promise<boolean> {
+    if (!this.on(pluginId)) return false
     try {
-      await this.deps.write(pluginId, {
-        lastWokeAt: kept.lastWokeAt,
-        schedules: Object.fromEntries(kept.schedules),
-        cancelled: [...kept.cancelled],
-      })
+      await this.persist(pluginId, kept)
+      return true
     } catch (error) {
       this.deps.log(`Could not keep the schedules of ${pluginId}: ${(error as Error).message}`)
+      return false
     }
+  }
+
+  private persist(pluginId: string, kept: Kept): Promise<unknown> {
+    return this.deps.write(pluginId, {
+      lastWokeAt: kept.lastWokeAt,
+      schedules: Object.fromEntries(kept.schedules),
+      cancelled: [...kept.cancelled],
+    })
   }
 
   private queued<T>(run: () => Promise<T>): Promise<T> {
