@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { AgentRequestError } from '../connection'
 import { startTestHost, type TestHost, type TestPort } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -369,6 +370,36 @@ it('drops a reached notice if the account changes during the merge delay', async
   const second = { key: expect.stringMatching(/:second$/) }
   await vi.waitFor(() => expect(reached().at(-1)).toMatchObject(second))
   expect(reached()).toMatchObject([{ ...second, limitAccount: 'two' }])
+})
+
+it('replaces a provisional retry when the agent supplies the missing reset', async () => {
+  const { window, id } = await readySession(0)
+  const { agents } = hosts.at(-1)!.host
+  const { connection } = await agents.ensureReady('fake-agent')
+  const reading = (state: 'ok' | 'reached', resetsAt: number | null) => ({
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: state === 'ok' ? 20 : 100,
+    resetsAt,
+    state,
+    observedAt: Date.now(),
+  })
+  agents.setLimit('fake-agent', reading('ok', null))
+  vi.spyOn(connection, 'prompt').mockRejectedValueOnce(
+    new AgentRequestError('agent_error', 'RESOURCE_EXHAUSTED (code 429): quota reached'),
+  )
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'Read the quota' }],
+  })
+  await window.until(() => typeof window.summary(id)?.lastTurn?.continuesAt === 'number')
+  const fallback = window.summary(id)!.lastTurn!.continuesAt!
+  const reset = Date.now() + 5 * 60_000
+  expect(fallback).toBeGreaterThan(reset)
+  agents.setLimit('fake-agent', reading('reached', null))
+  agents.setLimit('fake-agent', reading('reached', reset))
+  await vi.waitFor(() => expect(window.summary(id)?.lastTurn?.continuesAt).toBe(reset))
+  expect(window.summary(id)?.lastTurn?.limit?.resetsAt).toBe(reset)
 })
 
 it('names the limit a notice ties to a failed turn, unless a turn started since', async () => {

@@ -35483,6 +35483,10 @@ export class SessionManager {
     return this.atLimit.turnLimited(sessionId, status, limit)
   }
 
+  updateLimitResets(status: AgentStatus): void {
+    this.atLimit.updateLimitResets(status)
+  }
+
   private readonly nonLimitFailedTurns = new Set<string>()
 
   /**

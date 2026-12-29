@@ -6698,6 +6698,7 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     const notices = this.limitNotices
     const limitAccount = this.accountId
+    this.sessions.updateLimitResets(status)
     for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {

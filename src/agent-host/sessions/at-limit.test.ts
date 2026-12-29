@@ -487,6 +487,7 @@ async function createHarness(opts: {
     planLimitNotices,
     errorAttentions,
     storedThreads,
+    statusFor,
     setLimits: (id: AgentId, limits: PlanLimit[]) => limitsByAgent.set(id, limits),
     failNext: (id: AgentId, ...errors: Error[]) => {
       const q = failQueues.get(id) ?? []
@@ -604,6 +605,45 @@ describe('per-agent atLimit host behavior', () => {
     const retryTurn = h.sessions.summary(sRetry.id).lastTurn
     expect(retryTurn?.failureReason).toBe('usage_limit')
     expect(retryTurn?.continuesAt).toBe(nowBefore + 45 * MIN)
+  })
+
+  it('moves only matching provisional timers and respects cancellation', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ limits: { [AGY_ID]: [reachedLimit(null)] } })
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    const start = async () => {
+      const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+      h.failNext(AGY_ID, new AgentRequestError('agent_error', "You've hit your usage limit."))
+      await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+      return s.id
+    }
+    const waiting = await start()
+    const cancelled = await start()
+    await h.sessions.cancelContinue(cancelled)
+    h.advanceClock(5_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    const reset = BASE_NOW + 5 * MIN
+    const reading = { ...reachedLimit(reset), observedAt: h.now() }
+    h.setLimits(AGY_ID, [{ ...reading, window: 'seven_day' }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(waiting).lastTurn?.continuesAt).toBe(fallback)
+    h.setLimits(AGY_ID, [reading])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(waiting).lastTurn?.continuesAt).toBe(reset)
+    expect(h.sessions.summary(cancelled).lastTurn?.continuesAt).toBeNull()
+
+    h.setLimits(AGY_ID, [])
+    h.advanceClock(5 * MIN + 24_999)
+    await vi.advanceTimersByTimeAsync(5 * MIN + 24_999)
+    expect(h.prompts).toHaveLength(2)
+    h.advanceClock(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(3))
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.prompts).toHaveLength(3)
   })
 
   it('never continues on balance / out-of-credit failures', async () => {
