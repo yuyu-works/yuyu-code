@@ -196,6 +196,31 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
 }
 
 @Suite struct PushNotifications {
+  @Test func onlyActivityAndSessionWithdrawalsCanEndWaitingActivities() throws {
+    let file = try #require(PushVectors.file)
+    let opener = file.opener
+    func withdrawal(_ tag: String, session: String? = nil) throws -> PushContent {
+      var fields: JSONObject = [
+        "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100,
+        "kind": "withdraw", "tag": .string(tag),
+      ]
+      if let session { fields["sessionId"] = .string(session) }
+      return try #require(PushContent(json: .object(fields)))
+    }
+
+    // Fixed pushTag vectors for the fixture device and host, using the original v1 wire format.
+    let activity = try withdrawal("mSX11RJGemqpuCq5B_zlDg")
+    let subscription = try withdrawal("RnLrqfKgPqxhsuR8tloS6g")  // subscription:0123456789abcdef0123456789abcdef
+    let session = try withdrawal("ZNtLU2U_ViIFxE25-Eui0g", session: "s-1")
+    var otherHost = activity
+    otherHost.host = Relay.hostId(publicKey: Data(repeating: 7, count: 32))
+
+    #expect(opener.withdrawsWaitingActivity(activity))
+    #expect(!opener.withdrawsWaitingActivity(subscription))
+    #expect(!opener.withdrawsWaitingActivity(otherHost))
+    #expect(opener.withdrawsWaitingActivity(session))
+  }
+
   @Test(ShownLanguageScope()) func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
     let file = try #require(PushVectors.file)
     var data: JSONObject = [
