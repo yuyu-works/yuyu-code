@@ -374,17 +374,73 @@ class SubscriptionAlertsTest {
         assertNull(alerts.target(tap, paired))
     }
 
+    private val batch = YuyuJson.parseToJsonElement(
+        """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
+           "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
+           "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
+           "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
+                    {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                     "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
+           "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
+    )
+
+    @Test
+    fun `a paired batch renews existing keys before disconnect without claiming the new one`() = runBlocking {
+        restart().receive(first.id, stopped, { choices }) { paired }
+        today += 13
+        val receiver = restart()
+        val pending = CompletableDeferred<NotificationChoices>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            receiver.receive(second.id, batch, { pending.await() }) { paired }
+        }
+        assertEquals(2, receiptWrites)
+        receiver.disconnected(second.id)
+        pending.complete(choices)
+        job.join()
+        today++
+        val reconnected = restart()
+        reconnected.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(first.id, actions.single().first)
+        reconnected.receive(second.id, batch, { choices }) { paired }
+        assertEquals(listOf(first.id, second.id), actions.map { it.first })
+    }
+
+    @Test
+    fun `choices arriving after midnight do not shift the day a repeat was seen`() = runBlocking {
+        val receiver = restart()
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        today += 13
+        receiver.receive(second.id, stopped, {
+            today++
+            choices
+        }) { paired }
+        assertEquals(1, actions.size)
+        today += 13
+        restart().receive(second.id, stopped, { choices }) { paired }
+        assertEquals(listOf(first.id, second.id), actions.map { it.first })
+    }
+
+    @Test
+    fun `unverified sources cannot renew an item but a newly learned signer can publish`() = runBlocking {
+        val receiver = restart()
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        today += 13
+        val unsigned = PushHosts.fromKnownHosts(listOf(second.copy(signingKey = null)))
+        for (source in listOf(null, unsigned, PushHosts.fromKnownHosts(listOf(first)))) {
+            receiver.receive(second.id, stopped, { choices }) { source }
+        }
+        assertEquals(1, receiptWrites)
+        today++
+        var source = unsigned
+        receiver.receive(second.id, stopped, {
+            source = paired
+            choices
+        }) { source }
+        assertEquals(listOf(first.id, second.id), actions.map { it.first })
+    }
+
     @Test
     fun `a batch supersedes a pending single and deduplicates its members across computers`() = runBlocking {
-        val batch = YuyuJson.parseToJsonElement(
-            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
-               "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
-               "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
-               "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
-                        {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
-                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
-               "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
-        )
         val pending = CompletableDeferred<NotificationChoices>()
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
             alerts.receive(first.id, stopped, { pending.await() }) { paired }

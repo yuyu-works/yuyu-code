@@ -76,6 +76,19 @@ internal class SubscriptionAlerts(
     // Computers can reuse stop keys. A future sighting is invalid after a clock correction.
     private fun expireReceipts(today: Long) = seen.values.removeAll { it.day > today || it.day <= today - 14 }
 
+    // A trusted snapshot renews existing receipts even if reading preferences later fails.
+    private fun observeReceipts(keys: List<String>) {
+        val today = epochDay()
+        var changed = expireReceipts(today)
+        for (item in keys) {
+            val receipt = seen[item] ?: continue
+            if (receipt.day == today) continue
+            seen[item] = receipt.copy(day = today)
+            changed = true
+        }
+        if (changed) persistReceipts()
+    }
+
     private fun trimReceipts() {
         while (seen.size > 512) seen.remove(seen.keys.first())
     }
@@ -176,12 +189,11 @@ internal class SubscriptionAlerts(
             val host = hosts.singleOrNull { it.appId == hostId } ?: return null
             return host.takeIf { hosts.count { it.id == host.id } == 1 }
         }
+        val verified = currentHost() != null
+        if (verified) observeReceipts(keys)
         if (items.isEmpty()) {
             pending.remove(hostId)
-            if (currentHost() != null) {
-                if (expireReceipts(epochDay())) persistReceipts()
-                withdraw(hostId)
-            }
+            if (verified) withdraw(hostId)
             return
         }
         val ticket = Any()
@@ -191,37 +203,27 @@ internal class SubscriptionAlerts(
         pending.remove(hostId)
         val host = currentHost() ?: return
 
-        fun post(): Boolean {
-            // The live event has no canonical account binding. Its tap opens this computer's Usage page.
-            val content = PushContent(
-                host = host.id,
-                hostName = host.name,
-                atMs = System.currentTimeMillis(),
-                tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return false,
-                title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
-                body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
-                kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
-            )
-            val away = notice["away"] == JsonPrimitive(true)
-            val alert = PushPresentation.subscription(content, prefs, away) ?: return false
-            if (!update(hostId, alert)) return false
-            remember(issued + (hostId to content.tag))
-            return true
-        }
+        // The first preferences read may also have supplied the signing key.
+        if (!verified) observeReceipts(keys)
+        if (keys.all { it in seen }) return
 
-        val today = epochDay()
-        var changed = expireReceipts(today)
-        val posted = keys.any { it !in seen } && post()
-        // Even quiet snapshots renew existing items. Keep the original source for removal.
-        for (item in keys) {
-            val previous = seen[item]
-            if (previous?.day == today || (previous == null && !posted)) continue
-            seen[item] = Receipt(previous?.host ?: hostId, today)
-            changed = true
-        }
-        if (changed) {
-            trimReceipts()
-            persistReceipts()
-        }
+        // The live event has no canonical account binding. Its tap opens this computer's Usage page.
+        val content = PushContent(
+            host = host.id,
+            hostName = host.name,
+            atMs = System.currentTimeMillis(),
+            tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return,
+            title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
+            body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
+            kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
+        )
+        val away = notice["away"] == JsonPrimitive(true)
+        val alert = PushPresentation.subscription(content, prefs, away) ?: return
+        if (!update(hostId, alert)) return
+        remember(issued + (hostId to content.tag))
+        val receipt = Receipt(hostId, epochDay())
+        for (item in keys) seen.putIfAbsent(item, receipt)
+        trimReceipts()
+        persistReceipts()
     }
 }
