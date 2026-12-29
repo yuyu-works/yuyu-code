@@ -115,15 +115,15 @@ class InstanceScope internal constructor(
     val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
-    private fun usageStore(): UsageSessionCacheStore {
-        val owner = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
-        return UsageSessionCacheStore(files = deviceCache.usageFiles(owner))
-    }
+    private fun usageFiles() = deviceCache.usageFiles((account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id)
 
-    internal var usageCache by mutableStateOf(usageStore())
+    internal var usageCache by mutableStateOf(UsageSessionCacheStore(files = usageFiles()))
         private set
 
-    internal fun resetUsage() { usageCache = usageStore() }
+    internal fun resetUsage(removed: String? = null) {
+        usageCache = if (removed == null) UsageSessionCacheStore(files = usageFiles())
+            else usageCache.withoutHost(removed, usageFiles())
+    }
 
     internal var routineDrafts by mutableStateOf(RoutineTextDrafts())
 

@@ -289,39 +289,23 @@ internal class UsageSessionCacheStore(
         )
     }
 
-    /**
-     * Builds an offline-only merged snapshot when every selected host is offline, re-slicing
-     * cached 53-week daily arrays cleanly and dropping stale mismatched breakdowns.
-     */
-    fun offlineSnapshotForHosts(
-        hosts: List<UsageHostTarget>,
-        requestedRange: UsageRange,
-        scope: UsageScope,
-        cal: UsageCalendar,
-    ): UsagePageSnapshot? {
-        val effectiveRange = if (requestedRange == UsageRange.Days(1)) UsageRange.Days(7) else requestedRange
-        val rawPages = synchronized(lock) {
-            hosts.mapNotNull { host ->
-                (byHostScopeRange[UsageCacheKey(host.id, scope, effectiveRange)]
-                    ?: latestByHostScope[host.id to scope])?.page
-            }
+    fun offlineAnchor(hostIds: List<String>, scope: UsageScope): Double? = synchronized(lock) {
+        hostIds.mapNotNull { latestByHostScope[it to scope]?.page?.todayMs }.maxOrNull()
+    }
+
+    // Keep other computers' full in-memory snapshots, but detach readers that started before a clear.
+    fun withoutHost(hostId: String, nextFiles: DeviceCache.UsageFiles?): UsageSessionCacheStore = synchronized(lock) {
+        UsageSessionCacheStore(maxPerRangeEntries, nextFiles).also { next ->
+            next.keptAgent = keptAgent
+            next.keptRange = keptRange
+            next.keptScope = keptScope
+            next.keptMetric = keptMetric
+            next.latestByHostScope.putAll(latestByHostScope.filterKeys { it.first != hostId })
+            next.byHostScopeRange.putAll(byHostScopeRange.filterKeys { it.hostId != hostId })
+            next.statusByHost.putAll(statusByHost - hostId)
+            next.lastReadAtByHost.putAll(lastReadAtByHost - hostId)
+            next.todayKept.putAll(todayKept - hostId)
         }
-        if (rawPages.isEmpty()) return null
-        val anchorTodayMs = rawPages.maxOf { it.todayMs }
-        val slicedPages = rawPages.map { page ->
-            offlineCachedUsagePage(
-                saved = page,
-                requestedRange = effectiveRange,
-                fallbackTodayToSevenDays = true,
-                todayMs = anchorTodayMs,
-            )
-        }
-        val fixedTargetRange = if (effectiveRange == UsageRange.All) {
-            null
-        } else {
-            cal.range(effectiveRange, anchorTodayMs, null)
-        }
-        return mergeUsagePageSnapshots(slicedPages, cal, targetRange = fixedTargetRange)
     }
 }
 
@@ -333,6 +317,7 @@ internal data class UsagePageUiState(
     val readingHosts: Set<String> = emptySet(),
     val hostErrors: Map<String, String> = emptyMap(),
     val cachedAt: Map<String, Double> = emptyMap(),
+    val includesDisk: Boolean = false,
     val loading: Boolean = false,
     val loadError: String? = null,
     val activeGeneration: Long = 0L,
@@ -404,6 +389,7 @@ internal class UsagePageCoordinator(
     private var generation: Long = 0L
     private var activeJob: Job? = null
     private var batch: Batch? = null
+    private val previews = mutableMapOf<String, SavedHostUsage>()
 
     /** A page owns one independent reader per online computer, including its trailing refresh. */
     fun load(
@@ -411,40 +397,36 @@ internal class UsagePageCoordinator(
         range: UsageRange,
         usageScope: UsageScope,
         todayMs: Double,
+        agent: String? = cache.keptAgent,
     ): Unit = synchronized(stateLock) {
         val online = hosts.filter { it.isOnline }
-        val effective = if (online.isEmpty() && range == UsageRange.Days(1)) UsageRange.Days(7) else range
-        val key = UsageLoadKey(hosts.map { it.id }, effective, usageScope, todayMs)
-        if (batch?.key == key && batch?.online == online && _state.value.loading) return@synchronized
-        activeJob?.cancel()
-        batch = null
-        generation++
-        if (online.isEmpty()) {
-            val offline = cache.offlineSnapshotForHosts(hosts, effective, usageScope, calendar)
-            if (offline != null) {
-                _state.value = UsagePageUiState(
-                    pageSnapshot = offline,
-                    snapshotKey = key,
-                    statuses = cache.statusesForHosts(key.hostIds),
-                    todayByHost = cache.todayKeptSnapshot(),
-                    activeGeneration = generation,
-                    effectiveRangeOverride = effective.takeIf { it != range },
-                )
-                return@synchronized
-            }
+        val ids = hosts.map { it.id }
+        val request = UsageLoadKey(ids, range, usageScope, todayMs)
+        // Only the old, detailed memory snapshot may use the offline seven-day fallback.
+        val anchor = if (online.isEmpty()) cache.offlineAnchor(ids, usageScope) else null
+        val fallback = anchor != null && range == UsageRange.Days(1) && ids.none { cache.matchingPage(it, request) != null }
+        val key = if (fallback) request.copy(range = UsageRange.Days(7)) else request
+        val current = batch
+        if (current != null && current.key == key && current.online == online && _state.value.loading) {
+            current.selectAgent(agent)
+            return@synchronized
         }
-
-        val next = Batch(key, online, effective.takeIf { it != range })
+        activeJob?.cancel()
+        generation++
+        val next = Batch(key, online, key.range.takeIf { fallback }, agent)
         batch = next
         for (host in hosts) {
-            if (host.isOnline) {
-                cache.matchingPage(host.id, key)?.let {
-                    next.pages[host.id] = it.page
-                    next.cachedAt[host.id] = it.readAtMs
-                }
-            } else {
-                cache.offlinePageForMixedHost(host.id, effective, usageScope, todayMs)?.let {
-                    next.pages[host.id] = it
+            val id = host.id
+            val exact = cache.matchingPage(id, key)
+            val page = exact?.page ?: if (!host.isOnline) {
+                cache.offlinePageForMixedHost(id, key.range, usageScope, if (fallback) anchor ?: todayMs else todayMs)
+            } else null
+            if (page != null) {
+                next.pages[id] = page
+                (exact?.readAtMs ?: cache.lastReadAtMs(id))?.let { next.cachedAt[id] = it }
+            } else if (!fallback && usageScope == UsageScope.COMPUTER) {
+                previews[id]?.takeIf { it.range == range && it.page.todayMs == todayMs }?.let {
+                    next.restore(id, it.page, it.readAtMs)
                 }
             }
         }
@@ -452,13 +434,12 @@ internal class UsagePageCoordinator(
         val first = cache.seedFirstForHosts(key.hostIds, usageScope)
         val missing = key.hostIds.filterNot { it in next.pages }
         activeJob = scope.launch {
-            if (usageScope == UsageScope.COMPUTER && effective is UsageRange.Days && cache.keptAgent == null) {
+            if (!fallback && usageScope == UsageScope.COMPUTER && cache.files != null) {
                 for (id in missing) launch restore@{
-                    val (page, at) = cache.files?.load(id, calendar, todayMs, effective) ?: return@restore
+                    val (page, at) = cache.files.load(id, calendar, todayMs, range) ?: return@restore
                     synchronized(stateLock) {
                         if (batch === next && id !in next.pages) {
-                            next.pages[id] = page
-                            next.cachedAt[id] = at
+                            next.restore(id, page, at)
                             next.publish()
                         }
                     }
@@ -467,6 +448,8 @@ internal class UsagePageCoordinator(
             for (host in online) launch { next.read(host, first) }
         }
     }
+
+    fun selectAgent(agent: String?) = synchronized(stateLock) { batch?.selectAgent(agent) }
 
     fun notifyHostEvent(eventName: String, hostId: String, status: UsageStatus? = null) {
         synchronized(stateLock) {
@@ -509,11 +492,13 @@ internal class UsagePageCoordinator(
         val key: UsageLoadKey,
         val online: List<UsageHostTarget>,
         val rangeOverride: UsageRange?,
+        private var agent: String?,
     ) {
         val refreshes = online.associate { it.id to HostRefresh() }
         val pages = mutableMapOf<String, UsagePageSnapshot>()
         val cachedAt = mutableMapOf<String, Double>()
         private val reads = mutableMapOf<String, HostRead>()
+        private val disk = mutableSetOf<String>()
         private val live = mutableSetOf<String>()
         private val liveTotals = mutableMapOf<String, CachedTodayTotal>()
         private val reading = refreshes.keys.toMutableSet()
@@ -521,18 +506,36 @@ internal class UsagePageCoordinator(
         private val allStart = if (key.range == UsageRange.All) CompletableDeferred<Double?>() else null
         private val target = if (key.range == UsageRange.All) null else calendar.range(key.range, key.todayMs, null)
 
-        // Once there is a live page, only offline computers may still contribute cached numbers.
-        private fun visible(id: String) = live.isEmpty() || id in live || id !in refreshes
+        fun selectAgent(next: String?) {
+            if (agent == next) return
+            agent = next
+            publish()
+        }
+
+        fun restore(id: String, page: UsagePageSnapshot, at: Double) {
+            previews[id] = SavedHostUsage(page, null, at, range = key.range)
+            disk.add(id)
+            pages[id] = page
+            cachedAt[id] = at
+        }
+
+        // A pending read keeps its slot. After a live reply, failures and disk-only offline
+        // previews leave the total; detailed offline snapshots retain their original behavior.
+        private fun visible(id: String): Boolean = when {
+            id in disk && agent != null -> false
+            live.isEmpty() || id in live || id in reading -> true
+            else -> id !in refreshes && id !in disk
+        }
 
         private fun todayTotals(): Map<String, CachedTodayTotal> {
-            val totals = if (live.isEmpty()) {
-                cache.todayKeptSnapshot().filterKeys { it in refreshes }.toMutableMap()
-            } else {
-                liveTotals.toMutableMap()
-            }
+            val totals = cache.todayKeptSnapshot().filterKeys {
+                it in refreshes && it !in live && visible(it)
+            }.toMutableMap()
+            totals.putAll(liveTotals)
             if (key.scope == UsageScope.COMPUTER) for ((id, page) in pages) {
                 if (!visible(id) || id !in refreshes || totals[id]?.dayMs == key.todayMs) continue
                 val index = page.starts.indexOf(key.todayMs)
+                if (index < 0 || index == page.starts.lastIndex) continue
                 val rows = page.summary.days.filter { it.day == index }
                 if (rows.isEmpty() && id in live) continue
                 val byAgent = rows.groupBy { it.agentId }.mapValues { (_, days) -> days.sumOf { it.parts.total } }
@@ -541,23 +544,19 @@ internal class UsagePageCoordinator(
             return totals
         }
 
-        // All mutations and publication are protected by stateLock. Keep a previous range only
-        // during a same-day switch, and never present it as a successful result for the new query.
+        // All mutations and publication are protected by stateLock.
         fun publish() {
             val inputs = key.hostIds.filter(::visible).mapNotNull { pages[it] }
             val merged = mergeUsagePageSnapshots(inputs, calendar, targetRange = target)
-            val previous = _state.value.takeIf {
-                merged == null && reading.isNotEmpty() && key.range is UsageRange.Days && key.range.count > 1 &&
-                    it.snapshotKey?.copy(range = key.range) == key
-            }
             _state.value = UsagePageUiState(
-                pageSnapshot = merged ?: previous?.pageSnapshot,
-                snapshotKey = if (merged != null) key else previous?.snapshotKey,
+                pageSnapshot = merged,
+                snapshotKey = if (merged != null) key else null,
                 statuses = cache.statusesForHosts(key.hostIds),
                 todayByHost = todayTotals(),
-                readingHosts = reading - live,
+                readingHosts = reading.filterTo(mutableSetOf()) { reads[it]?.accepted != true },
                 hostErrors = errors.toMap(),
                 cachedAt = cachedAt.filterKeys(::visible),
+                includesDisk = disk.any(::visible),
                 loading = reading.isNotEmpty(),
                 loadError = errors.values.firstOrNull(),
                 effectiveRangeOverride = rangeOverride,
@@ -610,21 +609,25 @@ internal class UsagePageCoordinator(
                 read.total?.let { acceptTotal(id, it) }
             }
             live.add(id)
+            disk.remove(id)
+            previews.remove(id)
             pages[id] = page
             cachedAt.remove(id)
             errors.remove(id)
+            cache.saveLivePage(id, key.scope, key.range, page, null, clockMs())
         }
 
         private fun commit(result: HostSummaryFetchResult) {
             val id = result.hostId
             if (result.page != null) {
                 accept(id, result.page)
-                val now = clockMs()
-                cache.saveLivePage(id, key.scope, key.range, result.page, null, now)
-                if (key.scope == UsageScope.COMPUTER && cache.keptAgent == null) {
-                    cache.files?.save(id, result.page, now)
+                if (key.scope == UsageScope.COMPUTER && agent == null) {
+                    cache.files?.save(id, result.page, clockMs(), key.range)
                 }
             } else {
+                live.remove(id)
+                liveTotals.remove(id)
+                cache.matchingPage(id, key)?.let { cachedAt[id] = it.readAtMs }
                 errors[id] = result.error ?: fallbackErrorMessage()
             }
             reading.remove(id)
@@ -641,6 +644,12 @@ internal class UsagePageCoordinator(
                     refresh.changed.tryReceive()
                     refresh.urgent = false
                     reads[host.id] = read
+                    if (!initial) {
+                        reading.add(host.id)
+                        errors.remove(host.id)
+                        cache.matchingPage(host.id, key)?.let { cachedAt[host.id] = it.readAtMs }
+                        publish()
+                    }
                 }
                 val started = elapsedMs()
                 val status = readAuxiliary(host, read)

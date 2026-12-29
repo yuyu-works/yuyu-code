@@ -497,6 +497,13 @@ class AppModel(val context: Context) {
     internal val fileEditorDrafts: FileEditorDraftStore get() = activeScope.fileEditorDrafts
     val deviceCache: DeviceCache get() = activeScope.deviceCache
     internal val usageCache get() = activeScope.usageCache
+
+    internal fun usageRecordCleared(host: HostModel) {
+        if (hostModels[host.id] !== host) return
+        deviceCache.clearUsage(host.id)
+        activeScope.resetUsage(host.id)
+    }
+
     val drafts: DraftStore get() = activeScope.drafts
     internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
@@ -1923,7 +1930,7 @@ class AppModel(val context: Context) {
             }
             if (forgotten) {
                 deviceCache.remove(id)
-                activeScope.resetUsage()
+                activeScope.resetUsage(id)
             }
             BotAvatarRegistry.evictHost(id)
         }
@@ -3289,7 +3296,7 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
-        activeScope.resetUsage()
+        activeScope.resetUsage(hostId)
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
@@ -4343,7 +4350,7 @@ class AppModel(val context: Context) {
             newSessionDraftStore = newSessionDrafts.store,
             fileEditorDrafts = fileEditorDrafts,
         )
-        activeScope.resetUsage()
+        activeScope.resetUsage(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         setBotOrderUnsent(hostId, false)
         taskScreenState.removeHost(hostId)
