@@ -4,7 +4,9 @@ import {
   foldedHost,
   hostDisplayName,
   hostOriginalName,
+  isHostReconnecting,
   isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   MAX_HOST_ALIASES,
   mergeHostAliases,
   nextRemoteHostName,
@@ -564,6 +566,21 @@ describe('parseHostStatus', () => {
     })
     expect(connection({ state: 'offline', sshPaused: 'bogus' })).toEqual({ state: 'offline' })
   })
+
+  it('keeps sshFailure on offline connections only for known problems and strips control chars', () => {
+    expect(
+      connection({
+        state: 'offline',
+        sshFailure: { problem: 'auth', detail: 'Permission denied\n\u0007(publickey)' },
+      }),
+    ).toEqual({
+      state: 'offline',
+      sshFailure: { problem: 'auth', detail: 'Permission denied (publickey)' },
+    })
+    expect(connection({ state: 'offline', sshFailure: { problem: 'unknown_reason' } })).toEqual({
+      state: 'offline',
+    })
+  })
 })
 
 describe('foldedHost', () => {
@@ -750,6 +767,18 @@ describe('SSH startup mode parsing', () => {
     expect(parseSshManageAction({ kind: 'idle_timeout', minutes: 2000 })).toBeNull()
   })
 
+  it.each(['on_launch', 'on_demand', 'manual'] as const)(
+    'distinguishes automatic retries from a paused SSH wake (%s)',
+    (startup) => {
+      const ssh = { target: 'dev@box', port: 47821, startup }
+      const connection = { state: 'offline', sshFailure: { problem: 'failed' } } as const
+      expect(isHostReconnecting({ ssh, connection })).toBe(startup === 'on_launch')
+      expect(isHostReconnecting({ ssh, connection: { ...connection, retrying: true } })).toBe(true)
+      expect(isHostReconnecting({ ssh, connection: { state: 'offline' } })).toBe(true)
+      expect(isHostOnDemandWakeable({ ssh, connection })).toBe(startup === 'on_demand')
+    },
+  )
+
   it('identifies standby on_demand hosts while excluding manual and manually disconnected hosts', () => {
     expect(
       isHostOnDemandStandby({
@@ -779,6 +808,30 @@ describe('SSH startup mode parsing', () => {
       isHostOnDemandStandby({
         wsl: { distro: 'Ubuntu', port: 47821, startup: 'on_demand' },
         connection: { state: 'offline', wslPaused: 'disconnected' },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandStandby({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(true)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'manual' },
+        connection: { state: 'offline', sshFailure: { problem: 'auth' } },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandWakeable({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', disconnected: true, sshFailure: { problem: 'auth' } },
       }),
     ).toBe(false)
   })

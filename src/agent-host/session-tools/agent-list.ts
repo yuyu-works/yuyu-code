@@ -7,8 +7,8 @@ import type { AgentLimitWindows } from '@shared/host-dispatch'
 import { localDay } from '@shared/remote/relay-report'
 import type { AgentId } from '@shared/thread'
 import { isTime } from '../agent-manager/kept-subscription'
-import type { OfferedModel, OfferedServiceTier } from '../started-options'
-import { iso, limitOutput, limitText, modelsText, result } from './text'
+import type { OfferedServiceTier } from '../started-options'
+import { iso, limitOutput, limitText, modelsText, result, type ListAgentModel } from './text'
 import type { ToolAgentStatus } from './types'
 
 /** The part of an agent's entry that tells of its subscription. */
@@ -48,7 +48,7 @@ export function agentListText(
     status: ToolAgentStatus
     subscription?: SubscriptionNotice
     modes: { id: string; name: string; description: string }[]
-    models: OfferedModel[] | null
+    models: ListAgentModel[] | null
     efforts: string[] | null
     service_tiers?: OfferedServiceTier[] | null
   }[],

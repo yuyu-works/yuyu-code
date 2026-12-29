@@ -1215,6 +1215,28 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/features/inbox/inbox-message-view.tsx": {
+      "reads": {
+        "activity.title": 1
+      },
+      "reason": "displayToolTitle formats the live activity title with its tool kind. A fallback command or path stays verbatim."
+    },
+    "src/renderer/src/features/inbox/request-card.tsx": {
+      "reads": {
+        ".toolTitle": 2,
+        "entry.title": 2
+      },
+      "reason": "toolTitle formats direct and forwarded approval titles. Command, clipping and MCP checks compare the original values."
+    },
+    "src/renderer/src/features/inbox/requests-model.ts": {
+      "reads": {
+        ".toolTitle": 2,
+        "elicitation.server": 2,
+        "entry.target": 1,
+        "entry.title": 8
+      },
+      "reason": "toolTitle and displayServerName format tool and elicitation labels. Other titles and control targets are user content."
+    },
     "src/renderer/src/features/marketplace/discover-model.ts": {
       "reads": {
         "entry.title": 6
@@ -1295,46 +1317,17 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
-    "src/renderer/src/features/overview/home-blocking-detail.tsx": {
+    "src/renderer/src/features/overview/overview-detail-pane.tsx": {
       "reads": {
-        ".toolTitle": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/home-helpers.ts": {
-      "reads": {
-        ".toolTitle": 1,
         "entry.title": 1
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Only answered decisions reach this history. Their titles are the original decision text."
     },
-    "src/renderer/src/features/overview/inbox-model.ts": {
+    "src/renderer/src/features/overview/overview-inbox-model.ts": {
       "reads": {
-        ".toolTitle": 3,
-        "elicitation.server": 2,
-        "entry.target": 1,
-        "entry.title": 9
+        "entry.title": 2
       },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/overview-page.tsx": {
-      "reads": {
-        "entry.request": 4,
-        "request.title": 2
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/queue-rows.tsx": {
-      "reads": {
-        "request.title": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/use-stage-pause.ts": {
-      "reads": {
-        "entry.request": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Only decision entries use their original question as the headline. Tool titles come from requests-model."
     },
     "src/renderer/src/features/plugin-pages/entries.ts": {
       "reads": {
@@ -1440,6 +1433,12 @@
         "entry.target": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/drawn-matrix.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "IntersectionObserverEntry.target is a canvas element used only for an activeTiles lookup. No tool name is displayed."
     },
     "src/renderer/src/features/session/entries/handoff-cards.tsx": {
       "reads": {

@@ -65,6 +65,22 @@ describe('usage merged from several computers', () => {
     expect(costs(both.days[0]!)).toEqual({ USD: 1, CNY: 2, EUR: 4 })
   })
 
+  it('counts unknown requests even on rows with no tokens or known requests', () => {
+    const unknown = { ...part('USD', 0, null), requests: 0, turns: 0, unknownRequests: 2 }
+    const yuan = { ...unknown, currency: 'CNY', unknownRequests: 3 }
+    const [row] = mergeSummaries([
+      summary([day(0, unknown)]),
+      summary([day(0, yuan, [yuan])]),
+      summary([day(0, part('USD', 5, null))]),
+      summary([day(0, unknown)]),
+    ]).days
+    expect(row).toMatchObject({ requests: 1, unknownRequests: 7, input: 5 })
+    expect(row!.currencies).toMatchObject([
+      { currency: 'USD', unknownRequests: 4, requests: 1 },
+      { currency: 'CNY', unknownRequests: 3, requests: 0 },
+    ])
+  })
+
   it('gives dollars alone no split, and keeps an unpriced sum without a cost', () => {
     const merged = mergeSummaries([
       summary([day(0, part('USD', 5, null))]),

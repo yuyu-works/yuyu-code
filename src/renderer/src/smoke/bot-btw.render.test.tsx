@@ -10,7 +10,9 @@ import { clearDraft, readDraft } from '@renderer/features/session/composer/draft
 import { openSide } from '@renderer/features/side-window/side-actions'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { setSideDraft, sideDraft, useSideChatStore } from '@renderer/stores/side-chat'
 import { useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -200,6 +202,30 @@ it('asks /btw beside a running Bot and shows its answer without sending to the m
   const updated = { ...state, session: { ...state.session, sideChat } }
   act(() => useThreadsStore.setState({ replicas: { [sessionId]: { ...replica, state: updated } } }))
   expect(screen.getByText(entry.answer).closest('[data-side-window]')).toBeTruthy()
+})
+
+it('keeps /btw out of the main Bot chat when the send button defaults to quick reply', async () => {
+  const { settings } = useSettingsStore.getState()
+  const { byId, setOne } = useAgentsStore.getState()
+  const agent = byId[useSessionsStore.getState().byId[sessionId]!.agentId]!
+  setOne({ ...agent, capabilities: { ...agent.capabilities, steering: true, quickReply: true } })
+  useSettingsStore.setState({
+    settings: { ...settings, general: { ...settings.general, runningSend: 'quickReply' } },
+  })
+  try {
+    await type('/btw Which file changed?')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await settle()
+    const methods = request.mock.calls.map(([method]) => method)
+    expect(methods.filter((method) => method === 'sessions.sideAsk')).toHaveLength(1)
+    expect(methods).not.toContain('sessions.queue')
+    expect(methods).not.toContain('sessions.steer')
+    expect(readDraft(sessionId)).toBe('')
+  } finally {
+    cleanup()
+    setOne(agent)
+    useSettingsStore.setState({ settings })
+  }
 })
 
 it('keeps both drafts when the send button gets a refusal from an older host', async () => {

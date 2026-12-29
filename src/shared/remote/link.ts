@@ -74,19 +74,40 @@ import {
 import { AsideConnection } from './standby'
 import type { Transport } from './transport'
 import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
-import { webSocketTransport } from './websocket-transport'
 import { pinged, takePong } from './connection-pings'
-import type { DataLaneRouteKind } from './relay-pace'
 import { UploadQueue } from './upload-queue'
+import {
+  aborted,
+  DIAL_TIMEOUT_MS,
+  retryDelay,
+  type Dial,
+  type LinkRoute,
+  type Opened,
+} from './link-dial'
+export {
+  CHANNEL_PATH,
+  DIAL_TIMEOUT_MS,
+  channelUrl,
+  dialWebSocket,
+  openChannel,
+  type Opened,
+  retryDelay,
+  type Dial,
+  type DialWebSocketOptions,
+  type LinkRoute,
+} from './link-dial'
+
+/** How long racing a relay route dial + handshake may take (matches relay dial timeout). */
+const RELAY_DIAL_TIMEOUT_MS = 15_000
+
+/** How long an in-flight connect attempt runs before `wake()`/`recheckRoutes()` may supersede it. */
+const STALE_CONNECT_MS = 2_000
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
 
 /** How long a connection kept aside has to answer its promotion with a welcome. */
 const PROMOTE_TIMEOUT_MS = 5_000
-
-/** The longest wait between tries. */
-const MAX_RETRY_MS = 30_000
 
 /** How many routes a comparison finds out at most how much they carry. */
 const MAX_TRIALS = 2
@@ -99,9 +120,6 @@ const MAX_DEPTH = 64
  * was removed while away; one alone can be a host busy with other handshakes.
  */
 const DROPS_UNKNOWN = 2
-
-/** The path the host takes the channel's WebSocket on. */
-export const CHANNEL_PATH = '/channel'
 
 /** `other_account`: the host is signed in to another Kettu account than the one the hello named. */
 export type LinkStop = 'removed' | 'update_client' | 'update_host' | 'other_account'
@@ -133,55 +151,6 @@ export interface LinkError extends PortError {
 
 function linkError(code: PortErrorCode, message: string, data?: unknown): LinkError {
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
-}
-
-/** The DOMException an aborted fetch rejects with, so callers tell it apart as they do there. */
-function aborted(): DOMException {
-  return new DOMException('The request was aborted', 'AbortError')
-}
-
-/** The WebSocket address of the channel on this page's own origin. */
-export function channelUrl(location: { protocol: string; host: string }): string {
-  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${CHANNEL_PATH}`
-}
-
-/** About 1 s after the first failure, doubling to 30 s, give or take a fifth. */
-export function retryDelay(failures: number): number {
-  const base = Math.min(MAX_RETRY_MS, 1000 * 2 ** Math.max(0, failures - 1))
-  return Math.round(base * (0.8 + Math.random() * 0.4))
-}
-
-/** Opens a transport to the host; tests give one of their own. */
-export type Dial = () => Promise<Transport>
-
-/** One way to the host: a key that names it for ranking, whether a relay carries it, its dial. */
-export interface LinkRoute {
-  key: string
-  relay: boolean
-  routeKind?: DataLaneRouteKind
-  /** Optional server-reported load penalty in ms for relay routes. */
-  penaltyMs?: number
-  dial: Dial
-}
-
-export function dialWebSocket(url: string, signal?: AbortSignal): Dial {
-  return async () => {
-    if (signal?.aborted) throw aborted()
-    const socket = new WebSocket(url)
-    const onAbort = (): void => {
-      try {
-        socket.close(1000)
-      } catch {
-        // Already closing.
-      }
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    try {
-      return await webSocketTransport(socket)
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-    }
-  }
 }
 
 interface Pending {
@@ -231,53 +200,8 @@ interface Session {
 /** A connection kept aside of the session, and how it reaches the host. */
 type Aside = AsideConnection<{ route: LinkRoute; transport: Transport }>
 
-/** A connection whose handshake is done, waiting for the host's first word. */
-export interface Opened {
-  channel: DeviceChannel
-  transport: Transport
-}
-
 /** What came after the welcome before its taker listened, JSON and stream bytes in order. */
 export type Later = ChannelMessage
-
-/**
- * Starts the device's side of a connection and resolves once the host answered the handshake;
- * the hello goes with it. Pairing passes the code's secret.
- */
-export async function openChannel(
-  dial: Dial,
-  options: {
-    hostKey: Uint8Array
-    key: KeyPair
-    psk?: Uint8Array
-    hello: Hello
-    signal?: AbortSignal
-  },
-): Promise<Opened> {
-  const { signal, ...channelOptions } = options
-  if (signal?.aborted) throw aborted()
-  const transport = await dial()
-  if (signal?.aborted) {
-    transport.close()
-    throw aborted()
-  }
-  const onAbort = (): void => transport.close()
-  signal?.addEventListener('abort', onAbort, { once: true })
-  try {
-    const { opened } = await startDeviceChannel({ transport, ...channelOptions })
-    const channel = await opened
-    if (signal?.aborted) {
-      channel.close()
-      throw aborted()
-    }
-    return { channel, transport }
-  } catch (error) {
-    transport.close()
-    throw signal?.aborted ? aborted() : error
-  } finally {
-    signal?.removeEventListener('abort', onAbort)
-  }
-}
 
 /**
  * The host's answer to the hello: the welcome, or why it closed the connection. Ends the
@@ -394,6 +318,12 @@ export interface HostLinkOptions {
   keepalive?: KeepaliveTimings
   /** When routes left in doubt are tried again, COMPARE_AGAIN_MS unless a test shortens it. */
   compareAgainMs?: number
+  /** Per-route dial + handshake timeout in ms during connect races. */
+  dialTimeoutMs?: number
+  /** Per-route dial + handshake timeout in ms during route comparison probes. */
+  probeTimeoutMs?: number
+  /** Minimum ms an in-flight connect attempt runs before wake/recheckRoutes may supersede it. */
+  staleConnectMs?: number
   /** WebRTC peer-to-peer backend for direct NAT traversal; null/absent disables P2P. */
   peers?: PeerSystem | null
   /** Reports anonymous aggregate P2P punch outcomes for the daily relay report. */
@@ -405,6 +335,8 @@ export class HostLink {
   private session: Session | null = null
   private current: LinkState = { kind: 'connecting' }
   private connecting = false
+  private connectingSince = 0
+  private attemptController: AbortController | null = null
   private stopped = false
   private generation = 0
   private readonly stopController = new AbortController()
@@ -595,7 +527,13 @@ export class HostLink {
     if (this.stopped) return
     this.asked = true
     // The welcome looks at it.
-    if (this.connecting || this.taking) return
+    if (this.taking) return
+    if (this.connecting) {
+      if ((!this.options.visible || this.options.visible()) && this.isConnectingStale()) {
+        this.supersedeConnect()
+      }
+      return
+    }
     if (this.session) {
       this.trial.giveUp()
       this.compareSoon(0)
@@ -606,6 +544,32 @@ export class HostLink {
       this.timer = null
       void this.connect()
     }
+  }
+
+  private isConnectingStale(): boolean {
+    if (!this.connecting) return false
+    const threshold = this.options.staleConnectMs ?? STALE_CONNECT_MS
+    return Date.now() - this.connectingSince >= threshold
+  }
+
+  private supersedeConnect(): void {
+    this.generation++
+    this.connecting = false
+    this.connectingSince = 0
+    const prev = this.attemptController
+    this.attemptController = null
+    prev?.abort()
+    this.closePendingAttempts()
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    void this.connect()
+  }
+
+  private routeDialTimeoutMs(route: LinkRoute): number {
+    if (this.options.dialTimeoutMs !== undefined) return this.options.dialTimeoutMs
+    return route.relay ? RELAY_DIAL_TIMEOUT_MS : DIAL_TIMEOUT_MS
   }
 
   private isStale(gen: number): boolean {
@@ -654,7 +618,11 @@ export class HostLink {
       this.trial.giveUp()
     }
     this.p2pBackoff.reset()
-    if (this.stopped || this.connecting || this.taking) return
+    if (this.stopped || this.taking) return
+    if (this.connecting) {
+      if (networkChanged && this.isConnectingStale()) this.supersedeConnect()
+      return
+    }
     const session = this.session
     if (session) {
       session.keepalive?.pingNow()
@@ -669,6 +637,11 @@ export class HostLink {
     if (this.stopped) return
     this.stopped = true
     this.generation++
+    this.connecting = false
+    this.connectingSince = 0
+    const prev = this.attemptController
+    this.attemptController = null
+    prev?.abort()
     if (!this.stopController.signal.aborted) {
       this.stopController.abort()
     }
@@ -906,6 +879,19 @@ export class HostLink {
     if (this.stopped || this.session || this.connecting || this.taking) return
     const gen = this.generation
     this.connecting = true
+    this.connectingSince = Date.now()
+    const attempt = new AbortController()
+    this.attemptController = attempt
+    const onStop = (): void => attempt.abort()
+    this.stopController.signal.addEventListener('abort', onStop, { once: true })
+    const finishAttempt = (): void => {
+      this.stopController.signal.removeEventListener('abort', onStop)
+      if (this.attemptController === attempt) this.attemptController = null
+      if (!this.isStale(gen)) {
+        this.connecting = false
+        this.connectingSince = 0
+      }
+    }
     let opened: Opened
     let route: LinkRoute
     const resume = this.resumeToken
@@ -924,7 +910,13 @@ export class HostLink {
       const primaryKeys = new Set(primary.map((entry) => entry.key))
       const fallback = routes.filter((entry) => !primaryKeys.has(entry.key))
       try {
-        ;({ opened, route } = await this.race(primary.length > 0 ? primary : routes, gen))
+        ;({ opened, route } = await this.race(
+          primary.length > 0 ? primary : routes,
+          gen,
+          attempt.signal,
+          routes.length === 1 && this.options.dialTimeoutMs === undefined,
+          fallback.length > 0,
+        ))
       } catch (primaryError) {
         if (
           this.isStale(gen) ||
@@ -933,12 +925,12 @@ export class HostLink {
         ) {
           throw primaryError
         }
-        ;({ opened, route } = await this.race(fallback, gen))
+        ;({ opened, route } = await this.race(fallback, gen, attempt.signal))
       }
       if (this.isStale(gen)) {
         opened.channel.close()
         opened.transport.close()
-        this.connecting = false
+        finishAttempt()
         return
       }
       // Said on the winner alone, so a losing route never spends the token.
@@ -946,7 +938,7 @@ export class HostLink {
         .send(resume ? { ...this.options.hello, resume } : this.options.hello)
         .catch(() => opened.channel.close())
     } catch (error) {
-      this.connecting = false
+      finishAttempt()
       if (this.isStale(gen)) return
       // The host took the WebSocket and dropped the handshake: it may not know this key now.
       if (error instanceof HandshakeDropped && ++this.drops >= DROPS_UNKNOWN) {
@@ -963,11 +955,11 @@ export class HostLink {
     })
     let answer: Answer
     try {
-      answer = await awaitWelcome(opened, WELCOME_TIMEOUT_MS, this.stopController.signal)
+      answer = await awaitWelcome(opened, WELCOME_TIMEOUT_MS, attempt.signal)
     } finally {
       untrackOpened()
+      finishAttempt()
     }
-    this.connecting = false
     if (this.isStale(gen)) {
       opened.channel.close()
       opened.transport.close()
@@ -1001,6 +993,11 @@ export class HostLink {
     if (this.stopped) return
     this.stopped = true
     this.generation++
+    this.connecting = false
+    this.connectingSince = 0
+    const prev = this.attemptController
+    this.attemptController = null
+    prev?.abort()
     if (!this.stopController.signal.aborted) {
       this.stopController.abort()
     }
@@ -1388,93 +1385,175 @@ export class HostLink {
   }
 
   /** A route's connection past its handshake, without a hello, or null within the probe's time. */
-  private async probe(route: LinkRoute): Promise<LinkRoute & { opened: Opened | null }> {
+  private probe(route: LinkRoute): Promise<LinkRoute & { opened: Opened | null }> {
     const gen = this.generation
-    if (this.isStale(gen)) return { ...route, opened: null }
-    let transport: Transport | null = null
-    let untrackTransport: (() => void) | null = null
-    let late = false
-    const onStop = (): void => {
-      late = true
-      transport?.close()
-    }
-    this.stopController.signal.addEventListener('abort', onStop, { once: true })
-    const timer = setTimeout(() => {
-      late = true
-      transport?.close()
-    }, PROBE_TIMEOUT_MS)
-    try {
-      transport = await route.dial()
-      if (late || this.isStale(gen)) throw new Error('Too late')
-      const dialed = transport
-      untrackTransport = this.trackPending(() => dialed.close())
-      const { opened } = await startDeviceChannel({
-        transport,
-        hostKey: this.options.hostKey,
-        key: this.options.key,
-        hello: null,
-      })
-      if (late || this.isStale(gen)) {
-        void opened.then(
-          (lateChannel) => lateChannel.close(),
-          () => {},
-        )
-        throw new Error('Too late')
+    if (this.isStale(gen)) return Promise.resolve({ ...route, opened: null })
+    const timeoutMs = this.options.probeTimeoutMs ?? PROBE_TIMEOUT_MS
+    return new Promise((resolve) => {
+      const controller = new AbortController()
+      let transport: Transport | null = null
+      let untrackTransport: (() => void) | null = null
+      let settled = false
+      const settle = (opened: Opened | null): void => {
+        if (settled) {
+          opened?.channel.close()
+          opened?.transport.close()
+          return
+        }
+        settled = true
+        clearTimeout(timer)
+        this.stopController.signal.removeEventListener('abort', onCancel)
+        untrackTransport?.()
+        untrackTransport = null
+        resolve({ ...route, opened })
       }
-      const channel = await opened
-      if (late || this.isStale(gen)) {
-        channel.close()
-        throw new Error('Too late')
+      const onCancel = (): void => {
+        controller.abort()
+        transport?.close()
+        settle(null)
       }
-      return { ...route, opened: { channel, transport } }
-    } catch {
-      transport?.close()
-      return { ...route, opened: null }
-    } finally {
-      untrackTransport?.()
-      this.stopController.signal.removeEventListener('abort', onStop)
-      clearTimeout(timer)
-    }
+      this.stopController.signal.addEventListener('abort', onCancel, { once: true })
+      const timer = setTimeout(onCancel, timeoutMs)
+
+      void (async () => {
+        try {
+          const dialed = await route.dial(controller.signal)
+          if (settled || this.isStale(gen)) {
+            dialed.close()
+            settle(null)
+            return
+          }
+          transport = dialed
+          untrackTransport = this.trackPending(() => dialed.close())
+          const { opened } = await startDeviceChannel({
+            transport: dialed,
+            hostKey: this.options.hostKey,
+            key: this.options.key,
+            hello: null,
+          })
+          if (settled || this.isStale(gen)) {
+            dialed.close()
+            void opened.then(
+              (lateChannel) => lateChannel.close(),
+              () => {},
+            )
+            settle(null)
+            return
+          }
+          const channel = await opened
+          if (settled || this.isStale(gen)) {
+            channel.close()
+            dialed.close()
+            settle(null)
+            return
+          }
+          settle({ channel, transport: dialed })
+        } catch {
+          transport?.close()
+          settle(null)
+        }
+      })()
+    })
   }
 
   /** Every route at once; the first to finish its handshake wins and the others are closed. */
-  private race(routes: LinkRoute[], gen: number): Promise<{ opened: Opened; route: LinkRoute }> {
+  private race(
+    routes: LinkRoute[],
+    gen: number,
+    signal: AbortSignal,
+    lone = false,
+    hasFallback = false,
+  ): Promise<{ opened: Opened; route: LinkRoute }> {
     return new Promise((resolve, reject) => {
-      if (this.isStale(gen)) return reject(aborted())
+      if (this.isStale(gen) || signal.aborted) return reject(aborted())
       if (routes.length === 0) return reject(new Error('No route to the host'))
       let failed = 0
       let dropped = false
       let done = false
-      const signal = this.stopController.signal
+      const cancelOthers = new Set<() => void>()
+      const finish = (winner?: () => void): void => {
+        signal.removeEventListener('abort', onStop)
+        for (const cancel of [...cancelOthers]) {
+          cancelOthers.delete(cancel)
+          if (cancel !== winner) cancel()
+        }
+      }
       const onStop = (): void => {
         if (done) return
         done = true
+        finish()
         reject(aborted())
       }
       signal.addEventListener('abort', onStop, { once: true })
-      const finish = (): void => {
-        signal.removeEventListener('abort', onStop)
-      }
       for (const route of routes) {
+        const controller = new AbortController()
+        let routeSettled = false
+        let transport: Transport | null = null
+        let untrackTransport: (() => void) | null = null
+        let routeTimer: ReturnType<typeof setTimeout> | null = null
+        const cleanupRoute = (): void => {
+          if (routeTimer !== null) {
+            clearTimeout(routeTimer)
+            routeTimer = null
+          }
+          untrackTransport?.()
+          untrackTransport = null
+          cancelOthers.delete(cancelRoute)
+        }
+        const cancelRoute = (): void => {
+          routeSettled = true
+          cleanupRoute()
+          controller.abort()
+          transport?.close()
+        }
+        cancelOthers.add(cancelRoute)
+        const failRoute = (error: unknown): void => {
+          if (routeSettled) return
+          routeSettled = true
+          cleanupRoute()
+          controller.abort()
+          transport?.close()
+          if (error instanceof HandshakeDropped) dropped = true
+          if (++failed === routes.length && !done) {
+            done = true
+            finish()
+            reject(dropped ? new HandshakeDropped() : error)
+          }
+        }
+        // A lone relay gets time for both the ticket and the join. Give a slow path
+        // longer on retries, but keep a hung dial or handshake cancellable and bounded.
+        const soloMs = lone ? 30_000 * 2 ** Math.min(2, this.failures) : undefined
+        const armTimeout = (timeoutMs: number): void => {
+          if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
+          if (routeTimer !== null) clearTimeout(routeTimer)
+          routeTimer = setTimeout(() => {
+            routeTimer = null
+            failRoute(new Error(`Route dial timed out (${route.key})`))
+          }, timeoutMs)
+        }
+        armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
         void (async () => {
-          let transport: Transport | null = null
-          let untrackTransport: (() => void) | null = null
           try {
-            transport = await route.dial()
-            if (done || this.isStale(gen)) {
-              transport.close()
+            const dialed = await route.dial(controller.signal, soloMs)
+            if (done || routeSettled || this.isStale(gen) || signal.aborted) {
+              dialed.close()
               return
             }
-            const dialed = transport
+            // Keep the first switch fast. After all routes failed, allow a full handshake
+            // even if an unusable standby is still listed.
+            if ((!hasFallback || this.failures > 0) && this.options.dialTimeoutMs === undefined) {
+              armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
+            }
+            transport = dialed
             untrackTransport = this.trackPending(() => dialed.close())
             const { opened } = await startDeviceChannel({
-              transport,
+              transport: dialed,
               hostKey: this.options.hostKey,
               key: this.options.key,
               hello: null,
             })
-            if (done || this.isStale(gen)) {
-              transport.close()
+            if (done || routeSettled || this.isStale(gen) || signal.aborted) {
+              dialed.close()
               void opened.then(
                 (lateChannel) => lateChannel.close(),
                 () => {},
@@ -1482,24 +1561,18 @@ export class HostLink {
               return
             }
             const channel = await opened
-            if (done || this.isStale(gen)) {
+            if (done || routeSettled || this.isStale(gen) || signal.aborted) {
               channel.close()
-              transport.close()
+              dialed.close()
               return
             }
+            routeSettled = true
+            cleanupRoute()
             done = true
-            finish()
-            resolve({ opened: { channel, transport }, route })
+            finish(cancelRoute)
+            resolve({ opened: { channel, transport: dialed }, route })
           } catch (error) {
-            transport?.close()
-            if (error instanceof HandshakeDropped) dropped = true
-            if (++failed === routes.length && !done) {
-              done = true
-              finish()
-              reject(dropped ? new HandshakeDropped() : error)
-            }
-          } finally {
-            untrackTransport?.()
+            failRoute(error)
           }
         })()
       }

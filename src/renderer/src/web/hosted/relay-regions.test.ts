@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import { makeFakeOpened } from '@shared/remote/testing-link'
 import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
 import {
   REGIONS_CHANNEL_FEATURE,
@@ -662,18 +663,188 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(racedUpdate).not.toHaveBeenCalled()
   })
 
+  it('loads signed regions on demand via ensureRegions() and scopes initial pairing endpoints to v5 groups respecting entitlement (#11361)', async () => {
+    const OFFICIAL_DOMAIN = 'https://sg-official.relay.kettu.sh'
+    const REMOTE_OFFICIAL = 'https://hz-2.cn.relay.kettu.sh:24443'
+    const OFFICIAL_IP = 'https://203.0.113.8:7443'
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: vectors.regions.list.serial + 2,
+          issuedAt: 1763300000000,
+          place: { country: 'SG', asn: 13335 },
+          regions: [
+            {
+              id: 'sg-off',
+              name: 'Singapore Official',
+              url: OFFICIAL_DOMAIN,
+              group: 'official',
+              state: 'active',
+            },
+            {
+              id: 'sh-off-ip',
+              name: 'Shanghai Official IP',
+              url: OFFICIAL_IP,
+              pin: PIN,
+              group: 'official',
+              state: 'active',
+            },
+            { id: 'hk-1', name: 'Hong Kong', url: HK, group: 'community', state: 'active' },
+            { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+          ],
+          stun: [],
+        }),
+      ),
+    )
+    const sig = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(`${vectors.regions.context}${payload}`)),
+    )
+    const signedRegions = { key: vectors.regions.key.id, payload, signature: sig }
+
+    const kr1ProPayload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({ k: 'k1', a: 'acct_pro', g: ['official', 'community'] }),
+      ),
+    )
+    const kr1ProToken = `kr1.${kr1ProPayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1ProToken })
+
+    const proAccount = {
+      accountId: 'acct_pro',
+      accessToken: async () => 'access-pro',
+      status: () => ({ state: 'signed-in', relayGroups: ['official', 'community'] }),
+    } as unknown as HostedAccount
+    const proRelay = new HostedRelay(
+      proAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(proRelay.source.list).toBeNull()
+    expect(await proRelay.token()).toBe(kr1ProToken)
+    expect(proRelay.entitledGroups()).toEqual(['official', 'community'])
+
+    // ensureRegions loads the verified signed list on demand when not yet loaded.
+    const loaded = await proRelay.ensureRegions()
+    expect(loaded?.some((r) => r.url === OFFICIAL_DOMAIN)).toBe(true)
+
+    // Before attach(), pairingRegions applies v5 official-only groups: excludes main/community,
+    // keeps verified domain official nodes and trusted cross-region named official URLs, and
+    // rejects untrusted external URLs.
+    const officialPairing = proRelay.pairingRegions({ groups: ['official'] })
+    expect(
+      officialPairing.endpoints('unattached-host', [
+        REMOTE_OFFICIAL,
+        HK,
+        MAIN,
+        'https://evil.example.com',
+      ]),
+    ).toEqual([{ url: OFFICIAL_DOMAIN }, { url: REMOTE_OFFICIAL }])
+    const { transport } = makeFakeOpened().opened
+    transport.onClose = (close) => close()
+    officialPairing.track?.(REMOTE_OFFICIAL, transport)
+    expect(proRelay.relayFor(transport)).toBe(REMOTE_OFFICIAL)
+    expect(officialPairing.endpoints('unattached-host', [MAIN])).toEqual([{ url: OFFICIAL_DOMAIN }])
+    // Does not mutate attached host state for subsequent un-scoped queries.
+    expect(proRelay.endpoints('unattached-host', [MAIN]).map((e) => e.url)).toContain(MAIN)
+
+    // Confirmed community-only Free account never dials official nodes even for v5 official groups.
+    const kr1FreePayload = encodeRelayBytes(
+      new TextEncoder().encode(JSON.stringify({ k: 'k1', a: 'acct_free', g: ['community'] })),
+    )
+    const kr1FreeToken = `kr1.${kr1FreePayload}.sig`
+    mockNetwork({ signedRegions, relayToken: kr1FreeToken })
+    const freeAccount = {
+      accountId: 'acct_free',
+      accessToken: async () => 'access-free',
+      status: () => ({ state: 'signed-in', relayGroups: ['community'] }),
+    } as unknown as HostedAccount
+    const freeRelay = new HostedRelay(
+      freeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await freeRelay.token()).toBe(kr1FreeToken)
+    await freeRelay.ensureRegions()
+    expect(freeRelay.entitledGroups()).toEqual(['community'])
+    expect(
+      freeRelay
+        .pairingRegions({ groups: ['official'] })
+        .endpoints('unattached-host', [REMOTE_OFFICIAL, MAIN]),
+    ).toEqual([])
+  })
+
+  it.each([200, 429])(
+    'isolates a late %s exchange from the next account and its retry window',
+    async (status) => {
+      mockNetwork()
+      const network = globalThis.fetch
+      const started = Promise.withResolvers<void>()
+      const delayed = Promise.withResolvers<Response>()
+      let accountId = 'first'
+      let exchanges = 0
+      const account = {
+        get accountId() {
+          return accountId
+        },
+        accessToken: async () => `access-${accountId}`,
+      } as unknown as HostedAccount
+      globalThis.fetch = async (input, init) => {
+        if (new URL(String(input)).pathname !== '/api/v1/relay/token') return network(input, init)
+        if (accountId === 'first') {
+          started.resolve()
+          return delayed.promise
+        }
+        exchanges++
+        return Response.json({
+          token: `second-${exchanges}`,
+          expiresAt: Date.now() + 120_000,
+          relayGroups: ['community'],
+        })
+      }
+      const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      const previous = relay.token()
+      await started.promise
+      accountId = 'second'
+      expect(await relay.token()).toBe('second-1')
+      delayed.resolve(
+        Response.json(
+          status === 429
+            ? { error: 'rate_limited', retryAfter: 120 }
+            : { token: 'first', expiresAt: Date.now() + 3_600_000 },
+          { status },
+        ),
+      )
+      expect(await previous).toBeNull()
+      expect(relay.entitledGroups()).toEqual(['community'])
+      expect(await relay.token()).toBe('second-2')
+    },
+  )
+
   it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
     const at = exchangeClock()
-    const exchange = vi.fn(async () =>
-      Response.json({
+    const exchangeStarted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const exchange = vi.fn(async () => {
+      exchangeStarted.resolve()
+      await release.promise
+      return Response.json({
         token: 'relay-dedup',
         expiresAt: Date.now() + 12 * 3_600_000,
         expiresIn: 43_200,
-      }),
-    )
+      })
+    })
     mockNetwork({ exchange })
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
-    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    const pending = Promise.all([relay.token(), relay.token(), relay.token()])
+    await exchangeStarted.promise
+    release.resolve()
+    const [t1, t2, t3] = await pending
     expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
     expect(exchange).toHaveBeenCalledTimes(1)
 
@@ -690,6 +861,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       KEYS,
       memoryStorage(),
     )
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchange).toHaveBeenCalledTimes(2)
     expect(await limited.token()).toBe('account-access-token')
     expect(exchange).toHaveBeenCalledTimes(2)
     at(119_999)

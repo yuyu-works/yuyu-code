@@ -5,6 +5,7 @@ import path from 'node:path'
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { BotToolItem, BotToolSet } from '@shared/bot-tools'
 import type {
+  HostBridgeAnswer,
   HostBridgeCreateSessionParams,
   HostBridgeTarget,
   RemoteAgentCatalog,
@@ -24,9 +25,46 @@ import {
   type StepTools,
   type WorkflowStep,
 } from '@shared/workflow'
-import { fallbackOptionIds } from './host-agents'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import { fallbackOptionIds, normalizeFallbackEffort } from './host-agents'
 import type { TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
+
+type Discovery = 'workflow' | 'recheck'
+
+/** Explicit discovery can take over a background read, never the reverse. */
+export class WorkflowTargetRefresh {
+  private pending: (PromiseWithResolvers<boolean> & { detail: Discovery }) | null = null
+
+  run(
+    detail: Discovery,
+    read: () => Promise<HostBridgeAnswer>,
+    accept: (targets: HostBridgeTarget[]) => boolean,
+    warn: (message: string) => void,
+  ): Promise<boolean> {
+    const pending = this.pending
+    if (pending && (pending.detail === 'workflow' || detail === 'recheck')) return pending.promise
+    const probe = { ...Promise.withResolvers<boolean>(), detail }
+    this.pending = probe
+    pending?.resolve(probe.promise)
+    const refresh = async (): Promise<boolean> => {
+      try {
+        const answer = await read()
+        if (this.pending !== probe) return false
+        if (answer.ok && Array.isArray(answer.data))
+          return accept(answer.data as HostBridgeTarget[])
+        warn(answer.ok ? 'invalid response' : answer.message)
+      } catch (error) {
+        warn((error as Error).message)
+      } finally {
+        if (this.pending === probe) this.pending = null
+      }
+      return false
+    }
+    void refresh().then(probe.resolve, probe.reject)
+    return probe.promise
+  }
+}
 
 /** 跨机远端会话在引擎内存索引中的复合键，避免多台主机偶发 sessionId 冲突。 */
 export function remoteSessionKey(hostId: string, sessionId: string): string {
@@ -205,7 +243,9 @@ export function remoteSessionOptions(
     options[fallback.model] = pick.model
   }
   if (pick.effort !== null && fallback.level !== null) {
-    options[fallback.level] = pick.effort
+    const isProviderModel = pick.model !== null && decodeProviderModelChoice(pick.model) !== null
+    const normalized = normalizeFallbackEffort(pick.agentId, pick.effort, isProviderModel)
+    if (normalized !== null) options[fallback.level] = normalized
   }
   if (pick.serviceTier) {
     options['service-tier'] = pick.serviceTier

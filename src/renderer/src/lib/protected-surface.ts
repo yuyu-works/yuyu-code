@@ -446,10 +446,14 @@ export function notifyProtectedSurfaceReveal(): void {
  * Returns the scroll anchor for `entryId` when its elevated protected surface is currently hidden
  * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
  */
-export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
+export function findHiddenProtectedEntry(
+  entryId: string,
+  target?: HTMLElement,
+): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
+    if (target && target.getRootNode() !== surface.shadowRoot) continue
     if (!surface.isHidden?.()) continue
     const anchor = surface.placeholder
     if (anchor) {
@@ -472,11 +476,13 @@ export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
 export function queryProtectedEntryControl(
   entryId: string,
   controlSelector: string,
+  owns?: (anchor: Element) => boolean,
 ): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
     const anchor = surface.placeholder
+    if (owns && (!anchor || !owns(anchor))) continue
     if (anchor) {
       if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
       const matchesEntry =
@@ -487,8 +493,9 @@ export function queryProtectedEntryControl(
     } else if (surface.shadowRoot.querySelector(entrySelector) === null) {
       continue
     }
-    const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
-    if (found && !found.closest('[inert]')) return found
+    for (const found of surface.shadowRoot.querySelectorAll<HTMLElement>(controlSelector)) {
+      if (!found.closest('[inert]') && entryIdAt(found) === entryId) return found
+    }
   }
   return null
 }
@@ -511,12 +518,16 @@ export function queryProtectedControlInContainer(
 }
 
 /** The thread entry an element belongs to, also from inside its protected surface. */
-export function entryIdAt(target: Element): string | null {
+export function entryIdAt(target: Element, sessionId?: string): string | null {
   const root = target.getRootNode()
   const inPage =
     root instanceof ShadowRoot
       ? [...registeredSurfaces].find((surface) => surface.shadowRoot === root)?.placeholder
       : target
+  const owner = inPage?.closest('[data-card-session]')
+  if (sessionId !== undefined && owner && owner.getAttribute('data-card-session') !== sessionId) {
+    return null
+  }
   return (
     (target.closest('[data-entry-id]') ?? inPage?.closest('[data-entry-id]'))?.getAttribute(
       'data-entry-id',
@@ -527,7 +538,14 @@ export function entryIdAt(target: Element): string | null {
 /** Sets a state attribute on the protected surfaces that stand in `container`. */
 export function markProtectedSurfaces(container: HTMLElement, attr: string, on: boolean): void {
   for (const { placeholder, rootElement } of registeredSurfaces) {
-    if (placeholder && container.contains(placeholder)) rootElement?.toggleAttribute(attr, on)
+    if (!placeholder || !container.contains(placeholder)) continue
+    if (
+      container.hasAttribute('data-card-session') &&
+      placeholder.closest('[data-card-session]') !== container
+    ) {
+      continue
+    }
+    rootElement?.toggleAttribute(attr, on)
   }
 }
 

@@ -64,6 +64,8 @@ export interface StartupStepRecord {
 
 export interface BoundedStepResult<T> {
   value: T
+  /** The original result, even after a timeout. Only a failed operation uses the fallback. */
+  completion: Promise<T>
   timedOut: boolean
   /** Resolves once the underlying operation (and optional late callback) finishes. */
   settled: Promise<void>
@@ -227,6 +229,7 @@ export class StartupRunner {
     let timer: ReturnType<typeof setTimeout> | null = null
 
     const work = Promise.resolve().then(fn)
+    const completion = work.catch(() => options.fallback)
     const backgroundSettled = work.then(
       async (value) => {
         if (!timedOut) return
@@ -255,14 +258,14 @@ export class StartupRunner {
     )
 
     return new Promise<BoundedStepResult<T>>((resolve) => {
-      const finish = (result: BoundedStepResult<T>): void => {
+      const finish = (result: Omit<BoundedStepResult<T>, 'completion'>): void => {
         if (settledEarly) return
         settledEarly = true
         if (timer !== null) {
           clearTimeout(timer)
           timer = null
         }
-        resolve(result)
+        resolve({ ...result, completion })
       }
 
       timer = setTimeout(() => {
@@ -520,7 +523,7 @@ export interface PostReadyBackfillsParams {
   userDataPath: string
   pre: Pick<PreHostStartupResult, 'flagDir' | 'leftoverFlagEntries' | 'runsFolder' | 'leftoverRuns'>
   providerRunsGate?: ProviderRunsGate
-  pendingFileAccessReopen: FileAccessReopenFile | null
+  pendingFileAccessReopen: Promise<FileAccessReopenFile | null>
   hooks?: StartupHooks
   log(level: 'info' | 'warn', message: string): void
   now?: () => number
@@ -530,6 +533,7 @@ export interface PostReadyBackfillsParams {
   claimArtifactOwners(owners: readonly { id: string; accountId: string }[]): Promise<number>
   probeFileAccess(): Promise<FileAccessStatus>
   reconcileFileAccessReopen(pending: FileAccessReopenFile): Promise<unknown>
+  fileAccessFinished?(): void
 }
 
 /** Schedules non-blocking backfills, reopen checks, and snapshot cleanups after `host:ready`. */
@@ -553,16 +557,21 @@ export function startPostReadyBackfills(params: PostReadyBackfillsParams): PostR
         `Could not backfill legacy artifact ownership: ${(error as Error).message}`,
       )
     })
-  if (params.pendingFileAccessReopen && params.platform === 'darwin') {
-    const pending = params.pendingFileAccessReopen
-    setTimeout(() => {
-      void params
-        .probeFileAccess()
-        .then((status) => (status === 'granted' ? params.reconcileFileAccessReopen(pending) : null))
-        .catch((error: unknown) => {
-          params.log('warn', `Could not resume reopened file access session: ${String(error)}`)
-        })
-    }, 150).unref?.()
+  if (params.platform === 'darwin') {
+    void params.pendingFileAccessReopen.then((pending) => {
+      if (!pending) return params.fileAccessFinished?.()
+      setTimeout(() => {
+        void params
+          .probeFileAccess()
+          .then((status) =>
+            status === 'granted' ? params.reconcileFileAccessReopen(pending) : null,
+          )
+          .catch((error: unknown) => {
+            params.log('warn', `Could not resume reopened file access session: ${String(error)}`)
+          })
+          .finally(params.fileAccessFinished)
+      }, 150).unref?.()
+    })
   }
   const cleanups = runPostReadyCleanups({
     platform: params.platform,
@@ -612,7 +621,7 @@ export interface LoadedStartupStores {
   updates: AgentUpdatesFile
   listing: RegistryListingFile
   manifest: HarnessManifestFile
-  pendingUpdateResume: UpdateResumeFile | null
+  pendingUpdateResume: BoundedStepResult<UpdateResumeFile | null>
   loadedAgentProviders: AgentProvidersFile
 }
 
@@ -640,17 +649,11 @@ export function loadStartupStores(
       loaders.updates(),
       loaders.registryListing(),
       loaders.harnessManifest(),
-      startup
-        .bounded(
-          'store.update-resume',
-          () => consumeUpdateResume(loaders.userDataPath, { log: loaders.log }),
-          {
-            timeoutMs: startup.timings.quickStepMs,
-            fallback: null,
-            emitProgress: false,
-          },
-        )
-        .then((result) => result.value),
+      startup.bounded(
+        'store.update-resume',
+        () => consumeUpdateResume(loaders.userDataPath, { log: loaders.log }),
+        { timeoutMs: startup.timings.quickStepMs, fallback: null, emitProgress: false },
+      ),
       loaders.agentProviders(),
       loaders.trees(),
       loaders.agentOptions(),
@@ -678,13 +681,12 @@ export async function readPendingFileAccessReopen(
   startup: StartupRunner,
   userDataPath: string,
   log: LogFn,
-): Promise<FileAccessReopenFile | null> {
-  const { value } = await startup.bounded(
+): Promise<BoundedStepResult<FileAccessReopenFile | null>> {
+  return startup.bounded(
     'file-access-reopen',
     () => consumeFileAccessReopen(userDataPath, { log }),
     { timeoutMs: startup.timings.quickStepMs, fallback: null },
   )
-  return value
 }
 
 export interface PostReadyAgentsParams {

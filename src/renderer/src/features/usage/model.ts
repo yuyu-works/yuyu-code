@@ -368,7 +368,12 @@ export function figures(
     const date = dayOf(day.day)
     periods++
     dates.add(date)
-    if (day.total <= 0) continue
+    if (day.total <= 0) {
+      if (day.parts.unknownRequests) {
+        parts.unknownRequests = (parts.unknownRequests ?? 0) + day.parts.unknownRequests
+      }
+      continue
+    }
     activePeriods++
     activeDates.add(date)
     tokens += day.total

@@ -826,6 +826,7 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var displayMcpTool: McpTool?
   public var commandPreview: String?
   public var requestId: String
+  public var version: Int?
   public var options: [Option]
   /// Absent on older hosts. An empty list confirms that all details arrived in full.
   public var clippedDetails: [String]?

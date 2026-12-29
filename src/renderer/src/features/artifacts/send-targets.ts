@@ -21,11 +21,11 @@ import {
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
+import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
 import { basename } from '@renderer/lib/format'
-import { botKey, host, sessionHost } from '@renderer/lib/host'
+import { botKey } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { sendOnce } from '@renderer/lib/send-once'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
@@ -181,25 +181,19 @@ export async function sendToSession(
     return 'drafted'
   }
   const content: UserContent[] = [{ type: 'text', text }, ...images]
-  const send = (requestId: string) =>
-    host('sessions.queue', {
-      sessionId: target,
-      content,
-      ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
-      ...(options?.commentScopes ? { commentScopes: options.commentScopes } : {}),
-      requestId,
-    })
-  if (options?.requestId) await send(options.requestId)
-  else {
-    await sendOnce({
-      place: 'to-session',
-      hostId: sessionHost(target),
-      scope: target,
-      sent: content,
-      send,
-      onArrived: options?.onArrived,
-    })
-  }
+  await sendSessionMessage({
+    sessionId: target,
+    content,
+    // A batch already belongs to this queue. Keep any later handoff for the next message.
+    method: options?.commentBatch ? 'queue-current' : 'queue',
+    place: 'to-session',
+    sent: content,
+    ...(options?.commentBatch
+      ? { queueExtra: { commentBatch: options.commentBatch, commentScopes: options.commentScopes } }
+      : {}),
+    ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
+    onArrived: options?.onArrived,
+  })
   return 'sent'
 }
 

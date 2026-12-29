@@ -3653,6 +3653,25 @@ describe('an outside message joining a Bot work turn of the owner', () => {
       bot: { id: 'bot-1', name: 'Dev', level },
     })
 
+  it('clears the read gate when a Bot elevates its work to Kimi auto', async () => {
+    const over = workOver({
+      agentId: 'kimi',
+      botModeChosen: undefined,
+      botWorkPermission: { level: 'read', requestedMode: ASK },
+      botWorkScope: { level: 'read', web: false },
+      permissionPolicy: { source: 'explicit', level: 'ask' },
+    })
+    const h = await setup(ASK, over, [ASK, 'auto', 'yolo'])
+    await h.sessions.switchAgentFromTool(CHAT, { agentId: 'kimi', mode: 'auto' })
+    expect(h.agent.mode).toBe('auto')
+    expect(h.sessions.toolPermission(CHAT)).toMatchObject({ level: 'read', requestedMode: ASK })
+
+    expect(await h.sessions.lowerBotWork(CHAT, 'full')).toBe(true)
+    const permission = h.sessions.toolPermission(CHAT)
+    expect(permission?.level).toBe('full')
+    expect(permission?.requestedMode).toBeUndefined()
+  })
+
   it.each([
     [ASK, 'act', 'full', ASK],
     [ASK, 'act', 'commands', ASK],

@@ -35,12 +35,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { Markdown } from '@renderer/features/session/markdown'
+import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 import { BackgroundDots, TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -60,7 +61,11 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
-import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
+import {
+  fileMessageMethod,
+  useNoteSendAvailability,
+  type NoteDisabledReason,
+} from './file-note-send'
 import {
   buildPreviewChatMessage,
   extractRecentChatItems,
@@ -259,15 +264,15 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       setPreviewChatMode(panel, 'expanded')
     }
     let message: ReturnType<typeof followMessage> | null = null
-    void sendOnce({
+    void sendSessionMessage({
+      sessionId,
+      content,
+      method: fileMessageMethod(sessionId),
       place: 'preview-chat',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: text,
-      send: (requestId, again) => {
+      beforeSend: ({ again, switching }) => {
         // One sent again may be in the thread already.
-        message = followMessage(sessionId, content, { shown: optimistic && !again })
-        return host('sessions.queue', { sessionId, content, requestId })
+        message = followMessage(sessionId, content, { shown: optimistic && !again && !switching })
       },
       onArrived: () => {
         setError(null)

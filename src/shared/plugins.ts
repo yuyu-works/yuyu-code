@@ -463,6 +463,9 @@ export type PluginRefusalCode =
   | 'invalid_manifest'
   | 'review_failed'
 
+/** A host can also release a plan earlier to make room for another inspection. */
+export const PLUGIN_PLAN_MS = 15 * 60_000
+
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
   /** Optional permissions the installation host can ask for. Absent on older hosts. */
@@ -472,6 +475,8 @@ export interface PluginPlan {
   hostTooNew?: true
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
+  /** Source, revision, files and installed copy to replace. Absent on older hosts. */
+  digest?: string
   source: PluginSource
   contents: PluginContents
   /** The installed plugin this would replace, when the source is installed already. */
@@ -492,6 +497,22 @@ export interface PluginPlan {
 export interface PluginRequiredPlan extends PluginRequirement {
   /** What would be installed with it; null unless `state` is `missing`. */
   plan: PluginPlan | null
+}
+
+/** Only the short-lived install tokens may differ when carrying a click across a recheck. */
+export function sameInspectedPackage(before: PluginPlan, after: PluginPlan): boolean {
+  const signature = (plan: PluginPlan): string | null => {
+    if (!plan.digest) return null
+    const requires = []
+    for (const dependency of plan.requires ?? []) {
+      const nested = dependency.plan && signature(dependency.plan)
+      if (dependency.plan && !nested) return null
+      requires.push({ ...dependency, plan: nested })
+    }
+    return JSON.stringify({ ...plan, token: undefined, requires })
+  }
+  const original = signature(before)
+  return original !== null && original === signature(after)
 }
 
 /**

@@ -69,6 +69,11 @@ const MAX_KEPT = 200
 /** The sends without an answer, by what was sent and where from. */
 const kept = new Map<string, PendingSend>()
 
+/** A file question can outlive the busy turn that determined where it went. */
+export function pendingSendRoute(place: string, scope: string, sent: unknown): string | undefined {
+  return kept.get(`${place}\0${scope}\0${fingerprint(sent)}`)?.options
+}
+
 /**
  * Sends a message from a place that keeps no draft on disk. `sent` holds everything that decides
  * what runs. `onArrived` is called when the send failed for want of an answer and the host said
@@ -81,6 +86,7 @@ export async function sendOnce<T>(options: {
   /** The id of the session, Bot or task it is to, as its host knows it. */
   scope: string
   sent: unknown
+  route?: string
   send(requestId: string, again: boolean): Promise<T>
   onArrived?(): void
 }): Promise<T> {
@@ -88,7 +94,7 @@ export async function sendOnce<T>(options: {
   const message = fingerprint(options.sent)
   const key = `${place}\0${scope}\0${message}`
   const before = kept.get(key)
-  const pending = nextSend(before, { scope, message, options: '' }, randomId)
+  const pending = nextSend(before, { scope, message, options: options.route ?? '' }, randomId)
   try {
     const result = await send(pending.requestId, pending === before)
     if (kept.get(key) === pending) kept.delete(key)

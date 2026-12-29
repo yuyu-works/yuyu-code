@@ -13,6 +13,7 @@ import type { Logger } from '../main/log'
 import {
   DEFAULT_RESTART_POLICY,
   RestartPolicy,
+  type RestartDecision,
   type RestartPolicyOptions,
 } from '../main/restart-policy'
 
@@ -60,7 +61,8 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   env: NodeJS.ProcessEnv
   /** Extra Node.js flags for the forked host process (never inherits the daemon's own flags). */
   execArgv?: readonly string[]
-  initMessage(socketPath: string | null): ToChild
+  /** `failedStarts` counts as main's UtilityHost counts it. */
+  initMessage(socketPath: string | null, failedStarts: number): ToChild
   /** What follows init at each start, before any other message, as main's UtilityHost sends. */
   startMessages?(): ToChild[]
   shutdownMessage: ToChild
@@ -116,6 +118,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private exited: Promise<void> | null = null
   private cleanStop = false
   private renewing = false
+  private folderMoveId: string | null = null
+  private readonly recentMoves = new Map<string, number>()
   private stuck: string | null = null
   private shutDown = false
   private restartCount = 0
@@ -297,6 +301,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (turn !== this.turn) return
     this.cleanStop = false
     this.renewing = false
+    this.folderMoveId = null
     this.stuck = null
     this.failedInitChild = null
     this.status = 'starting'
@@ -368,7 +373,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.lastStartStep = null
     this.awaitReady(child, this.timings.readyMs, false)
     try {
-      const init = this.config.initMessage(socketPath)
+      const init = this.config.initMessage(socketPath, this.policy.failedStarts)
       const startMessages = this.config.startMessages?.() ?? []
       child.send(init as object)
       for (const message of startMessages) child.send(message as object)
@@ -465,6 +470,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     }
     if (typed.type === this.config.renewingType) {
       this.renewing = true
+      const { folderMoveId } = message as { folderMoveId?: unknown }
+      if (this.status === 'ready' && typeof folderMoveId === 'string' && folderMoveId.trim()) {
+        this.folderMoveId = folderMoveId
+      }
       return
     }
     if (typed.type === this.config.stuckType) {
@@ -496,7 +505,6 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.exited = null
     this.config.inspector?.(null)
     const clean = this.cleanStop
-    let renew = false
     // Transition status before invoking onExit so callbacks and immediate retries see the
     // non-ready state instead of a stale 'ready' with no child process.
     if (this.status === 'stopping' || this.shutDown) {
@@ -506,35 +514,59 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       )
     } else if (this.renewing && clean) {
       this.config.log.info('Starting it again, as it asked')
-      renew = true
-      this.status = 'waiting'
+      const move = child.exitCode === 0 && this.takeFolderMove()
+      this.scheduleRestart(move ? 'move' : 'renew')
     } else {
       this.config.log.error(`Exited unexpectedly with ${detail}`)
-      this.scheduleRestart()
+      this.scheduleRestart('crash')
     }
     try {
       this.config.onExit?.(clean)
     } catch (error) {
       this.config.log.error('Exit handler failed', error)
     }
-    if (renew && !this.shutDown) void this.spawn()
   }
 
-  private scheduleRestart(): void {
+  /** Only the first clean exit for a registered move is exempt from the crash budget. */
+  private takeFolderMove(): boolean {
+    if (!this.folderMoveId) return false
+    const now = this.now()
+    const { crashWindowMs } = this.config.policy ?? DEFAULT_RESTART_POLICY
+    for (const [id, at] of this.recentMoves) {
+      if (now - at >= crashWindowMs) this.recentMoves.delete(id)
+    }
+    if (this.recentMoves.has(this.folderMoveId)) return false
+    this.recentMoves.set(this.folderMoveId, now)
+    return true
+  }
+
+  private scheduleRestart(reason: 'crash' | 'renew' | 'move' = 'crash'): void {
     if (this.shutDown) {
       this.status = 'stopped'
       return
     }
-    const decision = this.policy.crashed(this.now())
+    const now = this.now()
+    if (reason === 'move') this.policy.endRun(now)
+    const decision: RestartDecision =
+      reason === 'move' ? { kind: 'restart', delayMs: 0 } : this.policy.crashed(now)
     if (decision.kind === 'give-up') {
       this.status = 'failed'
-      this.config.log.error('Crashed too often; not restarting it')
+      this.config.log.error(
+        reason === 'renew'
+          ? 'Renewed too often; not restarting it'
+          : 'Crashed too often; not restarting it',
+      )
       this.rejectWaiters(this.stuck ?? FAILED)
       return
     }
     this.status = 'waiting'
     this.restartCount++
-    this.config.log.info(`Restarting in ${decision.delayMs} ms`)
+    this.config.log.info(
+      reason === 'renew'
+        ? `Restarting in ${decision.delayMs} ms, as it asked`
+        : `Restarting in ${decision.delayMs} ms`,
+    )
+    if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (!this.shutDown) void this.spawn()

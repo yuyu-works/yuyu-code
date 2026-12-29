@@ -12,7 +12,7 @@ import {
   type MergeOptions,
   type PullRequest,
 } from '@shared/git'
-import { planSync, pullRequestHead, pushTargetOf, type SyncReason } from './sync'
+import { planSync, pullRequestHead, pushTargetOf, type SyncReason } from './sync-plan'
 
 type Gh = GitTools['gh']['state'] | null
 type Glab = GitTools['gh']['state'] | null
