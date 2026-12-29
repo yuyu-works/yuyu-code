@@ -1249,7 +1249,7 @@ import {
   runAccessReduced,
   runConfig,
 } from './sessions/routine-access'
-import { RunRemovals, startedBelow } from './sessions/run-removals'
+import { RunRemovals, startedBelow, type RunRemoval } from './sessions/run-removals'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -48580,12 +48580,12 @@ export class SessionManager {
    * With `routineAccessRevoked`, the session is a run's whose routine is going: what it started and
    * leaves behind keeps only the permissions of sessions the user starts themselves.
    */
-  async delete(sessionId: string, routineAccessRevoked = false): Promise<void> {
+  async delete(sessionId: string, routineAccessRevoked = false, guard?: RunRemoval): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.deletedWithParent'))
     }
-    const removal = routineAccessRevoked ? this.runRemovals.begin(sessionId) : null
+    const removal = guard ?? (routineAccessRevoked ? this.runRemovals.begin(sessionId) : null)
     const leaveTeardown = this.enterTeardown(sessionId)
     try {
       await this.settled(sessionId)
@@ -48717,7 +48717,7 @@ export class SessionManager {
         files ? [] : deletedIds.flatMap((id) => ownSentById.get(id) ?? []),
       )
     } finally {
-      removal?.end()
+      if (!guard) removal?.end()
       leaveTeardown()
     }
   }
@@ -48727,6 +48727,10 @@ export class SessionManager {
       'warn',
       `session/delete failed for ${item.id}: ${(error as Error).message}`,
     )
+  }
+
+  beginRunRemoval(sessionId: string): RunRemoval {
+    return this.runRemovals.begin(sessionId, this.descendants(sessionId))
   }
 
   /**

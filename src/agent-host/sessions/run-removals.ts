@@ -3,6 +3,8 @@ import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 
+export type RunRemoval = ReturnType<RunRemovals['begin']>
+
 /** An open can arrive before the device reports which session it is showing. */
 export class RunRemovals {
   private readonly pending = new Map<string, { opened: boolean; committed: boolean }>()
@@ -14,16 +16,16 @@ export class RunRemovals {
     removal.opened = true
   }
 
-  begin(id: string) {
+  begin(id: string, children: readonly { id: string }[] = []) {
     const state = { opened: false, committed: false }
     const include = (records: readonly { id: string }[]) => {
       for (const { id } of records) {
         const other = this.pending.get(id)
         if (other && other !== state) throw new Error('Run removal already in progress')
-        this.pending.set(id, state)
       }
+      for (const { id } of records) this.pending.set(id, state)
     }
-    include([{ id }])
+    include([{ id }, ...children])
     return {
       include,
       // A refused deletion goes through the routine's normal keep path.

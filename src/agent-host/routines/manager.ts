@@ -88,6 +88,7 @@ import {
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import type { RunRemoval } from '../sessions/run-removals'
 import { pathKey } from '../paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
@@ -1151,9 +1152,13 @@ export class RoutinesManager {
   }
 
   /** Resolves with whether the session went. */
-  private async deleteSession(sessionId: string, accessRevoked = false): Promise<boolean> {
+  private async deleteSession(
+    sessionId: string,
+    accessRevoked = false,
+    guard?: RunRemoval,
+  ): Promise<boolean> {
     try {
-      await this.deps.sessions.delete(sessionId, accessRevoked)
+      await this.deps.sessions.delete(sessionId, accessRevoked, guard)
       return true
     } catch (error) {
       this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
@@ -1197,19 +1202,24 @@ export class RoutinesManager {
     const asked = (async () => {
       await before?.catch(() => {})
       if (!sessions.has(sessionId)) return
-      const stays = sessions.mustStay
-        ? await sessions.mustStay(sessionId)
-        : sessions.settledRunHold
-          ? (await sessions.settledRunHold(sessionId)) !== null
-          : false
+      const guard = sessions.beginRemoval?.(sessionId)
+      try {
+        const stays = sessions.mustStay
+          ? await sessions.mustStay(sessionId)
+          : sessions.settledRunHold
+            ? (await sessions.settledRunHold(sessionId)) !== null
+            : false
 
-      if (!stays && (await this.deleteSession(sessionId, true))) {
-        return
+        if (!stays && (await this.deleteSession(sessionId, true, guard))) {
+          return
+        }
+        const live = this.activeOf(routine.id)
+        // A run still being created is checked again by `discard`.
+        if (live?.creating && live.run.sessionId === sessionId) return
+        await sessions.keep?.(sessionId, routine.name)
+      } finally {
+        guard?.end()
       }
-      const live = this.activeOf(routine.id)
-      // It cannot change while it is still being created; `discard` asks again once that is over.
-      if (live?.creating && live.run.sessionId === sessionId) return
-      await sessions.keep?.(sessionId, routine.name)
     })()
     this.leaving.set(sessionId, asked)
     try {

@@ -15,7 +15,8 @@ export function routineSessions(
       return sessions.createRun(params)
     },
     cancel: (sessionId) => sessions.cancel(sessionId),
-    delete: (sessionId) => sessions.delete(sessionId),
+    beginRemoval: (sessionId) => sessions.beginRunRemoval(sessionId),
+    delete: (sessionId, revoked, guard) => sessions.delete(sessionId, revoked, guard),
     has: (sessionId) => sessions.has(sessionId),
     runHold: (sessionId) => sessions.runRetention.hold(sessionId),
     settledRunHold: (sessionId) => sessions.runRetention.settledHold(sessionId),

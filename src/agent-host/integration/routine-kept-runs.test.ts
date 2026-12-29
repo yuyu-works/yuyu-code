@@ -603,6 +603,28 @@ async function startBelow(started: Started, runId: string, folder: string) {
   return { besides, elsewhere, deeper, byHand }
 }
 
+it('keeps a run opened during history inspection before the phone reports it shown', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  const internals = host.host.sessions as unknown as {
+    writtenInSince(record: SessionRecord): Promise<boolean>
+  }
+  const check = internals.writtenInSince.bind(internals)
+  let opened: string | undefined
+  vi.spyOn(internals, 'writtenInSince').mockImplementationOnce(async (record) => {
+    await phone.request('sessions.watch', { sessionId })
+    opened = (await phone.request('sessions.open', { sessionId })).session.id
+    return check(record)
+  })
+  await deleteElsewhere(started, routineId)
+  expect(opened).toBe(sessionId)
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+  await phone.request('sessions.show', { sessionIds: [sessionId] })
+})
+
 it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
   const started = await start(CODEX)
   const { host, window } = started
