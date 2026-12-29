@@ -5,7 +5,120 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+function trackWork() {
+  const disconnected = vi.fn()
+  const monitor = new SshIdleMonitor({
+    timeoutMs: () => 5_000,
+    isOnline: () => true,
+    hasExternalWork: () => false,
+    probeRemoteBusy: async () => ({ sessions: [], terminals: [] }),
+    onIdleDisconnect: disconnected,
+  })
+  monitor.onConnected(false)
+  function reply(method: string, params: object, result: unknown): void {
+    monitor.observeRequest({ type: 'request', id: 1, method, params })
+    monitor.observeIncoming({ type: 'response', id: 1, result })
+  }
+  return { monitor, reply, disconnected }
+}
+
 describe('SshIdleMonitor', () => {
+  it('only reconciles terminals covered by the requested project', () => {
+    vi.useFakeTimers()
+    const { monitor, reply } = trackWork()
+    const info = { id: 't', projectPath: '/a', busy: true, exitCode: null }
+    monitor.observeIncoming({ type: 'event', event: { type: 'terminal.info', info } })
+    reply('terminals.list', { projectPath: '/b' }, [])
+    expect(monitor.hasActiveWork()).toBe(true)
+    reply('terminals.list', { projectPath: '/a' }, [])
+    expect(monitor.hasActiveWork()).toBe(false)
+
+    reply('terminals.list', {}, [{ ...info, signIn: true }])
+    reply('terminals.list', { projectPath: '/a' }, [])
+    expect(monitor.hasActiveWork()).toBe(true)
+    reply('terminals.list', {}, [])
+    expect(monitor.hasActiveWork()).toBe(false)
+    monitor.stop()
+  })
+
+  it('keeps a side chat active through a normal session list until completion or removal', async () => {
+    vi.useFakeTimers()
+    const { monitor, reply, disconnected } = trackWork()
+    function side(status: string): void {
+      const summary = { id: 's', status, side: { of: 'main', access: 'read', readAt: null } }
+      monitor.observeIncoming({ type: 'event', event: { type: 'session.side', summary } })
+    }
+    side('awaiting_permission')
+    reply('sessions.list', {}, [{ id: 'main', status: 'ready' }])
+    expect(monitor.hasActiveWork()).toBe(true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(disconnected).not.toHaveBeenCalled()
+    side('ready')
+    expect(monitor.hasActiveWork()).toBe(false)
+    side('running')
+    expect(monitor.hasActiveWork()).toBe(true)
+    monitor.observeIncoming({ type: 'event', event: { type: 'session.removed', sessionId: 's' } })
+    expect(monitor.hasActiveWork()).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(disconnected).toHaveBeenCalledOnce()
+    monitor.stop()
+  })
+
+  it('keeps a pending side chat decision through snapshots that omit the count', () => {
+    vi.useFakeTimers()
+    const { monitor, reply } = trackWork()
+    const session = { id: 's', status: 'ready' }
+    reply('sessions.sides', { sessionId: 'main' }, { sides: [{ ...session, permissionCount: 1 }] })
+    reply('sessions.open', { sessionId: 's' }, { session })
+    reply('sessions.list', {}, [])
+    expect(monitor.hasActiveWork()).toBe(true)
+    monitor.observeIncoming({
+      type: 'event',
+      event: { type: 'session.side', summary: { ...session, permissionCount: 0 } },
+    })
+    expect(monitor.hasActiveWork()).toBe(false)
+    monitor.stop()
+  })
+
+  it('only clears sessions within the scope of the list', () => {
+    vi.useFakeTimers()
+    const { monitor, reply } = trackWork()
+    const summary = { id: 's', status: 'running', projectPath: '/a' }
+    reply('sessions.create', {}, summary)
+    reply('sessions.list', { projectPath: '/b' }, [])
+    reply('sessions.list', { excludeArchived: true }, [])
+    expect(monitor.hasActiveWork()).toBe(true)
+    reply('sessions.list', { projectPath: '/a' }, [])
+    expect(monitor.hasActiveWork()).toBe(false)
+    monitor.stop()
+  })
+
+  it('matches an interrupted request to the reply delivered on resume', () => {
+    vi.useFakeTimers()
+    const { monitor } = trackWork()
+    monitor.observeRequest({ type: 'request', id: 7, method: 'sessions.open' })
+    monitor.onDisconnected(true)
+    monitor.onConnected(true)
+    const session = { id: 's', status: 'running' }
+    monitor.observeIncoming({ type: 'response', id: 7, result: { session } })
+    expect(monitor.hasActiveWork()).toBe(true)
+    monitor.stop()
+  })
+
+  it.each([
+    ['sessions.summary', 'summary'],
+    ['sessions.open', 'session'],
+    ['sessions.snapshot', 'session'],
+  ])('reads the nested session in %s replies', (method, field) => {
+    vi.useFakeTimers()
+    const { monitor, reply } = trackWork()
+    reply(method, { sessionId: 's' }, { [field]: { id: 's', status: 'running' } })
+    expect(monitor.hasActiveWork()).toBe(true)
+    reply(method, { sessionId: 's' }, { [field]: { id: 's', status: 'ready' } })
+    expect(monitor.hasActiveWork()).toBe(false)
+    monitor.stop()
+  })
+
   it('ignores passive telemetry polls and disconnects once idle timeout elapses with clean probe', async () => {
     vi.useFakeTimers()
     let now = 1_000
