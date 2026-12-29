@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -53,6 +54,7 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import java.io.File
+import java.net.ProtocolException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -3352,6 +3354,7 @@ class RelayRegionService(
     /** Mirrors can supply ordinary routes. Only a successful main read authorizes a new viewer. */
     private suspend fun fetchList(): Boolean {
         val mainHeaders = LinkedHashMap<String, String>()
+        var ordinary: String? = null
         mainHeaders["Accept"] = "application/json"
         val (mirrors, login, generation) = mutex.withLock {
             syncRdLocked()
@@ -3362,12 +3365,16 @@ class RelayRegionService(
                 mainHeaders["If-None-Match"] = etag
             }
             // The main relay alone hears who asks, to order the list for the account's plan.
-            val credential = mainGrantLocked() ?: rdCredential?.takeIf { login != null && it.expiresAtMs > nowMs() }
-            credential?.let { mainHeaders["Authorization"] = "Bearer ${it.token}" }
+            ordinary = mainGrantLocked()?.token
+            val credential = ordinary ?: rdCredential?.takeIf { login != null && it.expiresAtMs > nowMs() }?.token
+            credential?.let { mainHeaders["Authorization"] = "Bearer $it" }
             Triple(regionMirrorsLocked(), login, activeGeneration)
         }
         try {
-            when (tryFetchListFrom(origin = main, pin = null, headers = mainHeaders, saveEtag = true, login = login, generation = generation)) {
+            when (tryFetchListFrom(
+                origin = main, pin = null, headers = mainHeaders, saveEtag = true,
+                login = login, generation = generation, ordinary = ordinary,
+            )) {
                 CatalogRead.ACCEPTED -> return true
                 CatalogRead.UNAVAILABLE -> Unit
                 CatalogRead.INVALID -> mutex.withLock { if (rdLogin === login) clearRdViewLocked() }
@@ -3389,6 +3396,29 @@ class RelayRegionService(
         }
     }
 
+    /** The initial request may sit in DNS, TLS or the connection pool while its grant rotates. */
+    private suspend fun fetchMain(
+        request: AccountHttpRequest,
+        offered: String,
+        generation: Long,
+    ): Pair<AccountHttpResponse, String> {
+        suspend fun credential(): String? = mutex.withLock {
+            if (generation != activeGeneration || !currentLoginLocked() || !allowActivation() ||
+                fingerprint(offered) in refusedGrants
+            ) return@withLock null
+            mainGrantLocked()?.token
+        }
+        var sent = credential() ?: throw ProtocolException("Relay no longer authorized")
+        val response = fetcher.fetch(request.copy(
+            headers = request.headers + ("Authorization" to "Bearer $sent"),
+            beforeRelayWrite = { credential()?.also { sent = it } },
+        ))
+        if (response.statusCode == 401 || response.statusCode == 403) {
+            withContext(NonCancellable) { refusedMainToken(sent, generation) }
+        }
+        return response to "Bearer $sent"
+    }
+
     private suspend fun tryFetchListFrom(
         origin: String,
         pin: String?,
@@ -3396,23 +3426,24 @@ class RelayRegionService(
         saveEtag: Boolean,
         login: RdLogin? = null,
         generation: Long? = null,
+        ordinary: String? = null,
     ): CatalogRead {
-        val resp = try {
-            fetcher.fetch(
-                AccountHttpRequest(
-                    url = origin + Relay.REGIONS_PATH,
-                    method = "GET",
-                    headers = headers,
-                    timeoutMs = if (saveEtag) null else INFO_TIMEOUT_MS,
-                    pin = pin,
-                ),
+        val (resp, authorization) = try {
+            val request = AccountHttpRequest(
+                url = origin + Relay.REGIONS_PATH,
+                method = "GET",
+                headers = headers,
+                timeoutMs = if (saveEtag) null else INFO_TIMEOUT_MS,
+                pin = pin,
             )
+            if (ordinary != null && generation != null) fetchMain(request, ordinary, generation)
+            else fetcher.fetch(request) to headers["Authorization"]
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             return CatalogRead.UNAVAILABLE
         }
-        if (saveEtag && resp.statusCode in listOf(401, 403)) {
+        if (saveEtag && ordinary == null && resp.statusCode in listOf(401, 403)) {
             headers["Authorization"]?.removePrefix("Bearer ")?.let { refusedMainToken(it, generation) }
         }
         if (resp.statusCode == 429 || resp.statusCode in 500..599) return CatalogRead.UNAVAILABLE
@@ -3439,7 +3470,7 @@ class RelayRegionService(
         // Taken first and apart, so that neither list costs the other when it is bad.
         if (saveEtag && mutex.withLock { rdLogin !== login }) return CatalogRead.ACCEPTED
         val offered = (json as? JsonObject)?.get("sponsors")
-        val sponsors = takeSponsors(offered, fromMirror = !saveEtag, authorization = headers["Authorization"])
+        val sponsors = takeSponsors(offered, fromMirror = !saveEtag, authorization = authorization)
         val sponsorsGood = !YuyuBrand.SPONSOR_NODES || offered == null || sponsors != null
         val signed = SignedRegionList.fromJson(json) ?: return CatalogRead.INVALID
         val verified = RelayRegions.verify(signed, main, keys) ?: return CatalogRead.INVALID
@@ -3966,22 +3997,20 @@ class RelayRegionService(
         if (body == null || day == null) return
 
         try {
-            if (!dialCurrent(generation, token) || mainTokenForSend(token) != token) return
             val payload = YuyuJson.encodeToString(JsonObject.serializer(), body).toByteArray(Charsets.UTF_8)
-            val resp = fetcher.fetch(
+            val (resp, _) = fetchMain(
                 AccountHttpRequest(
                     url = main + Relay.REPORTS_PATH,
                     method = "POST",
                     headers = mapOf(
-                        "Authorization" to "Bearer $token",
                         "Content-Type" to "application/json",
                     ),
                     body = payload,
                     contentType = "application/json",
                 ),
+                token, generation,
             )
             // 非 5xx、非 401/429 视为处理完成，当日不再重传。
-            if (resp.statusCode == 401 || resp.statusCode == 403) refusedMainToken(token, generation)
             if (resp.statusCode < 500 && resp.statusCode != 401 && resp.statusCode != 429) {
                 mutex.withLock {
                     saved.stats.sent(day, nowMs(), zone)
@@ -4081,7 +4110,16 @@ class RelayRegionService(
                     .callTimeout(ms, TimeUnit.MILLISECONDS)
                     .build()
             } ?: baseHttpClient
-            val client = RelayPin.applyPin(timedClient, req.pin)
+            val pinned = RelayPin.applyPin(timedClient, req.pin)
+            val beforeWrite = req.beforeRelayWrite
+            val client = if (beforeWrite == null) pinned else pinned.newBuilder().addNetworkInterceptor { chain ->
+                val credential = runBlocking { beforeWrite() }
+                if (credential == null) {
+                    chain.call().cancel()
+                    throw ProtocolException("Relay no longer authorized")
+                }
+                chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $credential").build())
+            }.build()
             client.executeCancellable(builder.build()) { resp ->
                 val hdrs = LinkedHashMap<String, String>()
                 for (name in resp.headers.names()) {
@@ -4089,7 +4127,8 @@ class RelayRegionService(
                 }
                 AccountHttpResponse(
                     statusCode = resp.code,
-                    body = resp.body?.bytes() ?: ByteArray(0),
+                    body = if (beforeWrite != null && (resp.code == 401 || resp.code == 403)) ByteArray(0)
+                        else resp.body?.bytes() ?: ByteArray(0),
                     headers = hdrs,
                 )
             }

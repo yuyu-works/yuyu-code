@@ -49,6 +49,8 @@ data class AccountHttpRequest(
     /** Optional leaf certificate SPKI SHA-256 base64url pin for bare-IP regional relays. */
     val pin: String? = null,
     val oneShot: Boolean = false,
+    /** Ordinary main-relay requests resolve the live credential after the network handshake. */
+    val beforeRelayWrite: (suspend () -> String?)? = null,
 )
 
 // An upload can have been accepted even if OkHttp receives a retryable response.
