@@ -1763,6 +1763,26 @@ test('a locked relay record can be read and rebound after ordinary access rotati
   assert.equal(f.reopen().usableRelayToken?.token, response.token);
 });
 
+test('a refresh while locked survives process death before the device unlocks', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  const original = JSON.parse(f.vault.value).refreshToken;
+  saved.read = () => { throw new AccountError('storage'); };
+  const active = f.reopen();
+  f.respond = req => req.path === '/api/oauth/token'
+    ? { status: 200, body: JSON.stringify({ ...tokenBody, refresh_token: 'rotated-while-locked' }) }
+    : { status: 503, body: '{}' };
+  assert.equal(await active.relayToken(), null);
+  assert.equal(JSON.parse(f.vault.value).refreshToken, 'rotated-while-locked');
+  assert.ok(!f.vault.value.includes(JSON.stringify(original)));
+  saved.read = read;
+  const again = f.reopen();
+  assert.equal(again.usableRelayToken?.token, response.token);
+  assert.equal(again.nodeToken('east'), response.nodeTokens.east.token);
+  f.vault.value = JSON.stringify({ ...JSON.parse(f.vault.value), refreshToken: 'different-login' });
+  assert.equal(f.reopen().usableRelayToken, null);
+});
+
 test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
   const { f, saved, response } = await withRelay(true);
   const read = saved.read;

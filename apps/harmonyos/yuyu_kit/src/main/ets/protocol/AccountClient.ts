@@ -288,7 +288,7 @@ function validDeadline(until: number | undefined, expires: number, received: num
     ? until : undefined;
 }
 
-// An in-memory lookup key for rejections only. Never retain the refused bearer string.
+// Equality check only. The refusal list never retains a bearer string.
 function refusalKey(token: string): string {
   let a = 0x811c9dc5;
   let b = 0x9e3779b9;
@@ -1186,6 +1186,9 @@ interface SignInAttempt {
 
 interface SavedAccount {
   refreshToken: string;
+  /** Private to this encrypted login. Only authorized refresh rotation carries the binding forward. */
+  relayScope?: string;
+  relayRotation?: string;
   reading: AccountReading | null;
   pending: PendingSignIn | null;
   accessToken?: string;
@@ -1252,6 +1255,7 @@ function replaceRefreshToken(vault: AccountVault, spent: string, rotated: string
     if (saved === null || saved.refreshToken !== spent) {
       return false;
     }
+    if (saved.relayScope && saved.relayRotation === refusalKey(spent)) saved.relayRotation = refusalKey(rotated);
     saved.refreshToken = rotated;
     vault.write(JSON.stringify(saved));
     return true;
@@ -2002,7 +2006,22 @@ export class AccountSession {
 
   private relayBinding(): string {
     const cfg = this.service.instanceConfig();
-    return JSON.stringify([cfg.origin, cfg.instanceId, this.saved.reading?.account.id, this.saved.refreshToken]);
+    const stable = this.saved.relayScope && this.saved.relayRotation === refusalKey(this.saved.refreshToken);
+    const scope = stable ? this.saved.relayScope : this.saved.refreshToken;
+    return JSON.stringify([cfg.origin, cfg.instanceId, this.saved.reading?.account.id, scope]);
+  }
+
+  private prepareRelayScope(): void {
+    if (!this.relayVault || !this.saved.reading || this.isSelfHosted() || this.saved.relayScope) return;
+    // Never retain a spent refresh token to unlock a grant after a restart.
+    try {
+      this.saved.relayScope = this.crypto.randomToken(32);
+      this.saved.relayRotation = refusalKey(this.saved.refreshToken);
+      this.vault.write(JSON.stringify(this.saved));
+    } catch {
+      this.saved.relayScope = undefined;
+      this.saved.relayRotation = undefined;
+    }
   }
 
   private receipt(server?: number): RelayReceipt {
@@ -2457,6 +2476,7 @@ export class AccountSession {
           // Preserve the legacy clock when a transport has neither scoped grants nor an uptime source.
           const scoped = result.token.startsWith('kr1.') || result.validUntil !== undefined || result.nodeTokens !== undefined;
           this.relayReceipt = scoped || this.renewal !== null ? this.receipt(result.serverTime) : null;
+          if (result.serverTime !== undefined) this.prepareRelayScope();
           this.keepRelay();
         }
         this.paceRelayRenewal(result !== null && result === this.relay, serverDelay);
@@ -2700,6 +2720,9 @@ export class AccountSession {
       const tokens = await service.refresh(spent);
       if (this.saved.refreshToken === spent) {
         // Keep rotated credentials in memory even when persistence fails, never reuse the old refresh token.
+        if (this.saved.relayScope && this.saved.relayRotation === refusalKey(spent)) {
+          this.saved.relayRotation = refusalKey(tokens.refreshToken);
+        }
         this.saved.refreshToken = tokens.refreshToken;
         this.access = tokens;
         this.persist();
