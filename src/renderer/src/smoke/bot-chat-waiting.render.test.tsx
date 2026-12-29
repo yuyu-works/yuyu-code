@@ -9,18 +9,18 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import type { BotChat, BotGrantAsk, BotRequest, BotView } from '@shared/bots'
-import {
-  DECISION_FORMAT,
-  type BotChannelReplyEntry,
-  type BotTargetAccessEntry,
-  type BotWorkRequestEntry,
-  type DecisionEntry,
-  type PendingPermission,
-  type SshExecEntry,
-  type SshExecPhase,
-  type ThreadEntry,
-  type ToolEntry,
-  type ToolKind,
+import { DECISION_FORMAT } from '@shared/decision'
+import type {
+  BotChannelReplyEntry,
+  BotTargetAccessEntry,
+  BotWorkRequestEntry,
+  DecisionEntry,
+  PendingPermission,
+  SshExecEntry,
+  SshExecPhase,
+  ThreadEntry,
+  ToolEntry,
+  ToolKind,
 } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
@@ -152,8 +152,20 @@ function decisionCardEntry(id: string, title: string): DecisionEntry {
     title,
     context: 'Pick the rollout region',
     options: [
-      { id: 'a', title: 'Region A', summary: 'Primary' },
-      { id: 'b', title: 'Region B', summary: 'Backup' },
+      {
+        id: 'a',
+        label: 'Region A',
+        summary: 'Primary',
+        then: 'Deploy A',
+        preview: { kind: 'html' },
+      },
+      {
+        id: 'b',
+        label: 'Region B',
+        summary: 'Backup',
+        then: 'Deploy B',
+        preview: { kind: 'html' },
+      },
     ],
     compare: 'side',
     blocking: true,

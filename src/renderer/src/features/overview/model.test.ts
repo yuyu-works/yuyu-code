@@ -1027,128 +1027,133 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
     const pairs: [string, ThreadEntry, ThreadEntry][] = [
       [
         'tool',
-        { kind: 'tool', id: 'w', permission: perm } as ThreadEntry,
-        { kind: 'tool', id: 's', permission: null } as ThreadEntry,
+        { kind: 'tool', id: 'w', permission: perm } as unknown as ThreadEntry,
+        { kind: 'tool', id: 's', permission: null } as unknown as ThreadEntry,
       ],
       [
         'bot_work_request',
-        { kind: 'bot_work_request', id: 'w', permission: perm } as ThreadEntry,
-        { kind: 'bot_work_request', id: 's', permission: null } as ThreadEntry,
+        { kind: 'bot_work_request', id: 'w', permission: perm } as unknown as ThreadEntry,
+        { kind: 'bot_work_request', id: 's', permission: null } as unknown as ThreadEntry,
       ],
       [
         'browser_origin',
-        { kind: 'browser_origin', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'browser_origin', id: 's', decision: 'allow' } as ThreadEntry,
+        { kind: 'browser_origin', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'browser_origin', id: 's', decision: 'allow' } as unknown as ThreadEntry,
       ],
       [
         'device_access',
-        { kind: 'device_access', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'device_access', id: 's', decision: 'session' } as ThreadEntry,
+        { kind: 'device_access', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'device_access', id: 's', decision: 'session' } as unknown as ThreadEntry,
       ],
       [
         'surface_access',
-        { kind: 'surface_access', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'surface_access', id: 's', decision: 'session' } as ThreadEntry,
+        { kind: 'surface_access', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'surface_access', id: 's', decision: 'session' } as unknown as ThreadEntry,
       ],
       [
         'computer_app',
-        { kind: 'computer_app', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'computer_app', id: 's', decision: 'session' } as ThreadEntry,
+        { kind: 'computer_app', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'computer_app', id: 's', decision: 'session' } as unknown as ThreadEntry,
       ],
       [
         'project_hooks',
-        { kind: 'project_hooks', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'project_hooks', id: 's', decision: 'allow' } as ThreadEntry,
+        { kind: 'project_hooks', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'project_hooks', id: 's', decision: 'allow' } as unknown as ThreadEntry,
       ],
       [
         'project_mcp',
-        { kind: 'project_mcp', id: 'w', decision: null } as ThreadEntry,
-        { kind: 'project_mcp', id: 's', decision: null, notice: true } as ThreadEntry,
+        { kind: 'project_mcp', id: 'w', decision: null } as unknown as ThreadEntry,
+        { kind: 'project_mcp', id: 's', decision: null, notice: true } as unknown as ThreadEntry,
       ],
       [
         'computer_setup',
-        { kind: 'computer_setup', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'computer_setup', id: 's', outcome: 'ready' } as ThreadEntry,
+        { kind: 'computer_setup', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'computer_setup', id: 's', outcome: 'ready' } as unknown as ThreadEntry,
       ],
       [
         'control_ask',
-        { kind: 'control_ask', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'control_ask', id: 's', outcome: 'done' } as ThreadEntry,
+        { kind: 'control_ask', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'control_ask', id: 's', outcome: 'done' } as unknown as ThreadEntry,
       ],
       [
         'problem_report',
-        { kind: 'problem_report', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'problem_report', id: 's', outcome: 'sent' } as ThreadEntry,
+        { kind: 'problem_report', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'problem_report', id: 's', outcome: 'sent' } as unknown as ThreadEntry,
       ],
       [
         'market_publish',
-        { kind: 'market_publish', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'market_publish', id: 's', outcome: 'published' } as ThreadEntry,
+        { kind: 'market_publish', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'market_publish', id: 's', outcome: 'published' } as unknown as ThreadEntry,
       ],
       [
         'settings_change',
-        { kind: 'settings_change', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'settings_change', id: 's', outcome: 'changed' } as ThreadEntry,
+        { kind: 'settings_change', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'settings_change', id: 's', outcome: 'changed' } as unknown as ThreadEntry,
       ],
       [
         'routine_change',
-        { kind: 'routine_change', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'routine_change', id: 's', outcome: 'changed' } as ThreadEntry,
+        { kind: 'routine_change', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'routine_change', id: 's', outcome: 'changed' } as unknown as ThreadEntry,
       ],
       [
         'mcp_change',
-        { kind: 'mcp_change', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'mcp_change', id: 's', outcome: 'changed' } as ThreadEntry,
+        { kind: 'mcp_change', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'mcp_change', id: 's', outcome: 'changed' } as unknown as ThreadEntry,
       ],
       [
         'extension_change',
-        { kind: 'extension_change', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'extension_change', id: 's', outcome: 'changed' } as ThreadEntry,
+        { kind: 'extension_change', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'extension_change', id: 's', outcome: 'changed' } as unknown as ThreadEntry,
       ],
       [
         'bot_change',
-        { kind: 'bot_change', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'bot_change', id: 's', outcome: 'changed' } as ThreadEntry,
+        { kind: 'bot_change', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'bot_change', id: 's', outcome: 'changed' } as unknown as ThreadEntry,
       ],
       [
         'bot_target_access',
-        { kind: 'bot_target_access', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'bot_target_access', id: 's', outcome: 'granted' } as ThreadEntry,
+        { kind: 'bot_target_access', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'bot_target_access', id: 's', outcome: 'granted' } as unknown as ThreadEntry,
       ],
       [
         'bot_ssh_access',
-        { kind: 'bot_ssh_access', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'bot_ssh_access', id: 's', outcome: 'granted' } as ThreadEntry,
+        { kind: 'bot_ssh_access', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'bot_ssh_access', id: 's', outcome: 'granted' } as unknown as ThreadEntry,
       ],
       [
         'ssh_access',
-        { kind: 'ssh_access', id: 'w', outcome: null } as ThreadEntry,
-        { kind: 'ssh_access', id: 's', outcome: 'granted' } as ThreadEntry,
+        { kind: 'ssh_access', id: 'w', outcome: null } as unknown as ThreadEntry,
+        { kind: 'ssh_access', id: 's', outcome: 'granted' } as unknown as ThreadEntry,
       ],
       [
         'memory',
-        { kind: 'memory', id: 'w', status: 'proposed' } as ThreadEntry,
-        { kind: 'memory', id: 's', status: 'written' } as ThreadEntry,
+        { kind: 'memory', id: 'w', status: 'proposed' } as unknown as ThreadEntry,
+        { kind: 'memory', id: 's', status: 'written' } as unknown as ThreadEntry,
       ],
       [
         'bot_channel_reply',
-        { kind: 'bot_channel_reply', id: 'w', state: 'waiting' } as ThreadEntry,
-        { kind: 'bot_channel_reply', id: 's', state: 'sent' } as ThreadEntry,
+        { kind: 'bot_channel_reply', id: 'w', state: 'waiting' } as unknown as ThreadEntry,
+        { kind: 'bot_channel_reply', id: 's', state: 'sent' } as unknown as ThreadEntry,
       ],
       [
         'genui',
-        { kind: 'genui', id: 'w', status: 'waiting' } as ThreadEntry,
-        { kind: 'genui', id: 's', status: 'submitted' } as ThreadEntry,
+        { kind: 'genui', id: 'w', status: 'waiting' } as unknown as ThreadEntry,
+        { kind: 'genui', id: 's', status: 'submitted' } as unknown as ThreadEntry,
       ],
       [
         'decision',
-        { kind: 'decision', id: 'w', status: 'waiting' } as ThreadEntry,
-        { kind: 'decision', id: 's', status: 'answered' } as ThreadEntry,
+        { kind: 'decision', id: 'w', status: 'waiting' } as unknown as ThreadEntry,
+        { kind: 'decision', id: 's', status: 'answered' } as unknown as ThreadEntry,
       ],
       [
         'file_access',
-        { kind: 'file_access', id: 'w', source: 'tool', outcome: null } as ThreadEntry,
-        { kind: 'file_access', id: 's', source: 'fallback', outcome: null } as ThreadEntry,
+        { kind: 'file_access', id: 'w', source: 'tool', outcome: null } as unknown as ThreadEntry,
+        {
+          kind: 'file_access',
+          id: 's',
+          source: 'fallback',
+          outcome: null,
+        } as unknown as ThreadEntry,
       ],
     ]
 
@@ -1163,10 +1168,14 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'fa-done',
         source: 'tool',
         outcome: 'granted',
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
     expect(
-      isEntryWaiting({ kind: 'project_mcp', id: 'pmcp-dec', decision: 'skip' } as ThreadEntry),
+      isEntryWaiting({
+        kind: 'project_mcp',
+        id: 'pmcp-dec',
+        decision: 'skip',
+      } as unknown as ThreadEntry),
     ).toBe(false)
 
     // ssh_exec waits only in pending_exec and pending_rollout with a null outcome.
@@ -1176,7 +1185,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e1',
         phase: 'pending_exec',
         outcome: null,
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(true)
     expect(
       isEntryWaiting({
@@ -1184,7 +1193,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e2',
         phase: 'pending_rollout',
         outcome: null,
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(true)
     expect(
       isEntryWaiting({
@@ -1192,7 +1201,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e3',
         phase: 'canary_running',
         outcome: null,
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
     expect(
       isEntryWaiting({
@@ -1200,7 +1209,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e4',
         phase: 'rolling',
         outcome: null,
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
     expect(
       isEntryWaiting({
@@ -1208,7 +1217,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e5',
         phase: 'settled',
         outcome: null,
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
     expect(
       isEntryWaiting({
@@ -1216,7 +1225,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e6',
         phase: 'pending_exec',
         outcome: { kind: 'denied' },
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
     expect(
       isEntryWaiting({
@@ -1224,7 +1233,7 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         id: 'e7',
         phase: 'pending_rollout',
         outcome: { kind: 'cancelled', nodes: [], durationMs: 10 },
-      } as ThreadEntry),
+      } as unknown as ThreadEntry),
     ).toBe(false)
   })
 })
