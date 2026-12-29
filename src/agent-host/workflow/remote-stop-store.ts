@@ -31,7 +31,7 @@ function isOwner(value: unknown): value is StopOwner {
 }
 
 export function workflowStopsFile(userDataPath: string, log: LogFn): WorkflowStopsFile {
-  return new JsonFile<WorkflowStops>({
+  const file = new JsonFile<WorkflowStops>({
     file: path.join(userDataPath, 'state', 'workflow-stops.json'),
     version: 1,
     migrations: {},
@@ -39,7 +39,13 @@ export function workflowStopsFile(userDataPath: string, log: LogFn): WorkflowSto
       if (!Array.isArray(data.stops)) return 'Missing workflow stops'
       return { version: 1, stops: readable(data.stops, isOwner, damaged) }
     },
+    // Never replace unreadable stop identities with an empty or partial list.
+    onDamaged: async () => {
+      file.readOnly = true
+      return false
+    },
     empty: () => ({ version: 1, stops: [] }),
     log,
   })
+  return file
 }

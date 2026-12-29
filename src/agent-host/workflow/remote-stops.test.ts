@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall, RemoteSessionInspect } from '@shared/host-dispatch'
 import { TaskEngine, type TaskEngineDeps } from './engine'
@@ -335,6 +336,75 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(stops).toEqual(['remote-s1', 'remote-s1'])
     expect(restarted.eventsNeeded.at(-1)).toBe(false)
     expect((await file.load()).stops).toEqual([])
+  })
+
+  it('rereads a busy stop file on deletion and preserves earlier stops across restart', async () => {
+    const file = stopStore()
+    const previous = {
+      id: 'earlier-task',
+      from: null,
+      pendingRemoteStops: [
+        {
+          hostId: HOST,
+          hostName: null,
+          sessionId: 'reassigned',
+          roundId: 'earlier-round',
+          stepId: 'work',
+          since: Date.now(),
+        },
+      ],
+    }
+    file.save({ version: 1, stops: [previous] })
+    expect(await file.flushWritten()).toBe(true)
+    const busy = Object.assign(new Error('File busy'), { code: 'EBUSY' })
+    vi.spyOn(file, 'load').mockRejectedValueOnce(busy).mockRejectedValueOnce(busy)
+    const { h, task, stops, reconnect, handleCall } = await cancelOffline(undefined, file)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.store.has(task.id)).toBe(true)
+    await h.engine.delete(task.id)
+    expect(h.store.has(task.id)).toBe(false)
+    expect((await file.load()).stops).toMatchObject([
+      previous,
+      { id: task.id, pendingRemoteStops: [{ sessionId: 'remote-s1' }] },
+    ])
+    h.engine.close()
+    const restarted = await createRemoteHarness({ remoteStopsFile: file, onRemoteCall: handleCall })
+    await restarted.settle()
+    reconnect()
+    restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await restarted.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it.each(['{"version":2,"stops":[]}', '{', '{"version":1,"stops":[{}]}'])(
+    'keeps an unreadable stop file intact after a busy read: %s',
+    async (contents) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-workflow-stops-'))
+      dirs.push(dir)
+      await mkdir(path.join(dir, 'state'))
+      const source = path.join(dir, 'state', 'workflow-stops.json')
+      await writeFile(source, contents)
+      const file = workflowStopsFile(dir, () => {})
+      const busy = Object.assign(new Error('File busy'), { code: 'EBUSY' })
+      vi.spyOn(file, 'load').mockRejectedValueOnce(busy)
+      const { h, task } = await cancelOffline(undefined, file)
+      await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+      await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+      expect(await readFile(source, 'utf8')).toBe(contents)
+      expect(h.store.has(task.id)).toBe(true)
+    },
+  )
+
+  it('keeps the task until its detached stops have been written successfully', async () => {
+    const file = stopStore()
+    const { h, task } = await cancelOffline(undefined, file)
+    vi.spyOn(file, 'flushWritten').mockResolvedValueOnce(false)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    expect(h.store.has(task.id)).toBe(true)
+    await h.engine.delete(task.id)
+    expect((await file.load()).stops).toMatchObject([{ id: task.id }])
+    expect(h.store.has(task.id)).toBe(false)
   })
 
   it('remembers a step created after its cancelled task was deleted', async () => {
