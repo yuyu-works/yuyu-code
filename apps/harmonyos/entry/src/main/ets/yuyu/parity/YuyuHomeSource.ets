@@ -179,7 +179,8 @@ export class HomeSource {
 
   read(store: AppStore, selected: string = '', language: AppLanguage = 'en', cards: boolean = false): HomeInput {
     const refs: Object[] = [
-      accountScopeKey(), accountSession.sessionGeneration, store.workflowOwner(), store.demoOnly, selected, language, cards,
+      accountScopeKey(), accountSession.sessionGeneration, accountSession.state.status, store.workflowOwner(),
+      store.demoOnly, store.sessionCardHostsReady, selected, language, cards,
       store.hosts, store.hostsUnread, store.unreadableHostIds, store.hostOfflineSince, store.failedListHosts,
       store.sessionListReads, store.homeListReads, store.projectsLoadedHosts, store.hostProjectsByHost, store.noProjectByHost,
       store.hostAgentsByHost, store.sessions, store.subSessions, store.archivedSessions, store.tasks, store.taskSessions,

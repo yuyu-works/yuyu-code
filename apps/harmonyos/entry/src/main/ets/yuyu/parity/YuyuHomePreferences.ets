@@ -1,5 +1,6 @@
 import type { AppStore } from '../../state/AppStore';
-import { hostOf, readModes, saveModes, validMode } from './YuyuHomeModeStore';
+import { accountSession } from '../../state/AccountState';
+import { hostOf, importHomeFolds, readModes, saveModes, sectionKey, validMode } from './YuyuHomeModeStore';
 import { loadStoredNumberPref } from '../../state/AppearancePrefs';
 import { HOME_LIST_MAX_KEY, HOME_LIST_SHORT_KEY } from './YuyuHomeCountRows';
 import { homeSelection, homeView } from './YuyuHomeModel';
@@ -10,6 +11,11 @@ export class HomeModes {
   private hosts: Set<string> = new Set();
   private modes: Record<string, HomeMode> = {};
   private demo: boolean = false;
+  private checkedFolds: boolean = false;
+
+  private accepts(key: string): boolean {
+    return sectionKey(key) || this.hosts.has(hostOf(key));
+  }
 
   private save(): void {
     if (!this.demo) saveModes(this.owner, this.modes);
@@ -27,10 +33,14 @@ export class HomeModes {
       this.modes = this.demo ? {} : readModes(owner);
     }
     if (store.sessionCardHostsReady) {
+      if (!this.demo && !this.checkedFolds && accountSession.state.status !== 'loading') {
+        this.checkedFolds = true;
+        if (importHomeFolds(store, this.modes)) reset = true;
+      }
       const kept: Record<string, HomeMode> = {};
       let removed = false;
       for (const key of Object.keys(this.modes)) {
-        if (ids.has(hostOf(key))) kept[key] = this.modes[key];
+        if (this.accepts(key)) kept[key] = this.modes[key];
         else removed = true;
       }
       if (removed) {
@@ -43,7 +53,7 @@ export class HomeModes {
   }
 
   read(key: string): HomeMode | undefined {
-    return this.hosts.has(hostOf(key)) ? this.modes[key] : undefined;
+    return this.accepts(key) ? this.modes[key] : undefined;
   }
 
   // Compute the available action only when the menu opens, not on each render.
@@ -71,7 +81,7 @@ export class HomeModes {
   }
 
   write(key: string, mode: HomeMode): void {
-    if (!this.hosts.has(hostOf(key)) || !validMode(mode) || mode === this.modes[key]) return;
+    if (!this.accepts(key) || !validMode(mode) || mode === this.modes[key]) return;
     this.modes[key] = mode;
     this.save();
   }
