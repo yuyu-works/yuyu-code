@@ -1153,6 +1153,10 @@ export class RemoteBotHandoffs {
         answer.code !== 'timeout' &&
         (answer.code !== 'failed' || answer.remoteCode)
       ) {
+        // An in-flight receipt read can return the original dispatch refusal.
+        if (record.awaitingReceipt && (answer.code !== 'offline' || answer.unpaired)) {
+          await this.settleOutbound(record, 'failed', answer.message, this.host.now(), [])
+        }
         return
       }
       if (this.resultRetries.has(record.id)) return
@@ -1240,6 +1244,10 @@ export class RemoteBotHandoffs {
       try {
         await Promise.resolve(
           this.host.deps.sessions.updateHandoffEntry(record.sourceSessionId, record.entryId, {
+            // Completion can win the race with the receipt update.
+            ...(!record.awaitingReceipt
+              ? { handoffId: record.id, botSessionId: record.botSessionId }
+              : {}),
             status,
             summary,
             endedAt,

@@ -753,6 +753,45 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
     }
   })
 
+  it('settles a pending handoff when the original send rejects during a receipt read', async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), 'handoff-rejection-'))
+    const sessions = makeFakeSessionBridge()
+    const manager = new BotManager({
+      userDataPath,
+      platform: 'darwin',
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('codex', 'Codex')],
+      hostName: () => 'A',
+      sessions: sessions.bridge,
+      remote: async (call) => {
+        if (call.kind === 'agent_handoff') return { ok: false, code: 'timeout', message: 'Lost' }
+        if (call.kind === 'read_remote_handoff') {
+          return { ok: false, code: 'conflict', message: 'Bot paused' }
+        }
+        return { ok: true, data: [] }
+      },
+      emit: () => {},
+      log: () => {},
+    })
+    try {
+      await manager.load()
+      await manager.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'b', hostName: 'B', platform: 'linux', bot: makeBotView() },
+        sessionId: 'caller',
+        text: 'Check',
+      })
+      await vi.waitFor(() => expect(sessions.deliveredReports).toHaveLength(1))
+      expect(sessions.handoffUpdates).toMatchObject([
+        { changes: { status: 'failed', summary: 'Bot paused' } },
+      ])
+      expect(manager.remoteHandoffs.hasActiveOutbound()).toBe(false)
+    } finally {
+      await manager.dispose()
+      await rm(userDataPath, { recursive: true, force: true })
+    }
+  })
+
   it('recovers a lost acceptance by request id without dispatching the work again', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'handoff-receipt-'))
     const a = makeFakeSessionBridge()
@@ -819,6 +858,11 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       await reconnect()
       expect(a.deliveredReports).toHaveLength(1)
       expect(a.deliveredReports[0]!.text).toContain('Verified')
+      expect(a.handoffUpdates.at(-1)?.changes).toMatchObject({
+        handoffId: a.deliveredReports[0]!.from.handoff?.id,
+        botSessionId: sessionId,
+        status: 'completed',
+      })
       expect(requests).toHaveLength(1)
       expect(a.handoffEntries).toHaveLength(1)
       expect(b.createdWork).toHaveLength(1)
