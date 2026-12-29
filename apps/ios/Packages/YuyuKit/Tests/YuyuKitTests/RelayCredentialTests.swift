@@ -136,7 +136,7 @@ import Testing
     }
   }
 
-  private final class Intermittent: SecretStore {
+  final class Intermittent: SecretStore {
     let storage = MemorySecrets()
     let suite = "relay-tests-" + UUID().uuidString
     deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }

@@ -47,6 +47,69 @@ import Testing
     func drained(below limit: Int) async {}
   }
 
+  enum ColdRead: CaseIterable, Sendable {
+    case usable, missing, locked, signedOut, rejected
+  }
+
+  @Test(arguments: ColdRead.allCases)
+  func theFirstConnectCanUseALateKeychainRead(_ read: ColdRead) async throws {
+    let f = Fixture()
+    let first = f.service(await f.signedIn())
+    #expect(await first.token(refused: nil) == "kr1.1")
+    let store = RelayCredentialTests.Intermittent()
+    let items = f.secrets.secrets.withLock { $0 }
+    store.storage.secrets.withLock { $0 = items }
+    if read == .missing { try store.storage.delete(account: "kettu-account.relay-v1") }
+    store.paused.withLock { $0 = true }
+    f.blocked.shut()
+    defer {
+      store.gate.signal()
+      f.blocked.open()
+    }
+    let account = f.account(store)
+    let grants = account.pairingAccount.grants
+    let service = f.service(account)
+    let socket = Socket()
+    let done = Mutex(false)
+    let dial = Task {
+      defer { done.withLock { $0 = true } }
+      return try await Relay.dial(
+        relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { await service.token(refused: nil) },
+        timeout: .seconds(3), regions: service, open: { _, _ in socket })
+    }
+    try await waitFor { f.blocked.held == 1 }
+    #expect(grants.restoring)
+    #expect(socket.tokens.isEmpty)
+    switch read {
+    case .signedOut: await account.signOut()
+    case .rejected: await service.refuse("kr1.1")
+    case .locked: store.locked.withLock { $0 = true }
+    default: break
+    }
+    store.gate.signal()
+    try await waitFor { !grants.restoring }
+    switch read {
+    case .usable:
+      try await waitFor(within: .seconds(1)) { !socket.tokens.isEmpty }
+      #expect(socket.tokens == ["kr1.1"])
+      #expect(f.blocked.held == 1)
+    case .missing, .locked:
+      #expect(!done.withLock { $0 })
+      #expect(socket.tokens.isEmpty)
+    case .signedOut, .rejected:
+      f.available.withLock { $0 = false }
+      #expect(socket.tokens.isEmpty)
+    }
+    f.blocked.open()
+    let outcome = try await dial.value
+    if case .joined(let connection, _) = outcome { connection.close() }
+    switch read {
+    case .usable: #expect(socket.tokens == ["kr1.1"])
+    case .missing, .locked: #expect(socket.tokens == ["kr1.2"])
+    case .signedOut, .rejected: #expect(socket.tokens.isEmpty)
+    }
+  }
+
   @Test func aCloseWhenTheConnectWriteFailsDoesNotRefuseTheGrant() async throws {
     let f = Fixture()
     let service = f.service()
