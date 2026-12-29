@@ -44,6 +44,7 @@ import { PausedTitle } from '@renderer/components/paused-title'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
+import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import {
   clippedApprovalDetails,

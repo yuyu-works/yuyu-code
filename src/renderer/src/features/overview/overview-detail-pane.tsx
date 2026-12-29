@@ -6,7 +6,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  PlayIcon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowUp02Icon,
