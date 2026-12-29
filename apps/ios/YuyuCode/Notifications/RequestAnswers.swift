@@ -507,7 +507,7 @@ extension NotificationsModel {
       app.popToRoot()
       app.open(.manage(hostId, .agent(agentId)))
     case .usage(let hostId):
-      app.openExternalUsage(hostId: hostId)
+      app.openExternalUsage(hostId: hostId, scopeToSender: true)
     case nil: break
     }
   }
