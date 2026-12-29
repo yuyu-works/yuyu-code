@@ -95,14 +95,22 @@ import Testing
           )
         }, ping: { _ in 1 }, now: { [self] in now }, rdAccount: account, active: true)
     }
+
+    func loadList(_ service: RelayRegionService) async throws {
+      // Looking up a missing node asks for new grants. Wait for the signed list without
+      // causing an extra exchange between receiving the first grant and reading the list.
+      await service.setForeground(true)
+      let serial = file.regions.list.serial
+      try await waitFor { await service.snapshot.serial == serial }
+      await service.setForeground(false)
+    }
   }
 
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service()
-    await service.setForeground(true)
-    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
-    await service.setForeground(false)
+    try await f.loadList(service)
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
     f.clock.withLock { $0 += 3700 }
     f.blocked.shut()
     defer { f.blocked.open() }
@@ -154,9 +162,8 @@ import Testing
     f.available.withLock { $0 = false }
     f.clock.withLock { $0 += 3700 }
     let service = f.service(f.account(f.restart()))
-    await service.setForeground(true)
-    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short") }
-    await service.setForeground(false)
+    try await f.loadList(service)
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short"))
     let (main, endpoints) = await service.discoveryCredentials()
     #expect(main == nil)
     #expect(!endpoints.contains { $0.origin == f.main })
@@ -243,9 +250,8 @@ import Testing
     let f = Fixture()
     let account = await f.signedIn()
     let service = f.service(account)
-    await service.setForeground(true)
-    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
-    await service.setForeground(false)
+    try await f.loadList(service)
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
     f.available.withLock { $0 = false }
     let endpoints = await service.authorized([f.node, RelayEndpoint(origin: f.main)])
     let result = await Discovery.accountHosts(
@@ -359,9 +365,8 @@ import Testing
     let account = await f.signedIn()
     let first = f.service(account)
     let concurrent = f.service(account)
-    await first.setForeground(true)
-    try await waitFor { await first.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
-    await first.setForeground(false)
+    try await f.loadList(first)
+    #expect(await first.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
     f.available.withLock { $0 = false }
     let relays = FakeRelays()
     relays.set(.refusing(4403), for: f.node.origin)

@@ -282,7 +282,12 @@ extension Relay {
           return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
         }
         if let regions {
-          credential = await regions.credential(for: endpoint, offered: offered, owner: owner)
+          // A path comparison can probe the main relay before a grant is installed.
+          // Check the route now and resolve the live credential just before sending.
+          guard owner?.isCurrent != false, let target = await regions.authorizedForDial(endpoint) else {
+            return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+          }
+          credential = target.token ?? offered
         } else {
           credential = offered == nil ? nil : endpoint.token ?? offered
         }
