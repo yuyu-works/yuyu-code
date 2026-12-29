@@ -23,9 +23,11 @@ function broken() {
     problems: [{ at: 'line 4', message: 'Missing step name' }, { at: 'line 9', message: 'Missing prompt' }] };
 }
 
-function library(raw = broken()) {
+function library(raw = broken(), options = {}) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { securityLock: lock });
+  const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.18';
+  store.hosts = [{ ...store.hosts[0], version }];
   const client = store.clients.get('h1');
   const writes = [];
   const opened = [];
@@ -49,7 +51,7 @@ function library(raw = broken()) {
     hostId: 'h1', store, palette: {}, lang: 'en', onOpenWorkflow: (...args) => opened.push(args),
   });
   const button = label => controls(page).find(c => c.label === label)?.press;
-  return { lock, page, store, writes, client, opened, receive, button, repair: () => { pairing = 'replacement'; } };
+  return { lock, page, store, writes, client, opened, receive, button, parts, repair: () => { pairing = 'replacement'; } };
 }
 
 test('a rejected file keeps its place, name and problems without a route to run or approve it', () => {
@@ -132,4 +134,33 @@ test('a queued removal checks the connection again and an unsupported removal di
   assert.equal(button('Remove'), undefined);
   assert.ok(button('Show reason'));
   assert.match(String(textOn(page)), /Removal not confirmed/);
+});
+
+test('older or unversioned computers hide broken-file removal while keeping the reason visible', async () => {
+  const { parts } = library();
+  assert.equal(typeof parts.hostRemovesBrokenWorkflowFileSafely, 'function');
+  for (const unsafe of [undefined, '', '   ', 'unknown', '0.2', '0.0.0', '0.1.99', '0.2.17', 'v0.2.17', '0.2.18-rc.1']) {
+    assert.equal(parts.hostRemovesBrokenWorkflowFileSafely(unsafe), false, String(unsafe));
+  }
+  for (const safe of ['0.2.18', 'v0.2.18', ' 0.2.18+build.1 ', '0.2.19', '0.2.19-rc.1', '0.3.0', '1.0.0']) {
+    assert.equal(parts.hostRemovesBrokenWorkflowFileSafely(safe), true, safe);
+  }
+
+  for (const version of [undefined, '', 'unknown', '0.0.0', '0.2.17', '0.2.18-rc.1']) {
+    const { page, writes, button } = library(broken(), { hostVersion: version });
+    assert.match(String(textOn(page)), /plan\.yaml.*Missing step name/s);
+    assert.ok(button('Show reason'));
+    assert.equal(button('Remove'), undefined, String(version));
+    assert.deepEqual(writes, []);
+  }
+
+  // A version downgrade or loss while confirming blocks dispatch before sending workflows.remove.
+  const { store, writes, button } = library(broken(), { hostVersion: '0.2.18' });
+  button('Remove')();
+  const confirm = button('Remove file');
+  assert.ok(confirm);
+  store.hosts = [{ ...store.hosts[0], version: '0.2.17' }];
+  confirm();
+  await tick();
+  assert.deepEqual(writes, []);
 });

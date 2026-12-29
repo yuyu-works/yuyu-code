@@ -673,7 +673,17 @@ export class WorkflowLibrary {
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
-    await this.removeWorkflowFiles(workflowId)
+    const files = await this.matchingFilesOf(workflowId)
+    const displayed = files.length > 0 ? await this.readOne(workflowId, files) : null
+    if (displayed !== null && displayed.workflow === null && displayed.problems.length > 0) {
+      await rm(displayed.file, { force: true })
+      if ((await this.matchingFilesOf(workflowId)).length > 0) {
+        this.deps.changed?.()
+        return
+      }
+    } else {
+      await this.removeWorkflowFiles(workflowId)
+    }
     await rm(this.approvedFileOf(workflowId), { force: true })
     await rm(this.pendingFileOf(workflowId), { force: true })
     await this.replaced.dropAll(workflowId)

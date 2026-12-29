@@ -6,6 +6,20 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { unreadableWorkflowText } from '../yuyu/YuyuWorkflowText';
 
+/** Computers below 0.2.18 delete every matching workflow file on workflows.remove. */
+export function hostRemovesBrokenWorkflowFileSafely(version?: string): boolean {
+  const trimmed = (version ?? '').trim();
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i.exec(trimmed);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major > 0) return true;
+  if (minor > 2) return true;
+  if (minor < 2 || patch < 18) return false;
+  return match[4] === undefined || patch > 18;
+}
+
 @Component
 export struct WorkflowFileProblem {
   @ObjectLink @Watch('checkTarget') store: AppStore;
@@ -43,7 +57,9 @@ export struct WorkflowFileProblem {
 
   private canRemove(row?: UnreadableWorkflow): boolean {
     return !this.closed && !this.unsupported && !!row?.removable && !!row.id &&
-      this.store.isHostConnected(this.hostId) && !this.store.workflowFor(this.hostId, row.id) &&
+      this.store.isHostConnected(this.hostId) &&
+      hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version) &&
+      !this.store.workflowFor(this.hostId, row.id) &&
       !this.store.unreadableWorkflows.some((other: UnreadableWorkflow): boolean =>
         other.hostId === row.hostId && other.id === row.id && other.index !== row.index);
   }

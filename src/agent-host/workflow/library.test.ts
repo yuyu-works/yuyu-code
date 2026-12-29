@@ -833,3 +833,175 @@ describe('concurrent changes of one library (#9328)', () => {
     expect(existsSync(path.join(dir, '.approved', `${fourth.id}.yaml`))).toBe(false)
   })
 })
+
+describe('WorkflowLibrary removing a broken displayed workflow file', () => {
+  const BROKEN_YAML = 'format: 2\nname: [broken\n'
+
+  async function makeLibrary(root: string, fetchText?: () => string) {
+    const dir = path.join(root, 'workflows')
+    const library = new WorkflowLibrary({
+      dir,
+      file: workflowsFile(root, () => {}),
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+      ...(fetchText
+        ? { fetch: (() => Promise.resolve(new Response(fetchText()))) as typeof fetch }
+        : {}),
+    })
+    await library.load()
+    return { dir, library }
+  }
+
+  it('removes a single broken file together with its approval, pending copy, pins and record', async () => {
+    const root = tempDir()
+    let upstream = VALID_WORKFLOW('Solo')
+    const { dir, library } = await makeLibrary(root, () => upstream)
+    const entry = await library.add({
+      kind: 'url',
+      url: 'https://github.com/o/r/blob/main/solo.yaml',
+    })
+    await library.approve(entry.id, entry.hash)
+    await library.setPin(entry.id, 'work', { agentId: 'codex', model: null, effort: null })
+    upstream = VALID_WORKFLOW('Solo').replace('Do the work.', 'Solo next.')
+    await library.update(entry.id)
+    const filePath = path.join(dir, `${entry.id}.yaml`)
+    writeFileSync(filePath, BROKEN_YAML, 'utf8')
+
+    const before = await library.list()
+    expect(before).toHaveLength(1)
+    expect(before[0]).toMatchObject({ id: entry.id, workflow: null, file: filePath })
+    expect(before[0]!.problems.length).toBeGreaterThan(0)
+
+    await library.remove(entry.id)
+    await library.flush()
+
+    expect(existsSync(filePath)).toBe(false)
+    expect(existsSync(path.join(dir, '.approved', `${entry.id}.yaml`))).toBe(false)
+    expect(existsSync(path.join(dir, '.pending', `${entry.id}.yaml`))).toBe(false)
+    expect(library.pins(entry.id)).toEqual({})
+    const saved = JSON.parse(readFileSync(path.join(root, 'state', 'workflows.json'), 'utf8')) as {
+      entries: Record<string, unknown>
+      pins: Record<string, unknown>
+    }
+    expect(saved.entries[entry.id]).toBeUndefined()
+    expect(saved.pins[entry.id]).toBeUndefined()
+    expect(await library.list()).toEqual([])
+  })
+
+  it.each([
+    { label: 'broken .yaml beside valid .yml', brokenName: 'draft.yaml', validName: 'draft.yml' },
+    { label: 'broken .yml beside valid .yaml', brokenName: 'draft.yml', validName: 'Draft.yaml' },
+  ])(
+    'removes only the displayed broken file ($label) and keeps the sibling and metadata',
+    async ({ brokenName, validName }) => {
+      const root = tempDir()
+      let upstream = VALID_WORKFLOW('Draft')
+      const { dir, library } = await makeLibrary(root, () => upstream)
+      const added = await library.add({
+        kind: 'url',
+        url: 'https://github.com/o/r/blob/main/draft.yaml',
+      })
+      expect(added.id).toBe('draft')
+
+      const defaultPath = path.join(dir, 'draft.yaml')
+      const validPath = path.join(dir, validName)
+      const brokenPath = path.join(dir, brokenName)
+      rmSync(defaultPath)
+      writeFileSync(validPath, upstream, 'utf8')
+      const approved = await library.approve('draft', added.hash)
+      expect(approved.approval).toBe('approved')
+      await library.setPin('draft', 'work', { agentId: 'codex', model: null, effort: null })
+
+      upstream = VALID_WORKFLOW('Draft').replace('Do the work.', 'Second step.')
+      const updated = await library.update('draft')
+      await library.saveUserWorkflow({
+        workflowId: 'draft',
+        text: VALID_WORKFLOW('Draft').replace('Do the work.', 'Mine.'),
+        approve: true,
+      })
+      const replaced = await library.approve('draft', updated.entry.pending!.hash)
+      expect(replaced.replacedCopy).toBeTruthy()
+      upstream = VALID_WORKFLOW('Draft').replace('Do the work.', 'Third step.')
+      await library.update('draft')
+
+      // Introduce the higher-ranked broken sibling beside the valid file.
+      writeFileSync(brokenPath, BROKEN_YAML, 'utf8')
+      const before = await library.list()
+      expect(before).toHaveLength(1)
+      expect(before[0]).toMatchObject({ id: 'draft', workflow: null, file: brokenPath })
+      expect(before[0]!.problems.length).toBeGreaterThan(0)
+
+      await library.remove('draft')
+      await library.flush()
+
+      expect(existsSync(brokenPath)).toBe(false)
+      expect(existsSync(validPath)).toBe(true)
+      expect(existsSync(path.join(dir, '.approved', 'draft.yaml'))).toBe(true)
+      expect(existsSync(path.join(dir, '.pending', 'draft.yaml'))).toBe(true)
+      expect(library.pins('draft')).toEqual({
+        work: { agentId: 'codex', model: null, effort: null },
+      })
+
+      // Refreshing the library surfaces the intact sibling workflow automatically.
+      const after = await library.list()
+      expect(after).toHaveLength(1)
+      expect(after[0]).toMatchObject({
+        id: 'draft',
+        name: 'Draft',
+        file: validPath,
+        approval: 'approved',
+        problems: [],
+        pins: { work: { agentId: 'codex', model: null, effort: null } },
+      })
+      expect(after[0]!.workflow).not.toBeNull()
+      expect(after[0]!.pending).not.toBeNull()
+
+      // Replaced backup copy is also intact and usable.
+      const undone = await library.undoApprove('draft', replaced.replacedCopy!)
+      expect(undone.workflow?.steps[0]?.prompt).toBe('Mine.')
+    },
+  )
+
+  it('still removes the whole group when both files are valid or a broken file was repaired before removal', async () => {
+    const root = tempDir()
+    const { dir, library } = await makeLibrary(root)
+    mkdirSync(dir, { recursive: true })
+    const yamlPath = path.join(dir, 'pair.yaml')
+    const ymlPath = path.join(dir, 'pair.yml')
+    writeFileSync(yamlPath, BROKEN_YAML, 'utf8')
+    writeFileSync(ymlPath, VALID_WORKFLOW('Pair YML'), 'utf8')
+
+    // Repairing the displayed file before remove() restores normal whole-group removal.
+    writeFileSync(yamlPath, VALID_WORKFLOW('Pair YAML Fixed'), 'utf8')
+    const listed = await library.list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({ id: 'pair', name: 'Pair YAML Fixed', file: yamlPath })
+
+    await library.remove('pair')
+    await library.flush()
+    expect(existsSync(yamlPath)).toBe(false)
+    expect(existsSync(ymlPath)).toBe(false)
+    expect(await library.list()).toEqual([])
+  })
+
+  it('still refuses removing a broken plugin workflow directly while removePlugin cleans it up completely', async () => {
+    const root = tempDir()
+    const { dir, library } = await makeLibrary(root)
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(VALID_WORKFLOW('Plugin Flow'), origin)
+    const yamlPath = path.join(dir, `${id}.yaml`)
+    const ymlPath = path.join(dir, `${id}.yml`)
+    writeFileSync(yamlPath, BROKEN_YAML, 'utf8')
+    writeFileSync(ymlPath, VALID_WORKFLOW('Plugin Sibling'), 'utf8')
+
+    await expect(library.remove(id)).rejects.toMatchObject({ code: 'restricted' })
+    expect(existsSync(yamlPath)).toBe(true)
+    expect(existsSync(ymlPath)).toBe(true)
+
+    await library.removePlugin(origin.pluginId)
+    await library.flush()
+    expect(existsSync(yamlPath)).toBe(false)
+    expect(existsSync(ymlPath)).toBe(false)
+    expect(await library.list()).toEqual([])
+  })
+})
