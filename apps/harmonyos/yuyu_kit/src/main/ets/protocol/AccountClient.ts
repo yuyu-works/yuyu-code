@@ -2431,6 +2431,12 @@ export class AccountSession {
     });
   }
 
+  /** An unknown capability need not hold up a restored main grant. The probe keeps running. */
+  async waitForMainRelayOrProbe(probe: Promise<void>): Promise<void> {
+    await this.withRelayRestore<boolean>(probe.then((): boolean => true),
+      (): boolean | undefined => this.usableRelayToken !== null ? true : undefined);
+  }
+
   /** Undefined leaves a caller waiting for the network after an unusable restore. */
   private withRelayRestore<T>(request: Promise<T>, restored: () => T | undefined): Promise<T> {
     if (!this.relayVault?.readAsync || this.unreadRelayBinding === null) return request;

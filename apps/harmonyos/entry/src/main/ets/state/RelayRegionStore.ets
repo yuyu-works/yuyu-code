@@ -1579,9 +1579,9 @@ class RelayRegionStore {
       this.relayTokensFeature !== false;
     if (!held && !independent() && this.relayTokensFeature === null &&
       this.list === null && this.forwardedLists.length === 0) {
-      await reading;
+      await (refused ? reading : accountSession.waitForMainRelayOrProbe?.(reading) ?? reading);
       if (!current()) return null;
-      // The vault may have opened during discovery. A failed probe leaves support unknown.
+      // A late negative probe still disables the credential at the point of use.
       held = accountSession.usableRelayToken;
     }
     if (held && !refused && this.relayTokensFeature !== false) {

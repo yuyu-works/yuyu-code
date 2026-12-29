@@ -3703,7 +3703,7 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
 });
 
-async function savedRegion(extended = false) {
+async function savedRegion(extended = false, lifetime = 300000) {
   const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
   const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
     read() { return this.value; }, write(value) { this.value = value; } };
@@ -3726,7 +3726,7 @@ async function savedRegion(extended = false) {
       }
       const body = path === '/api/oauth/token'
         ? { access_token: 'access', refresh_token: online ? 'rotated' : 'again', expires_in: 3600 }
-        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'],
+        : { token: 'kr1.near', expiresAt: now() + lifetime, relayGroups: ['community'],
           validUntil: extended ? now() + 3600000 : undefined };
       return { status: 200, body: JSON.stringify(body) };
     },
@@ -3780,6 +3780,44 @@ for (const extended of [false, true]) {
     silent.resolve({ responseCode: 503, status: 503, body: '{}' });
   });
 
+  test('a restored ' + kind + ' main grant dials without waiting for the feature probe', async () => {
+    const { f, relay, silent, requests } = await savedRegion(extended, 1800000);
+    f.files.delete('/cache/relay-regions.json');
+    const read = Promise.withResolvers();
+    relay.readAsync = () => read.promise;
+    f.refreshReply = () => silent.promise;
+    assert.ok(f.account.initialize());
+    await f.initialize();
+    const calls = [];
+    const link = new kit.HostConnection({
+      async dialRelay(origin, _id, token) {
+        calls.push([origin, token]);
+        throw new kit.HostClosedError('offline');
+      },
+    }, {
+      prepareRelayToken: refused => f.store.token(refused),
+      relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+      resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+    const id = kit.encodeBase64Url(key.publicKey);
+    const attempt = link.prepareRelay({ id, hostKey: id, addresses: [],
+      relay: { id: 'a'.repeat(26), urls: [main] } }, key, { timeoutMs: 2000 }).catch(error => error);
+    try {
+      await turn();
+      assert.equal(f.requests.filter(r => r.url === main + '/v1').length, 1);
+      assert.deepEqual(calls, []);
+      read.resolve(relay.value);
+      await turn();
+      assert.deepEqual(calls, [[main, 'kr1.near']]);
+      assert.deepEqual(requests, []);
+    } finally {
+      silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+      await attempt;
+      link.disconnect();
+    }
+  });
+
   for (const supported of [null, false]) {
     test('late ' + kind + ' restore without a region list when support is ' + supported, async () => {
       const { f, relay, silent } = await savedRegion(extended);
@@ -3799,17 +3837,20 @@ for (const extended of [false, true]) {
         read.resolve(relay.value);
         await turn();
         assert.equal(f.account.usableRelayToken?.token, 'kr1.near');
+        assert.deepEqual(answers, ['kr1.near']);
+        const check = f.store.relayCredentialCheck(answers[0]);
+        assert.equal(check.credential(main), 'kr1.near');
         probe.resolve(supported === null ? { responseCode: 503, result: '{}' } :
           { responseCode: 200, result: JSON.stringify({ relay: 'kettu', protocol: 1, features: [] }) });
         await turn();
         assert.equal(f.store.supportsRelayTokens, supported);
-        assert.deepEqual(answers, supported === null ? ['kr1.near'] : []);
+        assert.equal(check.credential(main), supported === null ? 'kr1.near' : null);
       } finally {
         probe.resolve({ responseCode: 503, result: '{}' });
         silent.resolve({ status: 503, body: '{}' });
         await attempt;
       }
-      assert.deepEqual(answers, [supported === null ? 'kr1.near' : null]);
+      assert.deepEqual(answers, ['kr1.near']);
     });
   }
 }
