@@ -897,6 +897,10 @@ export interface Live {
   sentOn: Set<string>
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+  /** True while endTurn hands a Send now cancellation directly to the follow-up turn. */
+  handoffSendNext?: boolean
+  /** yuyu: Distinguish an explicit Stop from a cancelled response after a steer. */
+  userStoppedTurnId?: string
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
   /** Consecutive refusals to take the mode of this queued message. */
