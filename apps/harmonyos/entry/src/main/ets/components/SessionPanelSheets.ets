@@ -598,12 +598,13 @@ export struct SessionPanelSheet {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .height(34)
+            .constraintSize({ minHeight: 38 })
+            .padding({ top: 6, bottom: 6 })
             .onChange((val: string): void => { this.fileFilter = val; });
         }
-        .padding({ left: 12, right: 12 })
+        .padding({ left: 12, right: 12, top: 2, bottom: 2 })
         .margin({ left: 16, right: 16, top: 10 })
-        .height(38)
+        .constraintSize({ minHeight: 40 })
         .borderRadius(12)
         .backgroundColor(this.palette.subtle);
 

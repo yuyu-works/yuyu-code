@@ -1033,13 +1033,13 @@ export struct ArtifactViewerPage {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -2, width: '100%', height: 48 }).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.renameInput.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -2, width: '100%', height: 48 }).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.renameInput.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(this.renameInput.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });

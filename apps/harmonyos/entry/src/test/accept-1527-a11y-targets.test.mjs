@@ -881,3 +881,26 @@ test('Marketplace sheets and Bot memory/space/tasks views label close buttons an
   const closeRegions = (bt.match(/\.responseRegion\(\{ x: -9, y: -9, width: 48, height: 48 \}\)\n          \.accessibilityRole\(AccessibilityRoleType\.BUTTON\)\n          \.accessibilityText\(botV2Strings\(this\.lang\)\.close\)/g) || []).length;
   assert.equal(closeRegions, 4, 'BotTasksView should label all 4 sheet close buttons with 48x48 hit targets');
 });
+
+test('Workbench FilesPage, ChangesPage, SessionPanelSheets, Rename modals, and ProjectIconPickerSheet avoid clipping', () => {
+  const fp = readEts('components/FilesPage.ets');
+  assert.ok(!fp.includes("Button(this.copy().cancel).height(34)"), 'FilesPage cancel archive button should not clip at height(34)');
+  assert.ok(fp.includes(".responseRegion({ x: -7, y: -7, width: 48, height: 48 })\n            .accessibilityRole(AccessibilityRoleType.BUTTON)"), 'FilesPage plus menu button should have 48x48 hit target');
+
+  const cp = readEts('components/ChangesPage.ets');
+  assert.ok(!cp.includes("Button(this.copy().fetch)\n                  .height(30)"), 'ChangesPage fetch button should not clip at height(30)');
+  assert.ok(!cp.includes("Button(this.copy().discardEllipsis)\n                    .height(28)"), 'ChangesPage discard button should not clip at height(28)');
+  assert.ok(cp.includes(".width(40).height(40).justifyContent(FlexAlign.Center).enabled(!this.busy)\n                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })"), 'ChangesPage refresh button should have 48x48 hit target');
+
+  const sps = readEts('components/SessionPanelSheets.ets');
+  assert.ok(!sps.includes(".layoutWeight(1)\n            .height(34)\n            .onChange((val: string): void => { this.fileFilter = val; });"), 'SessionPanelSheets filter input should not clip at height(34)');
+
+  const av = readEts('pages/ArtifactViewerPage.ets');
+  assert.ok(!av.includes("Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);\n          }\n          .height(38)"), 'ArtifactViewerPage rename buttons should grow with large text');
+  const atv = readEts('pages/ArtifactsTabView.ets');
+  assert.ok(!atv.includes("Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);\n          }\n          .height(38)"), 'ArtifactsTabView rename buttons should grow with large text');
+
+  const pip = readEts('components/ProjectIconPickerSheet.ets');
+  assert.ok(!pip.includes(".layoutWeight(1)\n          .height(34)\n          .padding(0)"), 'ProjectIconPickerSheet search input should not clip at height(34)');
+  assert.ok(pip.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n          .accessibilityRole(AccessibilityRoleType.BUTTON)"), 'ProjectIconPickerSheet clear search button should have 48x48 hit target');
+});
