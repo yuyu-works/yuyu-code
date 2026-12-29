@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -212,4 +212,9 @@ test('rejects extra keys in upstream resource JSON and baseline commit drift', (
   const result = f.check({ expectedCommit: 'fedcba9876543210fedcba9876543210fedcba98' });
   assert.ok(result.errors.some((e) => e.includes('extra key extra_key')));
   assert.ok(result.errors.some((e) => e.includes('does not match tools/yuyu/upstream-bases.json')));
+});
+
+test('RequestStrings zh copy uses 智能体 rather than 代理 for coding agents', () => {
+  const text = readFileSync(new URL('../main/ets/theme/RequestStrings.ets', import.meta.url), 'utf8');
+  assert.equal(text.includes('代理'), false);
 });

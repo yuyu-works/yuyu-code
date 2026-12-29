@@ -102,6 +102,8 @@ for (const [button, change] of [['Skip', 'setup'], ['Retry', 'setup'], ['Retry',
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
     link.connection = {
+      canStartUpload() { return true; },
+      pacedUploads: false,
       setWaiting() {},
       async send(raw, upload) {
         writes.push(JSON.parse(raw).method);
