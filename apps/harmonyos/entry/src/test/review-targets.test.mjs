@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions, ownAnswers } from '../main/ets/state/HostSessions.ts';
+import { isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import { evaluateAnswerOutcome } from '../main/ets/state/RequestAnswerFeedback.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { applyAgentInboxEvent, removeAgentInboxHost } from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -36,59 +40,159 @@ test('swarm approval targets use both session and entry, including session-only 
   assert.equal(open(), 'other');
 });
 
-for (const accepted of [false, true]) {
-  test('elicitation card waits for an accepted choice, accepted=' + accepted, async () => {
-    const card = component('components/ElicitationCards', ['openUrlAndAllow'], { evaluateAnswerOutcome });
-    const opened = [];
-    const receipt = Promise.withResolvers();
-    Object.assign(card, {
-      request: { requestId: 'one', elicitation: { url: 'https://example.org/' } },
-      online: true, isBusy: () => false, allowOption: () => ({ optionId: 'yes' }),
-      pending: new PendingActionTracker(() => {}), hostForeground: true,
-      openExternalUrl: url => opened.push(url),
-      linkApproval: () => ({ current: () => true, store: { resolveLink: async (_, id, option) => {
-        assert.equal(id, 'one');
-        assert.equal(option, 'yes');
-        await receipt.promise;
-        return accepted ? {} : { gone: true };
-      } } }),
+for (const change of ['same frame', 'settled', 'unmounted', 'left', 'background', 'locked', 'reconnected',
+  'url', 'queued url', 'not_found', 'timeout']) {
+  test('the session receives its permission update before the link receipt: ' + change, async t => {
+    const { store, sessionId, url, opened, patch, reply, context } = linkSession(t);
+    const page = component('pages/SessionDetailPage', ['threadAnswerCheck'], {
+      AnswerNotShown: kit.AnswerNotShown, overviewStrings: () => ({ detailItemChanged: 'changed' }),
     });
-    const sending = card.openUrlAndAllow();
+    Object.assign(page, { store, sessionId, strings: {}, hostForeground: true });
+    const { ElicitationCard } = load('components/ElicitationCards.ets', {
+      ...kit, evaluateAnswerOutcome, PendingActionTracker, showAppToast() {}, pendingErrorMessage: () => 'timeout',
+      openGuardedExternalLink: (_, target) => opened.push(target),
+    });
+    const visible = () => !page.closed && page.sessionId === store.readySession;
+    const request = () => store.activeThread.entries[0].permission;
+    const card = open(ElicitationCard, {
+      request: request(), hostForeground: true, getUIContext: () => ({ getHostContext: () => context }),
+      linkApproval: () => ({ store, sessionId, check: page.threadAnswerCheck('one', url), visible,
+        current: () => visible() && request().requestId === 'p' && request().elicitation?.url === url }),
+    });
+    const answer = card.openUrlAndAllow();
+    assert.equal(card.isBusy(), true);
+    patch(change.endsWith('url') ? 'url' : undefined);
+    if (!['same frame', 'queued url', 'timeout'].includes(change)) {
+      t.mock.timers.tick(16);
+      card.request = request();
+      card.syncSight();
+      if (change === 'url') assert.notEqual(card.request.elicitation.url, url);
+      else assert.equal(card.request.askedElicitation.url, url);
+      if (change === 'unmounted' || change === 'left') {
+        card.aboutToDisappear();
+        card.getUIContext = () => assert.fail('the card was unmounted');
+      }
+      if (change === 'left') page.closed = true;
+      if (change === 'background') {
+        store.connections.get('h1').setForeground = () => {};
+        store.setForeground(false);
+        store.foreground = true;
+      }
+      if (change === 'locked') {
+        store.connections.get('h1').setDesktopLocked = () => {};
+        store.setDesktopLocked(true);
+        store.desktopLocked = false;
+      }
+      if (change === 'reconnected') store.connections.get('h1').connectionGeneration = 2;
+    }
+    if (change === 'timeout') {
+      t.mock.timers.tick(15001);
+      assert.equal(card.isBusy(), false);
+    }
     assert.deepEqual(opened, []);
-    receipt.resolve();
-    await sending;
-    assert.deepEqual(opened, accepted ? ['https://example.org/'] : []);
+    reply(change === 'not_found' ? 'not_found' : undefined);
+    await answer;
+    if (change === 'settled') reply();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, ['same frame', 'settled', 'unmounted'].includes(change) ? [url] : []);
   });
 }
 
-for (const change of ['accepted', 'gone', 'failed', 'background', 'request', 'url', 'timeout']) {
-  test('dock rechecks the link after an answer: ' + change, async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const opened = [];
-    const dock = component('components/RequestDock', ['runAction', 'runTracked'], {
-      OPEN_TARGET: 'target', permissionAllows: () => true, evaluateAnswerOutcome,
-      showAppToast() {}, AnswerNotShown: Error, openGuardedExternalLink: (_, url) => opened.push(url),
+// HostSessions coalesces entry patches for one frame. A receipt in the same frame flushes them first.
+function linkSession(t, two = false) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sessionId = 'h1/s';
+  const url = 'https://example.org/';
+  const opened = [];
+  const context = { opened };
+  const sent = [];
+  const { store } = openApp(new Map(), {
+    isSessionPending, pendingAskReadKey,
+    openGuardedExternalLink: (ctx, href) => ctx.opened.push(href),
+  });
+  const client = new HostSessions('h1', 'Mac', async (raw, _upload, _receive, current) => {
+    assert.equal(current(), true);
+    sent.push(JSON.parse(raw));
+  }, update => {
+    if (update.thread) store.installThread(sessionId, update.thread);
+  });
+  t.after(() => client.close());
+  store.clients.set('h1', client);
+  store.activeSessionId = store.readySession = sessionId;
+  store.showToast = store.requestsMayDiffer = () => {};
+  const entry = (id, requestId, url) => ({
+    id, kind: 'tool', title: 'Continue', toolKind: 'other',
+    permission: { requestId, options: [{ id: 'yes', name: 'Allow once', kind: 'allow_once' }],
+      elicitation: { kind: 'url', server: 'app', message: 'Continue', url } },
+  });
+  const first = entry('one', 'p', url);
+  const entries = two ? [first, entry('two', 'q', url + 'two')] : [first];
+  const session = { id: 's', agentId: 'codex', status: 'awaiting_permission', updatedAt: 1 };
+  const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
+    result: { session, entries, seq: 1 } });
+  store.installThread(sessionId, snapshot.thread);
+  function patch(change) {
+    const changes = change === 'url' ? { permission: entry('one', 'p', url + 'other').permission } :
+      { permission: null, permissionResult: { optionId: 'yes' }, elicitation: first.permission.elicitation };
+    client.receive({ type: 'event', event: { type: 'session.patches', batch: {
+      sessionId: 's', from: 2, seq: 2, patches: [{ op: 'entry.update', id: 'one', changes }],
+    } } });
+  }
+  function reply(code) {
+    const id = sent[0].id;
+    client.receive(code ? { type: 'error', id, error: { code, message: 'Refused' } } :
+      { type: 'response', id, result: null });
+  }
+  return { store, sessionId, url, opened, sent, patch, reply, context, client };
+}
+
+const { RequestDock } = load('components/RequestDock.ets', {
+  ...kit, ownAnswers, PendingActionTracker, evaluateAnswerOutcome, showAppToast() {},
+  openGuardedExternalLink: (ctx, href) => ctx.opened.push(href),
+});
+
+for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'left',
+  'gone', 'failed', 'background', 'url', 'timeout']) {
+  test('dock receives a link approval after the host update: ' + change, async t => {
+    const two = change === 'next request' || change === 'manual page';
+    const { store, sessionId, url, opened, sent, patch, reply, context } = linkSession(t, two);
+    const requests = () => kit.waitingOpenRequests(store.activeThread.entries);
+    let visible = true;
+    const dock = open(RequestDock, {
+      store, sessionId, hostId: 'h1', requests: requests(), inSheet: true, allowStep: () => 'now',
+      linkVisible: () => visible, getUIContext: () => ({ getHostContext: () => context }),
     });
-    const receipt = Promise.withResolvers();
-    const permission = { requestId: 'p', options: [{ optionId: 'yes' }], elicitation: { url: 'https://example.org/' } };
-    const req = { id: 'item', kind: 'mcp_ask', entry: { permission } };
-    Object.assign(dock, {
-      lang: 'en', online: true, hostForeground: true, isRefusal: () => false, allowStep: () => 'now',
-      current: () => req, shownKey: () => 'same', pendingGroup: () => 'choice', confirmShown() {}, permissionCheck() {},
-      pendingActions: new PendingActionTracker(() => {}), acceptAnswerOutcome: result => !result.failure,
-      onAnswered() {}, handleAnswerThrown: () => false, getUIContext: () => ({ getHostContext: () => ({}) }),
-      store: { resolveLink: () => receipt.promise },
-    });
-    const answer = dock.runAction(req, 'yes');
-    assert.deepEqual(opened, []);
-    if (change === 'background') dock.hostForeground = false;
-    if (change === 'request') permission.requestId = 'other';
-    if (change === 'url') permission.elicitation.url += 'other';
+    t.after(() => { if (!dock.closed) dock.aboutToDisappear(); });
+    const answer = dock.runAction(dock.current(), 'yes');
+    assert.deepEqual(sent.map(r => [r.method, r.params.requestId]), [['permissions.respond', 'p']]);
+    if (change === 'manual page') {
+      dock.stepPage(1);
+      assert.equal(dock.current().id, 'two');
+    }
+    if (change !== 'accepted') patch(change);
+    if (change !== 'same frame' && change !== 'accepted') {
+      t.mock.timers.tick(16);
+      const remaining = requests();
+      if (two || change === 'url') {
+        dock.requests = remaining;
+        dock.onRequestsChanged();
+        assert.equal(dock.current().id, two ? 'two' : 'one');
+      } else {
+        assert.equal(remaining.length, 0);
+        dock.aboutToDisappear();
+        dock.getUIContext = () => { throw new Error('Dock unmounted'); };
+      }
+    }
+    if (change === 'left') visible = false;
+    if (change === 'background') store.foreground = false;
     if (change === 'timeout') t.mock.timers.tick(15001);
-    receipt.resolve(change === 'gone' ? { gone: true } : change === 'failed' ? { failure: 'offline' } : {});
+    assert.deepEqual(opened, []);
+    reply(change === 'gone' ? 'not_found' : change === 'failed' ? 'internal' : undefined);
     await answer;
+    if (change === 'dock removed') reply();
     await new Promise(setImmediate);
-    assert.deepEqual(opened, change === 'accepted' ? ['https://example.org/'] : []);
+    const accepted = ['accepted', 'same frame', 'dock removed', 'next request'].includes(change);
+    assert.deepEqual(opened, accepted ? [url] : []);
   });
 }
 
@@ -172,39 +276,6 @@ for (const success of [true, false]) {
       assert.equal(current(), change === 'same' ? success ? final : original : before);
     });
   }
-}
-
-for (const change of ['timeout', 'background', 'request', 'url', 'closed']) {
-  test('an allow receipt only opens the page still on screen: ' + change, async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const opened = [];
-    const alerts = [];
-    const receipt = Promise.withResolvers();
-    const card = component('components/ElicitationCards', ['openUrlAndAllow'], {
-      showAppToast: msg => alerts.push(msg), pendingErrorMessage: () => 'timeout',
-      evaluateAnswerOutcome, requestStrings: () => ({ allowed: 'Allowed' }),
-    });
-    const pending = new PendingActionTracker(() => {});
-    Object.assign(card, {
-      request: { requestId: 'p', elicitation: { url: 'https://example.org/' } },
-      online: true, hostForeground: true, pending, isBusy: () => pending.isGroupPending('elicitation'),
-      allowOption: () => ({ optionId: 'yes' }), openExternalUrl: url => opened.push(url),
-      linkApproval: () => ({ current: () => true, store: { resolveLink: () => receipt.promise } }),
-    });
-    card.openUrlAndAllow();
-    if (change === 'timeout') {
-      t.mock.timers.tick(15001);
-      assert.equal(card.isBusy(), false);
-      assert.ok(alerts.length);
-    }
-    if (change === 'background') card.hostForeground = false;
-    if (change === 'closed') pending.dispose();
-    if (change === 'url') card.request.elicitation.url += 'next';
-    if (change === 'request') card.request.requestId = 'q';
-    receipt.resolve({});
-    await new Promise(setImmediate);
-    assert.deepEqual(opened, []);
-  });
 }
 
 test('an uncertain link answer rechecks the computer on the next tap without sending again', async t => {
