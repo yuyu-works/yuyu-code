@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { isPortError } from '@shared/port-rpc'
 import type { BotView } from '@shared/bots'
 import {
   AlertDialog,
@@ -12,6 +13,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Button } from '@renderer/components/ui/button'
+import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { canManageBot, useBotHostOnline } from './bot-page-model'
@@ -48,7 +50,11 @@ export default function PendingMoveBanner({
         setConfirm(result)
       }
     } catch (err) {
-      setError(errorMessage(err))
+      // The banner disappears with the local Bot on a completed transfer.
+      const data = isPortError(err) ? err.data : null
+      if (data && typeof data === 'object' && 'moveKept' in data && data.moveKept === true) {
+        toast(errorMessage(err), undefined, { tone: 'warning' })
+      } else setError(errorMessage(err))
     } finally {
       setBusy(false)
     }

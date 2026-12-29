@@ -575,7 +575,7 @@ import {
   remoteMissingWorkError,
   RemoteWorkReconciler,
 } from './remote-work-reconcile'
-import { BotMoves } from './bot-moves'
+import { BotMoves, type BotMovesHost } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart, HandoffDeletion } from './records/calls'
 import { BotPages } from './bot-pages'
@@ -1368,6 +1368,7 @@ export class BotManager {
 
   private async loadInternal(options?: { deferChannelSync?: boolean }): Promise<void> {
     if (this.loaded || this.disposed) return
+    await this.storage.recoverMoves(this.deps.memoryDir)
     await this.storage.settingsFiles.recover()
     const [storedBots, storedRequests, handoffLedger, runtime, order] = await Promise.all([
       this.storage.loadAllBots(),
@@ -4174,9 +4175,9 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    await writeMoveFiles(this.storage.workspaceDir(bot.id), files, {
-      platform: this.deps.platform,
-    })
+    await this.moves.writeFiles(bot.id, () =>
+      writeMoveFiles(this.storage.workspaceDir(bot.id), files, { platform: this.deps.platform }),
+    )
     this.storage.invalidateWorkspaceBytesCache(bot.id)
   }
 
@@ -4201,7 +4202,9 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
+    return this.moves.writeFiles(bot.id, () =>
+      this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform),
+    )
   }
 
   /**
@@ -4364,7 +4367,9 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType)
+    return this.moves.writeFiles(bot.id, () =>
+      this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType),
+    )
   }
 
   /** Keeps a file the user sent in one of a Bot's chats; a failure only goes to the log. */
@@ -4378,7 +4383,7 @@ export class BotManager {
     const botId = this.botIdOfChat(sessionId)
     if (!botId || !this.bots.has(botId)) return
     try {
-      await this.storage.addToSpace(botId, name, bytes, this.deps.platform, mimeType)
+      await this.addToSpace(botId, name, bytes, mimeType)
     } catch (error) {
       this.deps.log('warn', `Could not keep a sent file in Bot ${botId}'s space: ${String(error)}`)
     }
@@ -4439,6 +4444,7 @@ export class BotManager {
     if (!this.bots.has(id)) throw roleConflictError()
     try {
       await this.writeBot(id, async () => {
+        await this.moves.checkResume(id)
         const role = await this.storage.reviews.answer(id, proposalId, accept)
         this.applyExternalRoleSnapshot(id, role)
         const bot = this.bots.get(id)
@@ -5672,7 +5678,7 @@ export class BotManager {
     await this.writeBot(botId, async () => {
       const current = this.bots.get(botId)
       if (!current) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
-      if (changes.paused === false) await this.moves.checkResume(botId)
+      await this.moves.checkResume(botId)
       const { grants: nextGrants } = this.validChanges(current, changes)
       const next: Bot = { ...describedBy(current, changes) }
       if (changes.name !== undefined) next.name = changes.name.trim()
@@ -6766,6 +6772,7 @@ export class BotManager {
       return this.moves.applySyncedRelocation(current, incomingRelocation, now)
     }
 
+    if (this.moves.isMoving(item.id)) throw new HostError('conflict', tYuyu('botMoveBusy'))
     const resolvedSyncedAvatar = await this.avatars.resolveSynced(
       item.id,
       normalizedAvatar,
@@ -6782,6 +6789,7 @@ export class BotManager {
       await this.writeBot(current.id, async () => {
         const latest = this.bots.get(current.id)
         if (!latest) return
+        await this.moves.checkResume(latest.id)
         syncOutcome.before = latest
         // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
         const next: Bot = {
@@ -6823,7 +6831,6 @@ export class BotManager {
           next.homeClaimedAt = item.homeClaimedAt
         }
         if (item.forceInstantiate) {
-          await this.moves.checkResume(latest.id)
           delete next.relocatedTo
           next.paused = false
           next.homeClaimedAt = Math.max(
@@ -7032,6 +7039,7 @@ export class BotManager {
     }
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
+      await this.moves.checkResume(created.id)
       // An in-flight replay can arrive after a partial restore. Only complete
       // the missing config when the surviving role is exactly the one sent.
       const disk = await this.storage.readRole(created.id)
@@ -7106,9 +7114,7 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode:
-      | { kind: 'delete'; keepSessions: boolean }
-      | { kind: 'moved'; hostId: string; hostName?: string; keepFiles?: boolean },
+    mode: Parameters<BotMovesHost['removeBotRecord']>[1],
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -7268,11 +7274,7 @@ export class BotManager {
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     const leftChats = mode.kind === 'moved' && this.hasLeftChats(botId)
     await Promise.all([
-      mode.kind === 'moved' && mode.keepFiles
-        ? this.storage.retireBotKeepFiles(botId)
-        : leftChats
-          ? this.storage.keepOnlyMedia(botId)
-          : this.storage.deleteBotDir(botId),
+      mode.kind === 'moved' ? mode.finishFiles(leftChats) : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),
@@ -8932,6 +8934,7 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     let saved: Bot | null = null
     await this.writeBot(botId, async () => {
+      await this.moves.checkResume(botId)
       const bot = this.bots.get(botId)
       if (!bot) throw notFound(`Bot ${botId} not found`)
       const currentChannels = normalizeBotChannels(bot.channels)
@@ -8995,6 +8998,7 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     let saved: Bot | null = null
     await this.writeBot(botId, async () => {
+      await this.moves.checkResume(botId)
       const current = this.bots.get(botId)
       if (!current) throw notFound(`Bot ${botId} not found`)
       if (!botGrantHold(current, ref)) return
@@ -9134,6 +9138,7 @@ export class BotManager {
     }
     let savedBot: Bot | null = null
     await this.writeBot(bot.id, async () => {
+      await this.moves.checkResume(bot.id)
       const current = this.bots.get(bot.id)
       if (!current) throw notFound(`Bot ${ref.botId} not found`)
       const had = current.grants.find(
@@ -9185,6 +9190,7 @@ export class BotManager {
     let found = false
     let changedBot: Bot | null = null
     await this.writeBot(botId, async () => {
+      await this.moves.checkResume(botId)
       const current = this.bots.get(botId)
       if (!current) return
       found = true
@@ -9223,6 +9229,7 @@ export class BotManager {
     let found = false
     let changedBot: Bot | null = null
     await this.writeBot(botId, async () => {
+      await this.moves.checkResume(botId)
       const current = this.bots.get(botId)
       if (!current) return
       found = true
@@ -16681,6 +16688,7 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     let saved: Bot | null = null
     await this.writeBot(botId, async () => {
+      await this.moves.checkResume(botId)
       const current = this.bots.get(botId)
       if (!current) throw notFound(`Bot ${botId} not found`)
       const webhooks = change(current.webhooks ?? [])
@@ -17764,8 +17772,7 @@ export class BotManager {
       log: (level, message) => this.deps.log(level, message),
       senderNow: (bot, message) => this.channels.senderNow(bot, message),
       keepFile: async (botId, name, bytes, mimeType) => {
-        const { platform } = this.deps
-        const kept = await this.storage.addToSpace(botId, name, bytes, platform, mimeType)
+        const kept = await this.addToSpace(botId, name, bytes, mimeType)
         return path.join(this.storage.workspaceDir(botId), kept.path)
       },
       recordPaused: (bot, message) =>

@@ -11,6 +11,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   rm,
   stat,
   symlink,
@@ -176,6 +177,7 @@ async function start(
   await sessions.load()
   const bridge: Partial<BotSessionBridge> = {
     botMainSessions: (botId) => sessions.botMainSessions(botId),
+    countBotMainSessions: (id) => sessions.countBotMainSessions(id),
     chatSessionState: (id, botId) => sessions.botChatState(id, botId),
     hasActiveMainSession: (id, botId) => sessions.botChatState(id, botId) === 'active',
     restoreBotChat: (id) => sessions.restoreBotChat(id),
@@ -506,17 +508,33 @@ describe('moving a Bot to another computer', () => {
     expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
   })
 
+  it('accepts a successful receipt after the same relocation has synced', async () => {
+    deliver = async (bundle) => {
+      const data = await laptop.bots.moveIn(bundle, 'studio')
+      await studio.bots.syncUpsertPersona({
+        ...persona,
+        homeClaimedAt: data.homeClaimedAt,
+        relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+      })
+      return { ok: true, data }
+    }
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expectKept(studio)
+  })
+
   it('keeps the source paused while the destination is still receiving', async () => {
     const gate = Promise.withResolvers<void>()
     const started = Promise.withResolvers<void>()
     const save = BotStorage.prototype.saveRole
-    const stub = vi.spyOn(BotStorage.prototype, 'saveRole').mockImplementationOnce(
-      async function (this: BotStorage, ...args) {
-        started.resolve()
-        await gate.promise
-        return save.apply(this, args)
-      },
-    )
+    const stub = vi.spyOn(BotStorage.prototype, 'saveRole').mockImplementationOnce(async function (
+      this: BotStorage,
+      ...args
+    ) {
+      started.resolve()
+      await gate.promise
+      return save.apply(this, args)
+    })
     let moving: Promise<unknown> | undefined
     deliver = async (bundle) => {
       moving = laptop.bots.moveIn(bundle, 'studio')
@@ -647,15 +665,205 @@ describe('moving a Bot to another computer', () => {
     ).toBe('original')
   })
 
+  it('waits for an upload already writing before packing the workspace', async () => {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const save = BotStorage.prototype.addToSpace
+    const stub = vi
+      .spyOn(BotStorage.prototype, 'addToSpace')
+      .mockImplementationOnce(async function (this: BotStorage, ...args) {
+        started.resolve()
+        await gate.promise
+        return save.apply(this, args)
+      })
+    const upload = studio.bots.addToSpace(BOT, 'saved.txt', Buffer.from('saved'))
+    await started.promise
+    const moving = studio.bots.moveHome(BOT, 'laptop')
+    try {
+      await vi.waitFor(() => expect(studio.bots['moves'].isMoving(BOT)).toBe(true))
+    } finally {
+      gate.resolve()
+      stub.mockRestore()
+    }
+    const saved = await upload
+    await moving
+    expect(
+      await readFile(path.join(laptop.dir, 'bots', BOT, 'workspace', saved.path), 'utf8'),
+    ).toBe('saved')
+  })
+
+  it.each(['settings', 'uploads'])('refuses late %s while moving', async (kind) => {
+    const saved = await studio.bots.addToSpace(BOT, 'before.txt', Buffer.from('before'))
+    const send = deliver
+    deliver = async (bundle) => {
+      const result = await send(bundle)
+      const change =
+        kind === 'settings'
+          ? studio.bots.update(BOT, { description: 'Late edit' })
+          : studio.bots.addToSpace(BOT, 'late.txt', Buffer.from('late'))
+      await expect(change).rejects.toThrow(/mov|laptop/i)
+      return result
+    }
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(
+      await readFile(path.join(laptop.dir, 'bots', BOT, 'workspace', saved.path), 'utf8'),
+    ).toBe('before')
+  })
+
+  it.each(['in transit', 'after a timeout'])('keeps a same-size edit made %s', async (when) => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const file = path.join(dir, 'workspace', 'note.txt')
+    await writeFile(file, 'old')
+    if (when === 'in transit') {
+      const send = deliver
+      deliver = async (bundle) => {
+        const result = await send(bundle)
+        await writeFile(file, 'new')
+        return result
+      }
+    } else {
+      await loseReply()
+      await writeFile(file, 'new')
+      studio = await restart(studio, 'laptop')
+      laptop = await restart(laptop, 'studio')
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(dir)
+    expect(await has(studio)).toBe(false)
+    expectKept(studio)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    await studio.bots['storage'].deleteLeftDir(BOT)
+    expect(await readFile(file, 'utf8')).toBe('new')
+    expect(
+      await readFile(path.join(laptop.dir, 'bots', BOT, 'workspace', 'note.txt'), 'utf8'),
+    ).toBe('old')
+  })
+
+  it('keeps a file saved at the old path while the originals are being checked', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const space = path.join(dir, 'workspace')
+    const storage = studio.bots['storage']
+    const move = storage.renamePath.bind(storage)
+    const stub = vi.spyOn(storage, 'renamePath').mockImplementation(async (from, to) => {
+      await move(from, to)
+      if (from === dir) {
+        await mkdir(space, { recursive: true })
+        await writeFile(path.join(space, 'late.txt'), 'saved')
+      }
+    })
+    try {
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(dir)
+      await storage.deleteLeftDir(BOT)
+      expect(await readFile(path.join(space, 'late.txt'), 'utf8')).toBe('saved')
+      expect(await has(studio)).toBe(false)
+      expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    } finally {
+      stub.mockRestore()
+    }
+  })
+
+  it('protects the original settings and move id while waiting for a receipt', async () => {
+    const sent = await loseReply()
+    await expect(studio.bots.update(BOT, { name: 'Edited' })).rejects.toThrow(/laptop/)
+    studio = await restart(studio, 'laptop')
+    const send = deliver
+    deliver = async (bundle) => {
+      expect(bundle).toEqual(sent)
+      return send(bundle)
+    }
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+  })
+
+  it('sets aside settings saved directly on disk before writing the relocation', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const file = path.join(dir, 'bot.json')
+    const send = deliver
+    deliver = async (bundle) => {
+      const result = await send(bundle)
+      const config = JSON.parse(await readFile(file, 'utf8'))
+      await writeFile(file, JSON.stringify({ ...config, description: 'Local change' }))
+      return result
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(dir)
+    const saved = (await readdir(dir)).find((name) => name.startsWith('bot.edited-'))
+    expect(JSON.parse(await readFile(path.join(dir, saved!), 'utf8'))).toMatchObject({
+      description: 'Local change',
+    })
+    expect(await has(studio)).toBe(false)
+  })
+
+  it('keeps changed memory and role files on the source computer', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const memory = path.join(studio.dir, 'memory', BOT)
+    await mkdir(memory, { recursive: true })
+    await writeFile(path.join(memory, 'note.md'), 'old')
+    const send = deliver
+    deliver = async (bundle) => {
+      const result = await send(bundle)
+      await writeFile(path.join(memory, 'note.md'), 'new')
+      await writeFile(path.join(dir, 'ROLE.md'), 'changed')
+      return result
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(memory)
+    expect(await readFile(path.join(memory, 'note.md'), 'utf8')).toBe('new')
+    expect(await readFile(path.join(dir, 'ROLE.md'), 'utf8')).toBe('changed')
+    expect((await laptop.bots.get(BOT)).roleMarkdown).toBe('')
+  })
+
+  it('restores the chat media path after a stop while checking the original folders', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const memory = path.join(studio.dir, 'memory', BOT)
+    await mkdir(memory, { recursive: true })
+    await writeFile(path.join(dir, 'workspace', 'chart.png'), 'picture')
+    await writeFile(path.join(memory, 'note.md'), 'old')
+    cut = async (keep) => {
+      await keep()
+      throw new Error('Kettu stopped')
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Kettu stopped')
+    cut = null
+    await quit(studio)
+    await writeFile(path.join(memory, 'note.md'), 'new')
+    await rename(dir, dir + '.moving-out')
+    await rename(memory, memory + '.moving-out')
+    studio = await start('studio', 'laptop')
+    await vi.waitFor(async () => {
+      expect(await has(studio)).toBe(false)
+      expect(await readFile(path.join(dir, 'workspace', 'chart.png'), 'utf8')).toBe('picture')
+      expect(await readFile(path.join(memory, 'note.md'), 'utf8')).toBe('new')
+    })
+    expectKept(studio)
+  })
+
+  it('keeps files added before interrupted cleanup resumes on startup', async () => {
+    cut = async () => {
+      throw new Error('Kettu stopped')
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Kettu stopped')
+    cut = null
+    await quit(studio)
+    const file = path.join(studio.dir, 'bots', BOT, 'workspace', 'late.txt')
+    await writeFile(file, 'late')
+    studio = await start('studio', 'laptop')
+    await vi.waitFor(async () => {
+      expect(await has(studio)).toBe(false)
+      await expect(stat(path.join(studio.dir, 'bots', BOT, 'bot.json'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      })
+    })
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    expect(await readFile(file, 'utf8')).toBe('late')
+  })
+
   it('matches a move to its original sender and contents', async () => {
     const file = path.join(studio.dir, 'bots', BOT, 'workspace', 'note.txt')
     await writeFile(file, 'first')
     const bundle = await loseReply()
     await expect(laptop.bots.moveIn(bundle, 'another')).rejects.toThrow()
-    await writeFile(file, 'other')
-    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
-    expect(await readFile(file, 'utf8')).toBe('other')
-    await writeFile(file, 'first')
+    const changed = structuredClone(bundle)
+    const note = changed.workspace.find((item) => item.path === 'note.txt')!
+    note.data = Buffer.from('other').toString('base64')
+    await expect(laptop.bots.moveIn(changed, 'studio')).rejects.toThrow()
     await studio.bots.moveHome(BOT, 'laptop')
     expect(await has(studio)).toBe(false)
   })
@@ -691,6 +899,21 @@ describe('moving a Bot to another computer', () => {
     await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect((await attic.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('accepts a legacy transfer with plain files and no move id', async () => {
+    const send = deliver
+    deliver = async (bundle) => {
+      const bot = { ...bundle.bot }
+      Reflect.deleteProperty(bot, 'moveId')
+      const workspace = bundle.workspace.map(({ path, data }) => ({ path, data }))
+      return send(botMoveBundle({ ...bundle, bot, workspace }))
+    }
+    await writeFile(path.join(studio.dir, 'bots', BOT, 'workspace', 'legacy.txt'), 'old')
+    await studio.bots.moveHome(BOT, 'laptop')
+    const file = path.join(laptop.dir, 'bots', BOT, 'workspace', 'legacy.txt')
+    expect(await readFile(file, 'utf8')).toBe('old')
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
   })
 
   it('keeps an unrelated Bot with the same id separate', async () => {
@@ -1007,7 +1230,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
     await studio.bots.moveHome(BOT, 'laptop')
 
     expect(await has(studio)).toBe(false)
-    await expect(stat(path.join(studio.dir, 'bots', BOT))).rejects.toThrow()
+    expect(await readdir(srcSpace)).toEqual([])
 
     const dstSpace = path.join(laptop.dir, 'bots', BOT, 'workspace')
     expect(await readFile(path.join(dstSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho hi\n')
@@ -1026,7 +1249,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
     })
   })
 
-  it.each(['0.1.109', '0.2.14', '0.0.0', ''])(
+  it.each(['0.1.109', '0.2.14', '0.2.15', '0.2.16', '0.2.17', '0.0.0', ''])(
     'refuses before sending any bytes without a verified Yuyu version (%s)',
     async (otherVersion) => {
       await quit(studio)
