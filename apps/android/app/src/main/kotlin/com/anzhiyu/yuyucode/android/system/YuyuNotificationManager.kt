@@ -225,6 +225,13 @@ class YuyuNotificationManager(
         fun typedAnswerNotificationId(hostId: String, sessionId: String, requestId: String): Int =
             "typed:$hostId:$sessionId:$requestId".hashCode()
 
+        // PendingIntent matches data, not extras. A tap awaiting unlock must keep its original target.
+        private fun answerTarget(hostId: String, sessionId: String, requestId: String, option: String? = null): Uri =
+            Uri.Builder().scheme("app").authority(YuyuBrand.APPLICATION_ID)
+                .appendPath("answer").appendPath(hostId).appendPath(sessionId).appendPath(requestId)
+                .apply { if (option != null) appendPath(option) }
+                .build()
+
         /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
         fun quickActionPendingIntent(
             context: Context,
@@ -238,7 +245,7 @@ class YuyuNotificationManager(
         ): PendingIntent {
             val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                 this.action = action
-                identifyWaitingRequest(hostId, sessionId, requestId, optionId)
+                data = answerTarget(hostId, sessionId, requestId, optionId)
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1617,7 +1624,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_CHOICE
-            identifyWaitingRequest(hostId, sessionId, requestId, choiceIndex.toString())
+            data = answerTarget(hostId, sessionId, requestId, choiceIndex.toString())
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1645,7 +1652,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_REPLY
-            identifyWaitingRequest(hostId, sessionId, requestId)
+            data = answerTarget(hostId, sessionId, requestId)
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
