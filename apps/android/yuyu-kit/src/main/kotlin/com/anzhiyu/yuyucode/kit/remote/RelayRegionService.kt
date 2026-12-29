@@ -560,6 +560,7 @@ class RelayRegionService(
     @Volatile
     private var preference: RelayPreference = initialPreference
     private var active: Boolean = false
+    @Volatile
     private var activeGeneration: Long = 0L
     private var foreground: Boolean = false
     private var tickerJob: Job? = null
@@ -1035,6 +1036,14 @@ class RelayRegionService(
     internal suspend fun authorizedForDial(endpoint: RelayEndpoint): RelayEndpoint? {
         if (!endpoint.sendsToken || isBarred(endpoint.origin)) return null
         return authorized(listOf(endpoint), forDial = true).firstOrNull()
+    }
+
+    internal fun dialGeneration(): Long = activeGeneration
+
+    /** Renewing a grant does not end a sign-in or invalidate a socket already using it. */
+    internal suspend fun dialCurrent(generation: Long?, sent: String? = null): Boolean = mutex.withLock {
+        generation == activeGeneration && currentLoginLocked() &&
+            (sent == null || fingerprint(sent) !in refusedGrants)
     }
 
     private suspend fun authorized(

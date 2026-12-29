@@ -430,6 +430,52 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a node renewal during open or before joined keeps the authorized socket`() {
+        for (duringOpen in listOf(true, false)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            val previous = cloud.grants.get().getValue("jp-1")
+            val fresh = previous.copy(token = previous.token + "new")
+            suspend fun renew() {
+                cloud.grants.set(cloud.grants.get() + ("jp-1" to fresh))
+                cloud.clock.addAndGet(3_100_000L)
+                service.token()
+                while (service.authorizedForDial(node)?.token != fresh.token) delay(5)
+            }
+            val sent = mutableListOf<String>()
+            var closed = false
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { _, _ ->
+                    object : RelaySocket by JoiningSocket(0) {
+                        override suspend fun open() {
+                            if (duringOpen) renew()
+                        }
+                        override fun send(message: RelaySocketMessage) {
+                            sent.add((message as RelaySocketMessage.Text).text)
+                        }
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (!duringOpen) renew()
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                        override fun close() { closed = true }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(node) to RelayRoutingMode.AUTO },
+            )
+            assertEquals(listOf(Relay.connectMessage(if (duringOpen) fresh.token else previous.token)), sent)
+            assertFalse(closed)
+            val joined = outcome.result as RelayDialResult.Joined
+            assertEquals(node.origin, joined.relay)
+            joined.socket.close()
+        }
+    }
+
+    @Test
     fun `opening rechecks the grant and a late rejection cannot clear its replacement`() = withCloud { cloud ->
         val service = cloud.service
         service.setForeground(false)

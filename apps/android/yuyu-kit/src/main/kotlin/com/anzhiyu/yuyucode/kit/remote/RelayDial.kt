@@ -194,6 +194,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
         if (canUseOfficial) token(refused) else null
     }
+    val generation = regions?.dialGeneration()
     var shared = credential(null)
     var refreshed = false
     var expiredResult: RelayDialResult = RelayDialResult.Unreachable
@@ -203,7 +204,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         val result = RelayDial.dial(
             relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs,
             staggerMs = autoStaggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
-            expiredResult = expiredResult,
+            expiredResult = expiredResult, generation = generation,
             allowAfterToken = { endpoint ->
                 allowAfterToken(endpoint) && regions?.availableAfterToken(endpoint, endpoints, comparing) != false
             },
@@ -241,7 +242,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
  */
 object RelayDial {
     private sealed class DialEvent {
-        class Joined(val socket: RelaySocket, val endpoint: RelayEndpoint, val tierIndex: Int) : DialEvent()
+        class Joined(val socket: RelaySocket, val endpoint: RelayEndpoint, val tierIndex: Int, val sent: String?) : DialEvent()
         data class Settled(
             val refusal: RelayRefusal?,
             val pinMismatch: Boolean = false,
@@ -310,6 +311,7 @@ object RelayDial {
         open: (String, String?) -> RelaySocket,
         attempted: (String, RelayAttempt) -> Unit,
         expiredResult: RelayDialResult = RelayDialResult.Unreachable,
+        generation: Long? = regions?.dialGeneration(),
         allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     ): RelayDialResult {
         if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
@@ -366,6 +368,14 @@ object RelayDial {
                     val current = regions.authorizedForDial(endpoint) ?: return null
                     currentCoroutineContext().ensureActive()
                     return current.takeIf { permitted(it) }
+                }
+
+                // The grant may rotate in flight. Its destination, pin and sign-in must not.
+                suspend fun recheck(endpoint: RelayEndpoint, previous: String?): RelayEndpoint? {
+                    val current = authorized(endpoint) ?: return null
+                    if (!endpoint.sendsToken || regions == null) return current
+                    if (previous?.let(Relay::nodeOfToken) != current.token?.let(Relay::nodeOfToken)) return null
+                    return current.takeIf { regions.dialCurrent(generation, previous) && permitted(it) }
                 }
 
                 fun launchAttempt(
@@ -457,7 +467,7 @@ object RelayDial {
                         currentCoroutineContext().ensureActive()
                         socket.open()
                         // A grant can expire or be replaced while the socket opens.
-                        val current = authorized(opening)
+                        val current = recheck(opening, opening.token ?: officialToken)
                         if (current == null) {
                             socket.close()
                             return@launch skip()
@@ -520,13 +530,14 @@ object RelayDial {
                             val msg = socket.receive()
                             if (msg is RelaySocketMessage.Text && Relay.isJoined(msg.text)) {
                                 // Check in this attempt so a busy region service cannot hold up another winner.
-                                val current = authorized(opening)
-                                if (current == null || (endpoint.sendsToken && current.token != sentNodeToken)) {
+                                val sent = sentNodeToken ?: sentMainToken
+                                val current = recheck(opening, sent)
+                                if (current == null) {
                                     socket.close()
                                     return@launch skip()
                                 }
                                 report(RelayAttempt.JOINED)
-                                if (!events.trySend(DialEvent.Joined(socket, current, tierIndex)).isSuccess) {
+                                if (!events.trySend(DialEvent.Joined(socket, current, tierIndex, sent)).isSuccess) {
                                     socket.close()
                                 }
                                 return@launch
@@ -616,8 +627,7 @@ object RelayDial {
                 suspend fun accept(joined: DialEvent.Joined): Boolean {
                     var accepted = false
                     try {
-                        val current = authorized(joined.endpoint)
-                        accepted = current != null && current.token == joined.endpoint.token
+                        accepted = recheck(joined.endpoint, joined.sent) != null
                         return accepted
                     } finally {
                         if (!accepted) joined.socket.close()
