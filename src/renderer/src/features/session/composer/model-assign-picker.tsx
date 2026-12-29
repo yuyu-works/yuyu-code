@@ -593,7 +593,7 @@ export function ModelAssignPopover({
     return false
   }, [modePanelOpen, closeModePanel, onEscapeMenu])
 
-  const showModeRow = !inBotChat && targetModes.allModes.length > 0
+  const showModeRow = !inBotChat && targetModes.allowedModes.length > 0
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id, activeAgentForMode) : 'asks'
   const modeIsFull = effectiveMode
     ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id, activeAgentForMode)

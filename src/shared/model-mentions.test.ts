@@ -308,6 +308,17 @@ describe('model-mentions', () => {
     })
     expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
 
+    const onlyFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi~work',
+      targetConfig: [
+        { ...kimiConfig[0]!, value: 'auto', choices: [{ value: 'auto', name: 'Auto' }] },
+      ],
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(onlyFull.allowedModes).toEqual([])
+    expect(onlyFull.inheritedMode).toBeNull()
+
     const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
     const kimiUnderFull = resolveTargetAgentModes({
       targetAgentId: 'kimi',

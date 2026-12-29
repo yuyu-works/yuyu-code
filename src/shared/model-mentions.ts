@@ -180,7 +180,8 @@ export function resolveTargetAgentModes(input: {
 
   return {
     allModes: allFromOptions,
-    allowedModes: allowedModes.length > 0 ? allowedModes : allFromOptions,
+    // yuyu: A partial Kimi menu can contain only auto. Do not put it back above the ceiling.
+    allowedModes: allowedModes.length > 0 || targetHarness === 'kimi' ? allowedModes : allFromOptions,
     inheritedMode: defaultChoice,
   }
 }
