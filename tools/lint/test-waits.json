@@ -155,7 +155,7 @@
   "src/main/browser/views.test.ts": 4,
   "src/main/clipboard-text.test.ts": 2,
   "src/main/island-notices.test.ts": 1,
-  "src/main/island-snapshot.test.ts": 5,
+  "src/main/island-snapshot.test.ts": 4,
   "src/main/json-file.test.ts": 2,
   "src/main/native-plugins/host.test.ts": 5,
   "src/main/remote-desktop/clipboard.test.ts": 1,

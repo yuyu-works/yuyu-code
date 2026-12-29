@@ -784,6 +784,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     rmSync(tempDir, { recursive: true, force: true })
   })
 
@@ -1088,6 +1089,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   )
 
   it('keeps exporting snapshot on macOS after notch helper turns off, and disconnects when snapshotEnabled turns off', async () => {
+    vi.useFakeTimers()
     let clock = NOW
     let islandEnabled = true
     let snapshotOn = true
@@ -1166,10 +1168,11 @@ describe('IslandBridge snapshot integration across platforms', () => {
       `${JSON.stringify({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '0.1.112' })}\n`,
     )
     for (const listener of stdoutListeners) listener(readyChunk)
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(30)
     await writer.flush()
 
     expect(bridge.showing()).toBe(true)
+    expect(bridge.state()).toEqual({ state: 'running' })
     const whileRunning = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
     expect(whileRunning.summary.running).toBe(1)
 
@@ -1177,6 +1180,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     islandEnabled = false
     bridge.settingsChanged()
     expect(bridge.showing()).toBe(false)
+    expect(bridge.state()).toEqual({ state: 'off' })
     expect(closedConnections).toBe(0)
 
     clock += 5_000
@@ -1184,7 +1188,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       type: 'session.summary',
       summary: { ...session, status: 'ready', attention: 'unread' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(30)
     await writer.flush()
 
     const afterHelperOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
@@ -1201,7 +1205,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       type: 'session.summary',
       summary: { ...session, status: 'running', attention: 'none' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(30)
     await writer.flush()
 
     const afterSnapshotOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
@@ -1273,6 +1277,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   })
 
   it('sends display preference in hello, pushes live display updates, and forwards windowDisplay', async () => {
+    const status = vi.fn()
     let display:
       | { mode: 'follow' }
       | { mode: 'cursor' }
@@ -1308,7 +1313,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       open: () => {},
       updateStatus: () => null,
       noticeAction: () => {},
-      status: () => {},
+      status,
       log: { info: () => {}, warn: () => {}, error: () => {} },
     })
 
@@ -1317,6 +1322,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     await Promise.resolve()
     expect(written[0]?.type).toBe('hello')
     expect(written[0]?.display).toEqual({ mode: 'follow' })
+    expect(bridge.state()).toEqual({ state: 'starting' })
 
     const readyChunk = new TextEncoder().encode(
       `${JSON.stringify({
@@ -1328,6 +1334,8 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
     for (const listener of stdoutListeners) listener(readyChunk)
 
+    expect(bridge.state()).toEqual({ state: 'running', supportsDisplay: true })
+    expect(status).toHaveBeenLastCalledWith(bridge.state())
     display = { mode: 'cursor' }
     bridge.settingsChanged()
     expect(
@@ -1355,6 +1363,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
 
     bridge.quit()
+    expect(status).toHaveBeenLastCalledWith({ state: 'off' })
   })
 
   it('reconciles style/display changes made during handshake and replays cached windowDisplay on ready', async () => {
@@ -1485,6 +1494,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
     )
     for (const listener of stdoutListeners) listener(readyChunk)
 
+    expect(bridge.state()).toEqual({ state: 'running' })
     display = { mode: 'cursor' }
     bridge.settingsChanged()
     bridge.windowDisplayChanged(1)
