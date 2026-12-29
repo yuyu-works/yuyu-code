@@ -2,7 +2,7 @@
 // secrets isolated in `SshSecretsStore` and emits safe snapshots to clients and agent-host.
 
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, realpath, stat } from 'node:fs/promises'
+import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -41,10 +41,7 @@ import {
   type SshServerSource,
   type SshServerUpsertInput,
   type SshSignInMode,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   type SshSyncCredentialHint,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   type SshSyncCredentialIssue,
   type SshTestResult,
   type SshTrustHostKeyEntry,
@@ -68,11 +65,7 @@ import {
   sshKnownHostsFile,
   upsertYuyuKnownHost,
 } from './ssh-known-hosts'
-import {
-  inspectLocalSshKeyFile,
-  resolveLocalSshKeyPath,
-  sshKeyFileErrorMessage,
-} from './ssh-key-file'
+import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import type { SshSecretsStore } from './ssh-secrets'
 import { stamped } from '@shared/file-stamp'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
@@ -825,8 +818,6 @@ export class SshVault {
               ? undefined
               : existing?.syncCredentialIssue
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
     const hint =
       options?.syncCredentialHint !== undefined
         ? credentialHint(options.syncCredentialHint)
@@ -834,7 +825,6 @@ export class SshVault {
           ? this.previousLogin(existing)
           : existing?.syncCredentialHint
     const adopted = selected && selected.id === hint?.id && isPortableSshAuthType(selected.authType)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const record: ManagedSshServer = {
       id: targetId,
       alias,
@@ -852,10 +842,7 @@ export class SshVault {
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
       ...(syncCredentialIssue ? { syncCredentialIssue } : {}),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
       ...(hint && !adopted ? { syncCredentialHint: hint } : {}),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       ...(hostKey ? { hostKey: { ...hostKey } } : {}),
       ...(existing?.remoteOs && !endpointChanged ? { remoteOs: existing.remoteOs } : {}),
       ...(existing?.remoteOsLabel && !endpointChanged
@@ -1226,32 +1213,17 @@ export class SshVault {
     // Changing a credential's authType allocates a new ID so two synced devices never associate
     // the same ID with conflicting types (e.g. managed_key vs host-local key_file).
     const authTypeChanged = existing !== undefined && existing.authType !== input.authType
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    const existingUsedByServer =
-      authTypeChanged &&
-      this.servers.some(
-        (s) =>
-          !s.deletedAt && s.credentialId === existing.id && serverSignInMode(s) !== 'ssh_config',
-=======
     const usedByServer = (id: string): boolean =>
       this.servers.some(
         (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       )
     // Converting a secret-backed credential requires a writable secrets store so old secret
     // material cannot be left orphaned when retiring or replacing it.
     if (authTypeChanged && credentialMayStoreSecret(existing) && this.secrets.isReadOnly()) {
       this.secrets.assertWritable()
     }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    const retireExisting = authTypeChanged && !existingUsedByServer
-
-    if (
-      (!existing || (authTypeChanged && !retireExisting)) &&
-=======
     if (
       (!existing || (authTypeChanged && usedByServer(existing.id))) &&
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       this.activeCredentialCount() >= MAX_SSH_CREDENTIALS
     ) {
       throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
@@ -1315,11 +1287,9 @@ export class SshVault {
       keyFilePath = normalizedPath
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
-      let effectivePassphrase: string | undefined
       if (nextPassphrase) {
         await this.secrets.set(id, { passphrase: nextPassphrase })
         hasPassphrase = true
-        effectivePassphrase = nextPassphrase
       } else if (clearPassphrase || !editingExistingKeyFile) {
         if (
           !authTypeChanged &&
@@ -1331,26 +1301,9 @@ export class SshVault {
       } else {
         // Editing an existing key_file credential without providing or clearing a passphrase:
         // preserve any saved passphrase rather than deleting it.
-        const savedPassphrase = this.secrets.isReadOnly()
-          ? undefined
-          : this.secrets.get(id)?.passphrase
         hasPassphrase = this.secrets.isReadOnly()
           ? Boolean(existing.hasPassphrase)
-          : Boolean(savedPassphrase)
-        effectivePassphrase = savedPassphrase
-      }
-      // Best-effort derive public key fingerprint for display (encrypted keys without passphrase skip).
-      const resolvedKeyPath = resolveLocalSshKeyPath(normalizedPath)
-      if (resolvedKeyPath) {
-        try {
-          const pem = await readFile(resolvedKeyPath, 'utf8')
-          const { deriveSshKeyFingerprint } = await import('./ssh-key-parse')
-          const derived = deriveSshKeyFingerprint(pem, effectivePassphrase)
-          keyAlgorithm = derived.algorithm
-          keyFingerprint = derived.fingerprint
-        } catch {
-          // Leave fingerprint undefined when encrypted key cannot be decrypted without passphrase.
-        }
+          : Boolean(this.secrets.get(id)?.passphrase)
       }
     } else if (input.authType === 'ssh_agent') {
       const provider: SshAgentProvider = input.agentProvider ?? 'system'
@@ -1415,11 +1368,6 @@ export class SshVault {
       updatedAt: now,
     }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    const prevMeta =
-      !authTypeChanged && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
-    const prevRetiredUpdatedAt = retireExisting && existing ? existing.updatedAt : undefined
-=======
     // yuyu: A bookmark may have picked the old login while the new key file was being checked.
     const retireExisting =
       authTypeChanged &&
@@ -1430,16 +1378,11 @@ export class SshVault {
       !authTypeChanged && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
     const prevRetiredUpdatedAt = retireExisting ? existing.updatedAt : undefined
     const retireSecret = retireExisting ? this.secrets.prepareDeletion(existing.id) : undefined
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     if (!authTypeChanged && existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      if (retireExisting && existing) {
-=======
       if (retireExisting) {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         existing.deletedAt = now
         existing.updatedAt = now
       }
@@ -1455,21 +1398,13 @@ export class SshVault {
       } else {
         const idx = this.credentials.indexOf(meta)
         if (idx >= 0) this.credentials.splice(idx, 1)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        if (retireExisting && existing && existing.deletedAt === now) {
-=======
         if (retireExisting && existing.deletedAt === now) {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           delete existing.deletedAt
           if (prevRetiredUpdatedAt !== undefined) existing.updatedAt = prevRetiredUpdatedAt
         }
       }
       throw error
     }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    if (retireExisting && existing && !this.secrets.isReadOnly()) {
-      await this.secrets.delete(existing.id)
-=======
     // yuyu: Sync can restore the metadata or replace the secret independently during the write.
     if (
       retireExisting &&
@@ -1478,7 +1413,6 @@ export class SshVault {
       !this.secrets.isReadOnly()
     ) {
       await retireSecret?.()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     return { ...meta }
   }

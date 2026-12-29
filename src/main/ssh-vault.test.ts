@@ -787,13 +787,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(afterClear.hasPassphrase).toBe(false)
     expect(secrets.has(created.id)).toBe(false)
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    // 6. Converting a managed_key credential to key_file allocates a new ID so synced devices
-    // never collide on the same ID with mismatched auth types (#13476), and derives fingerprint.
-=======
     // 6. Converting a managed_key credential to key_file allocates a new ID.
     // yuyu: Keep local key inspection unchanged, without another file read for a fingerprint.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const managed = await vault.upsertCredential({
       name: 'managed-to-keyfile',
       authType: 'managed_key',
@@ -812,7 +807,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(converted.id).not.toBe(managed.id)
     expect(converted.authType).toBe('key_file')
     expect(converted.hasPassphrase).toBe(false)
-    expect(converted.keyFingerprint).toMatch(/^SHA256:/)
+    expect(converted.keyFingerprint).toBeUndefined()
     expect(secrets.has(managed.id)).toBe(false)
 
     // When a server still references the old credential, changing authType allocates a new ID
@@ -976,11 +971,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
 
     // Incoming synced credential must refuse to overwrite an active host-local credential with
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     // the same ID (#13476).
-=======
-    // the same ID.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     await expect(
       vault.upsertSyncedCredential({
         id: localAgent.id,
