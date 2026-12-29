@@ -113,7 +113,7 @@ describe("a Bot's chat rows", () => {
     setSession('a3', { ...helper, parentId: 'bot-main', bot: undefined })
     const { row, botRow } = await mount()
     expect(badge(row('second'))?.textContent).toBe('2')
-    expect(badge(row('Main chat'))?.textContent).toBe('1')
+    expect(badge(row('main'))?.textContent).toBe('1')
     expect(badge(row('new'))).toBeNull()
     expect(badge(botRow())).toBeNull()
     expand(false)
@@ -162,7 +162,10 @@ describe("a Bot's chat rows", () => {
   })
 
   it('keep project work reachable under a Bot with one chat (#9679, #12797)', async () => {
-    patchBot({ chats: [chat('main', 'bot-main', 'main')], showWorkInProjects: true })
+    patchBot({
+      chats: [{ ...chat('main', 'bot-main', 'main'), title: '' }],
+      showWorkInProjects: true,
+    })
     const { container, row } = await mount()
     const toggle = () => container.querySelector('.kettu-bot-row__expand')
     expect(toggle()).toBeNull()
@@ -365,15 +368,15 @@ describe("a Bot's chat rows", () => {
     const three = many.slice(0, 3)
     patchBot({ chats: [chat('main', 'bot-main', 'main'), ...three] })
     const { container } = await mount()
-    expect(titles(container)).toEqual(['Main chat', 'c2', 'c1', 'c0'])
+    expect(titles(container)).toEqual(['main', 'c2', 'c1', 'c0'])
     act(() => moveListedBotChat(BOT_ID, botListOf(three), 'c0', 'c2'))
-    expect(titles(container)).toEqual(['Main chat', 'c0', 'c2', 'c1'])
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
     patchBot({
       chats: [chat('main', 'bot-main', 'main'), ...three.map((c) => ({ ...c, updatedAt: 99 }))],
     })
-    expect(titles(container)).toEqual(['Main chat', 'c0', 'c2', 'c1'])
+    expect(titles(container)).toEqual(['main', 'c0', 'c2', 'c1'])
     act(() => sortBotChatsByActivity(BOT_ID))
-    expect(titles(container)).toEqual(['Main chat', 'c0', 'c1', 'c2'])
+    expect(titles(container)).toEqual(['main', 'c0', 'c1', 'c2'])
   })
 
   it('hides idle paused Bots with a quiet restore row, keeps waiting/finishing paused Bots, and preserves open selection (#9787)', async () => {

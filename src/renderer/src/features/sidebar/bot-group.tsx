@@ -1756,12 +1756,14 @@ function BotSubChats({
   ) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
     const isDefault = defaultChat?.id === chat.id
-    // The main chat keeps its role label unless the user explicitly renamed it.
-    const title = isDefault
-      ? chat.titleManuallySet && chat.title
-        ? chat.title
-        : t('chats.main')
-      : titleOf(chat)
+    // Older hosts sometimes copied a dispatched task's title onto its originating chat.
+    const taskTitle =
+      isDefault &&
+      !chat.titleManuallySet &&
+      requests.some(
+        (req) => req.title === chat.title && botRequestChatSession(bot, req) === chat.sessionId,
+      )
+    const title = isDefault && (!chat.title || taskTitle) ? t('chats.main') : titleOf(chat)
     const selected = viewing && activeChatId === chat.id
     const isWaiting =
       (summary?.permissionCount ?? 0) > 0 ||
