@@ -8,19 +8,13 @@
 //   workflows, or unranked harnesses), Full access is never inherited automatically and the child
 //   stays capped to STARTED_MAX (3) and the target agent's configured start mode.
 
-import {
-  ANTIGRAVITY_FULL_ACCESS,
-  FULL_ACCESS_MODES,
-  QODER_MODES,
-  harnessOf,
-  isFullAccessMode,
-  type AgentId,
-  type HarnessId,
-} from '@shared/agents'
+import { ANTIGRAVITY_FULL_ACCESS, QODER_MODES, type HarnessId } from '@shared/agents'
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
   isRankedHarness,
+  isUnrankedFullAccessMode,
+  safeUnrankedModeFrom,
   normalizeModeAlias,
   permissionModeRank,
   type ModeRank,
@@ -44,6 +38,14 @@ import {
 import { named, translateEnglish } from './i18n'
 import { DEFAULT_OMP_MODE, OMP_MODE_KEYS, OMP_MODES, type OmpMode } from './acp/omp-access'
 import { DEFAULT_PI_MODE, PI_MODE_KEYS, PI_MODES, type PiMode } from './pi/options'
+
+export {
+  isSafeUnrankedMode,
+  isUnrankedFullAccessMode,
+  safeUnrankedModeFrom,
+  starterRank,
+  unrankedModeAllowed,
+} from '@shared/permission-modes'
 
 export { FULL_ACCESS_RANK, fullAccessModeId, normalizeModeAlias, type ModeRank, type RankedHarness }
 
@@ -124,27 +126,6 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
 // A plan mode ends its turn waiting for the user to approve the plan.
 const PLAN_MODE = 'plan'
 
-// Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority
-// (preferring non-plan asking modes over plan when both are offered).
-const SAFE_UNRANKED_ASKING_MODES: readonly string[] = [
-  'default',
-  'ask',
-  'read-only',
-  'read_only',
-  'readonly',
-]
-const SAFE_UNRANKED_MODES: readonly string[] = [...SAFE_UNRANKED_ASKING_MODES, PLAN_MODE]
-
-const UNRANKED_FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
-  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
-  'full_access',
-  'fullaccess',
-  'full access',
-  'always-approve',
-  'always_approve',
-  'bypass',
-])
-
 export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)
 }
@@ -162,65 +143,9 @@ export function unrankedCeiling(
   return Math.min(starter ?? maxRank, maxRank) as ModeRank
 }
 
-/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
-export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
-  const trimmed = mode.trim()
-  const lower = trimmed.toLowerCase()
-  if (agent !== undefined && harnessOf(agent) === 'kimi') {
-    if (lower === 'auto') return true
-    if (lower === 'yolo') return false
-  }
-  return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
-}
-
-/** Whether an unranked harness mode id is an explicit read-only or asking mode. */
-export function isSafeUnrankedMode(mode: string): boolean {
-  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
-}
-
-/**
- * Whether an unranked harness mode id is allowed under `ceiling`:
- * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
- *   mode is allowed.
- * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
- *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
- *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
- */
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
-  if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode, agent)) return false
-  return isSafeUnrankedMode(mode)
-}
-
-/**
- * Picks the safest offered mode from an unranked harness's choices when clamping a restricted
- * sub-session (preferring non-plan asking modes such as `default`/`ask`/`read-only` over `plan`).
- */
-export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
-  for (const preferred of SAFE_UNRANKED_MODES) {
-    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
-    if (matched !== undefined) return matched
-  }
-  return null
-}
-
 /** A mode's rank, or null for one Kettu does not know. */
 export function modeRank(harness: RankedHarness, mode: string): ModeRank | null {
   return permissionModeRank(harness, mode)
-}
-
-/**
- * The rank a starter's mode holds the sessions it starts to: planning, a missing mode and one Kettu
- * does not know count as asking. Null for a starter whose modes Kettu cannot rank.
- */
-export function starterRank(
-  harness: HarnessId,
-  mode: string | undefined,
-  planning: boolean,
-): ModeRank | null {
-  if (!isRanked(harness)) return null
-  if (planning || mode === undefined) return 1
-  return modeRank(harness, mode) ?? 1
 }
 
 /**

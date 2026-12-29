@@ -6,7 +6,7 @@ import { nameWords } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
-import { MODE_GLYPH, kimiModeLabel, modeLook, nextMode } from './modes'
+import { MODE_GLYPH, modeLook, nextMode } from './modes'
 import { useOptionNames } from './option-names'
 import { useSelectPick, type Select } from './use-pick'
 
@@ -84,7 +84,7 @@ export function useModeControl(
     const note = pending && choice.value === pending.value && pendingHint ? pendingHint : undefined
     return {
       id: choice.value,
-      label: kimiModeLabel(choice.value, agentId) ?? names.choice(nameWords(choice)),
+      label: names.choice(nameWords(choice)),
       icon: <Glyph icon={MODE_GLYPH[look]} />,
       ...(note ? { note } : {}),
       ...(look === 'full' ? { tone: 'alert' as const } : {}),

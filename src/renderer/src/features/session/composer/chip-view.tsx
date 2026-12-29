@@ -39,7 +39,7 @@ import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
-import { MODE_GLYPH, kimiModeLabel, modeLook } from './modes'
+import { MODE_GLYPH, modeLook } from './modes'
 import { sessionMentionHost, useSessionMentionDeleted } from './session-mentions'
 import { useLevelName } from './level-name'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -309,8 +309,7 @@ function ModelBody({
   const hostId = useGitHostId()
   const dot = useAgentDot(chip.model.agentId, hostId)
   const modeId = chip.model.mode ?? null
-  const modeLabel =
-    kimiModeLabel(modeId ?? undefined, chip.model.agentId) ?? chip.model.modeLabel ?? modeId
+  const modeLabel = chip.model.modeLabel ?? modeId
   const look = modeId ? modeLook(modeId, chip.model.agentId) : null
   const modeIsFull = Boolean(
     modeId && (look === 'full' || isFullAccessMode(modeId, chip.model.agentId)),

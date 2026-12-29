@@ -114,7 +114,7 @@ import {
 } from '@renderer/stores/worktree-choice'
 import { readWorktreeSettings } from '@renderer/stores/worktree-settings'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { MODE_GLYPH, kimiModeLabel, modeLook } from '../composer/modes'
+import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { openWorkflowMarketplace } from '../new-session/open-task'
@@ -1465,11 +1465,9 @@ function PermissionPicker({
   const inheritedName = effective
     ? effective.planning
       ? t('workflow.permission.modes.ask.name')
-      : (kimiModeLabel(effective.value, sourceAgentId) ??
-        sourceConfig
+      : (sourceConfig
           ?.find((o) => o.id === effective.optionId)
-          ?.choices?.find((c) => c.value === effective.value)?.name ??
-        effective.value)
+          ?.choices?.find((c) => c.value === effective.value)?.name ?? effective.value)
     : null
   const inheritedLook = effective
     ? modeLook(effective.planning ? 'default' : effective.value, sourceAgentId)

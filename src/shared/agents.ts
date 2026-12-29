@@ -318,10 +318,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
 
 export function isFullAccessMode(value: string | boolean | undefined, agent?: AgentId): boolean {
   if (typeof value !== 'string') return false
-  if (agent !== undefined && harnessOf(agent) === 'kimi') {
-    if (value === 'auto') return true
-    if (value === 'yolo') return false
-  }
+  if (value === 'auto' && agent !== undefined && harnessOf(agent) === 'kimi') return true
   return FULL_ACCESS_MODES.includes(value)
 }
 

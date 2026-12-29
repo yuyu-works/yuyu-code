@@ -41,7 +41,7 @@ import {
   type AddModelMentionInput,
   type TargetAgentModes,
 } from './model-mentions'
-import { MODE_GLYPH, kimiModeLabel, modeLook, nextMode } from './modes'
+import { MODE_GLYPH, modeLook, nextMode } from './modes'
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return false
@@ -314,9 +314,7 @@ function PermissionModePanelBody({
                 <Glyph icon={MODE_GLYPH[look]} size={15} />
               </span>
               <span className="kettu-assign-mode-panel__text">
-                <span className="kettu-assign-mode-panel__name">
-                  {kimiModeLabel(choice.id, agentId) ?? nameWords(choice)}
-                </span>
+                <span className="kettu-assign-mode-panel__name">{nameWords(choice)}</span>
                 {isInherited && !disabled && (
                   <span className="kettu-assign-mode-panel__note">
                     {t('mentions.modelAssignInherited')}
@@ -637,9 +635,7 @@ export function ModelAssignPopover({
         </span>
         <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
         <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
-          {effectiveMode
-            ? (kimiModeLabel(effectiveMode.id, activeAgentForMode) ?? nameWords(effectiveMode))
-            : ''}
+          {effectiveMode ? nameWords(effectiveMode) : ''}
         </span>
         <span className="kettu-assign-mode-chev" aria-hidden="true">
           <Glyph icon={ArrowRight01Icon} size={13} />

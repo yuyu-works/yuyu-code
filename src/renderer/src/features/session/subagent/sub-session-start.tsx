@@ -7,7 +7,7 @@ import { choiceWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { MODE_GLYPH, kimiModeLabel, modeLook } from '../composer/modes'
+import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { useSessionView } from '../use-thread'
 
 /**
@@ -28,10 +28,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
   if (!parent) return null
   const mode = config?.find((option) => option.category === 'mode' && option.type === 'select')
   const modeValue = typeof mode?.value === 'string' ? mode.value : undefined
-  const modeLabel =
-    modeValue !== undefined
-      ? (kimiModeLabel(modeValue, childAgentId) ?? choiceWords(mode, modeValue) ?? modeValue)
-      : null
+  const modeLabel = modeValue !== undefined ? (choiceWords(mode, modeValue) ?? modeValue) : null
   const look = modeValue !== undefined ? modeLook(modeValue, childAgentId) : null
   return (
     <div className="mb-4 flex items-center gap-2 rounded-tile bg-subtle px-2.5 py-2 text-hint text-secondary [--agent-dot-ring:var(--bg-subtle)]">

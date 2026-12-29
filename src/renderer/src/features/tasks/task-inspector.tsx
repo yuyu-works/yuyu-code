@@ -42,7 +42,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { MODE_GLYPH, kimiModeLabel, modeLook } from '@renderer/features/session/composer/modes'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
 import { ModelWords } from '@renderer/features/agents/model-words'
@@ -651,9 +651,7 @@ function StepDetailBody({
       })
     : taskPermissionLevel
       ? t(`session:workflow.permission.modes.${taskPermissionLevel}.name`)
-      : (kimiModeLabel(view.permission?.mode, view.permission?.agentId) ??
-        view.permission?.mode ??
-        t('inspector.permissionDefault'))
+      : (view.permission?.mode ?? t('inspector.permissionDefault'))
   const variant =
     summary.state === 'done'
       ? 'success'

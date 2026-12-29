@@ -5,7 +5,7 @@ import type { PendingConfig } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { MODE_GLYPH, kimiModeLabel, modeLook } from './modes'
+import { MODE_GLYPH, modeLook } from './modes'
 import { Notice } from './notice'
 
 /**
@@ -13,7 +13,7 @@ import { Notice } from './notice'
  */
 export function ModeSwitchStrip({
   pending,
-  modeName: name,
+  modeName,
   agentId,
   onCancel,
 }: {
@@ -27,7 +27,6 @@ export function ModeSwitchStrip({
 }) {
   const { t } = useTranslation('composer')
   const look = modeLook(pending.value, agentId)
-  const modeName = kimiModeLabel(pending.value, agentId) ?? name
   const message =
     pending.wait === 'restarting'
       ? t('controls.modeSwitching', { mode: modeName })

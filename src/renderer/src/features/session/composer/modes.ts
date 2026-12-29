@@ -9,8 +9,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { i18n } from '@renderer/lib/i18n'
-import { harnessOf, isFullAccessMode, type AgentId } from '@shared/agents'
+import { isFullAccessMode, type AgentId } from '@shared/agents'
 
 export type ModeLook = 'asks' | 'edits' | 'plan' | 'auto' | 'full'
 
@@ -39,16 +38,7 @@ const LOOKS: Record<string, ModeLook> = {
 
 export function modeLook(value: string | undefined, agent?: AgentId): ModeLook {
   if (isFullAccessMode(value, agent)) return 'full'
-  if (value === 'yolo' && agent !== undefined && harnessOf(agent) === 'kimi') return 'auto'
   return (value !== undefined && Object.hasOwn(LOOKS, value) && LOOKS[value]) || 'asks'
-}
-
-// yuyu: Older hosts can send literal Auto and YOLO labels. Keep the wire values intact.
-export function kimiModeLabel(value: string | undefined, agent?: AgentId): string | undefined {
-  if (!agent || harnessOf(agent) !== 'kimi') return undefined
-  if (value === 'auto') return i18n.t('session:workflow.permission.modes.full-access.name')
-  if (value === 'yolo') return i18n.t('session:workflow.permission.modes.auto.name')
-  return undefined
 }
 
 /** The mode a number key chooses, 1 for the first to 9 for the ninth. */

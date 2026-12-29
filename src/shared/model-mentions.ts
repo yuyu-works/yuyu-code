@@ -17,6 +17,8 @@ import {
   isRankedHarness,
   permissionModeRank,
   resolveInheritedParentMode,
+  starterRank,
+  unrankedModeAllowed,
   type ModeRank,
 } from './permission-modes'
 import type { ConfigOption } from './thread'
@@ -139,20 +141,14 @@ export function resolveTargetAgentModes(input: {
       : null
   if (parentAgentId && parentMode) {
     const parentHarness = harnessOf(parentAgentId)
-    if (isRankedHarness(parentHarness)) {
-      ceilingRank = parentMode.planning
-        ? 1
-        : (permissionModeRank(parentHarness, parentMode.value) ?? 1)
-    }
+    ceilingRank = starterRank(parentHarness, parentMode.value, parentMode.planning)
   }
 
   const allowedModes = allFromOptions.filter((choice) => {
     if (ceilingRank === null) return true
     if (!isRankedHarness(targetHarness)) {
       // yuyu: Keep other unranked agents' choices as offered.
-      return (
-        targetHarness !== 'kimi' || ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
-      )
+      return targetHarness !== 'kimi' || unrankedModeAllowed(choice.id, ceilingRank, targetAgentId)
     }
     if (isUnrestrictedSandboxMode(choice.id)) {
       return ceilingRank >= 4 || parentMode?.value === choice.id
