@@ -578,8 +578,12 @@ class RelayRegionService(
     private var tickerJob: Job? = null
     private var readingJob: Deferred<Boolean>? = null
     private var featuresJob: Job? = null
-    private var relayTokenJob: CompletableDeferred<RelayToken?>? = null
-    private var relayTokenJobGen: Long = -1L
+    // A validated restore can release dials. Other callers still need the exchange itself.
+    private class RelayExchange(val generation: Long) {
+        val dial = CompletableDeferred<RelayToken?>()
+        val result = CompletableDeferred<RelayToken?>()
+    }
+    private var relayTokenJob: RelayExchange? = null
 
     /** Lightweight readiness snapshot observed by offline channels to wake from backoff without wake storms. */
     internal data class WakeState(
@@ -795,6 +799,9 @@ class RelayRegionService(
                 if (rebooted) {
                     saveGrantLocked()
                     renewInBackgroundLocked(force = true)
+                }
+                relayTokenJob?.takeIf { it.generation == generation }?.let { exchange ->
+                    readyForDialLocked()?.let { exchange.dial.complete(it) }
                 }
                 syncRdLocked()
                 syncWakeMirrorsLocked()
@@ -1618,14 +1625,7 @@ class RelayRegionService(
         val (wasRelay, eligible, generation) = mutex.withLock {
             restoreLaterLocked()
             val current = mainGrantLocked()
-            if (current != null) {
-                if (current.expiresAtMs - grantTimeLocked() > timing.renewMs) return current.token
-                // Legacy live responses keep their synchronous pre-expiry renewal.
-                if (grant?.extended == true) {
-                    renewInBackgroundLocked()
-                    return current.token
-                }
-            }
+            readyForDialLocked(current)?.let { return it.token }
             val wasRelay = refused != null && (refused.startsWith("kr1.") || fingerprint(refused) in recentRelayTokens)
             val supported = features?.contains(Relay.RELAY_TOKENS_FEATURE) != false
             val independent = current == null && hasRelayTokenLocked()
@@ -1634,7 +1634,7 @@ class RelayRegionService(
         }
         if (eligible) {
             startReadFeaturesAsync()
-            renewRelayToken()
+            renewRelayToken(expectedGeneration = generation, forDial = true)
             mutex.withLock {
                 if (generation != activeGeneration || !currentLoginLocked()) return null
                 mainGrantLocked()?.let { return it.token }
@@ -2922,6 +2922,15 @@ class RelayRegionService(
 
     private fun mainGrantLocked(): RelayToken? = relay?.takeIf { it.token.isNotEmpty() && it.deadlineMs > grantTimeLocked() }
 
+    private fun readyForDialLocked(current: RelayToken? = mainGrantLocked()): RelayToken? {
+        if (current == null) return null
+        if (current.expiresAtMs - grantTimeLocked() > timing.renewMs) return current
+        // Legacy live responses keep their synchronous pre-expiry renewal.
+        if (grant?.extended != true) return null
+        renewInBackgroundLocked()
+        return current
+    }
+
     private fun hasRelayTokenLocked(): Boolean {
         val held = relay ?: return false
         val now = grantTimeLocked()
@@ -3212,25 +3221,30 @@ class RelayRegionService(
      * never aborts an in-flight `POST /api/v1/relay/token` exchange. With [force], a token that is
      * still good is exchanged too, for the node tokens that come with it.
      */
-    private suspend fun renewRelayToken(force: Boolean = false, expectedGeneration: Long? = null): RelayToken? {
-        val deferred: CompletableDeferred<RelayToken?> = mutex.withLock {
+    private suspend fun renewRelayToken(
+        force: Boolean = false,
+        expectedGeneration: Long? = null,
+        forDial: Boolean = false,
+    ): RelayToken? {
+        val job = mutex.withLock {
             if (expectedGeneration != null && expectedGeneration != activeGeneration) return null
             if (!currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return null
             val current = mainGrantLocked()
+            // Restore may have finished between the first lookup and joining this exchange.
+            if (forDial) readyForDialLocked(current)?.let { return it }
             if (!force && current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) {
                 return current
             }
             val existing = relayTokenJob
-            if (existing != null && relayTokenJobGen == activeGeneration) {
+            if (existing != null && existing.generation == activeGeneration) {
                 existing
             } else {
                 if (renewalDeferredLocked()) return current
                 val gen = activeGeneration
                 val owner = activeOwner
                 val account = activeAccount
-                val created = CompletableDeferred<RelayToken?>()
+                val created = RelayExchange(gen)
                 relayTokenJob = created
-                relayTokenJobGen = gen
                 scope.launch {
                     var result: RelayToken? = null
                     var changed = false
@@ -3287,23 +3301,20 @@ class RelayRegionService(
                         result = settled.first
                         changed = settled.second
                     } finally {
-                        if (!created.isCompleted) {
-                            withContext(NonCancellable) {
-                                mutex.withLock {
-                                    if (relayTokenJob === created) {
-                                        relayTokenJob = null
-                                    }
-                                }
+                        withContext(NonCancellable) {
+                            mutex.withLock {
+                                if (relayTokenJob === created) relayTokenJob = null
                             }
-                            created.complete(result)
                         }
+                        created.dial.complete(result)
+                        created.result.complete(result)
                     }
                     if (changed) emitChanged()
                 }
                 created
             }
         }
-        return deferred.await()
+        return if (forDial) job.dial.await() else job.result.await()
     }
 
     private suspend fun startReadFeaturesAsync(): Job? = mutex.withLock {

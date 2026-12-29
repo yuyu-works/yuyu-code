@@ -3,8 +3,15 @@ package com.anzhiyu.yuyucode.kit.account
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import com.anzhiyu.yuyucode.kit.remote.Relay
+import com.anzhiyu.yuyucode.kit.remote.RelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.RelayRoutingMode
+import com.anzhiyu.yuyucode.kit.remote.RelaySocket
+import com.anzhiyu.yuyucode.kit.remote.RelaySocketMessage
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.remote.dial
 import com.anzhiyu.yuyucode.kit.remote.nodeToken
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -139,6 +146,101 @@ class RelayVaultRecoveryTest {
         assertEquals(2, reads)
         assertEquals("kr1.old", active.token())
         active.close()
+    }
+
+    @Test
+    fun aRestoredMainGrantLetsTheFirstDialWriteWhileTheExchangeIsStillPending() = runTest {
+        firstDialDuringRestore(Restore.VALID)
+    }
+
+    @Test
+    fun signingOutBeforeRestoreCannotWakeTheFirstDial() = runTest {
+        firstDialDuringRestore(Restore.SIGNED_OUT)
+    }
+
+    @Test
+    fun aRefusedGrantCannotWakeTheFirstDial() = runTest {
+        firstDialDuringRestore(Restore.REFUSED)
+    }
+
+    @Test
+    fun aLockedReadDoesNotEndTheFirstDialBeforeTheExchangeAnswers() = runTest {
+        firstDialDuringRestore(Restore.LOCKED)
+    }
+
+    @Test
+    fun anEmptyVaultDoesNotEndTheFirstDialBeforeTheExchangeAnswers() = runTest {
+        firstDialDuringRestore(Restore.EMPTY)
+    }
+
+    private enum class Restore { VALID, SIGNED_OUT, REFUSED, LOCKED, EMPTY }
+
+    private suspend fun TestScope.firstDialDuringRestore(restore: Restore) {
+        seed()
+        if (restore == Restore.EMPTY) disk.delete(item)
+        val io = StandardTestDispatcher(testScheduler)
+        val pending = ArrayDeque<Runnable>()
+        var hold = true
+        val owner = account(object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (hold) pending.addLast(block) else io.dispatch(context, block)
+            }
+        })
+        val exchange = CompletableDeferred<RelayToken>()
+        var exchanges = 0
+        val service = regions(io, owner) { exchanges++; exchange.await() }
+        val sent = mutableListOf<String>()
+        val socket = object : RelaySocket {
+            override suspend fun open() = Unit
+            override fun send(message: RelaySocketMessage) { sent.add((message as RelaySocketMessage.Text).text) }
+            override suspend fun receive() = RelaySocketMessage.Text("""{"type":"joined"}""")
+            override suspend fun drained(below: Int) = Unit
+            override fun close() = Unit
+        }
+        try {
+            service.setActive(true)
+            runCurrent()
+            hold = false
+            val dial = async {
+                RemoteChannel.RelayAccess(regions = service, token = service::token, open = { _, _ -> socket }).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(service.main)) to RelayRoutingMode.AUTO },
+                )
+            }
+            runCurrent()
+            assertEquals(1, exchanges)
+            assertEquals(0, reads)
+            assertFalse(dial.isCompleted)
+            when (restore) {
+                Restore.SIGNED_OUT -> owner.signOut()
+                Restore.REFUSED -> service.refusedMainToken("kr1.old")
+                Restore.LOCKED -> locked = true
+                Restore.VALID, Restore.EMPTY -> Unit
+            }
+            while (pending.isNotEmpty()) pending.removeFirst().run()
+            runCurrent()
+            if (restore == Restore.VALID) {
+                assertEquals(listOf(Relay.connectMessage("kr1.old")), sent)
+                assertTrue(dial.isCompleted)
+            } else {
+                assertTrue(sent.isEmpty())
+                if (restore != Restore.SIGNED_OUT) assertFalse(dial.isCompleted)
+            }
+            locked = false
+            exchange.complete(grant("new"))
+            runCurrent()
+            assertTrue(dial.isCompleted)
+            assertEquals(1, exchanges)
+            if (restore == Restore.SIGNED_OUT) {
+                assertTrue(sent.isEmpty())
+            } else {
+                val expected = if (restore == Restore.VALID) "kr1.old" else "kr1.new"
+                assertEquals(listOf(Relay.connectMessage(expected)), sent)
+                assertEquals("kr1.new", service.token())
+            }
+        } finally {
+            service.close()
+        }
     }
 
     @Test
