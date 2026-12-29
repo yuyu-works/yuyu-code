@@ -1048,6 +1048,7 @@ export interface ClaudeConnectionOptions {
 }
 
 export class ClaudeConnection implements AgentConnection {
+  readonly checksStepMode = true
   readonly closed: Promise<void>
   private resolveClosed!: () => void
   private done = false
@@ -3696,6 +3697,9 @@ export class ClaudeConnection implements AgentConnection {
     }
     // Hand off synchronously to `startTurn` with no await gap so `cancel()` always sees one.
     if (this.pendingPrompts.get(sessionId) === pending) this.pendingPrompts.delete(sessionId)
+    if (options?.step && !options.step.start(!!session.turn, session.choices.mode)) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+    }
     const { promise: turn, joined, wasSettling } = this.startTurn(session, null)
     const uuid = this.send(
       session,

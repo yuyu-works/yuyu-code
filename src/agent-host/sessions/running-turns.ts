@@ -186,7 +186,9 @@ export class RunningTurns {
     }
     const entry = openingOf(live, turn)
     const channelMessage = entry?.from?.channelMessage
-    const held = !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
+    // The coordinator retains limited step messages. An ordinary queue replay loses their cap.
+    const held =
+      !turn.step && !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
     return {
       ...(turn.took ? { took: turn.took } : {}),
       ...(turn.unread?.length ? { unread: turn.unread } : {}),

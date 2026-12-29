@@ -501,6 +501,7 @@ const NETWORK_TROUBLE_RE =
   /workspace routing discovery|timed? ?out|econnrefused|econnreset|etimedout|enotfound|proxy|network|dns/i
 
 export class CodexConnection implements AgentConnection {
+  readonly checksStepMode = true
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
   private readonly threads = new Map<string, ThreadRecord>()
@@ -4840,7 +4841,17 @@ export class CodexConnection implements AgentConnection {
         record.id,
         () =>
           this.skillLists.startTurn(record.id, () => {
-            const mode = botModeAtStart(record.settings, prompting.botTurn)
+            let mode = botModeAtStart(record.settings, prompting.botTurn)
+            // Settings can change while the skills queue holds the turn. Pass an explicit
+            // sandbox even on threads that normally follow the user's Codex configuration.
+            if (prompting.step) {
+              const limit = modeOf(prompting.step.mode)
+              const child = this.descendantsOf(record.id).some((id) => this.threads.get(id)?.running)
+              if (!limit || !prompting.step.start(record.running !== null || child)) {
+                throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+              }
+              mode = clampCodexMode(mode ?? record.settings.mode, limit.id)
+            }
             const params = { ...this.settingsParams(record, false, mode), input }
             const native = record.followConfigPolicy ? record.nativePolicy : null
             record.activeTurnPolicy = {
@@ -4872,6 +4883,7 @@ export class CodexConnection implements AgentConnection {
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
       prompting.botTurn = options?.botTurn
+      prompting.step = options?.step
       await this.followSkills(record)
       const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null

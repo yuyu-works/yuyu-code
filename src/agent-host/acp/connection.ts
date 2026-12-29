@@ -63,6 +63,7 @@ import {
   type PermissionAnswer,
   type PermissionRequest,
   type PromptBlock,
+  type PromptOptions,
   ForkSubagentUnsupportedError,
   RewindPointMissingError,
   RewindUnsupportedError,
@@ -949,6 +950,7 @@ interface HiddenCollector {
 }
 
 export class AcpConnection implements AgentConnection {
+  readonly checksStepMode = true
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
   private readonly ownBridge = new OwnBridge((level, message) => this.hooks.log(level, message))
@@ -4712,7 +4714,12 @@ export class AcpConnection implements AgentConnection {
     return { pending, settled, finish }
   }
 
-  async prompt(sessionId: string, prompt: readonly PromptBlock[]): Promise<PromptResult> {
+  async prompt(
+    sessionId: string,
+    prompt: readonly PromptBlock[],
+    _sent?: (ref: string) => void,
+    options?: PromptOptions,
+  ): Promise<PromptResult> {
     // Prompted, it would stay in the agent's history after its removal.
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
@@ -4740,14 +4747,9 @@ export class AcpConnection implements AgentConnection {
     }
     const runPrePrompt = async (): Promise<'ready' | 'cancelled'> => {
       const reconcileWait = { done: false }
+      const ready = () => this.waitForPendingConfig(sessionId, pending, settled, reconcileWait)
       pending.waitingConfig = true
-      const configReady = await this.waitForPendingConfig(
-        sessionId,
-        pending,
-        settled,
-        reconcileWait,
-      )
-      if (!configReady || pending.cancelled) return 'cancelled'
+      if (!(await ready()) || pending.cancelled) return 'cancelled'
       pending.waitingConfig = false
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
       await this.reattachAgyAfterServerRestart(sessionId, pending)
@@ -4774,13 +4776,7 @@ export class AcpConnection implements AgentConnection {
           this.agyReconciling.has(sessionId))
       ) {
         pending.waitingConfig = true
-        const configReadyAfterMetrics = await this.waitForPendingConfig(
-          sessionId,
-          pending,
-          settled,
-          reconcileWait,
-        )
-        if (!configReadyAfterMetrics || pending.cancelled) return 'cancelled'
+        if (!(await ready()) || pending.cancelled) return 'cancelled'
         pending.waitingConfig = false
         if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
         await this.agyMetrics?.preparePrompt(sessionId, () => pending.settled)
@@ -4882,6 +4878,9 @@ export class AcpConnection implements AgentConnection {
       for (;;) {
         let attempt: ChainAnswer
         try {
+          if (options?.step && !options.step.start(false, this.agy ? this.agyMode(sessionId) : undefined)) {
+            throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
+          }
           const sent = this.sendPrompt(sessionId, nextPrompt)
           if (this.agy && steersAgy(this.version)) {
             const chain = new PromptChain(sent)

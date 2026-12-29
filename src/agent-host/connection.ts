@@ -766,6 +766,8 @@ export const steersInEveryWay = (
 
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
+  /** For a paired step, check the driver and call start immediately before submitting input. */
+  step?: { mode: string; start(running?: boolean, actual?: string | null): boolean }
   /**
    * True for inter-session messages and child completion reports so harnesses skip local slash
    * command interception and apply inter-session wire handling.
@@ -1077,6 +1079,8 @@ export interface LiveUsage {
 }
 
 export interface AgentConnection {
+  /** Checks the execution environment at dispatch before accepting a limited step. */
+  readonly checksStepMode?: true
   /** Settles once the connection has closed, from either side. */
   readonly closed: Promise<void>
   /**

@@ -411,6 +411,11 @@ export class SessionWorkOrigins {
    * command, a monitor and a timer do not: they wake the agent, for a turn of its own.
    */
   private otherCallersRun(live: Live): boolean {
+    return this.knownCallersRun(live) || this.mayRunUntoldSubagents(live)
+  }
+
+  /** Work whose end we can wait for. Some ACP drivers may have unseen helpers forever. */
+  knownCallersRun(live: Live): boolean {
     const { background = [], swarm } = live.thread.session
     const tasks = background.filter(({ status }) => status === 'running')
     return (
@@ -420,8 +425,7 @@ export class SessionWorkOrigins {
       (swarm?.members.some(({ role, state }) => role !== 'coordinator' && state === 'working') ??
         false) ||
       tasks.some(({ kind }) => kind !== 'shell' && kind !== 'monitor') ||
-      (live.background && (tasks.length === 0 || live.backgroundUnnamed)) ||
-      this.mayRunUntoldSubagents(live)
+      (live.background && (tasks.length === 0 || live.backgroundUnnamed))
     )
   }
 

@@ -56,6 +56,7 @@ import {
   type PermissionAnswer,
   type PermissionRequest,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
   ForkSubagentUnsupportedError,
   RewindPointMissingError,
@@ -588,6 +589,7 @@ interface V2HiddenCollector {
 }
 
 export class AcpV2Connection implements AgentConnection {
+  readonly checksStepMode = true
   private readonly connection: ClientConnection
   private readonly targets = new Map<string, SessionTarget>()
   private readonly ownBridge = new OwnBridge((level, message) => this.hooks.log(level, message))
@@ -3550,6 +3552,7 @@ export class AcpV2Connection implements AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult> {
     if (this.unprompted.has(sessionId)) {
       throw new Error(`${this.hooks.name ?? 'The agent'}'s hidden sessions are never prompted`)
@@ -3572,19 +3575,18 @@ export class AcpV2Connection implements AgentConnection {
         prep.catch(() => {})
         const outcome = await Promise.race([prep, settled])
         if (outcome !== 'ready' || pending.cancelled) {
-          if (run.pendingPrompt === pending) run.pendingPrompt = null
           return { stopReason: 'cancelled', tokens: null, models: [] }
         }
       } catch (error) {
-        if (run.pendingPrompt === pending) run.pendingPrompt = null
-        if (pending.cancelled) {
-          return { stopReason: 'cancelled', tokens: null, models: [] }
-        }
+        if (pending.cancelled) return { stopReason: 'cancelled', tokens: null, models: [] }
         throw error
+      } finally {
+        if (run.pendingPrompt === pending) run.pendingPrompt = null
       }
-      // Hand off synchronously to `run.activePrompt` with no await gap so `cancel()` always
-      // sees either `pendingPrompt` or `activePrompt`.
-      if (run.pendingPrompt === pending) run.pendingPrompt = null
+    }
+    const alreadyActive = run.state === 'running' || run.state === 'requires_action'
+    if (options?.step && !options.step.start(alreadyActive || run.agentTurnActive)) {
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     this.cancelTraces.delete(sessionId)
     this.gooseCalls.delete(sessionId)
@@ -3608,16 +3610,10 @@ export class AcpV2Connection implements AgentConnection {
     }
 
     const promptStartedAt = Date.now()
-    let resolveTurn!: (result: PromptResult) => void
-    let rejectTurn!: (error: unknown) => void
-    const turnDone = new Promise<PromptResult>((resolve, reject) => {
-      resolveTurn = resolve
-      rejectTurn = reject
-    })
+    const { promise: turnDone, resolve, reject } = Promise.withResolvers<PromptResult>()
     // Avoid unhandled rejections if connection close settles `turnDone` while `session/prompt` fails.
     turnDone.catch(() => {})
 
-    const alreadyActive = run.state === 'running' || run.state === 'requires_action'
     run.turn += 1
     const active: ActivePrompt = {
       turn: run.turn,
@@ -3628,8 +3624,8 @@ export class AcpV2Connection implements AgentConnection {
       prePromptIdleSignature: run.lastIdleSignature,
       deferredIdle: null,
       settleTimer: undefined,
-      resolve: resolveTurn,
-      reject: rejectTurn,
+      resolve,
+      reject,
     }
     run.agyTurnNotice = null
     run.activePrompt = active

@@ -14,6 +14,7 @@ import type {
 import type { TurnPolicy } from './turn-policy'
 
 export interface Prompting {
+  step?: PromptOptions['step']
   botTurn?: PromptOptions['botTurn']
   turnId: string | null
   cancel: boolean

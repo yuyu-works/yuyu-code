@@ -543,11 +543,31 @@ export interface RemoteSessionPermission {
 export type RemoteSessionSummary = Omit<SessionSummary, 'pinnedAt'> &
   Partial<Pick<SessionSummary, 'pinnedAt'>>
 
-export interface RemoteStepModeChange {
-  sessionId: string
+export interface RemoteStepCeiling {
   starterId: string
   agentId: AgentId
   level: WorkflowPermissionMode
+}
+
+export interface RemoteStepModeChange extends RemoteStepCeiling {
+  sessionId: string
+}
+
+export type RemoteStepReceipt =
+  | { status: 'accepted'; sessionId: string }
+  | { status: 'missing'; rejected?: true }
+  | { status: 'unknown' }
+
+export interface RemoteStepContract {
+  'sessions.lowerStepMode': { params: RemoteStepModeChange; result: RemoteStepModeResult }
+  'sessions.sendStep': {
+    params: ToolSendParams & { requestId: string; stepCeiling: RemoteStepCeiling }
+    result: RemoteToolDelivery | { delivered: 'step_rejected' | 'step_busy' }
+  }
+  'sessions.stepReceipt': {
+    params: { sessionId: string | null; requestId: string }
+    result: RemoteStepReceipt
+  }
 }
 
 export interface RemoteStepModeResult {
@@ -562,6 +582,8 @@ export interface RemoteSessionInspect {
   mode: RemoteToolOption | null
   /** A scheduled mode switch on a paired step, if the host reports it. */
   pendingMode?: string
+  /** This host checks a step ceiling as part of starting the turn. */
+  stepCeiling?: true
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
   permission?: RemoteSessionPermission | null
   /**
@@ -857,6 +879,7 @@ export type HostBridgeCall =
   | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string; silent?: true }
+  | { kind: 'step_receipt'; hostId: string; sessionId: string | null; requestId: string }
   | ({ kind: 'lower_step_mode'; hostId: string } & RemoteStepModeChange)
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
@@ -870,6 +893,7 @@ export type HostBridgeCall =
     }
   | {
       kind: 'send_session'
+      stepCeiling?: RemoteStepCeiling
       hostId: string
       sessionId: string
       text: string

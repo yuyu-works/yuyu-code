@@ -8,6 +8,7 @@ import {
   type HostBridgeCall,
   type RemoteSessionInspect,
   type RemoteSessionSummary,
+  type RemoteToolStopResult,
 } from '@shared/host-dispatch'
 import type { PendingRemoteStop, PendingRemoteStopReason } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
@@ -544,14 +545,39 @@ export class RemoteStopManager {
     }
   }
 
+  /** Only hand work to a new session once the owned turn and its delegates are idle. */
+  async stopForReplacement(task: TaskRecord, round: RoundRecord): Promise<boolean> {
+    const {hostId,sessionId} = round
+    if (!hostId || !sessionId || this.deps.isClosed()) return false
+    const entry = this.entryOf(round, hostId, sessionId)
+    const inspect = async () => {
+      const answer = await this.deps.callRemote({kind:'inspect_session',hostId,sessionId},this.deps.timeoutMs())
+      if (!answer.ok || !answer.data) return null
+      const data = answer.data as RemoteSessionInspect
+      if (!data.remoteStartedBy || this.deps.isClosed() || task.status !== 'running' ||
+          round.sessionId !== sessionId || task.circuitBreaker?.tripped || round.pausedByCircuitBreaker ||
+          !LIVE.has(round.state)) return null
+      const decision = verifyRemoteStopInspect(task,entry,this.deps.selfHostId(),data)
+      if (decision.action === 'stop') return 'stop'
+      if (decision.reason !== 'idle') return null
+      return data.held || data.summary.permissionCount || data.summary.turnStartedAt != null ||
+        data.summary.lastTurn?.continuesAt != null ? 'stop' : 'idle'
+    }
+    const decision = await inspect()
+    // An older host's idle summary can hide queued input. Stop also clears that queue.
+    if (decision === null) return false
+    if (!await this.stopNow(task,round,hostId,sessionId)) return false
+    return await inspect() === 'idle'
+  }
+
   /** Sends an immediate stop for a remote step session; records it for retry on failure. */
   async stopNow(
     task: TaskRecord,
     round: RoundRecord,
     hostId: string,
     sessionId: string,
-  ): Promise<void> {
-    if (!this.deps.hasRemote() || this.deps.isClosed()) return
+  ): Promise<boolean> {
+    if (!this.deps.hasRemote() || this.deps.isClosed()) return false
     const taskId = task.id
     const entry = this.entryOf(round, hostId, sessionId)
     const hostLabel = entry.hostName ?? hostId
@@ -577,7 +603,7 @@ export class RemoteStopManager {
           this.deps.syncRemoteEvents()
         }
       })
-      return
+      return answer.ok && !!answer.data && !(answer.data as RemoteToolStopResult).remoteFailed?.length
     }
     const reason = failureReason(answer)
     this.deps.log(
@@ -601,6 +627,7 @@ export class RemoteStopManager {
       this.retryAttempts.delete(key)
       this.scheduleRetry(taskId, recorded)
     }
+    return false
   }
 
   /** Retries pending remote stops for `hostId` (or all hosts when omitted) after verifying ownership. */

@@ -11929,6 +11929,7 @@ steps:
       agentId?: AgentId
       start?: WorkflowPermissionMode
       cap?: string
+      fixed?: boolean
       storePut?: NonNullable<Parameters<typeof harness>[0]>['storePut']
     } = {},
   ) {
@@ -11951,7 +11952,7 @@ steps:
     const summary = (id: string) =>
       ({
         id,
-        agentId,
+        agentId: peer.agentId,
         status: peer.running ? 'running' : 'ready',
         permissionCount: 0,
         projectPath: '/remote/repo',
@@ -11963,6 +11964,14 @@ steps:
         targetAgentId: agentId,
       }).mode?.value
     const peer = {
+      agentId,
+      supportsCeiling: true,
+      owns: true,
+      busy: false,
+      stopped: false,
+      beforeSend: () => {},
+      afterSend: async () => {},
+      stop: async () => { peer.running = false; peer.stopped = true },
       running: true,
       online: true,
       mode: native(options.start ?? 'full-access'),
@@ -11977,7 +11986,29 @@ steps:
     const remote: TaskEngineDeps['remote'] = {
       ...bridge,
       call: async (call) => {
-        if (call.kind === 'send_session') sentModes.push(peer.mode)
+        if (call.kind === 'send_session') {
+          calls.push(call)
+          peer.beforeSend()
+          if (call.stepCeiling) {
+            if (peer.agentId !== call.stepCeiling.agentId || !peer.supportsCeiling)
+              return { ok: true, data: { delivered: 'step_rejected' } }
+            if (peer.busy) return { ok: true, data: { delivered: 'step_busy' } }
+            if (peer.mode !== 'unknown-native-mode' && peer.mode !== 'read-only') {
+              const answer = await peer.lower(call.stepCeiling.level)
+              if (!answer.ok || !(answer.data as { mode?: string } | null)?.mode ||
+                  peer.mode !== native(call.stepCeiling.level))
+                return { ok: true, data: { delivered: 'step_rejected' } }
+            }
+          }
+          sentModes.push(peer.mode)
+          await peer.afterSend()
+          return { ok: true, data: { delivered: 'sent' } }
+        }
+        if (call.kind === 'stop_session') {
+          calls.push(call)
+          await peer.stop()
+          return { ok: true, data: { stoppedTurn: true, alreadyIdle: false } }
+        }
         if (call.kind === 'list_targets') {
           const target = makeRemoteTarget(projects)
           const agents = [{ ...target.agents[0], id: agentId, harnessId: agentId }]
@@ -11993,6 +12024,8 @@ steps:
           ok: true,
           data: {
             summary: summary(call.sessionId),
+            ...(peer.supportsCeiling ? { stepCeiling: true } : {}),
+            remoteStartedBy: peer.owns ? { hostId: 'host-local', sessionId: id } : null,
             lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
             pendingMode: peer.pendingMode,
             ...(peer.mode ? { mode: { id: peer.mode, name: peer.mode } } : {}),
@@ -12004,6 +12037,8 @@ steps:
     }
     const deps = { workflows: { workflow }, remote, lowerStepMode, storePut: options.storePut }
     let h = await harness(deps)
+    const pin = { agentId, model: 'gpt', effort: null }
+    if (options.fixed) await h.library.setPin(h.workflowIds.workflow!, 'inspect', { ...pin, permissionMode: 'full-access' })
     const { id } = await h.engine.start({
       projectPath: '/repo',
       workflowId: h.workflowIds.workflow!,
@@ -12019,10 +12054,16 @@ steps:
     calls.length = 0
     return {
       peer,
+      id,
+      follow: () => h.library.setPin(h.workflowIds.workflow!, 'inspect', pin),
+      idle: () => {
+        peer.running = false
+        h.engine.onRemoteEvent({ kind: 'session_update', hostId: 'host-mini', summary: summary(sessionId) })
+      },
       calls,
       sentModes,
       sessionId,
-      finish: async () => {
+      finish: async (index = 0) => {
         peer.running = false
         h.engine.onRemoteEvent({
           kind: 'session_update',
@@ -12030,7 +12071,7 @@ steps:
           summary: summary(sessionId),
         })
         await settle()
-        expect(h.engine.get(id).rounds[0]!.state).toBe('reviewing')
+        expect(h.engine.get(id).rounds[index]!.state).toBe('reviewing')
         calls.length = 0
       },
       restart: async () => {
@@ -12048,11 +12089,11 @@ steps:
       },
       note: () => h.engine.note(id, 'Check undo'),
       reopen: () => h.engine.reopenRound(id, first.id, 'Cover undo'),
-      again: async () => {
-        await h.engine.review(id, first.id, false, 'Cover undo')
+      again: async (index = 0) => {
+        await h.engine.review(id, h.engine.get(id).rounds[index]!.id, false, 'Cover undo')
         await settle()
         expect(lowerStepMode).not.toHaveBeenCalled()
-        return h.engine.get(id).rounds[1]!.sessionId
+        return h.engine.get(id).rounds[index + 1]!.sessionId
       },
       close: () => h.engine.close(),
     }
@@ -12067,10 +12108,9 @@ steps:
       expect(await h.again()).toBe(h.sessionId)
       expect(h.calls.map((c) => c.kind)).toEqual([
         'inspect_session',
-        'lower_step_mode',
         'send_session',
       ])
-      expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, agentId, level: 'ask' })
+      expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, stepCeiling: { agentId, level: 'ask', starterId: h.id } })
       expect(h.sentModes).toEqual([h.peer.mode])
       h.close()
     },
@@ -12176,7 +12216,6 @@ steps:
     await h.again()
     expect(h.calls.map((c) => c.kind)).toEqual([
       'inspect_session',
-      'lower_step_mode',
       'send_session',
     ])
     h.close()
@@ -12239,12 +12278,219 @@ steps:
     h.online()
     await settle()
     expect(h.peer.mode).toBe('read-only')
-    await h.note()
-    await settle()
     expect(h.sentModes).toEqual(['read-only'])
     h.close()
   })
 
+
+  describe('remote step ceilings', () => {
+    it('guards the send after a stale inspection during launch persistence', async () => {
+      const gate = Promise.withResolvers<void>()
+      let waiting = false
+      const h = await remoteReview({
+        storePut: async (task, put) => {
+          if (task.rounds[1]?.launch && !waiting) {
+            waiting = true
+            await gate.promise
+          }
+          put()
+        },
+      })
+      await h.finish()
+      await h.update('ask')
+      h.peer.mode = 'read-only'
+      await h.again()
+      expect(waiting).toBe(true)
+      h.peer.mode = 'agent-full-access'
+      gate.resolve()
+      await settle()
+      expect(h.sentModes).toEqual(['read-only'])
+      h.close()
+    })
+
+    it('does not trust a delayed successful downgrade response', async () => {
+      const h = await remoteReview()
+      const gate = Promise.withResolvers<void>()
+      const lower = h.peer.lower
+      h.peer.lower = async (level) => {
+        const answer = await lower(level)
+        await gate.promise
+        return answer
+      }
+      const updating = h.update('ask')
+      await settle()
+      h.peer.mode = 'agent-full-access'
+      gate.resolve()
+      await updating
+      await h.note()
+      await settle()
+      expect(h.sentModes).toEqual(['read-only'])
+      h.close()
+    })
+
+    it('guards notes immediately on reconnect', async () => {
+      const h = await remoteReview()
+      await h.update('ask')
+      h.peer.mode = 'agent-full-access'
+      h.online()
+      await h.note()
+      await settle()
+      expect(h.sentModes).toEqual(['read-only'])
+      h.close()
+    })
+
+    it('retains the original grant for the third round', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      await h.update('ask')
+      await h.again()
+      await h.finish(1)
+      h.peer.mode = 'agent-full-access'
+      await h.again(1)
+      expect(h.sentModes).toEqual(['read-only', 'read-only'])
+      h.close()
+    })
+
+    it('lowers a known session while its launch reply is in flight', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      const gate = Promise.withResolvers<void>()
+      h.peer.afterSend = () => gate.promise
+      await h.again()
+      expect(h.sentModes).toEqual(['agent-full-access'])
+      await h.update('ask')
+      expect(h.peer.mode).toBe('read-only')
+      gate.resolve()
+      await settle()
+      h.close()
+    })
+
+    it('checks the actual agent before treating the other agent mode as incomparable', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      h.peer.agentId = 'claude-code'
+      h.peer.mode = 'bypassPermissions'
+      await h.update('ask')
+      expect(await h.again()).not.toBe(h.sessionId)
+      expect(h.sentModes).toEqual([])
+      expect(h.calls.at(-1)?.kind).toBe('create_session')
+      h.close()
+    })
+
+    it('uses the grant from creation after a workflow pin is removed', async () => {
+      const h = await remoteReview({fixed: true})
+      await h.finish()
+      await h.update('ask')
+      await h.follow()
+      await h.again()
+      expect(h.sentModes).toEqual(['read-only'])
+      h.close()
+    })
+
+    it('waits for a verified stop before retrying on an older computer', async () => {
+      const h = await remoteReview()
+      const gate = Promise.withResolvers<void>()
+      h.peer.supportsCeiling = false
+      h.peer.lower = async () => ({ok:true,data:null})
+      h.peer.stop = async () => { await gate.promise; h.peer.running = false }
+      await h.update('ask')
+      await h.reopen()
+      await settle()
+      expect(h.calls.map(c=>c.kind)).toContain('stop_session')
+      expect(h.calls.map(c=>c.kind)).not.toContain('create_session')
+      gate.resolve()
+      await settle()
+      expect(h.calls.find(c=>c.kind==='create_session')?.params.permissionMode).toBe('ask')
+      expect(h.sentModes).toEqual([])
+      h.close()
+    })
+
+    it('hands over a single note on a legacy peer with an invisible pending upgrade', async () => {
+      const h = await remoteReview({ agentId: 'antigravity', start:'auto' })
+      h.peer.supportsCeiling = false
+      h.peer.mode = 'default'
+      h.peer.beforeSend = () => { h.peer.mode = 'dangerously-skip-permissions' }
+      await h.update('ask')
+      await h.note()
+      await settle()
+      expect(h.sentModes).toEqual([])
+      expect(h.peer.stopped).toBe(true)
+      const launch = h.calls.find(c=>c.kind==='create_session')
+      expect(JSON.stringify(launch?.params.prompt)).toContain('Check undo')
+      expect(launch?.params.permissionMode).toBe('ask')
+      h.close()
+    })
+
+    it('stops scheduled work even when the session appears idle', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      h.peer.supportsCeiling = false
+      await h.update('ask')
+      await h.again()
+      expect(h.peer.stopped).toBe(true)
+      expect(h.calls.at(-1)?.kind).toBe('create_session')
+      h.close()
+    })
+
+    it('never stops a session no longer owned by this workflow', async () => {
+      const h = await remoteReview()
+      h.peer.supportsCeiling = false
+      h.peer.owns = false
+      await h.update('ask')
+      await h.reopen()
+      await settle()
+      expect(h.sentModes).toEqual([])
+      expect(h.calls.map(c=>c.kind)).not.toContain('stop_session')
+      expect(h.calls.map(c=>c.kind)).not.toContain('create_session')
+      h.close()
+    })
+
+    it('persists a note over a restart when a stop could not be confirmed', async () => {
+      const h = await remoteReview()
+      h.peer.supportsCeiling = false
+      h.peer.stop = async () => { h.peer.online = false }
+      await h.update('ask')
+      await h.note()
+      await settle()
+      expect(h.calls.map(c => c.kind)).not.toContain('create_session')
+      expect(h.sentModes).toEqual([])
+      await h.restart()
+      h.peer.stop = async () => { h.peer.running = false }
+      h.online()
+      await settle()
+      const launches = h.calls.filter(c => c.kind === 'create_session')
+      expect(launches).toHaveLength(1)
+      expect(JSON.stringify(launches[0]?.params.prompt)).toContain('Check undo')
+      h.close()
+    })
+
+    it('does not add a ceiling or extra calls if the task did not get narrower', async () => {
+      const h = await remoteReview()
+      await h.note()
+      await settle()
+      expect(h.calls).toEqual([{kind:'send_session',sessionId:h.sessionId,hostId:'host-mini',text:expect.stringContaining('Check undo')}])
+      await h.finish()
+      expect(await h.again()).toBe(h.sessionId)
+      expect(h.calls.map(c => c.kind)).toEqual(['inspect_session','send_session'])
+      expect(h.calls[1]).not.toHaveProperty('stepCeiling')
+      h.close()
+    })
+
+    it('keeps a busy note until a separate turn can accept it', async () => {
+      const h = await remoteReview()
+      await h.update('ask')
+      h.peer.busy = true
+      await h.note()
+      await settle()
+      expect(h.sentModes).toEqual([])
+      h.peer.busy = false
+      h.idle()
+      await settle()
+      expect(h.sentModes).toEqual(['read-only'])
+      expect(h.calls.filter(c=>c.kind==='create_session')).toHaveLength(0)
+      h.close()
+    })
+  })
   it('sends only the original starter metadata for remote read-only steps', async () => {
     const calls: HostBridgeCall[] = []
     const h = await harness({

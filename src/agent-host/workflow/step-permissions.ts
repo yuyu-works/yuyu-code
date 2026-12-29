@@ -3,14 +3,13 @@ import type {
   HostBridgeAnswer,
   HostBridgeCall,
   RemoteSessionInspect,
-  RemoteStepModeResult,
+  RemoteStepCeiling,
 } from '@shared/host-dispatch'
 import {
   explicitTaskPermission,
   isRankedHarness,
   needsStepDefaultPermissionFallback,
   normalizeStepPermissionPolicy,
-  permissionModeRank,
   resolveStepEffectivePermission,
   workflowPermissionRank,
   type TaskPermissionPolicy,
@@ -43,9 +42,7 @@ function stepPermissionOf(
 }
 
 export class StepPermissions {
-  // A live confirmation covers its messages. On restart or send-back inspect the session again.
-  private readonly confirmed = new WeakSet<RoundRecord>()
-  private readonly pending = new WeakMap<RoundRecord, Promise<boolean>>()
+  private readonly lowering = new WeakMap<RoundRecord, Promise<void>>()
 
   constructor(
     private readonly deps: Pick<
@@ -70,7 +67,15 @@ export class StepPermissions {
     return stepPermissionOf(task, stepId, override)
   }
 
-  /** Mark only sessions that could actually have been given a wider native mode. */
+  /** Compare with the grant made to this session, even when a pin has since disappeared. */
+  ceiling(task: TaskRecord, round: RoundRecord): RemoteStepCeiling | undefined {
+    const { by, remoteGrant } = round
+    if (!by || !remoteGrant || !isRankedHarness(harnessOf(by.agentId))) return
+    const { permissionMode: level } = remoteStepSettings(by, this.remote(task, round.stepId), null)
+    if (!level || workflowPermissionRank(level) >= workflowPermissionRank(remoteGrant)) return
+    return { level, agentId: by.agentId, starterId: task.from?.sessionId ?? task.id }
+  }
+
   update(task: TaskRecord, level: WorkflowPermissionMode | undefined) {
     const local: string[] = []
     const remote: RoundRecord[] = []
@@ -101,91 +106,41 @@ export class StepPermissions {
       if (!by || !isRankedHarness(harnessOf(by.agentId))) continue
       const before = stepPermissionOf(task, stepId, null, previous)
       const old = remoteStepSettings(by, before, null).permissionMode
-      const now = remoteStepSettings(by, stepPermissionOf(task, stepId, null), null).permissionMode
-      if (!old || !now || workflowPermissionRank(old) <= workflowPermissionRank(now)) continue
-      if (
-        !round.remoteModeBefore ||
-        workflowPermissionRank(round.remoteModeBefore) < workflowPermissionRank(old)
-      ) {
-        round.remoteModeBefore = old
+      // Older records have no creation grant. Also cover a limit raised and then lowered.
+      if (old && (!round.remoteGrant || workflowPermissionRank(round.remoteGrant) < workflowPermissionRank(old))) {
+        round.remoteGrant = old
       }
-      this.confirmed.delete(round)
-      if (sessionId && (state === 'working' || state === 'picking')) remote.push(round)
+      if (sessionId && (state === 'starting' || state === 'working' || state === 'picking') &&
+          this.ceiling(task, round)) remote.push(round)
     }
     return { local, remote }
   }
 
-  needsCheck(round: RoundRecord): boolean {
-    return !!round.remoteModeBefore && !this.confirmed.has(round)
-  }
-
-  /** An update, a reconnect and a note can all be waiting for the same change. */
-  async ensure(
-    task: TaskRecord,
-    round: RoundRecord,
-    inspected?: RemoteSessionInspect,
-  ): Promise<boolean> {
-    if (inspected) this.confirmed.delete(round)
-    while (this.needsCheck(round)) {
-      let change = this.pending.get(round)
-      if (!change) {
-        change = this.lower(task, round, inspected).finally(() => this.pending.delete(round))
-        this.pending.set(round, change)
-      }
-      if (!(await change)) return false
-      inspected = undefined
-    }
-    return true
-  }
-
-  private async lower(task: TaskRecord, round: RoundRecord, inspected?: RemoteSessionInspect) {
-    const { hostId, sessionId, by, remoteModeBefore } = round
-    if (!hostId || !sessionId || !by || !remoteModeBefore) return false
-    const { agentId } = by
-    const harness = harnessOf(agentId)
-    const currentLevel = () =>
-      remoteStepSettings(by, this.remote(task, round.stepId), null).permissionMode
-    const level = currentLevel()
-    if (
-      level &&
-      isRankedHarness(harness) &&
-      workflowPermissionRank(level) < workflowPermissionRank(remoteModeBefore)
-    ) {
+  /** Best effort for work already in progress. Its reply never authorizes another message. */
+  lower(task: TaskRecord, round: RoundRecord, inspected?: RemoteSessionInspect): Promise<void> {
+    const previous = this.lowering.get(round)
+    const change = (async () => {
+      if (previous) await previous
+      const { hostId, sessionId } = round
+      if (!hostId || !sessionId || !this.ceiling(task, round)) return
       if (!inspected) {
         const answer = await this.call({ kind: 'inspect_session', hostId, sessionId })
-        if (!answer.ok || !answer.data) return false
+        if (!answer.ok || !answer.data) return
         inspected = answer.data as RemoteSessionInspect
       }
-      if (currentLevel() !== level) return true
-      const mode = inspected.mode?.id
-      const rank = mode ? permissionModeRank(harness, mode) : null
-      // A named but unranked choice is incomparable. A missing reading proves nothing.
-      const target = workflowPermissionRank(level)
-      const pending = inspected.pendingMode
-        ? permissionModeRank(harness, inspected.pendingMode)
-        : null
-      if (!mode || (rank !== null && Math.max(rank, pending ?? rank) > target)) {
-        const self = this.deps.remote?.selfHostId() ?? ''
-        if (!verifyRemoteStopOwnership(task, { sessionId }, self, inspected)) return false
-        if (inspected.summary.agentId && inspected.summary.agentId !== agentId) return false
-        const answer = await this.call({
-          kind: 'lower_step_mode',
-          hostId,
-          sessionId,
-          starterId: task.from?.sessionId ?? task.id,
-          agentId,
-          level,
-        })
-        if (!answer.ok) return false
-        const actual = answer.data as RemoteStepModeResult | null
-        if (typeof actual?.mode !== 'string') return false
-        const confirmed = permissionModeRank(harness, actual.mode)
-        if (confirmed === null || (confirmed > target && actual.planning !== true)) return false
-      }
-    }
-    if (round.sessionId !== sessionId) return false
-    // A second downgrade during the call must be checked against a fresh reading.
-    if (currentLevel() === level) this.confirmed.add(round)
-    return true
+      const ceiling = this.ceiling(task, round)
+      if (!ceiling || round.sessionId !== sessionId || !inspected.stepCeiling ||
+          inspected.summary.agentId !== ceiling.agentId ||
+          !verifyRemoteStopOwnership(task, {sessionId}, this.deps.remote?.selfHostId() ?? '', inspected)) return
+      await this.call({ kind: 'lower_step_mode', hostId, sessionId, ...ceiling })
+    })().finally(() => {
+      if (this.lowering.get(round) === change) this.lowering.delete(round)
+    })
+    this.lowering.set(round, change)
+    return change
+  }
+
+  pending(round: RoundRecord) {
+    return this.lowering.get(round)
   }
 }

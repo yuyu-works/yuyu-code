@@ -111,6 +111,24 @@ export interface HeldPick extends ReviewReason {
   reason: string | null
 }
 
+export interface RemoteStepMessage {
+  text: string
+  note?: true
+  start?: true
+  requestId?: string
+  rejected?: true
+}
+
+function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
+  if (!value || typeof value !== 'object') return false
+  const m = value as Partial<RemoteStepMessage>
+  return typeof m.text === 'string' &&
+    (m.note === undefined || m.note === true) &&
+    (m.start === undefined || m.start === true) &&
+    (m.requestId === undefined || typeof m.requestId === 'string') &&
+    (m.rejected === undefined || m.rejected === true)
+}
+
 export interface RoundRecord extends ReviewReason {
   id: string
   stepId: string
@@ -158,8 +176,10 @@ export interface RoundRecord extends ReviewReason {
   pathBase?: PathBase[]
   /** The paired computer recorded the files again for this round, which reuses its session. */
   pathsRecorded?: boolean
-  /** Its previous step level until the paired computer confirms the task downgrade. */
-  remoteModeBefore?: WorkflowPermissionMode
+  /** Native tier granted to this paired session when starting the step. */
+  remoteGrant?: WorkflowPermissionMode
+  /** Ordered follow-ups held until the paired computer can take them safely. */
+  remoteMessages?: RemoteStepMessage[]
   /** Its start on the paired computer, until that is answered. */
   launch?: RemoteLaunch
   /** It was reminded once to report or pick after a turn ended without it. */
@@ -523,7 +543,8 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
-    (value.remoteModeBefore === undefined || isWorkflowPermissionMode(value.remoteModeBefore)) &&
+    (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
+    (value.remoteMessages === undefined || (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     typeof value.reminded === 'boolean' &&
@@ -719,6 +740,12 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isNullableTime(value.endedAt)
   if (!ok) return null
   const task = structuredClone(value) as unknown as TaskRecord
+  for (const round of task.rounds) {
+    if ('remoteModeBefore' in round && isWorkflowPermissionMode(round.remoteModeBefore)) {
+      round.remoteGrant ??= round.remoteModeBefore
+      delete round.remoteModeBefore
+    }
+  }
   if (task.pinnedAt === null || (task.pinScope !== 'project' && task.pinScope !== 'sidebar')) {
     delete task.pinScope
   }

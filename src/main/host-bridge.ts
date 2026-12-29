@@ -442,6 +442,7 @@ export async function handleHostBridgeCall(params: {
         ok: false,
         code: 'offline',
         message: `Host "${label}" is offline.`,
+        ...((call.kind === 'create_session' || call.kind === 'send_session') && {remoteCode:'host_offline' as const}),
         ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
       }
     }
@@ -512,6 +513,11 @@ export async function handleHostBridgeCall(params: {
           })) as SessionSnapshot
           return { ok: true, data: inspectFromSnapshot(snap) }
         }
+      }
+      case 'step_receipt': {
+        const { sessionId, requestId } = call
+        const data = await callHost(call.hostId, 'sessions.stepReceipt', { sessionId, requestId })
+        return { ok: true, data }
       }
       case 'lower_step_mode': {
         const { sessionId, starterId, agentId, level } = call
@@ -660,6 +666,17 @@ export async function handleHostBridgeCall(params: {
       case 'send_session': {
         // One for every way it is tried, so the host runs it once.
         const requestId = call.requestId ?? randomUUID()
+        // A peer that ignores an unfamiliar parameter on toolSend would run unrestricted.
+        if (call.stepCeiling) {
+          const data = await callHost(call.hostId, 'sessions.sendStep', {
+            sessionId: call.sessionId,
+            text: call.text,
+            ...(call.from ? { from: call.from } : {}),
+            stepCeiling: call.stepCeiling,
+            requestId,
+          })
+          return { ok: true, data }
+        }
         if (call.from?.bot && !call.ownBotWork) {
           // An older host would take the message at the session's own mode, past the Bot's level.
           try {

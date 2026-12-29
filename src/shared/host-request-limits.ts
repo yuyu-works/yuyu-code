@@ -326,6 +326,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.toolCatalog': AGENT_MS,
   'sessions.toolInspect': HOST_MS,
   'sessions.lowerStepMode': AGENT_MS,
+  'sessions.sendStep': AGENT_MS,
+  'sessions.stepReceipt': HOST_MS,
   'sessions.recordStepPaths': AGENT_MS,
   'sessions.checkStepPaths': AGENT_MS,
   'sessions.toolHistory': HOST_MS,

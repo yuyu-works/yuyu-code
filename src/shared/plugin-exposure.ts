@@ -649,6 +649,8 @@ export const HOST_METHODS_CLOSED = {
     'sessions.recordRemoteDelegation',
     'sessions.toolCatalog',
     'sessions.lowerStepMode',
+    'sessions.sendStep',
+    'sessions.stepReceipt',
     'sessions.recordStepPaths',
     'sessions.checkStepPaths',
     'sessions.toolSend',
