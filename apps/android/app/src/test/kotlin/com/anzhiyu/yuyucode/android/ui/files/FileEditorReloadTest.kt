@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.files
 
 import android.app.Application
+import android.content.res.Resources
 import android.view.ViewGroup
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.mutableStateOf
@@ -24,12 +25,29 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowResources
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE)
+@Config(
+    sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE,
+    shadows = [FileEditorReloadTest.DialogResources::class],
+)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FileEditorReloadTest {
+    // This manifest-free test only needs the Material dialog's accessibility pane title.
+    @Implements(Resources::class)
+    class DialogResources : ShadowResources() {
+        @RealObject lateinit var resources: Resources
+
+        @Implementation
+        protected fun getString(id: Int): String =
+            if (id == androidx.compose.material3.R.string.m3c_dialog) "Dialog" else resources.getText(id).toString()
+    }
+
     @Test
     fun recreatingANewFileAfterReloadRetainsTheComputerTextAndVersion() {
         val handler = Thread.getDefaultUncaughtExceptionHandler()

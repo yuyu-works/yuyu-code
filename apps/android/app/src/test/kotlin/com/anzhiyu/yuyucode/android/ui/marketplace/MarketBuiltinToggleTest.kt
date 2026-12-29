@@ -1,11 +1,22 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import android.app.Application
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.util.TypedValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.theme.LocalYuyuAppIcon
+import com.anzhiyu.yuyucode.android.theme.previewDrawableRes
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -26,6 +37,22 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MarketBuiltinToggleTest {
+    // Only the decorative app icon is missing from the manifest-free test environment.
+    @Suppress("DEPRECATION")
+    private class TileResources(base: Resources, private val icon: Int) :
+        Resources(base.assets, base.displayMetrics, base.configuration) {
+        override fun getValue(id: Int, outValue: TypedValue, resolveRefs: Boolean) {
+            if (id != icon) return super.getValue(id, outValue, resolveRefs)
+            outValue.type = TypedValue.TYPE_STRING
+            outValue.resourceId = id
+            outValue.string = "res/drawable/icon.png"
+        }
+
+        override fun getDrawable(id: Int, theme: Resources.Theme?): Drawable =
+            if (id == icon) BitmapDrawable(this, Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+            else super.getDrawable(id, theme)
+    }
+
     @Test
     fun switchingOneSkillPreservesChangesOnTheComputer() {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
@@ -47,7 +74,17 @@ class MarketBuiltinToggleTest {
         )
         try {
             LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
-                MarketBuiltinScreen(app, host, onBack = {}, onNavigate = {})
+                val base = LocalContext.current
+                val icon = LocalYuyuAppIcon.current.previewDrawableRes()
+                val context = remember(base, icon) {
+                    object : ContextWrapper(base) {
+                        private val tileResources = TileResources(base.resources, icon)
+                        override fun getResources(): Resources = tileResources
+                    }
+                }
+                CompositionLocalProvider(LocalContext provides context) {
+                    MarketBuiltinScreen(app, host, onBack = {}, onNavigate = {})
+                }
             }) {
                 fun toggle() {
                     val row = allNodes().single { it.config.getOrNull(SemanticsProperties.ToggleableState) != null }
