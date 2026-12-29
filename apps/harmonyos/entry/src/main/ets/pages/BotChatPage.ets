@@ -1453,6 +1453,8 @@ export struct BotChatPage {
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
               }
               .width(32).height(24).padding(0).backgroundColor(Color.Transparent)
+              .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
+              .accessibilityText(botV2Strings(this.lang()).allChats)
               .onClick((): void => { this.switcherOpen = true; });
             } else {
               YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);

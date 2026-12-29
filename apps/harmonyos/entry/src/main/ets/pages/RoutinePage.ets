@@ -895,8 +895,9 @@ export struct RoutinePage {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.fox);
                   }
-                  .height(38)
-                  .padding({ left: 14, right: 14 })
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
                   .borderRadius(11)
                   .backgroundColor(this.palette.attTint)
                   .onClick((): void => {
@@ -912,6 +913,8 @@ export struct RoutinePage {
                 .height(38)
                 .borderRadius(11)
                 .backgroundColor(this.palette.dangerTint)
+                .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+                .accessibilityText(routineCopy(this.lang).stopRun)
                 .enabled(this.hostOnline() && this.cancellingRunId.length === 0)
                 .onClick((): void => {
                   if ($$.rt.activeRun !== undefined) {

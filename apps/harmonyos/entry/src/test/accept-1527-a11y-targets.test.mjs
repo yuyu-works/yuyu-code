@@ -847,3 +847,19 @@ test('SessionHeader, AccountComputersSection, AttachmentTray, ContextSheet, and 
   const cq = readEts('components/ComposerQueue.ets');
   assert.ok(cq.includes(".responseRegion({ x: -10, y: -10, width: 48, height: 48 })\n        .accessibilityText(sessionStrings(this.language).queueRemoveAction)"), 'ComposerQueue remove button should have 48x48 hit target');
 });
+
+test('RoutinePage, GlobalSearchPage, PairingSheet, and BotChatPage expand hit targets and labels', () => {
+  const rp = readEts('pages/RoutinePage.ets');
+  assert.ok(rp.includes(".responseRegion({ x: -5, y: -5, width: 48, height: 48 })\n                .accessibilityText(routineCopy(this.lang).stopRun)"), 'RoutinePage stop button should have 48x48 hit target and stopRun label');
+  assert.ok(!rp.includes("                  }\n                  .height(38)\n                  .padding({ left: 14, right: 14 })"), 'RoutinePage open session button should grow with large text');
+
+  const gsp = readEts('pages/GlobalSearchPage.ets');
+  assert.ok(!gsp.includes(".constraintSize({ minHeight: 42 }).width('100%').accessibilityGroup(true)"), 'GlobalSearchPage Action row should have minHeight >= 48');
+  assert.ok(!gsp.includes(".constraintSize({ minHeight: 44 }).accessibilityGroup(true)"), 'GlobalSearchPage recent session row should have minHeight >= 48');
+
+  const ps = readEts('pages/PairingSheet.ets');
+  assert.ok(ps.includes(".responseRegion({ x: -7, y: -7, width: 48, height: 48 })\n        .accessibilityRole(AccessibilityRoleType.BUTTON)\n        .accessibilityText(this.strings.nsClose)"), 'PairingSheet close button should have 48x48 hit target and close label');
+
+  const bcp = readEts('pages/BotChatPage.ets');
+  assert.ok(bcp.includes(".responseRegion({ x: -8, y: -12, width: 48, height: 48 })\n              .accessibilityText(botV2Strings(this.lang()).allChats)"), 'BotChatPage chat switcher chevron should have 48x48 hit target and label');
+});
