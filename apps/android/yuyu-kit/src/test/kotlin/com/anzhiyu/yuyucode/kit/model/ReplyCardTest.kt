@@ -72,6 +72,16 @@ class ReplyCardTest {
     }
 
     @Test
+    fun `gallery file names beginning with numbers are not list labels`() {
+        fun paths(a: String, b: String) = ReplyCard.parse(
+            "gallery", "| File | Caption |\n|---|---|\n| $a | First |\n| $b | Second |", done = true,
+        ).galleryItems().map { it.path }
+        assertEquals(listOf("1.png", "2.png"), paths("1.png", "2.png"))
+        assertEquals(listOf("1.a.png", "2.b.png"), paths("1.a.png", "2.b.png"))
+        assertEquals(listOf("a.png", "b.png"), paths("1. a.png", "2. b.png"))
+    }
+
+    @Test
     fun `galleryItems extracts paths, captions, and joined details only for gallery cards`() {
         val card = ReplyCard.parse(
             name = "gallery",
