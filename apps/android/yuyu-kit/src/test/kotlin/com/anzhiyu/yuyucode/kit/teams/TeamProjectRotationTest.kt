@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -8,6 +9,8 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.util.UUID
 
@@ -63,6 +66,50 @@ class TeamProjectRotationTest {
         assertTrue(world.asked.size <= 100)
     }
 
+    @Test
+    fun aLostTeamReceiptLeavesItsBatchPendingWhileProjectsAndOtherTeamsProceed() = runTest {
+        val project = prepareBothDeliveries()
+        val other = world.team("Support", team.owner)
+        val next = projects(1, team = other).single()
+        val target = "/teams/${team.id}/envelopes"
+        fun saved() = SavedTeam.decode(lead.store.read(lead.person.account, team.id, TeamSession.STATE)!!)
+        world.losesAnswer = { method, path -> method == "POST" && path == target }
+        lead.app.refresh()
+        assertEquals(1, world.asked.count { it == target })
+        assertTrue(team.handedOver.any { it.first == null })
+        assertFalse(saved().handed.keys.any { it.startsWith("${SavedTeam.WHOLE_TEAM}/") })
+        assertTrue(team.handedOver.any { it.first == project.id && it.third == replacement.gear.hex })
+        assertTrue(other.handedOver.any { it.first == next.id && it.third == replacement.gear.hex })
+        assertTrue(world.asked.size <= 100)
+
+        lead.restart()
+        world.now += 61_000
+        world.losesAnswer = { _, _ -> false }
+        world.asked.clear()
+        lead.app.refresh()
+        assertEquals(listOf(target), world.asked.filter { it.endsWith("/envelopes") })
+        assertTrue(saved().handed.keys.any { it.startsWith("${SavedTeam.WHOLE_TEAM}/") })
+    }
+
+    @Test
+    fun aFailedSharedTaskRecheckStopsHandoffsForThatTeam() = runTest {
+        val project = prepareBothDeliveries()
+        val tasks = "/teams/${team.id}/rekey"
+        // The initial reading succeeds. Only the check immediately before the team post fails.
+        var checks = 0
+        world.instead = { path ->
+            if (path == tasks && ++checks == 2) TeamWorld.refusal(403, "forbidden") else null
+        }
+        lead.app.refresh()
+        assertEquals(2, checks)
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+
+        world.instead = { null }
+        lead.app.refresh()
+        assertTrue(team.handedOver.any { it.first == null })
+        assertTrue(team.handedOver.any { it.first == project.id && it.third == replacement.gear.hex })
+    }
+
     // This phone approved one replacement. It also owes a project handoff, either
     // as the approver of that same device or as a colleague of the other person.
     // Either batch can split often enough to consume a whole reading on its own.
@@ -88,8 +135,9 @@ class TeamProjectRotationTest {
         return project
     }
 
-    @Test
-    fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject() = runTest {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject(atGateway: Boolean) = runTest {
         val (ready, waiting) = projects(2)
         waiting.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide", "Keep this text.")
         team.demand("restore")
@@ -103,7 +151,10 @@ class TeamProjectRotationTest {
         team.tasks.clear()
         world.asked.clear()
         fun keyRead(path: String) = "/projects/${waiting.id}/devices/" in path && "/envelopes/from/" in path
-        world.instead = { if (keyRead(it)) TeamWorld.tooMany(90) else null }
+        val limited = if (atGateway) {
+            AccountHttpResponse(429, "<html>Busy</html>".toByteArray(), mapOf("Retry-After" to "90"))
+        } else TeamWorld.tooMany(90)
+        world.instead = { if (keyRead(it)) limited else null }
         val sent = Triple(ready.id, 2L, replacement.gear.hex)
         repeat(2) {
             lead.app.refresh()

@@ -676,6 +676,58 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `an approval seen before restart keeps its seed when the request cannot be found`() = runTest {
+        for ((status, code) in listOf(403 to "forbidden", 404 to "not_found")) {
+            settle()
+            val id = ask()
+            val seed = kept!!.device.seed.copyOf()
+            team.answerScan(codes!!.scan!!, laptop)
+            team.approve(id, by = laptop, method = 1)
+            val catchUp = team.records.loseFrom(team.records.rows.size - 1)
+            look()
+            assertEquals(id, view.request?.id)
+            phone.restart()
+            phone.app.load()
+
+            val mark = world.asked.size
+            world.instead = { path -> if (path.endsWith("/$id")) TeamWorld.refusal(status, code) else null }
+            look()
+            assertTrue(askedSince(mark, "/devices/requests/$id") > 0)
+            assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+            assertNull(view.lastRequest)
+            assertEquals(id, view.request?.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+            assertNull(phone.keys(team))
+
+            phone.restart()
+            phone.app.load()
+            assertEquals(id, kept?.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+            world.instead = { null }
+            catchUp()
+            look()
+            assertIn(id)
+            assertArrayEquals(seed, phone.keys(team)!!.device!!.seed)
+        }
+    }
+
+    @Test
+    fun `a missing request with no approval seen still expires after restart`() = runTest {
+        for ((status, code) in listOf(403 to "forbidden", 404 to "not_found")) {
+            settle()
+            val id = ask()
+            look()
+            phone.restart()
+            phone.app.load()
+            world.instead = { path -> if (path.endsWith("/$id")) TeamWorld.refusal(status, code) else null }
+            look()
+            assertOut(RequestEnd.EXPIRED)
+            assertEquals(id, view.lastRequest?.id)
+            world.instead = { null }
+        }
+    }
+
+    @Test
     fun `an approval waits while its request cannot be read`() = runTest {
         settle()
         val id = ask()

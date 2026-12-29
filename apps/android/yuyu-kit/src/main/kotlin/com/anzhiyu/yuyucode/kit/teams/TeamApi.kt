@@ -286,7 +286,7 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
         recent.addLast(nowMs())
     }
 
-    fun retryAfter(operation: String, header: String?, fallbackMs: Long?) = synchronized(recent) {
+    fun retryAfter(operation: String, header: String?, fallbackMs: Long?): Long? = synchronized(recent) {
         val now = nowMs()
         val seconds = header?.toLongOrNull()
         val until = when {
@@ -296,9 +296,10 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
             }.getOrNull()
             else -> null
         }
-        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized
+        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized null
         retryAt.entries.removeAll { it.value <= now }
         if (deadline > now) retryAt[operation] = maxOf(retryAt[operation] ?: 0L, deadline)
+        (deadline - now).coerceAtLeast(0L)
     }
 
     fun checkLimit(operation: String) = synchronized(recent) {
@@ -308,9 +309,9 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
         Unit
     }
 
-    fun beforeWrite() = synchronized(recent) {
+    fun beforeWrite(requests: Int = 1) = synchronized(recent) {
         val now = nowMs()
-        if (recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
+        if (recent.count { now - it < 60_000L } + requests > REQUESTS_PER_MINUTE) {
             throw TeamCallException.Spent()
         }
     }
@@ -332,14 +333,15 @@ internal class TeamApi(
     /** How many requests may still go out. Null for as many as it takes. */
     private val left: AtomicInteger? = null,
     private val window: TeamRequestWindow = TeamRequestWindow(),
+    private val departureLogin: YuyuAccount.Session? = null,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
 
     val currentLogin get() = signIn.session
     val requestsLeft: Int? get() = left?.get()
 
-    fun beforeDelivery(login: YuyuAccount.Session) {
-        window.beforeWrite()
+    fun beforeDelivery(login: YuyuAccount.Session, requests: Int = 1) {
+        window.beforeWrite(requests)
         if (!isCurrent(login)) throw TeamCallException.Spent()
     }
 
@@ -348,6 +350,9 @@ internal class TeamApi(
      * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
      */
     fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING), window)
+
+    /** Include every page of the departure checks in the remaining login budget. */
+    fun forDeparture(login: YuyuAccount.Session) = TeamApi(origin, fetcher, signIn, window = window, departureLogin = login)
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -752,13 +757,19 @@ internal class TeamApi(
     enum class ChainAction { ROTATE, COMPLETE_TASKS, REVOKE_DEVICE }
 
     /** The service counts standalone rotations per project, independently of tasks and revocations. */
-    suspend fun append(place: TeamPlace, written: WrittenRecord, action: ChainAction) {
+    suspend fun append(
+        place: TeamPlace,
+        written: WrittenRecord,
+        action: ChainAction,
+        login: YuyuAccount.Session = currentLogin ?: throw TeamCallException.SignInNeeded(),
+    ) {
         val body = buildJsonObject {
             put("commit", written.record.asJson())
             put("envelopes", written.sealed().asJson())
         }
         val scope = if (action == ChainAction.ROTATE) "rotate:${place.project.orEmpty()}" else action.name
-        call("${place.path}/chain", "POST", body, scope = scope) { }
+        // The cooldown belongs to the action. Both attempts still spend the same login's budget.
+        call("${place.path}/chain", "POST", body, login = login, scope = scope) { }
     }
 
     /**
@@ -882,7 +893,7 @@ internal class TeamApi(
         method: String,
         body: JsonObject?,
         headers: Map<String, String> = emptyMap(),
-        login: YuyuAccount.Session? = null,
+        login: YuyuAccount.Session? = departureLogin,
         scope: String = "",
         read: (JsonObject) -> T,
     ): T {
@@ -897,8 +908,14 @@ internal class TeamApi(
             if (login != null) beforeDelivery(login)
             response = send(path, method, body, headers, renewed)
         }
+        // A gateway can throttle a request without returning a service error or even a body.
+        if (response.statusCode == 429) {
+            val header = response.retryAfterHeader
+            // Older services may supply the delay only in the response body.
+            val fallback = if (header == null) retryAfterMs(response, response.answer()) else null
+            throw TeamCallException.Refused(429, "rate_limited", window.retryAfter(operation, header, fallback))
+        }
         val answer = response.answer()
-        if (response.statusCode == 429) window.retryAfter(operation, response.retryAfterHeader, retryAfterMs(response, answer))
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {

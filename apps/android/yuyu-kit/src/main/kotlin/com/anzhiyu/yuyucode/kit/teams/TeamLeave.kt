@@ -8,6 +8,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
 
+internal class DepartureProgress(val login: YuyuAccount.Session, val project: String?, val revoking: Boolean) {
+    val full = mutableSetOf<String>()
+    val obsolete = mutableSetOf<String>()
+    val checkedApprovals = mutableMapOf<String, Long>()
+}
+
 /** A confirmation belongs to the directory that checked it, and can be used once. */
 sealed interface TeamLeave {
     data class Project(val id: String, val code: String, val role: String, val memberCount: Long, val willEmpty: Boolean)

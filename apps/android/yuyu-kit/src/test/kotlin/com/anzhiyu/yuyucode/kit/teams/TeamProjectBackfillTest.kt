@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.io.IOException
 
@@ -125,6 +127,137 @@ class TeamProjectBackfillTest {
             assertEquals(attempts + 2, posts())
             assertTrue(holder.person.account in team.senders.getValue(latest))
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["leave", "signInAgain", "revoke"])
+    fun leavingResumesFullSlotsAfterTheLoginWindowRefills(action: String) = runTest {
+        val peers = List(10) { WorldPhone(world, Person("Peer $it"), File(folder, "peer-$it")) }
+        replace(colleagues = peers)
+        team.demand("restore")
+        holder.app.refresh()
+        team.tasks.clear()
+        // Model a previous run in which each of twelve generations filled up.
+        val epochs = 3L..14L
+        val full = epochs.associate { "$recipient/$it" to 3 }
+        for (epoch in epochs) {
+            team.senders[Triple(project.id, epoch, replacement.gear.hex)] =
+                peers.take(3).mapTo(mutableSetOf()) { it.person.account }
+        }
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, stored().copy(conflicts = full).encoded())
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        suspend fun leave() = holder.app.confirmLeave(holder.app.checkLeave(team.id) as TeamLeave.Confirmation)
+        suspend fun revoke() = holder.app.revoke(team.id, TeamIds.text(holder.gear.id))
+        fun posts() = world.asked.count { it.endsWith("/projects/${project.id}/envelopes") }
+        if (action == "revoke") {
+            assertEquals(TeamTrouble.TOO_OFTEN, revoke())
+            assertTrue(!team.isRevoked(holder.gear))
+        } else assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        assertTrue(posts() in 1..11)
+        assertEquals(full, stored().conflicts)
+        assertTrue(stored().handed[recipient].isNullOrEmpty())
+        assertTrue(world.asked.none { it.endsWith("/leave/confirm") })
+        assertTrue(world.asked.size <= 120)
+        if (action == "signInAgain") {
+            // Even the same account must start a new pass when the login changes.
+            holder.signIn.session = YuyuAccount.Session(1)
+            world.asked.clear()
+            world.now += 61_000
+            assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        }
+        // A generation not reached in the first window can still be delivered.
+        val last = Triple(project.id, epochs.last, replacement.gear.hex)
+        team.senders.getValue(last).clear()
+        world.now += 61_000
+        if (action == "revoke") {
+            assertEquals(null, revoke())
+            assertTrue(team.isRevoked(holder.gear))
+        } else {
+            assertEquals(TeamLeave.Left(false), leave())
+            assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        }
+        assertTrue(holder.person.account in team.senders.getValue(last))
+        assertEquals(12, posts())
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["revoke", "team", "project"])
+    fun retryingFullSlotsDoesNotReadUnrelatedProjectsDuringDeparture(action: String) = runTest {
+        replace(approvedHere = action == "revoke")
+        holder.app.refresh()
+        val before = stored()
+        val slot = "$recipient/4"
+        val full = before.copy(conflicts = mapOf(slot to 3), handed = before.handed - recipient)
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, full.encoded())
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        if (action == "revoke") {
+            assertEquals(null, holder.app.revoke(team.id, TeamIds.text(holder.gear.id)))
+            assertTrue(team.isRevoked(holder.gear))
+        } else {
+            val preview = holder.app.checkLeave(team.id, project.id.takeIf { action == "project" }) as TeamLeave.Confirmation
+            assertEquals(TeamLeave.Left(false), holder.app.confirmLeave(preview))
+        }
+        assertTrue(world.asked.any { it.endsWith("/projects/${project.id}/envelopes") })
+        assertTrue(world.asked.none { "/projects/" in it && "/projects/${project.id}/" !in it })
+        assertTrue(world.asked.none { it.endsWith("/resources") })
+    }
+
+    @Test
+    fun retryingFullSlotsKeepsReadsInsideTheWindowAndRechecksTasksBeforeLeaving() = runTest {
+        replace()
+        holder.app.refresh()
+        val before = stored()
+        val waiting = before.copy(conflicts = mapOf("$recipient/4" to 3), handed = before.handed - recipient)
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, waiting.encoded())
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        suspend fun leave() = holder.app.confirmLeave(holder.app.checkLeave(team.id) as TeamLeave.Confirmation)
+        repeat(118) { holder.app.checkLeave(team.id) }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        assertTrue(world.asked.size <= 120)
+
+        world.now += 61_000
+        world.instead = { path ->
+            when {
+                path.endsWith("/envelopes") -> TeamWorld.refusal(409, TeamCallException.CONFLICT)
+                path.endsWith("/leave/confirm") -> TeamWorld.tooMany()
+                else -> null
+            }
+        }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        world.now += 61_000
+        team.demand("restore", project)
+        world.instead = { null }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.REKEYING), leave())
+        assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        assertEquals(1, world.asked.count { it.endsWith("/envelopes") })
+    }
+
+    @Test
+    fun retryingAFullSlotDoesNotSkipOrdinaryApprovalsInNewProjects() = runTest {
+        replace(approvedHere = true)
+        holder.app.refresh()
+        val before = stored()
+        val waiting = before.copy(conflicts = mapOf("$recipient/4" to 3), handed = before.handed - recipient)
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, waiting.encoded())
+        // An ordinary approval also needs keys from a project first granted since the last reading.
+        val recent = team.project("Recent")
+        recent.place(holder.person)
+        val newPhone = Gear(holder.person)
+        team.add(newPhone, by = holder.gear, withKeys = false)
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        assertEquals(null, holder.app.revoke(team.id, TeamIds.text(holder.gear.id)))
+        assertTrue(team.handedOver.any { it.first == recent.id && it.third == newPhone.hex })
+        assertTrue(team.isRevoked(holder.gear))
+        assertTrue(world.asked.none { it.endsWith("/resources") })
     }
 
     @Test

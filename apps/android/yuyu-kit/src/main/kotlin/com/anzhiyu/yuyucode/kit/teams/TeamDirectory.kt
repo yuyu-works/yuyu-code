@@ -461,18 +461,44 @@ class TeamDirectory internal constructor(
      * look. It first gives the devices that it let in what they still lack, and stays in when it cannot.
      */
     suspend fun revoke(team: String, device: String): TeamTrouble? = act(team) { session ->
-        if (session.deviceId?.let(TeamIds::text) == device) handAllOver(session)
-        changes(session).revoke(device)
+        if (session.deviceId?.let(TeamIds::text) == device) {
+            depart(session, project = null, revoking = true) { changes(session, it).revoke(device) }
+        } else changes(session).revoke(device)
         null
     }
 
-    /** Hands over what only this phone does. For that the whole team is read, as a key may have come since. */
+    /** Resume only a rate-limited pass over the same slots, including a limit on the final request. */
+    private suspend fun depart(session: TeamSession, project: String?, revoking: Boolean, submit: suspend (TeamApi) -> Unit) {
+        val previous = session.departure?.takeIf {
+            it.project == project && it.revoking == revoking && api.isCurrent(it.login)
+        }
+        if (previous == null && TeamKeyDelivery.deferredSlots(session.saved, project).isEmpty()) {
+            if (revoking) handAllOver(session)
+            return submit(api)
+        }
+        val login = api.currentLogin ?: throw TeamCallException.SignInNeeded()
+        val progress = previous ?: DepartureProgress(login, project, revoking)
+        session.departure = null
+        try {
+            val limited = api.forDeparture(login)
+            val upkeep = upkeep(session, syncOf(session, isRestoring = false, limited), limited)
+            readOn(session, project = null, through = limited)
+            upkeep.retryDeferred(progress) { readOn(session, it, through = limited) }
+            if (revoking) upkeep.finish()
+            if (!api.isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+            submit(limited)
+        } catch (e: TeamCallException) {
+            if (e.isEnough && api.isCurrent(login)) session.departure = progress
+            throw e
+        }
+    }
+
+    /** Ordinary approvals may have acquired new keys since the last reading. */
     private suspend fun handAllOver(session: TeamSession) {
         val upkeep = upkeep(session, syncOf(session, isRestoring = false))
         readOn(session, project = null)
-        if (upkeep.letIn.isEmpty() && TeamKeyDelivery.deferredSlots(session.saved).isEmpty()) return
+        if (upkeep.letIn.isEmpty()) return
         readOn(session, project = null, depth = TeamSync.Depth.BEFORE_REVOKE)
-        upkeep.retryDeferred()
         upkeep.finish()
     }
 
@@ -507,7 +533,7 @@ class TeamDirectory internal constructor(
                 about(session) {
                     val phone = it.deviceId?.let(TeamIds::text) ?: return@about null
                     try {
-                        handAllOver(it)
+                        depart(it, project = null, revoking = true) {}
                     } catch (e: Exception) {
                         if (e !is TeamCallException.Refused && e !is TeamTroubleException) throw e
                         log("Keys were not handed over before leaving: ${e.message}")
@@ -520,9 +546,9 @@ class TeamDirectory internal constructor(
         }
     }
 
-    private fun changes(session: TeamSession): TeamKeyChanges {
-        val sync = syncOf(session, isRestoring = false)
-        return TeamKeyChanges(account, session, api, sync, nowMs, log, readOn = { project -> readOn(session, project) })
+    private fun changes(session: TeamSession, through: TeamApi = api): TeamKeyChanges {
+        val sync = syncOf(session, isRestoring = false, through)
+        return TeamKeyChanges(account, session, through, sync, nowMs, log, readOn = { project -> readOn(session, project, through = through) })
     }
 
     @Volatile
@@ -580,11 +606,10 @@ class TeamDirectory internal constructor(
                 if (TeamKeyDelivery.deferredSlots(session.saved, project).isNotEmpty()) {
                     confirmation.scope?.checkCurrent()
                     if (!isLeaveLoginCurrent(confirmation)) return@act TeamTrouble.CHANGED
-                    val upkeep = upkeep(session, syncOf(session, isRestoring = false))
-                    readOn(session, project = null, depth = TeamSync.Depth.BEFORE_REVOKE)
-                    upkeep.retryDeferred(project)
                 }
-                session.sendLeave(api, store, account, confirmation)
+                depart(session, project, revoking = false) {
+                    session.sendLeave(it, store, account, confirmation)
+                }
             } catch (e: TeamCallException.Refused) {
                 if (project == null && e.status == 409 && e.code == LEAVE_SCOPE_UNAVAILABLE) {
                     answer = TeamLeave.Blocked(TeamTrouble.STOPPED, scopeUnavailable = true)
@@ -1100,14 +1125,19 @@ class TeamDirectory internal constructor(
      * Reads the records of a team on, or those of [project] in it, so that what is signed follows the last
      * of them. Whatever keeps this phone from signing anything there is thrown.
      */
-    private suspend fun readOn(session: TeamSession, project: String?, depth: TeamSync.Depth = TeamSync.Depth.RECORDS) {
+    private suspend fun readOn(
+        session: TeamSession,
+        project: String?,
+        depth: TeamSync.Depth = TeamSync.Depth.RECORDS,
+        through: TeamApi = api,
+    ) {
         fun stuck(trouble: TeamTrouble): Nothing = throw TeamTroubleException(trouble)
         if (project != null) {
             if (project in session.saved.leavingProjects || session.saved.stops.any { it.project == project }) {
                 stuck(TeamTrouble.STOPPED)
             }
             val isCurrent = try {
-                syncOf(session, isRestoring = false).readRecords(project)
+                syncOf(session, isRestoring = false, through).readRecords(project)
             } catch (e: TeamStopException) {
                 stop(session, e)
                 stuck(TeamTrouble.STOPPED)
@@ -1116,14 +1146,14 @@ class TeamDirectory internal constructor(
             return
         }
         if (session.device == null) stuck(TeamTrouble.NOT_ALLOWED)
-        val rows = api.teams()
+        val rows = through.teams()
         val row = rows.firstOrNull { it.id == session.id }
         if (row == null) {
             val isAwaited = leave(session)
             stuck(if (isAwaited) TeamTrouble.RESTORING else TeamTrouble.NOT_ALLOWED)
         }
         if (row.isRestoring) stuck(TeamTrouble.RESTORING)
-        val read = readTeam(session, row.isRestoring, depth)
+        val read = readTeam(session, row.isRestoring, depth, through)
         when {
             session.trouble != null -> stuck(TeamTrouble.STORAGE)
             // A short chain keeps the restore window, but signing still reports the incomplete read.
