@@ -146,7 +146,7 @@ export async function previewTeamInvitation(
   let pull: TeamPull;
   try {
     row = await api.previewLink(token);
-    pull = await pullTeamChain((seq: number): Promise<TeamChainPage> => api.linkChain(token, seq), []);
+    pull = await pullTeamChain((seq: number): Promise<TeamChainPage> => api.linkChain(token, seq, row.teamId), []);
   } catch (error) {
     throw asTeamObstacle(error);
   }

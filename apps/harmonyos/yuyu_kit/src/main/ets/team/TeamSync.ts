@@ -274,11 +274,13 @@ export class TeamSync {
         if (request.canSend?.() === false) {
           return Promise.reject(new AccountError('cancelled'));
         }
-        this.recentRequests.push(this.now());
-        if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
-          this.recentRequests.shift();
-        }
-        return this.retry.send(request, sender);
+        return this.retry.send(request, (ready: AccountRequest): Promise<AccountResponse> => {
+          this.recentRequests.push(this.now());
+          if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
+            this.recentRequests.shift();
+          }
+          return sender(ready);
+        });
       }), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
@@ -678,6 +680,8 @@ export class TeamSync {
       const api = new TeamApi(this.sender, true);
       try {
         await api.withdraw(teamId, requestId);
+        // A confirmed withdrawal frees a pending slot. It never changes a timed rate limit.
+        this.retry.withdrew(teamId);
       } catch (error) {
         const failure = asTeamRequestError(error);
         // It may be over by now.

@@ -1,6 +1,7 @@
 // What the app asks a server about teams, and what it takes for the server's answer.
 
-import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
+import { decodeBase64, encodeBase64, encodeHex, utf8Encode } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
 import type { TeamScopedRequest } from './TeamRetry';
@@ -536,6 +537,11 @@ function requestPath(teamId: string, requestId: string): string {
   return `${teamPath(teamId)}/devices/requests/${requestId}`;
 }
 
+/** The team is unknown until preview. Distinguish links without keeping a token. */
+async function linkRateId(token: string): Promise<string> {
+  return encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(token)));
+}
+
 /** One account's questions to one server. Every method throws a `TeamRequestError` when it got no answer to them. */
 export class TeamApi {
   private readonly sender: TeamSender;
@@ -769,7 +775,10 @@ export class TeamApi {
 
   /** What an invitation is for. `token` is what a link has for the server that made it, and only that one gets it. */
   async previewLink(token: string): Promise<TeamLinkRow> {
-    const answer = await this.post(`${LINKS}/preview`, { token });
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/preview`, body: JSON.stringify({ token }), rateLinkId: await linkRateId(token),
+    };
+    const answer = await this.ask(request);
     return {
       instanceId: id(answer, 'instanceId'), teamId: id(answer, 'teamId'), name: cleanTeamName(text(answer, 'name')),
       inviterId: id(answer, 'inviterId'), inviterName: cleanTeamName(optionalText(answer, 'inviterDisplayName')),
@@ -779,8 +788,11 @@ export class TeamApi {
   }
 
   /** The commits of the team that an invitation is for, from `seq` on. */
-  async linkChain(token: string, seq: number): Promise<TeamChainPage> {
-    return readChainPage(await this.post(`${LINKS}/chain`, { token, fromSeq: seq }));
+  async linkChain(token: string, seq: number, teamId: string): Promise<TeamChainPage> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/chain`, body: JSON.stringify({ token, fromSeq: seq }), rateTeamId: teamId,
+    };
+    return readChainPage(await this.ask(request));
   }
 
   /** Uses an invitation, which works once. */
@@ -794,7 +806,10 @@ export class TeamApi {
 
   /** Turns an invitation down, so that nobody can use it any more. */
   async refuseLink(token: string): Promise<void> {
-    await this.post(`${LINKS}/decline`, { token });
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/decline`, body: JSON.stringify({ token }), rateLinkId: await linkRateId(token),
+    };
+    await this.ask(request);
   }
 
   /** Hands keys that a device of this account has over to others that may have them. */
@@ -961,6 +976,11 @@ export class TeamApi {
     try {
       response = await this.sender(request);
     } catch (error) {
+      // A locally delayed operation sent nothing. It cannot use the budget or trip the offline cutoff.
+      if (error instanceof TeamRequestError && error.status === 429) {
+        this.asked = Math.max(0, this.asked - 1);
+        throw error;
+      }
       this.unanswered++;
       throw asTeamRequestError(error);
     }

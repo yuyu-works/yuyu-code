@@ -13,22 +13,28 @@ interface RetryBody {
 /** An invitation claim has a team in its preview, but none in the URL. This never enters the body. */
 export interface TeamScopedRequest extends AccountRequest {
   rateTeamId?: string;
+  rateLinkId?: string;
 }
 
 /** IDs and pagination offsets do not give a new allowance. Never use a token or a body as a key. */
 function operation(request: TeamScopedRequest): string {
   const parts = request.path.split('?')[0].split('/');
   const team = request.rateTeamId ?? (parts[3] === 'teams' ? parts[4] : '');
-  if (!team || !isTeamUuid(team)) return '';
+  if (!team || !isTeamUuid(team)) {
+    if (parts[3] === 'team-invites' && request.rateLinkId) return request.rateLinkId + '/' + parts[4];
+    return request.path === '/api/v1/teams' ? request.method + '/teams' : '';
+  }
   if (isTeamLeaveStep(request.path)) return team + '/leave';
   const route = parts.slice(request.rateTeamId ? 3 : 5)
-    .filter((part: string): boolean => !isTeamUuid(part) && !/^\d+$/.test(part));
+    .map((part: string): string => isTeamUuid(part) ? ':id' : /^\d+$/.test(part) ? ':number' : part);
   return team + '/' + request.method + '/' + route.join('/');
 }
 
 /** One instance per server and account, across foreground changes and manual refreshes. */
 export class TeamRetry {
   private readonly until = new Map<string, number>();
+  /** A full pending queue returns the same code as the hourly limit, but it has no server deadline. */
+  private readonly pendingOnly = new Set<string>();
   private readonly now: () => number;
   private readonly uptime: () => number;
 
@@ -47,6 +53,11 @@ export class TeamRetry {
 
   leaving(team: string): boolean {
     return this.remaining(team + '/leave') > 0;
+  }
+
+  withdrew(team: string): void {
+    const key = team + '/POST/devices/requests';
+    if (this.pendingOnly.delete(key)) this.until.delete(key);
   }
 
   async send(request: TeamScopedRequest, sender: TeamSender): Promise<AccountResponse> {
@@ -74,7 +85,14 @@ export class TeamRetry {
         const now = this.now();
         const delay = retryLeaveAt(failure, now) - now;
         if (Number.isFinite(delay) && delay > 0) {
-          this.until.set(key, Math.max(this.until.get(key) ?? 0, this.uptime() + delay));
+          const old = this.until.get(key) ?? 0;
+          if (key.endsWith('/POST/devices/requests') && !retry && body?.error === 'rate_limited' &&
+            body.retryAfter === undefined && (old <= this.uptime() || this.pendingOnly.has(key))) {
+            this.pendingOnly.add(key);
+          } else {
+            this.pendingOnly.delete(key);
+          }
+          this.until.set(key, Math.max(old, this.uptime() + delay));
         }
       }
     }

@@ -233,3 +233,16 @@ test('the project can remove a recipient while the phone reads its contents', as
   assert.ok(changed);
   assert.deepEqual(epochs(world), []);
 });
+
+test('delayed operations use no network slots and do not trip the offline cutoff', async () => {
+  const { phone, world } = await replacementPhone();
+  const api = phone.sync.refreshApi(true, () => true);
+  world.answer = async (r) => r.path.endsWith('/devices') ? reply(429, { error: 'rate_limited', retryAfter: 60 }) : null;
+  await assert.rejects(api.devices(world.teamId));
+  const requests = phone.sync.recentCount();
+  await assert.rejects(api.devices(world.teamId));
+  await assert.rejects(api.devices(world.teamId));
+  assert.equal(phone.sync.recentCount(), requests);
+  assert.equal(api.asked, 1);
+  assert.ok((await api.members(world.teamId)).length > 0);
+});

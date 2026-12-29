@@ -425,7 +425,11 @@ for (const [why, spoil, reason, mend] of [
   ['the account has as many devices as it may', ({ world }) =>
     instead(world, isPost('approve'), () => reply(409, { error: 'quota_exceeded' })), 'too-many-devices', () => {}],
   ['the server takes no more for a while', ({ world }) =>
-    instead(world, isPost('approve'), () => reply(429, { error: 'rate_limited', retryAfter: 40 })), 'too-often', () => {}],
+    instead(world, isPost('approve'), () => reply(429, { error: 'rate_limited', retryAfter: 40 })), 'too-often', async ({ phone, scan }) => {
+      phone.now += 39_999;
+      assert.equal(await obstacleOf(phone.approve(scan.device, scan.code)), 'too-often');
+      phone.now += 1;
+    }],
   ['the server says no more than that', ({ world }) =>
     instead(world, isPost('approve'), () => reply(400, { error: 'invalid_commit' })), 'refused', () => {}],
   ['nobody answers', ({ world }) => cut(world), 'unreached', ({ world }) => { world.answer = null; }],

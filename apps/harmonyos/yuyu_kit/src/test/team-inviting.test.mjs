@@ -821,3 +821,21 @@ test('an invitation can be turned down', async () => {
   assert.deepEqual([row.isRevoked, wasUsed(world)], [true, [false]]);
   assertClean(phone);
 });
+
+test('a limited invitation read respects its own wait without blocking a different operation', async () => {
+  const { world, phone, tang } = await outside();
+  const one = linkOf(world, tang, true);
+  const other = linkOf(world, tang, true);
+  const wait = reply(429, { error: 'rate_limited', retryAfter: 10 });
+  answerWith(world, isAt('/preview'), wait);
+  await assert.rejects(shown(phone, one));
+  await assert.rejects(shown(phone, one));
+  assert.equal(world.count('/preview'), 1);
+  answerWith(world, isAt('/chain'), wait);
+  await assert.rejects(shown(phone, other));
+  await assert.rejects(shown(phone, other));
+  assert.equal(world.count('/preview'), 3);
+  assert.equal(world.count('/chain'), 1);
+  pass(world, phone, 10_000);
+  assert.equal((await shown(phone, one)).preview.teamId, world.teamId);
+});

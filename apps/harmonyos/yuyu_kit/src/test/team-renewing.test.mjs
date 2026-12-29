@@ -693,6 +693,11 @@ test('the server says why it takes no new key', async () => {
     world.seen.length = 0;
     world.answer = async ({ method, path }) => (method === 'POST' && path.endsWith('/chain') ? answer : null);
     assert.deepEqual([await replace(), triesOf(world)], [reason, tries]);
+    if (reason === 'too-often') {
+      phone.now += 599_999;
+      assert.deepEqual([await replace(), triesOf(world)], [reason, tries]);
+      phone.now += 1;
+    }
   }
   world.answer = null;
   world.isRestoring = true;
