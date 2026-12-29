@@ -495,6 +495,7 @@ interface NodeExecResult {
 }
 
 interface PendingJob {
+  forwardId?: string
   key: string
   sessionId: string
   kindLabel: string
@@ -748,6 +749,13 @@ export class SshTools {
       maxPerSession: deps.maxForwardsPerSession,
       maxTotal: deps.maxForwardsTotal,
       onChanged: (active) => this.deps.onForwardsChanged?.(active),
+      onClosed: ({ id }) => {
+        for (const job of this.pendingJobs.values()) {
+          if (job.forwardId !== id) continue
+          job.silent = true
+          this.dropJob(job)
+        }
+      },
     })
     this.leases = new SshLeaseManager(
       (lease, reason) => {
@@ -2418,6 +2426,11 @@ export class SshTools {
         }
       }
       created.promise = run(setStage).then((result) => {
+        const id = result.structuredContent?.id
+        if (meta.key.startsWith('forward:') && typeof id === 'string') {
+          created.forwardId = id
+          if (!this.portForwards.get(id)) created.silent = true
+        }
         const status = (result.structuredContent as { status?: unknown } | undefined)?.status
         if (status === 'ended' || status === 'expired') {
           created.silent = true
@@ -2493,6 +2506,9 @@ export class SshTools {
         )
       }
       if (taken()) this.dropJob(job)
+      if (job.forwardId && !this.portForwards.get(job.forwardId)) {
+        return failed('The SSH port forward has already closed.')
+      }
       return race
     } catch (error) {
       if (taken()) this.dropJob(job)
