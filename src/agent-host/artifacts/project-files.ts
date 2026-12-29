@@ -681,7 +681,12 @@ export class ArtifactProjectFiles {
                 : confirmed
                   ? 'changed'
                   : undefined
-            const conflict = await this.describeConflict(found.artifact.project, requested, reason)
+            const conflict = await this.describeConflict(
+              found.artifact.project,
+              requested,
+              reason,
+              'manual',
+            )
             if (reason && (synced || paused?.path === requested)) {
               await this.pause(input.id, conflict, gen)
               if (!input.replace && input.portId && conflict.currentHash) {
@@ -904,12 +909,21 @@ export class ArtifactProjectFiles {
     })
   }
 
+  /** Only a manual save may stream a larger target, bounded by its observed size. */
+  private async manualStamp(project: string, file: string): Promise<FileStamp | null> {
+    const current = await this.deps.exportStamp(project, file)
+    return current?.hash === '' ? this.deps.exportStamp(project, file, current.size) : current
+  }
+
   private async describeConflict(
     project: string,
     file: string,
     reason: ProjectFilePending['reason'] = 'changed',
+    mode: 'automatic' | 'manual' = 'automatic',
   ): Promise<ProjectFilePending> {
-    const now = await this.deps.exportStamp(project, file).catch(() => undefined)
+    const read =
+      mode === 'manual' ? this.manualStamp(project, file) : this.deps.exportStamp(project, file)
+    const now = await read.catch(() => undefined)
     const currentHash = now === null ? 'missing' : now?.hash
     if (!isProjectFileHash(currentHash)) return { path: file, reason: 'unverified' }
     return { path: file, reason, currentHash }
@@ -1342,13 +1356,10 @@ export class ArtifactProjectFiles {
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
-      let current = await this.deps.exportStamp(project, file).catch((error: unknown) => {
+      const current = await this.manualStamp(project, file).catch((error: unknown) => {
         if (confirmed === undefined) throw error
         throw new ExternalChangeConflictError(file, 'unverified')
       })
-      if (confirmed === undefined && current?.hash === '') {
-        current = await this.deps.exportStamp(project, file, current.size)
-      }
       if (confirmed !== undefined && (current === null ? 'missing' : current.hash) !== confirmed) {
         throw new ExternalChangeConflictError(file)
       }
