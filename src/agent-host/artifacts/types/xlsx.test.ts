@@ -436,7 +436,24 @@ describe('what xlsxWorkbook says it left out', () => {
     const initialBytes = new Uint8Array(await source.xlsx.writeBuffer())
     const imported = await xlsxWorkbook(initialBytes)
     expect(imported.lost).toEqual([])
-    expect(parseWorkbook(workbookText(imported.book))).toHaveProperty('book')
+    // Upstream workbooks may already carry the native flag. Older viewers reject
+    // the whole file if even one cell has a key outside v, f, s and text.
+    const upstream = parseWorkbook(JSON.stringify(imported.book))
+    if ('problems' in upstream) throw new Error(upstream.problems.join('\n'))
+    const text = workbookText(upstream.book)
+    const stored: Workbook = JSON.parse(text)
+    for (const cell of Object.values(stored.sheets[0]!.cells)) {
+      if (cell && typeof cell === 'object') {
+        const unknown = Object.keys(cell).filter((key) => !['v', 'f', 's', 'text'].includes(key))
+        expect(unknown).toEqual([])
+      }
+    }
+    expect(stored.sheets[0]!.cells.A1).toMatchObject({ v: '#N/A' })
+    expect(stored.sheets[0]!.cells.B2).toMatchObject({ v: '#DIV/0!', f: '=1/0' })
+    const reopened = parseWorkbook(text)
+    if ('problems' in reopened) throw new Error(reopened.problems.join('\n'))
+    expect(reopened.book).toEqual(imported.book)
+    expect(upstream.book).toEqual(imported.book)
     expect(imported.book.sheets[0]!.cells.A1).toEqual({ v: '#N/A', error: true })
     expect(imported.book.sheets[0]!.cells.A8).toBe('#N/A')
     expect(imported.book.sheets[0]!.cells.B2).toEqual({
@@ -450,7 +467,7 @@ describe('what xlsxWorkbook says it left out', () => {
     })
 
     // Edit an unrelated cell and export back to .xlsx.
-    const edited: Workbook = structuredClone(imported.book)
+    const edited = reopened.book
     edited.sheets[0]!.cells.C1 = 'note'
     const written = await workbookXlsx('Test', edited)
 

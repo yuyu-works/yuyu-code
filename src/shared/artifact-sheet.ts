@@ -3,7 +3,9 @@
 // host, which checks, compares, imports and exports it, and by the viewer and the window.
 
 import { PRODUCT_NAME } from './yuyu/brand-text'
+import { INLINE_FILE_BYTES } from './artifact-files'
 import { officeLosses, type OfficeLoss } from './artifact-office-file'
+import { hashWorkbookText } from './artifact-sheet-hash'
 import {
   BOOK_PROTECTION,
   isProtection,
@@ -459,6 +461,16 @@ class Check {
   }
 }
 
+// yuyu: Desktop readers through 0.2.17 reject unknown cell keys. They only use
+// text on numbers, and phone readers ignore it. Bind the marker to both v and
+// f so edits to either invalidate it, without duplicating formulas in the file.
+const ERROR_PREFIX = 'xlsx-error:'
+
+function errorText(value: string, formula: unknown): string {
+  const f = typeof formula === 'string' ? normalFormula(formula) : null
+  return ERROR_PREFIX + hashWorkbookText(JSON.stringify([value, f]))
+}
+
 function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<string>): void {
   if (value === null || typeof value === 'boolean') return
   if (typeof value === 'number') {
@@ -493,6 +505,9 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   }
   if (value.error !== undefined && value.error !== true) {
     check.add(`${at}.error must be true, or left out.`)
+  } else if (typeof text === 'string' && text.startsWith(ERROR_PREFIX)) {
+    if (typeof value.v === 'string' && text === errorText(value.v, value.f)) value.error = true
+    delete value.text
   }
 }
 
@@ -1006,9 +1021,41 @@ export function stylesOf(
   return Object.fromEntries([...styles.values()].map(({ name, style }) => [name, style]))
 }
 
+function storedCell(_key: string, value: unknown): unknown {
+  if (!isObject(value) || value.error !== true) return value
+  const cell = { ...value }
+  delete cell.error
+  if (typeof cell.v === 'string') cell.text = errorText(cell.v, cell.f)
+  return cell
+}
+
 /** A workbook as `workbook.json` holds it. */
 export function workbookText(book: Workbook): string {
-  return `${JSON.stringify(book, null, 2)}\n`
+  const text = `${JSON.stringify(book, storedCell, 2)}\n`
+  // Thousands of formerly scalar cells can put the indented file over the viewer write limit.
+  if (
+    text.length > INLINE_FILE_BYTES / 3 &&
+    text.includes(ERROR_PREFIX) &&
+    new TextEncoder().encode(text).length > INLINE_FILE_BYTES
+  ) {
+    return JSON.stringify(book, storedCell)
+  }
+  return text
+}
+
+/** Raw workbook.json supplied by an agent or another viewer can use upstream's error flag. */
+export function compatibleWorkbookText(text: string): string {
+  if (!/"error"\s*:\s*true/.test(text) && !text.includes('\\u00')) return text
+  const parsed = parseWorkbook(text)
+  if ('problems' in parsed) return text
+  for (const sheet of parsed.book.sheets) {
+    for (const cell of Object.values(sheet.cells)) {
+      if (cell && typeof cell === 'object' && cell.error) {
+        return JSON.stringify(parsed.book, storedCell)
+      }
+    }
+  }
+  return text
 }
 
 // ------------------------------------------------------------------- CSV
