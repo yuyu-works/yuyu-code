@@ -1,5 +1,5 @@
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { hostKnownSince, SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { hostKnownSince, SINCE_KETTU_0_1_107, SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 // 桌面端主进程与 Headless Daemon 共用的 Bot 跨主机调度与远端桥接分发器：
 // 统一路由全部 BotRemoteCall 变体，透传权限范围与归属元数据，对旧版远端主机安全降级，
 // 并借助 TypeScript 穷尽检查防止桌面端与 Daemon 再次出现分支漂移。
@@ -677,6 +677,16 @@ export async function remoteBotWorkDelivery(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, host, callHost } = params
+  // Older hosts drop passedInChat and treat passedAt alone as rework, blocking a later discard.
+  // Keep this chat-only update at home without overwriting the work host's own delivery.
+  if (
+    call.op === 'sync' &&
+    call.delivery.passedInChat === true &&
+    call.delivery.passedAt !== undefined &&
+    hostKnownSince(host?.version, SINCE_KETTU_0_2_0) === false
+  ) {
+    return { ok: true, data: {} }
+  }
   // Older hosts ignore `expected` on `sessions.botWorkDelivery({ op: 'clean', why: 'discarded' })`
   // and force-remove uncommitted changes without an atomic check. Never send that discard call to
   // them: keep without `expected`, and with `expected` use `worktrees.remove`, which re-verifies

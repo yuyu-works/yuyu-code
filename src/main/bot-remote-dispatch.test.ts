@@ -23,7 +23,7 @@ import {
 import { TURN_ORIGINS } from '@shared/turn-origin'
 import type { WorktreeInspection } from '@shared/git'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { SINCE_KETTU_0_1_107, SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import {
   archiveRemoteBotSession,
   botRemoteErrorAnswer,
@@ -3397,6 +3397,59 @@ describe('remoteBotWorkDelivery discard safety on older hosts', () => {
     else Reflect.deleteProperty(h, 'version')
     return h
   }
+
+  const reworked = {
+    summary: 'Updated the project',
+    checks: [],
+    checksMs: null,
+    rule: null,
+    steps: [],
+    base: 'dev',
+    added: 1,
+    removed: 0,
+    files: 1,
+    reportedAt: 100,
+    passedAt: 200,
+  }
+  const chatOnly = { ...reworked, passedInChat: true as const }
+
+  it.each([
+    ['0.2.17', hostWithVersion('0.2.17')],
+    ['0.2.18', hostWithVersion('0.2.18')],
+    ['an unknown version', hostWithVersion()],
+  ])('keeps a chat-only pass at home for a work host with %s', async (_label, host) => {
+    const delivery = { ...chatOnly }
+    const callHost = vi.fn(async () => ({}))
+    const answer = await remoteBotWorkDelivery({
+      call: { kind: 'work_delivery', hostId: host.id, sessionId: 'work-1', op: 'sync', delivery },
+      host,
+      callHost,
+    })
+
+    expect(answer).toEqual({ ok: true, data: {} })
+    expect(callHost).not.toHaveBeenCalled()
+    expect(delivery).toEqual(chatOnly)
+  })
+
+  it.each([
+    { version: '0.2.17', delivery: reworked },
+    { version: SINCE_KETTU_0_2_0, delivery: chatOnly },
+  ])('forwards the supported pass to $version unchanged', async ({ version, delivery }) => {
+    const host = hostWithVersion(version)
+    const update = { sessionId: 'work-1', op: 'sync' as const, delivery: { ...delivery } }
+    const callHost = vi.fn(async () => ({}))
+    await remoteBotWorkDelivery({
+      call: { kind: 'work_delivery', hostId: host.id, ...update },
+      host,
+      callHost,
+    })
+
+    expect(callHost).toHaveBeenCalledWith(host.id, 'sessions.botWorkDelivery', {
+      sessionId: 'work-1',
+      op: 'sync',
+      delivery,
+    })
+  })
 
   it.each([
     ['0.2.11', hostWithVersion('0.2.11')],
