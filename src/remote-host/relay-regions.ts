@@ -464,7 +464,13 @@ export class RemoteRegions {
     }
     const id = this.source.regionByUrl(url)?.id
     const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
-    return own && own.expiresAt > this.now() ? own.token : null
+    if (!own || (own.localExpiresAt ?? own.expiresAt) <= this.now()) return null
+    if (
+      own.monotonicUntil !== undefined &&
+      Number(process.hrtime.bigint()) / 1e6 >= own.monotonicUntil
+    )
+      return null
+    return own.token
   }
 
   /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */

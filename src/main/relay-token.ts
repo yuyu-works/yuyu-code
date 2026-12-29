@@ -12,6 +12,7 @@ import {
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
+import { relayDeadline, relayRemaining, type RelayDeadline } from '@shared/remote/relay-time'
 
 /** Tried again this soon after a token could not be had, as without the network. */
 const RETRY_MS = 60_000
@@ -129,18 +130,17 @@ export class RelayToken {
   private epoch = 0
   private stopped = false
   /** The relay token sent last. */
-  private relay: Expiring | null = null
+  private relay: (Expiring & RelayDeadline) | null = null
   /** The credential last handed to the remote host for relay sign-ins. */
   private sentCredential: { token: string; kind: 'access' | 'relay' } | null = null
-  /** Wall-clock timestamp (ms) when the next scheduled read is due, or null if none. */
-  private renewAt: number | null = null
+  private renewAt: RelayDeadline | null = null
   /** Refused credential carried by the pending timer, if any. */
   private scheduledRefused: string | undefined = undefined
-  /** Wall-clock timestamp (ms) of the last refresh triggered by a relay 4401 refusal. */
+  /** Monotonic time of the last refresh triggered by a relay 4401 refusal or missing node. */
   private lastUnauthorizedAt = -Infinity
   /** Consecutive 4401 refusals without a clean renewal in between, for escalating cooldowns. */
   private unauthorizedStreak = 0
-  /** Wall-clock timestamp (ms) before which `/api/v1/relay/token` must not be called due to 429. */
+  /** A clock correction must neither skip nor extend a server-requested wait. */
   private rateLimitedUntil = 0
   /** Consecutive 429 responses from the account service. */
   private rateLimitStreak = 0
@@ -191,13 +191,13 @@ export class RelayToken {
   resume(): void {
     if (this.stopped || this.reading) return
     if (!this.options.signedIn() || !this.options.needed()) return
-    const now = this.now()
     const refused = this.scheduledRefused
-    if (this.renewAt === null || now >= this.renewAt) {
+    const wait = this.renewAt ? relayRemaining(this.renewAt, this.now()) : 0
+    if (wait <= 0) {
       void this.read(refused)
       return
     }
-    this.schedule(Math.max(0, this.renewAt - now), refused)
+    this.schedule(wait, refused)
   }
 
   /**
@@ -214,9 +214,9 @@ export class RelayToken {
       this.pendingRefused = refused ?? null
       return
     }
-    const now = this.now()
+    const now = performance.now()
     if (now < this.rateLimitedUntil) {
-      if (this.renewAt === null || this.rateLimitedUntil < this.renewAt) {
+      if (this.renewAt === null || this.rateLimitedUntil < this.renewAt.monotonicUntil) {
         this.schedule(this.rateLimitedUntil - now, refused)
       } else {
         // yuyu: a pending node retry must not fall back to a refused main token.
@@ -237,7 +237,7 @@ export class RelayToken {
         : UNAUTHORIZED_COOLDOWN_MS
     if (elapsed >= 0 && elapsed < cooldown) {
       const wait = cooldown - elapsed
-      if (this.renewAt === null || now + wait < this.renewAt) {
+      if (this.renewAt === null || now + wait < this.renewAt.monotonicUntil) {
         this.schedule(wait, refused)
       }
       return
@@ -253,7 +253,7 @@ export class RelayToken {
   nodeTokensMissing(): void {
     if (this.stopped || this.reading || !this.relay) return
     if (!this.options.signedIn() || !this.options.needed()) return
-    const now = this.now()
+    const now = performance.now()
     if (now < this.rateLimitedUntil) return
     const elapsed = now - this.lastUnauthorizedAt
     if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) return
@@ -269,7 +269,7 @@ export class RelayToken {
   private read(refused?: string, renew = false): Promise<void> {
     this.clear()
     if (refused !== undefined) {
-      this.lastUnauthorizedAt = this.now()
+      this.lastUnauthorizedAt = performance.now()
       this.unauthorizedStreak++
     }
     const refusedAccess =
@@ -281,26 +281,35 @@ export class RelayToken {
     const epoch = this.epoch
     this.reading = (async () => {
       const access = await this.options.current(refusedAccess).catch(() => null)
-      let relay: Expiring | null = null
+      let relay: (Expiring & RelayDeadline) | null = null
       let failed = false
       if (epoch !== this.epoch) return
       if (access && this.options.exchange) {
-        const checkNow = this.now()
         const existingFresh =
           !renew &&
           // yuyu: retry a rate-limited node renewal even if the main token is still fresh.
           this.rateLimitedUntil === 0 &&
           this.relay !== null &&
           this.relay.token !== refused &&
-          this.relay.expiresAt - checkNow > RELAY_TOKEN_RENEW_MS
+          relayRemaining(this.relay, this.now()) > RELAY_TOKEN_RENEW_MS
         if (existingFresh) {
           relay = this.relay
-        } else if (checkNow < this.rateLimitedUntil) {
+        } else if (performance.now() < this.rateLimitedUntil) {
           failed = true
         } else {
           try {
-            relay = await this.options.exchange(access.token)
+            const fetched = await this.options.exchange(access.token)
             if (epoch !== this.epoch) return
+            if (fetched) {
+              const now = this.now()
+              relay = { ...fetched, ...relayDeadline(fetched.expiresAt, now) }
+              // The remote host has its own performance.now() origin. Both Node processes
+              // share the system's monotonic hrtime clock, even across IPC restarts.
+              const tick = Number(process.hrtime.bigint()) / 1e6
+              for (const node of Object.values(fetched.nodeTokens ?? {})) {
+                node.monotonicUntil = tick + ((node.localExpiresAt ?? node.expiresAt) - now)
+              }
+            }
             this.rateLimitStreak = 0
             this.rateLimitedUntil = 0
             if (refused === undefined) this.unauthorizedStreak = 0
@@ -310,7 +319,7 @@ export class RelayToken {
             const delayMs = rateLimitDelayMs(error, this.rateLimitStreak + 1)
             if (delayMs !== null) {
               this.rateLimitStreak++
-              this.rateLimitedUntil = this.now() + delayMs
+              this.rateLimitedUntil = performance.now() + delayMs
             }
             relay = null
           }
@@ -327,7 +336,7 @@ export class RelayToken {
       }
       const now = this.now()
       if (!access) {
-        if (this.relay && (this.relay.token === refused || this.relay.expiresAt <= now)) {
+        if (this.relay && (this.relay.token === refused || relayRemaining(this.relay, now) <= 0)) {
           this.relay = null
         }
         this.pendingRefused = null
@@ -337,23 +346,23 @@ export class RelayToken {
       }
       // Without a new relay token, keep the one sent before until it actually expires unless it
       // was just refused; else fall back to the access token, which the main relay alone takes.
-      if (failed && this.relay && this.relay.token !== refused && this.relay.expiresAt > now) {
+      if (
+        failed &&
+        this.relay &&
+        this.relay.token !== refused &&
+        relayRemaining(this.relay, now) > 0
+      ) {
         relay = this.relay
       }
       this.relay = relay
       this.send(access.token, relay?.token ?? null, relay?.nodeTokens)
-      const wait = Math.min(
-        access.expiresAt - now,
-        relay ? relay.expiresAt - RELAY_TOKEN_RENEW_MS - now : Infinity,
-      )
-      const rateWait = this.rateLimitedUntil > now ? this.rateLimitedUntil - now : 0
+      const remaining = relay ? relayRemaining(relay, now) : Infinity
+      const wait = Math.min(access.expiresAt - now, remaining - RELAY_TOKEN_RENEW_MS)
+      const rateWait = this.rateLimitedUntil - performance.now()
       // yuyu: a long relay cooldown must not delay the push gateway's access renewal.
       const baseRetryWait =
         rateWait > 0 ? Math.min(rateWait, Math.max(MIN_WAIT_MS, access.expiresAt - now)) : RETRY_MS
-      const retryWait =
-        failed && relay
-          ? Math.min(baseRetryWait, Math.max(1, relay.expiresAt - now))
-          : baseRetryWait
+      const retryWait = Math.min(baseRetryWait, Math.max(1, remaining))
       this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait))
       const pending = this.pendingRefused
       this.pendingRefused = null
@@ -376,8 +385,9 @@ export class RelayToken {
 
   private schedule(ms: number, refused?: string): void {
     this.clear()
-    const delay = Math.min(MAX_TIMER_MS, Math.max(0, ms))
-    this.renewAt = this.now() + delay
+    const delay = Math.min(MAX_TIMER_MS, Math.max(0, Math.ceil(ms)))
+    const now = this.now()
+    this.renewAt = relayDeadline(now + delay, now)
     this.scheduledRefused = refused
     this.timer = setTimeout(() => {
       this.timer = null
