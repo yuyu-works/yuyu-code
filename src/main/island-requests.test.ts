@@ -1019,7 +1019,19 @@ describe('a request on the island', () => {
     expect(mayStillAnswer(sent, always, app('/other/Example'))).toBe(false)
     expect(mayStillAnswer(sent, always, app('/work/Example', 'other'))).toBe(false)
     expect(build(app('/other/Example')).sent.answers.has(always)).toBe(false)
-    expect(build(app('/' + 'x'.repeat(300))).card.options.map((o) => o.style)).toEqual(['deny'])
+    const longPath = '/' + 'x'.repeat(300)
+    expect(build(app(longPath)).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(app(longPath), true)
+    expect(full.card.lines).toEqual(['Example', longPath])
+    expect(full.card.whole).toBeTruthy()
+    expect(full.card.options).toHaveLength(3)
+    const grant = full.card.options[1]!.id
+    expect(mayStillAnswer(full.sent, grant, app(longPath))).toBe(false)
+    expect(mayStillAnswer(full.sent, grant, app(longPath), full.card.whole)).toBe(true)
+    const byId = (appId: string) =>
+      build({ kind: 'app', entryId: 'e1', app: 'Example', appId, workSessionId })
+    const old = byId('one').card.options[0]!.id
+    expect(byId('two').sent.answers.has(old)).toBe(false)
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {

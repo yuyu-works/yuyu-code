@@ -716,7 +716,8 @@ export function mayStillAnswer(
     now.request.lines.length === sent.lines.length &&
     now.request.lines.every((line, i) => line === sent.lines[i])
   if (pending.kind !== 'tool') {
-    return matchesSent(rebuild(0))
+    if (sent.whole !== null && seen !== sent.whole) return false
+    return matchesSent(rebuild(sent.room))
   }
   if (pending.permission.plan) {
     const nowPlan = planSignature(pending)
@@ -1140,11 +1141,12 @@ function buildRequest(
       const text = pending.app.trim() ? detail : null
       const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
-      const shown = howShown(text, fits)
+      const scroll = !fits && detail.length <= room
+      const shown = howShown(text, fits || scroll)
       const allowedDecisions = shown === 'whole' ? APP_DECISIONS : (['deny'] as const)
       const options = allowedDecisions.map((decision) => {
         const id =
-          decision !== 'deny' && pending.appPath
+          decision !== 'deny' && identity
             ? decision + ':' + optionScopeOf(approvalFacts(pending))
             : decision
         answers.set(id, {
@@ -1159,7 +1161,12 @@ function buildRequest(
         shown === 'whole'
           ? islandT('request.app')
           : islandT(`request.notWhole.${shown}`, { title: islandT('request.app') })
-      return make('app', title, lines.length > 0 ? lines : [pending.app], false, options)
+      const card = make('app', title, lines.length > 0 ? lines : [pending.app], false, options)
+      if (scroll && shown === 'whole') {
+        card.request.lines = wholeLines(detail)
+        card.request.whole = optionScopeOf(card.request.lines.join('\n'))
+      }
+      return card
     }
     case 'setup':
       return make('kettu', islandT('request.setup'), [], false)
