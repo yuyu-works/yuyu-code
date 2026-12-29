@@ -38,6 +38,7 @@ class TeamDirectory internal constructor(
     /** What this phone is called where devices are listed, if it may be told. */
     private val model: String?,
     private val nowMs: () -> Long,
+    private val elapsedMs: () -> Long,
     private val dispatcher: CoroutineDispatcher,
     private val log: (String) -> Unit,
 ) {
@@ -284,6 +285,8 @@ class TeamDirectory internal constructor(
     private fun putBack(team: String, former: TeamSession?) {
         if (former == null) return drop(sessions.getValue(team))
         sessions[team] = TeamSession(team, former.saved).also { session ->
+            session.restoreUntilMs = former.restoreUntilMs
+            session.needsAbsenceCheck = former.needsAbsenceCheck
             guarded(session) {
                 session.open(store, account)
                 session.saveState(store, account)
@@ -795,7 +798,10 @@ class TeamDirectory internal constructor(
                 }
             }
             sessions[team] = session
-            if (finishClearing(session)) guarded(session) { session.readRequest(store, account) }
+            if (finishClearing(session)) guarded(session) {
+                resumeRestore(session)
+                session.readRequest(store, account)
+            }
         }
         current.update { it.copy(isLoaded = true) }
         publish()
@@ -835,7 +841,7 @@ class TeamDirectory internal constructor(
             if (e.isNotThere && sessions.isEmpty()) return
             throw e
         }
-        val now = nowMs()
+        val now = elapsedMs()
         fun waiting(session: TeamSession): Boolean = timed && session.saved.view.isRestoring &&
             session.restoreCheckedAtMs?.let { now - it in 0L until RESTORE_RETRY_MS } == true
 
@@ -908,9 +914,42 @@ class TeamDirectory internal constructor(
         return false
     }
 
-    private fun waitForRestore(session: TeamSession, missingAtMs: Long? = session.saved.missingAtMs) {
-        session.restoreCheckedAtMs = nowMs()
-        session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = true), missingAtMs = missingAtMs)
+    /** Only the time before this run needs the saved date. Anchor it before the first network read. */
+    private fun resumeRestore(session: TeamSession) {
+        val start = session.saved.missingAtMs ?: return
+        val now = nowMs()
+        val age = (now - start).coerceIn(0L, RESTORE_MS)
+        session.restoreUntilMs = elapsedMs() + (RESTORE_MS - age)
+        session.needsAbsenceCheck = true
+        if (start > now) {
+            session.saved = session.saved.copy(missingAtMs = now)
+            session.open(store, account)
+            session.saveState(store, account)
+        }
+    }
+
+    private fun waitForRestore(session: TeamSession, reported: Boolean = false) {
+        val now = elapsedMs()
+        session.restoreCheckedAtMs = now
+        if (reported) {
+            session.restoreUntilMs = now + RESTORE_MS
+            session.needsAbsenceCheck = false
+        }
+        session.saved = session.saved.copy(
+            view = session.saved.view.copy(isRestoring = true),
+            missingAtMs = if (reported) nowMs() else session.saved.missingAtMs,
+        )
+    }
+
+    private fun stillProtected(session: TeamSession): Boolean {
+        if (session.saved.missingAtMs == null) return false
+        val now = elapsedMs()
+        if (session.needsAbsenceCheck) {
+            // A saved date alone cannot establish how much time passed while the app was closed.
+            session.restoreUntilMs = maxOf(session.restoreUntilMs, now + RESTORE_RETRY_MS)
+            session.needsAbsenceCheck = false
+        }
+        return now < session.restoreUntilMs
     }
 
     /** The server has the account in the team by now. */
@@ -951,10 +990,10 @@ class TeamDirectory internal constructor(
         var isRead: Boolean? = false
         try {
             isRead = guarded(session) { take(session, isRestoring, depth, through) }.takeIf { it }
-            if (session.saved.view.isRestoring) session.restoreCheckedAtMs = nowMs()
+            if (session.saved.view.isRestoring) session.restoreCheckedAtMs = elapsedMs()
         } catch (e: TeamCallException.Refused) {
             if (e.isRestoring) {
-                waitForRestore(session, nowMs())
+                waitForRestore(session, reported = true)
                 return null
             }
             if (e.code == TeamCallException.DEVICE_NOT_ALLOWED) {
@@ -1081,7 +1120,7 @@ class TeamDirectory internal constructor(
             sync.run(emptySet(), if (listed == null) TeamSync.Depth.REQUEST else TeamSync.Depth.ALL, onProgress = {})
         } catch (e: TeamCallException.Refused) {
             if (!e.isRestoring) throw e
-            waitForRestore(session, nowMs())
+            waitForRestore(session, reported = true)
             if (session.isOpen && !session.isStateLost) guardedSave(session)
             return
         } catch (e: TeamStopException) {
@@ -1098,8 +1137,7 @@ class TeamDirectory internal constructor(
         when (outcome) {
             is TeamSync.Outcome.Out -> guarded(session) { clear(session, outcome.ending) }
             // There is nothing yet to check it against.
-            TeamSync.Outcome.Behind ->
-                session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = isRestoring))
+            TeamSync.Outcome.Behind -> if (isRestoring || session.saved.missingAtMs != null) waitForRestore(session)
             TeamSync.Outcome.Read -> {
                 // A project that does not pass, or was not there to be checked, holds up neither the team nor the others.
                 fresh.saved = fresh.saved.copy(stops = session.saved.stops.filter { sync.leftAsItWas(it.project) })
@@ -1128,7 +1166,7 @@ class TeamDirectory internal constructor(
 
     /** A team missing from the account's list. True while it may still come back after a restore. */
     private suspend fun leave(session: TeamSession): Boolean {
-        if (!finishClearing(session) || session.saved.view.ending?.isOfAccount == true) return false
+        if (session.isStateLost || !finishClearing(session) || session.saved.view.ending?.isOfAccount == true) return false
         if (!guarded(session) { session.open(store, account) }) return false
         // The list and the team itself have to agree.
         val restoring = try {
@@ -1143,11 +1181,9 @@ class TeamDirectory internal constructor(
             }
         }
         val isOwners = session.ledger?.state?.owner == me && session.device != null
-        val now = nowMs()
-        val missing = session.saved.missingAtMs
-        if (restoring || (!isOwners && missing != null && now - missing < RESTORE_MS)) {
-            waitForRestore(session, if (restoring) now else missing?.coerceAtMost(now))
-            if (!session.isStateLost) guardedSave(session)
+        if (restoring || (!isOwners && stillProtected(session))) {
+            waitForRestore(session, reported = restoring)
+            guardedSave(session)
             return true
         }
         session.saved = session.saved.copy(view = session.saved.view.copy(isRestoring = false))
@@ -1159,7 +1195,7 @@ class TeamDirectory internal constructor(
                     TeamStopException(TeamSync.TEAM_MISSING, isAlarm = false, isAnotherRecord = true, head = session.ledger?.head),
                 )
             }
-            if (!session.isStateLost) guardedSave(session)
+            guardedSave(session)
             return false
         }
         guarded(session) { clear(session, TeamEnding.REMOVED) }

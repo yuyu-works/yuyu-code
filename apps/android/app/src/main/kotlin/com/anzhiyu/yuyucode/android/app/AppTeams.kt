@@ -26,7 +26,9 @@ import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.teams.TeamWork
 import com.anzhiyu.yuyucode.kit.teams.WaitingDevice
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,6 +136,48 @@ internal class TeamLeaveRequests(private val leftTeam: (LeaveTarget) -> Unit) {
     }
 }
 
+/** A pause cancels reads while their callers keep observing the account or page. Main thread only. */
+internal class TeamReads(private val refresh: suspend (timed: Boolean) -> Unit) {
+    // Each return must restart polling even if the collector missed the pause between two returns.
+    private class Period {
+        val pending = mutableSetOf<Job>()
+    }
+
+    private val active = MutableStateFlow<Period?>(null)
+
+    fun setActive(value: Boolean) {
+        val previous = active.value
+        if (value == (previous != null)) return
+        active.value = if (value) Period() else null
+        previous?.pending?.toList()?.forEach { it.cancel() }
+    }
+
+    suspend fun read(timed: Boolean = false) = whileActive { refresh(timed) }
+
+    suspend fun whileActive(block: suspend () -> Unit) = coroutineScope {
+        val pending = active.value?.pending ?: return@coroutineScope
+        val job = launch(start = CoroutineStart.LAZY) { block() }
+        pending.add(job)
+        try {
+            job.join()
+        } finally {
+            pending.remove(job)
+        }
+    }
+
+    suspend fun repeatWhileActive(block: suspend () -> Unit) = active.collectLatest { period ->
+        if (period != null && period === active.value) whileActive(block)
+    }
+
+    suspend fun poll(interval: Long) = repeatWhileActive {
+        refresh(false)
+        while (true) {
+            delay(interval)
+            refresh(true)
+        }
+    }
+}
+
 /** Which team is open on each server, and what the pages about teams ask of the server in use. */
 @Stable
 internal class AppTeams(
@@ -207,15 +251,19 @@ internal class AppTeams(
     }
 
     /** Reads the teams of the server in use again, and has this phone do its share about their keys after that. */
-    suspend fun read(timed: Boolean = false) {
+    val reads = TeamReads(::read)
+
+    private suspend fun read(timed: Boolean) {
         val directory = directory ?: return
         directory.refresh(timed)
-        if (changingKeys?.isActive != true) changingKeys = scope.launch { directory.changeKeys() }
+        if (changingKeys?.isActive != true) changingKeys = scope.launch { reads.whileActive { directory.changeKeys() } }
     }
 
     fun readSoon() {
-        scope.launch { read() }
+        scope.launch { reads.read() }
     }
+
+    private suspend fun TeamDirectory.lookIfActive(team: String) = reads.whileActive { look(team) }
 
     fun pass(stop: String) = _passed.update { it + stop }
 
@@ -225,7 +273,7 @@ internal class AppTeams(
         _checking.update { it + team }
         scope.launch {
             try {
-                directory.resync(team)
+                reads.whileActive { directory.resync(team) }
             } finally {
                 _checking.update { it - team }
             }
@@ -270,7 +318,7 @@ internal class AppTeams(
             }
             onResult(result)
             if (result is TeamLeave.Blocked && result.reason in setOf(TeamTrouble.UNREACHABLE, TeamTrouble.GONE)) {
-                checked.refresh()
+                reads.whileActive { checked.refresh() }
             }
         }
     }
@@ -342,23 +390,23 @@ internal class AppTeams(
 
     fun showDigits(team: String, device: String) = here { directory ->
         directory.showDigits(team, device)
-        directory.look(team)
+        directory.lookIfActive(team)
     }
 
     /** What the user says about the digits. It counts at once, and the rest follows. */
     fun answer(team: String, isSame: Boolean) = here { directory ->
         directory.answer(team, isSame)
-        if (isSame) directory.look(team) else directory.refresh()
+        reads.whileActive { if (isSame) directory.look(team) else directory.refresh() }
     }
 
     fun confirm(team: String, facts: TeamFacts) = here { directory ->
         directory.confirm(team, facts)
-        directory.look(team)
+        directory.lookIfActive(team)
     }
 
     fun giveUp(team: String) = here { directory ->
         directory.giveUp(team)
-        directory.refresh()
+        reads.whileActive { directory.refresh() }
     }
 
     suspend fun lookAtRequest(team: String) {
@@ -417,18 +465,18 @@ internal class AppTeams(
     private fun handOver(teams: TeamDirectory, team: String) {
         scope.launch {
             teams.tend(team)
-            teams.look(team)
+            teams.lookIfActive(team)
         }
     }
 
     // Devices and keys.
 
     fun revoke(team: String, device: String) = run(TeamTask.Kind.REVOKE, team, device) { teams ->
-        teams.revoke(team, device).also { if (it == null) scope.launch { teams.look(team) } }
+        teams.revoke(team, device).also { if (it == null) scope.launch { teams.lookIfActive(team) } }
     }
 
     fun renewKey(team: String, project: String?) = run(TeamTask.Kind.RENEW_KEY, team, project.orEmpty()) { teams ->
-        teams.renewKey(team, project).also { if (it == null) scope.launch { teams.look(team) } }
+        teams.renewKey(team, project).also { if (it == null) scope.launch { teams.lookIfActive(team) } }
     }
 
     /** Takes this phone out of the teams on the server in use, as far as that answers in time. */

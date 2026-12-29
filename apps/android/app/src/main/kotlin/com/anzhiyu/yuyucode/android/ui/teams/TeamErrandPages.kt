@@ -296,7 +296,7 @@ internal fun SaysTimeLeft(untilMs: Long, nowMs: Long) {
 /** Looks after this phone's request in [team] every [pauseMs] while it is on the screen, and at once when it comes back. */
 @Composable
 internal fun LookAfterRequest(app: AppModel, team: String, pauseMs: Long) {
-    WhileShown(team, pauseMs) {
+    WhileShown(app, team, pauseMs) {
         while (true) {
             app.teams.lookAtRequest(team)
             delay(pauseMs)
@@ -307,7 +307,7 @@ internal fun LookAfterRequest(app: AppModel, team: String, pauseMs: Long) {
 /** Looks after who waits to be let in to [team] in the same way. */
 @Composable
 internal fun LookAfterWaiting(app: AppModel, team: String, pauseMs: Long = WAITING_PAUSE_MS) {
-    WhileShown(team, pauseMs) {
+    WhileShown(app, team, pauseMs) {
         while (true) {
             app.teams.lookAtWaiting(team)
             delay(pauseMs)
@@ -315,12 +315,12 @@ internal fun LookAfterWaiting(app: AppModel, team: String, pauseMs: Long = WAITI
     }
 }
 
-/** Runs [block] while the app is on the screen, and starts it over whenever that comes back. */
+/** Resume the page's checks whenever it is visible and online again. */
 @Composable
-internal fun WhileShown(vararg keys: Any?, block: suspend () -> Unit) {
+internal fun WhileShown(app: AppModel, vararg keys: Any?, block: suspend () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, *keys) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { block() }
+    LaunchedEffect(lifecycle, app, *keys) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { app.teams.reads.repeatWhileActive(block) }
     }
 }
 

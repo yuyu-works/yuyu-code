@@ -856,6 +856,7 @@ internal class TeamApi(
         headers: Map<String, String>,
         token: String,
     ): AccountHttpResponse {
+        currentCoroutineContext().ensureActive()
         if (left != null && left.getAndDecrement() <= 0) throw TeamCallException.Spent()
         return try {
             fetcher.fetch(

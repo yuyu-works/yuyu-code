@@ -163,12 +163,12 @@ internal class TeamSync(
     suspend fun run(skipped: Set<String>, depth: Depth = Depth.ALL, onProgress: () -> Unit): Outcome {
         if (isRestoring) view = view.copy(isRestoring = true)
         try {
-            val current = withNewest(null) { pull(null) }
-            // A list entry alone cannot end the grace period if the records are still unavailable.
+            // Only verified records at least as recent as the ones here settle membership.
+            if (!withNewest(null) { pull(null) }) return Outcome.Behind
             saved = saved.copy(view = view.copy(isRestoring = isRestoring), missingAtMs = null)
-            if (!current) return Outcome.Behind
         } catch (e: TeamCallException.Refused) {
             if (e.code != TeamCallException.NOT_INITIALIZED) throw e
+            if (saved.missingAtMs != null) return Outcome.Behind
             // A team without any records has nothing yet that this phone could be let in to.
             view = view.copy(standing = TeamStanding.NOT_APPROVED, savedAtMs = nowMs(), isRestoring = isRestoring)
             return Outcome.Read

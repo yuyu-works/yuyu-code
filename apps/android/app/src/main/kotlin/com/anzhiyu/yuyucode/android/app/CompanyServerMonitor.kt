@@ -62,7 +62,8 @@ internal class CompanyServerMonitor(
     /** Makes up for a sign-in there that could not be renewed, now that the server answers. */
     private val renewSignIn: suspend (isAskedFor: Boolean) -> Unit,
     /** Asks about the sign-in there too, and says how long until the next look, or null for the usual time. */
-    private val onAnswered: suspend (timed: Boolean) -> Long?,
+    private val onAnswered: suspend () -> Long?,
+    private val teams: TeamReads,
 ) {
     private val _watch = MutableStateFlow(CompanyServerWatch())
     val watch: StateFlow<CompanyServerWatch> = _watch.asStateFlow()
@@ -93,11 +94,22 @@ internal class CompanyServerMonitor(
     /** Looks again now. One that [isAskedFor] by the user shows for long enough to be seen. */
     fun checkNow(isAskedFor: Boolean = false) = run(isAskedFor)
 
-    private fun run(isAskedFor: Boolean = false) {
+    /** Only this pull's own probe shares its team read. A retry after failure needs a fresh one. */
+    suspend fun pullTeams() {
+        if (instance != null) run(isAskedFor = true, pulling = true)
+        teams.read()
+    }
+
+    private fun run(isAskedFor: Boolean = false, pulling: Boolean = false) {
         job?.cancel()
-        val target = instance?.takeIf { isInFront }
-        if (target == null) {
-            _watch.update { it.copy(isChecking = false) }
+        val ready = isInFront && isDeviceOnline()
+        teams.setActive(ready)
+        val target = instance
+        if (target == null || !ready) {
+            _watch.update {
+                val reach = if (target != null && isInFront) ServerReach.DeviceOffline else it.reach
+                it.copy(reach = reach, isChecking = false)
+            }
             return
         }
         _watch.update { it.copy(isChecking = true) }
@@ -109,12 +121,19 @@ internal class CompanyServerMonitor(
             while (true) {
                 val reach = look(target)
                 if (reach == ServerReach.Answered) renewSignIn(isAsked)
+                val alreadyReading = isAsked && pulling
                 isAsked = false
                 shown.join()
                 _watch.update { it.copy(reach = reach, isChecking = false) }
+                if (reach == ServerReach.DeviceOffline) {
+                    teams.setActive(false)
+                    return@launch
+                }
                 if (reach == ServerReach.Answered) {
                     failures = 0
-                    val pause = onAnswered(timed) ?: USUAL_PAUSE_MS
+                    val pause = onAnswered() ?: USUAL_PAUSE_MS
+                    val timedRead = timed
+                    if (!alreadyReading) launch { teams.read(timedRead) }
                     timed = true
                     delay(pause.coerceIn(MIN_PAUSE_MS, USUAL_PAUSE_MS))
                 } else {

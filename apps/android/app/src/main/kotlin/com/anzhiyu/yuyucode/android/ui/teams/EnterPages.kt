@@ -690,7 +690,7 @@ private fun AskTroublePage(place: ErrandPlace, trouble: TeamTrouble) {
             },
         )
         TeamTrouble.RESTORING -> {
-            WhileShown(team) {
+            WhileShown(app, team) {
                 delay(RESTORING_PAUSE_MS)
                 retry()
             }
