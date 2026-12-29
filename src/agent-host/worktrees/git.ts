@@ -53,7 +53,7 @@ import { findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
 import { parallelTargets, retainedBranches } from './retained-branches'
-import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
+import { gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
 import {
@@ -3313,32 +3313,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
     await inTurn([projectPath], async () => {
       const listed = await listWorktrees(projectPath, { purpose: 'remove' })
-      const stale = listed.slice(1).filter((entry) => entry.prunable)
-      const going: ListedWorktree[] = []
-      for (const entry of stale) {
-        if (entry.locked) continue
+      // Git can omit a damaged entry from its list but still delete it in a global prune.
+      let failure: unknown
+      for (const entry of listed.slice(1)) {
+        if (!entry.prunable || entry.locked) continue
         if (!asked(entry) && !(await isGoneForSure(entry.path))) continue
         try {
-          await assertNothingHidden(projectPath, entry.path)
-          going.push(entry)
+          if (entry.head) {
+            await savedCommits.keep(projectPath, [
+              { oid: entry.head, branch: entry.branch ?? 'detached', goes: false, tell: false },
+            ])
+          }
+          await dropEntry(projectPath, entry.path)
         } catch (error) {
-          if (asked(entry)) throw error
-          deps.log?.('warn', `Kept the worktree entry ${entry.path}: ${messageOf(error)}`)
+          if (asked(entry)) failure ??= error
+          else deps.log?.('warn', `Kept the worktree entry ${entry.path}: ${messageOf(error)}`)
         }
       }
-      if (going.length === 0) return
-      await savedCommits.keep(
-        projectPath,
-        going.flatMap(({ head: oid, branch }) =>
-          oid === null ? [] : [{ oid, branch: branch ?? 'detached', goes: false, tell: false }],
-        ),
-      )
-      await dropEntries(going, going.length === stale.length, asked, {
-        prune: () => git(projectPath, ['worktree', 'prune']),
-        remove: (entry) => runWorktreeRemove(projectPath, entry.path, ['--force']),
-        list: () => listWorktrees(projectPath, { purpose: 'remove' }),
-        log: (message) => deps.log?.('warn', message),
-      })
+      if (failure) throw failure
     })
   }
 

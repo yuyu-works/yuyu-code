@@ -9,6 +9,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -723,6 +724,80 @@ describe('remote evidence for submodules', () => {
       expect(error).toMatchObject({ found: { reason: 'unpushed' } })
     },
   )
+})
+
+describe('incomplete worktree registrations', () => {
+  it('removes only listed entries when another entry has lost its gitdir file', async () => {
+    const work = await makeWork(['app'])
+    const part = await addPart(work.at, work.origin)
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const admin = git(work.at, 'rev-parse', '--absolute-git-dir')
+    const gitDir = partGitDir(work.at)
+    const other = path.join(dir, `stale-${made}`)
+    git(work.project, 'worktree', 'add', '-q', '--detach', other, 'main')
+    const safe = git(other, 'rev-parse', '--absolute-git-dir')
+    await rm(work.at, { recursive: true })
+    await rm(other, { recursive: true })
+    await rm(path.join(admin, 'gitdir'))
+    await worktrees.prune(work.project)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(await isThere(safe)).toBe(false)
+  })
+
+  it('keeps a deinitialized store even when the remaining refs look clean', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    git(work.at, 'commit', '-q', '-m', 'add part')
+    const gitDir = partGitDir(work.at)
+    git(work.at, 'submodule', 'deinit', '-f', 'part')
+    await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(gitDir)).toBe(true)
+  })
+
+  it('keeps the object store after deinit when HEAD is missing', async () => {
+    const work = await makeWork(['app'])
+    const part = await addPart(work.at, work.origin)
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(work.at)
+    git(work.at, 'submodule', 'deinit', '-f', 'part')
+    await rm(path.join(gitDir, 'HEAD'))
+    await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    await writeFile(path.join(gitDir, 'HEAD'), `${oid}\n`)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it.skipIf(PLATFORM === 'win32')('keeps a dangling modules link and the original store', async () => {
+    const work = await makeWork(['app'])
+    const part = await addPart(work.at, work.origin)
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const modules = path.dirname(partGitDir(work.at))
+    await rm(work.at, { recursive: true })
+    await rename(modules, `${modules}.backup`)
+    await symlink('not-here', modules)
+    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
+      found: { reason: 'unknown' },
+    })
+    expect(hasCommit(path.join(`${modules}.backup`, 'part'), oid)).toBe(true)
+  })
+
+  it('keeps objects when a linked HEAD and its log are both gone', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = path.join(work.at, 'part')
+    const linked = path.join(work.inside, 'copy')
+    git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+    await commit(linked, 'only-here.txt')
+    const oid = git(linked, 'rev-parse', 'HEAD')
+    const admin = git(linked, 'rev-parse', '--absolute-git-dir')
+    const gitDir = partGitDir(work.at)
+    await rm(work.at, { recursive: true })
+    await rm(path.join(admin, 'HEAD'))
+    await rm(path.join(admin, 'logs'), { recursive: true })
+    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({ code: 'conflict' })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
 })
 
 describe('a missing worktree with a submodule', () => {

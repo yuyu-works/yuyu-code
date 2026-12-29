@@ -7,7 +7,7 @@
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readlink, stat } from 'node:fs/promises'
+import { lstat, readdir, readlink } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -96,6 +96,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const doomedGitDirs = new Set(missing)
   /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
   const ownGitDirs = [...missing]
+  const inspected = new Set<string>()
   const isDotGit = (name: string): boolean =>
     (platform === 'linux' ? name : name.toLowerCase()) === '.git'
 
@@ -181,6 +182,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       }
     }
     const { gitDir, commonDir } = await gitDirsOf(folder)
+    inspected.add(pathKey(gitDir, platform))
     if (!samePath(gitDir, commonDir, platform)) doomedGitDirs.add(gitDir)
     if (await hidesChange(folder, commonDir)) return 'uncommitted'
     const entries = await readdir(gitDir)
@@ -265,6 +267,35 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return commits.trim() !== (review ? '' : '0')
   }
 
+  /** A missing checkout cannot account for a linked worktree's index or pending operations. */
+  const incomplete = async (dir: string, names: string[]): Promise<boolean> => {
+    if (!names.includes('config')) return true
+    if (names.includes('worktrees')) {
+      const linked = p.join(dir, 'worktrees')
+      for (const name of await readdir(linked)) {
+        if (!inspected.has(pathKey(p.join(linked, name), platform))) return true
+      }
+    }
+    if (inspected.has(pathKey(dir, platform))) return false
+    const parent = ownGitDirs.find((at) => isInside(dir, p.join(at, 'modules'), platform))
+    if (!parent || missing.includes(parent)) return false
+    // A registered module with no checkout may have been deinitialized. A removed gitlink
+    // no longer has an entry in the parent's committed .gitmodules.
+    const name = p.relative(p.join(parent, 'modules'), dir).split(p.sep).join('/')
+    const files = await askGitDir(parent, 'ls-tree', '-z', 'HEAD', '--', '.gitmodules')
+    if (!files) return false
+    const keys = await askGitDir(
+      parent,
+      'config',
+      '-z',
+      '--name-only',
+      '--blob',
+      'HEAD:.gitmodules',
+      '--list',
+    )
+    return keys.split('\0').includes(`submodule.${name}.path`)
+  }
+
   const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
     const inside: string[] = []
     let group: boolean
@@ -288,8 +319,13 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         const place = isDotGit(p.basename(folder)) ? p.dirname(folder) : folder
         if (!review) return { path: place, reason: 'unpushed' }
         review.add({ path: place, reason: 'unpushed' })
+      } else if (modules && isRepository && (await incomplete(folder, names))) {
+        return { path: folder, reason: 'unknown' }
       }
       for (const entry of entries) {
+        if (modules && entry.name === 'modules' && !entry.isDirectory()) {
+          return { path: folder, reason: 'unknown' }
+        }
         if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
       }
     } catch (error) {
@@ -318,8 +354,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   // A submodule that has lost its folder still has its repository there.
   for (const gitDir of doomedGitDirs) {
     const modules = p.join(gitDir, 'modules')
-    const isThere = await stat(modules).catch(({ code }) => code !== 'ENOENT')
-    const left = isThere ? await look(modules, missing.includes(gitDir)) : null
+    const info = await lstat(modules).catch(({ code }) => (code === 'ENOENT' ? null : undefined))
+    if (info === null) continue
+    if (!info || !info.isDirectory()) return { path: modules, reason: 'unknown' }
+    const left = await look(modules, true)
     if (left !== null) return left
   }
   return review?.first ?? null
