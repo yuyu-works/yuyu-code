@@ -59,7 +59,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import { activeSubscriptionKeys, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts } from './SubscriptionNotices';
-import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
+import type { SubscriptionDelivery, SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -183,7 +183,7 @@ export function stableNotificationId(key: string): number {
   return DYNAMIC_ID_MIN + (positive % DYNAMIC_ID_SPAN);
 }
 
-class NotificationController {
+class NotificationController implements SubscriptionDelivery {
   private context: common.UIAbilityContext | undefined;
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
@@ -714,43 +714,64 @@ class NotificationController {
 
   get subscriptionInbox(): SubscriptionInbox | undefined {
     if (!SUBSCRIPTION_DATES) return undefined;
-    if (!this.expiryInbox) {
-      this.expiryInbox = new SubscriptionInbox((hostId?: string): void => this.forgetSubscriptions(hostId));
-    }
+    if (!this.expiryInbox) this.expiryInbox = new SubscriptionInbox(this);
     return this.expiryInbox;
   }
 
+  selectSubscriptionOwner(owner: string): void {
+    const fingerprint = this.subscriptionFingerprint(owner);
+    if (this.expiryEvents?.owner === fingerprint) return;
+    if (this.expiryEvents) {
+      this.pendingExpiry.clear();
+      this.expiryInbox?.disconnect();
+    }
+    const saved = this.readText(KEY_EXPIRY);
+    this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
+    const current = this.expiryEvents.encode();
+    if (current !== saved) this.writeText(KEY_EXPIRY, current);
+  }
+
+  observeSubscriptions(keys?: Set<string>): void {
+    if (this.expiryEvents?.observe(keys)) this.writeText(KEY_EXPIRY, this.expiryEvents.encode());
+  }
+
   private subscriptionReceipts(): SubscriptionReceipts {
-    if (!this.expiryEvents) this.expiryEvents = new SubscriptionReceipts(this.readText(KEY_EXPIRY));
+    if (!this.expiryEvents) this.expiryEvents = new SubscriptionReceipts('', '');
     return this.expiryEvents;
   }
 
-  private subscriptionSender(hostId: string): string {
+  private subscriptionFingerprint(value: string): string {
     try {
       const digest = cryptoFramework.createMd('SHA256');
-      digest.updateSync({ data: utf8Encode(hostId) });
+      digest.updateSync({ data: utf8Encode(value) });
       return encodeHex(digest.digestSync().data).slice(0, 32);
     } catch {
       // This fallback stays in memory only.
-      return '/' + hostId;
+      return '/' + value;
     }
   }
 
-  private forgetSubscriptions(hostId?: string): void {
+  forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
+    for (const host of hostId === undefined ? hosts : [hostId]) {
+      const id = stableNotificationId('subscription/' + host);
+      this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
+    }
     for (const pending of this.pendingExpiry) {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
     }
     const receipts = this.subscriptionReceipts();
-    receipts.forget(hostId === undefined ? undefined : this.subscriptionSender(hostId));
+    receipts.forget(hostId === undefined ? undefined : this.subscriptionFingerprint(hostId));
     this.writeText(KEY_EXPIRY, receipts.encode());
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
-      if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
-      const id = stableNotificationId('subscription/' + source.hostId);
+      if (!SUBSCRIPTION_DATES || !source?.hostId) return false;
       const active = activeSubscriptionKeys(raw);
+      if (!this.expiryInbox?.readingOwner) this.observeSubscriptions(active);
+      if (!canIUse('SystemCapability.Notification.Notification')) return false;
+      const id = stableNotificationId('subscription/' + source.hostId);
       if (active !== undefined) {
         for (const pending of this.pendingExpiry) {
           if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
@@ -763,7 +784,7 @@ class NotificationController {
         this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
         return false;
       }
-      if (!this.enabled) return false;
+      if (!this.enabled || this.expiryInbox?.readingOwner) return false;
       const seen = this.subscriptionReceipts().seen();
       for (const pending of this.pendingExpiry) {
         for (const key of pending.keys) seen.add(key);
@@ -804,7 +825,7 @@ class NotificationController {
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
       if (!this.pendingExpiry.delete(notice) || !sent) return;
       const receipts = this.subscriptionReceipts();
-      receipts.remember(notice.keys, this.subscriptionSender(notice.link.hostId));
+      receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));
       this.writeText(KEY_EXPIRY, receipts.encode());
     });
   }

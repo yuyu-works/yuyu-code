@@ -31,10 +31,13 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   const cancelled = [];
   const played = [];
   const stored = new Map();
+  const writes = [];
+  const reads = [];
   const timers = [];
   let ids = 0;
   const preferences = { getPreferencesSync: () => ({
-    getSync: (key, fallback) => stored.get(key) ?? fallback, putSync: (key, value) => stored.set(key, value),
+    getSync(key, fallback) { reads.push(stored.get(key)); return stored.get(key) ?? fallback; },
+    putSync(key, value) { writes.push(value); stored.set(key, value); },
     flush: async () => {},
   }) };
   const parts = {
@@ -69,7 +72,7 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
     made.initialize({});
     return made;
   };
-  return { start, dates, stored, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+  return { start, dates, stored, reads, writes, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
 }
 
 test('the choices are kept, and unknown ones are left on the default', () => {
@@ -397,14 +400,14 @@ test('a present or legacy computer waits for an explicit away signal unless away
 test('a restart keeps per-item receipts across computers and the last day still sounds', async () => {
   const phone = controller({ dates: true });
   const batch = { ...reminder(), key: 'd'.repeat(32), items: [...reminder().items, ...reminder(7, 'e'.repeat(32)).items] };
-  assert.equal(phone.start().handleHostSoundEvent('host:attention', batch, expiryHost), true);
+  assert.equal(livePhone(phone).app.handleHostSoundEvent('host:attention', batch, expiryHost), true);
   await tick();
   const saved = JSON.stringify([...phone.stored]);
   assert.ok(saved.includes(reminder().key));
   assert.ok(saved.includes('e'.repeat(32)));
   assert.ok(!saved.includes(batch.key));
   assert.doesNotMatch(saved, /Studio|codex|2027-01-10|@/);
-  const again = phone.start();
+  const again = livePhone(phone).app;
   const other = { ...expiryHost, hostId: 'two' };
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(), other), false);
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), other), true);
@@ -415,10 +418,10 @@ test('a restart keeps per-item receipts across computers and the last day still 
 test('only successful deliveries leave bounded receipts without labels or untrusted keys', async () => {
   let refuse = true;
   const phone = controller({ dates: true, refuse: () => refuse });
-  phone.start().handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
   await tick();
   refuse = false;
-  const app = phone.start();
+  const app = livePhone(phone).app;
   assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
   await tick();
   app.handleHostSoundEvent('host:attention', reminder(7, 'someone@example.invalid'), expiryHost);
@@ -431,14 +434,16 @@ test('only successful deliveries leave bounded receipts without labels or untrus
   assert.ok(!saved.includes(items.at(-257).key));
   assert.ok(saved.includes(items.at(-256).key));
   assert.ok(saved.includes(items.at(-1).key));
-  assert.equal(phone.start().handleHostSoundEvent('host:attention', reminder(7, items.at(-1).key), expiryHost), false);
+  assert.equal(livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(7, items.at(-1).key), expiryHost), false);
 });
 
-function livePhone(phone) {
-  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'owner' } } } };
+function livePhone(phone, owner = 'owner', scope = 'official') {
+  const state = id => id === 'loading' ? { status: 'loading' } :
+    id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+  const accountSession = { state: state(owner) };
   const app = phone.start();
   const { page, store } = subscriptionPhone(app, {
-    accountSession, SUBSCRIPTION_DATES: phone.dates, LiveHost: { forgetHost: async () => true },
+    accountSession, currentHostStorageScope: () => scope, SUBSCRIPTION_DATES: phone.dates, LiveHost: { forgetHost: async () => true },
     relayRegions: { accountChanged() {}, officialPinOf: () => null, setHostRoutePreference() {} },
   });
   store.clients.clear();
@@ -448,7 +453,8 @@ function livePhone(phone) {
   delete store.accountChanged;
   page.aboutToAppear();
   store.onSessionCardChange = store.onCardUsage = null;
-  return { app, store, logout() { accountSession.state = { status: 'signedOut' }; store.accountChanged(); } };
+  const login = id => { accountSession.state = state(id); store.accountChanged(); };
+  return { app, store, login, logout: () => login(null) };
 }
 
 function liveConnection(t, dates = true) {
@@ -540,6 +546,98 @@ test('a route change drops old snapshots and ignores old replies while waiting f
   assert.equal(phone.notices.length, 1);
 });
 
+test('a cold start waits for the owner before restoring receipts and clears an expired sign-in', async () => {
+  const phone = controller({ dates: true });
+  const send = app => app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  assert.equal(send(livePhone(phone, 'owner-a').app), true);
+  await tick();
+  phone.reads.length = 0;
+  const loading = livePhone(phone, 'loading');
+  assert.equal(send(loading.app), false);
+  assert.ok(!JSON.stringify(phone.reads).includes(reminder().key));
+  loading.login('owner-a');
+  assert.equal(send(loading.app), false);
+  const signedOut = livePhone(phone, null);
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
+  signedOut.login('owner-b');
+  assert.equal(send(signedOut.app), true);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+});
+
+test('the same expiry belongs to a different account or server after a cold start', async () => {
+  const phone = controller({ dates: true });
+  for (const [owner, server] of [['owner-a', 'official'], ['owner-b', 'official'], ['owner-b', 'private-server']]) {
+    const { app } = livePhone(phone, owner, server);
+    assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+    await tick();
+    assert.doesNotMatch(JSON.stringify([...phone.stored]), /owner-|official|private-server/);
+  }
+  assert.equal(phone.notices.length, 3);
+});
+
+const dayMs = 86400000;
+test('an item can sound again fourteen UTC days after it was last seen', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 3, 23, 59) });
+  const phone = controller({ dates: true });
+  const send = app => app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  const { app } = livePhone(phone);
+  assert.equal(send(app), true);
+  await tick();
+  t.mock.timers.tick(dayMs * 13 + 60000);
+  assert.equal(send(app), true);
+  await tick();
+  t.mock.timers.tick(dayMs * 14);
+  assert.equal(send(livePhone(phone).app), true);
+  await tick();
+  assert.equal(phone.notices.length, 3);
+});
+
+test('a quiet replay renews only the items still present and writes at most once per UTC day', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 3) });
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  const both = { ...reminder(), items: [...reminder().items, ...reminder(1).items] };
+  assert.equal(app.handleHostSoundEvent('host:attention', both, expiryHost), true);
+  await tick();
+  t.mock.timers.tick(dayMs * 13);
+  const idle = { ...awayHost, hostId: 'other' };
+  const repeat = app => app.handleHostSoundEvent('host:attention', { ...reminder(), away: false }, idle);
+  const writes = () => phone.writes.filter(value => String(value).includes(reminder().key)).length;
+  const before = writes();
+  assert.equal(repeat(app), false);
+  assert.equal(repeat(app), false);
+  assert.equal(repeat(livePhone(phone).app), false);
+  assert.equal(writes(), before + 1);
+  t.mock.timers.tick(dayMs * 13);
+  const { app: again, store } = livePhone(phone);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+  await tick();
+  await store.removeHost('other');
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  await store.removeHost('one');
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+});
+
+test('a disabled category still refreshes a delivered item but never claims a new one', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 3) });
+  const phone = controller({ dates: true });
+  const { app, store } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  t.mock.timers.tick(dayMs * 13);
+  store.receiveUpdate('one', { notificationsState: { choices: { ...awayHost.choices, subscriptionExpiry: false } } });
+  const raw = { ...reminder(), away: true, items: [...reminder().items, ...reminder(1).items] };
+  store.receiveUpdate('one', { hostEvent: { type: 'host:attention', raw } });
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  t.mock.timers.tick(dayMs * 13);
+  const { app: again } = livePhone(phone);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+});
+
 test('signing out drops receipts and snapshots that were still waiting for choices or a tap', async () => {
   const phone = controller({ dates: true });
   const { app, store, logout } = livePhone(phone);
@@ -552,8 +650,9 @@ test('signing out drops receipts and snapshots that were still waiting for choic
   store.receiveUpdate('one', { notificationsState: { choices: awayHost.choices } });
   await tick();
   assert.equal(phone.notices.length, 1);
+  assert.ok(phone.cancelled.includes(phone.notices[0].id));
   assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
-  assert.equal(phone.start().handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+  assert.equal(livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
 });
 
 test('removing a computer clears only its receipts and keeps the others across restart', async () => {
@@ -566,7 +665,10 @@ test('removing a computer clears only its receipts and keeps the others across r
   const { store, app: rebooted } = livePhone(phone);
   assert.equal(rebooted.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
   await store.removeHost('one');
-  const again = phone.start();
+  await tick();
+  assert.ok(phone.cancelled.includes(phone.notices[0].id));
+  assert.ok(!phone.cancelled.includes(phone.notices[1].id));
+  const again = livePhone(phone).app;
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), other), false);
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
 });

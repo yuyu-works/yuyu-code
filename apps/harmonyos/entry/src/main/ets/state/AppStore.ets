@@ -13770,8 +13770,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.fileDraftRevision++;
   }
 
-  private syncPictureOwner(): void {
-    if (accountSession.state.status !== 'loading') this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
+  private syncCacheOwner(): boolean {
+    const status = accountSession.state.status;
+    if (status !== 'loading') this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
+    const ready = status === 'signedOut' || (status === 'signedIn' && this.signedInAccount !== undefined);
+    return this.subscriptionInbox?.selectOwner(ready ? this.workflowOwner() : undefined) ?? false;
   }
 
   accountChanged(): void {
@@ -13780,12 +13783,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     const changed = account !== this.signedInAccount;
-    if (changed && this.signedInAccount !== undefined) this.subscriptionInbox?.forget();
+    if (changed && this.signedInAccount !== undefined) this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
     if (changed) this.signedInAccount = account;
     this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.
-    this.syncPictureOwner();
+    const restored = this.syncCacheOwner();
     if (!changed) {
+      if (restored) {
+        for (const hostId of Object.keys(this.hostNotificationsByHost)) {
+          const replay = this.subscriptionInbox?.confirmed(hostId);
+          if (replay) this.publishHostEvent(hostId, replay);
+        }
+      }
       this.resumeShares();
       return;
     }
@@ -13928,7 +13937,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): Promise<void> {
-    this.subscriptionInbox?.forget();
+    this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
     if (IOS_PARITY_UI && !this.demoOnly) forgetHomeModes();
     this.refreshFileDraftOwner();
     const switchingToPrivate = currentHostStorageScope() !== 'official';
@@ -14004,7 +14013,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       : undefined;
     this.selectNewSessionDraft();
     this.deviceCache = nextCache;
-    this.syncPictureOwner();
+    this.syncCacheOwner();
     const restored = this.restoreHosts();
     if (switchingToPrivate && this.personalHosts.length === 0) {
       void this.loadPersonalHostSummaries();

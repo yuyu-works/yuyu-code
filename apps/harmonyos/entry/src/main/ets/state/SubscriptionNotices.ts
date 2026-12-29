@@ -68,14 +68,28 @@ interface WaitingSubscription {
   event?: HostWireEvent;
 }
 
+export interface SubscriptionDelivery {
+  selectSubscriptionOwner(owner: string): void;
+  observeSubscriptions(keys?: Set<string>): void;
+  forgetSubscriptions(hostId?: string, hosts?: string[]): void;
+}
+
 // A connection can replay the latest snapshot before notifications.get answers. Keep
 // only that snapshot for each computer and never use choices from the previous link.
 export class SubscriptionInbox {
   private waiting: Map<string, WaitingSubscription> = new Map();
-  private readonly clearDelivered: (hostId?: string) => void;
+  private readonly delivery: SubscriptionDelivery;
+  readingOwner: boolean = false;
 
-  constructor(clearDelivered: (hostId?: string) => void) {
-    this.clearDelivered = clearDelivered;
+  constructor(delivery: SubscriptionDelivery) {
+    this.delivery = delivery;
+  }
+
+  selectOwner(owner?: string): boolean {
+    const pending = this.readingOwner;
+    this.readingOwner = owner === undefined;
+    if (owner !== undefined) this.delivery.selectSubscriptionOwner(owner);
+    return pending && !this.readingOwner;
   }
 
   connected(hostId: string, requestId: number): void {
@@ -89,7 +103,11 @@ export class SubscriptionInbox {
   hold(hostId: string, event: HostWireEvent, choices?: HostNotificationChoices): boolean {
     if (event.type !== 'host:attention' || (event.raw as SubscriptionEvent)?.kind !== 'subscription-expiry') return false;
     const pending = this.waiting.get(hostId);
-    if (choices && !pending) return false;
+    // Muted and deferred snapshots still establish that a delivered item is current.
+    if (!this.readingOwner && (pending || !choices?.subscriptionExpiry)) {
+      this.delivery.observeSubscriptions(activeSubscriptionKeys(event.raw));
+    }
+    if (choices && !pending && !this.readingOwner) return false;
     // Withdraw immediately, even if the computer never answers.
     const withdraw = subscriptionWithdrawal(event.raw);
     this.waiting.set(hostId, { requestId: pending?.requestId, event: withdraw ? undefined : event });
@@ -98,7 +116,13 @@ export class SubscriptionInbox {
 
   confirmed(hostId: string, requestId?: number): HostWireEvent | undefined {
     const pending = this.waiting.get(hostId);
-    if (pending?.requestId !== undefined && requestId !== undefined && requestId < pending.requestId) return undefined;
+    if (!pending || (pending.requestId !== undefined && (requestId === undefined || requestId < pending.requestId))) {
+      return undefined;
+    }
+    if (this.readingOwner) {
+      pending.requestId = undefined;
+      return undefined;
+    }
     this.waiting.delete(hostId);
     return pending?.event;
   }
@@ -108,24 +132,40 @@ export class SubscriptionInbox {
     else this.waiting.delete(hostId);
   }
 
-  forget(hostId?: string): void {
+  forget(hostId?: string, hosts?: string[]): void {
     this.disconnect(hostId);
-    this.clearDelivered(hostId);
+    this.delivery.forgetSubscriptions(hostId, hosts);
   }
 }
 
 const RECEIPT_LIMIT: number = 256;
+const RECEIPT_DAYS: number = 14;
 
-// One receipt per item across computers. Its sender's fingerprint lets us forget
-// just that computer without persisting any account, computer id or display name.
+interface SubscriptionReceipt {
+  sender: string;
+  day: number;
+}
+
+function utcDay(): number {
+  return Math.floor(Date.now() / 86400000);
+}
+
+// Keep a single sender per item across computers. Only fingerprints and UTC day
+// numbers are persisted. Older receipts without a confirmed owner cannot be reused.
 export class SubscriptionReceipts {
-  private delivered: Map<string, string> = new Map();
+  readonly owner: string;
+  private delivered: Map<string, SubscriptionReceipt> = new Map();
 
-  constructor(text: string) {
-    for (const row of text.split('\n').slice(-RECEIPT_LIMIT)) {
-      if (/^[a-f0-9]{32}:[a-f0-9]{32}$/.test(row)) {
-        this.delivered.set(row.substring(0, 32), row.substring(33));
-      }
+  constructor(owner: string, text: string) {
+    this.owner = owner;
+    const rows = text.split('\n');
+    if (!owner || rows.shift() !== owner) return;
+    const today = utcDay();
+    for (const row of rows.slice(-RECEIPT_LIMIT)) {
+      if (!/^[a-f0-9]{32}:[a-f0-9]{32}:[0-9]{1,8}$/.test(row)) continue;
+      const fields = row.split(':');
+      const day = Number(fields[2]);
+      if (day <= today && today - day < RECEIPT_DAYS) this.delivered.set(fields[0], { sender: fields[1], day });
     }
   }
 
@@ -133,8 +173,26 @@ export class SubscriptionReceipts {
     return new Set<string>(Array.from(this.delivered.keys()));
   }
 
+  // A repeat renews an existing receipt at most once a day. It cannot change the
+  // sender or claim a previously undelivered item.
+  observe(keys?: Set<string>): boolean {
+    const today = utcDay();
+    let changed = false;
+    this.delivered.forEach((receipt: SubscriptionReceipt, key: string): void => {
+      if (today - receipt.day >= RECEIPT_DAYS) {
+        this.delivered.delete(key);
+        changed = true;
+      } else if (receipt.day < today && keys?.has(key)) {
+        receipt.day = today;
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
   remember(keys: string[], sender: string): void {
-    for (const key of keys) this.delivered.set(key, sender);
+    const day = utcDay();
+    for (const key of keys) this.delivered.set(key, { sender, day });
     if (this.delivered.size > RECEIPT_LIMIT) {
       for (const key of Array.from(this.delivered.keys()).slice(0, -RECEIPT_LIMIT)) this.delivered.delete(key);
     }
@@ -142,17 +200,20 @@ export class SubscriptionReceipts {
 
   forget(sender?: string): void {
     if (sender === undefined) this.delivered.clear();
-    else this.delivered.forEach((host: string, key: string): void => {
-      if (host === sender) this.delivered.delete(key);
+    else this.delivered.forEach((receipt: SubscriptionReceipt, key: string): void => {
+      if (receipt.sender === sender) this.delivered.delete(key);
     });
   }
 
   encode(): string {
+    if (!/^[a-f0-9]{32}$/.test(this.owner)) return '';
     const rows: string[] = [];
-    this.delivered.forEach((sender: string, key: string): void => {
-      if (/^[a-f0-9]{32}$/.test(key) && /^[a-f0-9]{32}$/.test(sender)) rows.push(key + ':' + sender);
+    this.delivered.forEach((receipt: SubscriptionReceipt, key: string): void => {
+      if (/^[a-f0-9]{32}$/.test(key) && /^[a-f0-9]{32}$/.test(receipt.sender)) {
+        rows.push(key + ':' + receipt.sender + ':' + receipt.day.toString());
+      }
     });
-    return rows.join('\n');
+    return rows.length > 0 ? this.owner + '\n' + rows.join('\n') : '';
   }
 }
 
