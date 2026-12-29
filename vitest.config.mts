@@ -113,7 +113,7 @@ export default defineConfig({
           name: 'render',
           include: ['src/renderer/src/smoke/**/*.render.test.tsx'],
           environment: 'happy-dom',
-          setupFiles: ['src/renderer/src/smoke/setup.ts'],
+          setupFiles: ['src/renderer/src/smoke/setup.ts', 'src/renderer/src/smoke/preloads.ts'],
           pool: 'threads',
           isolate: true,
           // Styles are left out, except the tokens the theme code reads as text.
