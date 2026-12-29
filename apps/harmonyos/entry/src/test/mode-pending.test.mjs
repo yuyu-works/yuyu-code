@@ -1067,6 +1067,32 @@ function escalatedApproval(confirm = true) {
   return { ...app, sent, link, job, card, entries };
 }
 
+test('a local work card arriving before the job update does not disable direct answers', async () => {
+  for (const initial of ['missing', 'running']) {
+    for (const verify of [false, true]) {
+      const app = sessionApproval(verify, false);
+      const { store, id } = app;
+      const bot = { role: 'work', botId: 'agent', requestId: 'job' };
+      store.sessions = [{ id, hostId: 'h1', origin: 'bot_work', bot }];
+      store.resolveBotHomeHost = () => 'h1';
+      const job = { hostId: 'h1', botId: 'agent', id: 'job', sessionId: 's', status: 'running', updatedAt: 1 };
+      store.botRequests = initial === 'missing' ? [] : [job];
+      assert.deepEqual(await app.answer('once'), {});
+      assert.equal(store.isBotWorkDirectRestricted(id), false, initial);
+
+      const waiting = { ...job, status: 'waiting_user', escalatedSessionId: 'review', updatedAt: 2 };
+      store.botRequests = [{ ...waiting, id: 'other', escalatedSessionId: 'unrelated', updatedAt: 3 }, waiting];
+      const route = store.botWorkApprovalRouteFor(id, 'permission');
+      assert.equal(route.kind, 'direct');
+      assert.equal(route.targetSessionId, 's');
+      assert.equal(route.fallbackSessionId, 'review');
+      assert.equal(app.prompts.length, Number(verify));
+      assert.deepEqual(app.calls.map(({ method, params }) => [method, params.sessionId, params.requestId]),
+        [['permissions.respond', 's', 'p']]);
+    }
+  }
+});
+
 test('Bot work without a job id uses only the unique waiting job on this computer, in either order', async () => {
   for (const reverse of [false, true]) {
     const app = escalatedApproval();

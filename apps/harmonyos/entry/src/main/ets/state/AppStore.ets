@@ -10478,6 +10478,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const botId = botRef?.botId ?? '';
     const hostRequests = homePaired && botId.length > 0 ? this.requestsForBot(botHomeHostId, botId) : [];
     const workReq = findBotWorkRequest(hostRequests, workSessionId, botRef?.requestId, workHostId);
+    // The work session can publish its card before the job list catches up. Only its
+    // own host may take that answer directly, without guessing an escalation chat.
+    if (isBotWork && botHomeHostId === workHostId && !this.isBotWorkDirectRestricted(fullSessionId)) {
+      const unlisted = workReq === undefined && !hostRequests.some((job: BotRequest): boolean =>
+        job.id === botRef?.requestId || job.sessionId === workSessionId);
+      if (unlisted || workReq?.status === 'running' || workReq?.status === 'queued') {
+        return { kind: 'direct', targetHostId: workHostId, targetSessionId: workSessionId,
+          workKey: JSON.stringify([workHostId, botId, workReq?.id ?? botRef?.requestId ?? '', '']) };
+      }
+    }
     const bot = workReq === undefined ? undefined : this.botById(botHomeHostId, botId);
     const botMainSessionId = bot === undefined ? undefined : (defaultBotChat(bot)?.sessionId ?? bot.mainSessionId);
     const routeInput: BotWorkApprovalRouteInput = {
