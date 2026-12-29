@@ -1036,6 +1036,31 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('offers to save only while the host still holds the original answer', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    Object.assign(ann.host.run, { resultSaveFailed: true })
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const read = async (owner: Desk) => done(await owner.runner.localResult(input))
+    const held = await read(ann)
+    ann.host.crash()
+    expect(last(ann).run?.resultSaveFailed).toBeUndefined()
+    expect(await read(ann)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(held).toMatchObject({ saveFailed: true, canRetrySave: true })
+    const restarted = desk('ann', ann.dir)
+    expect(await read(restarted)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(restarted.host.did('getRun')).toEqual([{ runId: attemptId }])
+    restarted.host.before = async () => {
+      throw new Error('Host unavailable')
+    }
+    const unknown = await read(restarted)
+    expect(unknown?.saveFailed).toBe(true)
+    expect(unknown?.canRetrySave).toBeUndefined()
+  })
+
   it('distinguishes an unsaved result from an older run and only retries for its member', async () => {
     const ann = desk()
     const task = await given()

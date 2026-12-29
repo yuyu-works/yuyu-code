@@ -2113,6 +2113,7 @@
       "result": "Result",
       "resultNote": "Attempt {{n}} · Only you can see this here. Deleting the code copy also removes this result.",
       "resultUnsaved": "Couldn’t save the result on this computer",
+      "resultUnavailable": "The reply wasn’t saved and the agent no longer has a copy.",
       "resultUnread": "Couldn’t read the result on this computer",
       "changedFiles": "Changed files",
       "noChanges": "No files changed.",

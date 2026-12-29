@@ -822,6 +822,14 @@ describe('the code that is sent with a result', () => {
 })
 
 describe('a run on this computer', () => {
+  it('hides the retry when the host no longer has the unsaved answer', () => {
+    const props = { run: null, attemptNo: 1, again: vi.fn(), steps: undefined }
+    const data = { reply: null, changedFiles: null, saveFailed: true, canRetrySave: false } as const
+    const message = draw(createElement(LocalResult, { ...props, result: { ok: true, data } }))
+    expect(message).not.toContain('teamTasks.board.retry')
+    expect(message).toContain('teamTasks.run.resultUnavailable')
+  })
+
   it('offers a retry only when a new result could not be saved', () => {
     const props = { run: null, attemptNo: 1, again: vi.fn(), steps: undefined }
     const old = draw(createElement(LocalResult, { ...props, result: { ok: true, data: null } }))
@@ -830,6 +838,9 @@ describe('a run on this computer', () => {
     const message = draw(createElement(LocalResult, { ...props, result: { ok: true, data } }))
     expect(message).toContain('teamTasks.run.resultUnsaved')
     expect(message).toContain('teamTasks.board.retry')
+    const held = { ...data, canRetrySave: true }
+    const retry = draw(createElement(LocalResult, { ...props, result: { ok: true, data: held } }))
+    expect(retry).toContain('teamTasks.board.retry')
   })
 
   it('reads the missing description of an answered question after reopening the window', () => {

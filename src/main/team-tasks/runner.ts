@@ -256,24 +256,39 @@ export class TeamTaskRunner {
         return fail('not_found')
       }
       const known = this.known.get(input.attemptId)
-      const live = known?.store.teamDir === store.teamDir ? known.live : null
+      const local = known?.store.teamDir === store.teamDir ? known : null
+      const live = local?.live
       // The same full disk may also have kept the last journal update from reaching disk.
-      const unsaved = run.resultSaveFailed || live?.view.run?.resultSaveFailed
-      if (unsaved && input.retrySave) {
+      const unsaved = run.resultSaveFailed || local?.stored.resultSaveFailed
+      let result = await readLocalResult(userDataPath, input)
+      if (result.ok && result.data) return result
+      let snapshot = live?.view.run
+      if (unsaved && (input.retrySave || !snapshot?.resultSaveFailed)) {
         if (!this.visible({ stored: run, store })) return fail('account_changed')
         try {
-          await this.host.request('teamIsolation.getRun', {
+          // A restarted desktop may reconnect to the old host. Reading must never trigger a save.
+          snapshot = await this.host.request('teamIsolation.getRun', {
             runId: input.attemptId,
-            retryResultSave: true,
+            ...(input.retrySave ? { retryResultSave: true } : {}),
           })
         } catch {
-          // A disconnected host can still have the answer. Check the file again below.
+          // A disconnected host can still have the answer.
+          snapshot = undefined
         }
+        // Another window may have saved it while we waited.
+        result = await readLocalResult(userDataPath, input)
+        if (result.ok && result.data) return result
       }
-      const result = await readLocalResult(userDataPath, input)
-      if (result.ok && result.data) return result
       const steps = live?.localSteps()
-      if (unsaved) return ok({ reply: null, changedFiles: null, saveFailed: true, steps })
+      if (unsaved) {
+        const canRetrySave =
+          snapshot === undefined
+            ? undefined
+            : !!snapshot?.resultSaveFailed &&
+              snapshot.worktreePreserved &&
+              snapshot.status !== 'revoked'
+        return ok({ reply: null, changedFiles: null, saveFailed: true, canRetrySave, steps })
+      }
       // The final result is not written until the host has stopped the entire run.
       if (result.ok && steps?.length) return ok({ reply: null, changedFiles: null, steps })
       return result

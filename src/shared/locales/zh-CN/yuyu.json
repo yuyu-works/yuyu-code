@@ -2078,6 +2078,7 @@
       "result": "结果",
       "resultNote": "第 {{n}} 次 · 仅你在这台电脑上可见。删掉代码副本时会一起删除。",
       "resultUnsaved": "没能把结果保存到这台电脑上",
+      "resultUnavailable": "这次答复没能保存，已无法从智能体取回。",
       "resultUnread": "没能读出这台电脑上的结果",
       "changedFiles": "改动的文件",
       "noChanges": "没有改动文件。",

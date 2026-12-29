@@ -339,6 +339,12 @@ export class TaskRun {
   /** The agent host is gone, and with it all that could say what became of the run. */
   hostClosed(): void {
     this.hostGone = true
+    if (this.snapshot?.resultSaveFailed) {
+      // The journal still records the failure. Ask again before offering the in-memory answer.
+      this.snapshot = { ...this.snapshot }
+      delete this.snapshot.resultSaveFailed
+      this.show()
+    }
     void this.end({ by: 'computer', reason: 'adapter_error' })
   }
 
