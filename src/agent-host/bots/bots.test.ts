@@ -2835,6 +2835,61 @@ describe('BotManager & BotTools', () => {
     expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
 
+  it('settles a silent handoff when two work sessions overlap at the card update', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'caller',
+      text: 'Check both projects',
+    })
+    const launch = (title: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title,
+        prompt: title,
+        report: false,
+        source: { kind: 'main', sessionId: botSessionId, hostId: null },
+      })
+    const first = await launch('Check build')
+    const second = await launch('Check tests')
+    const end = (sessionId: string) =>
+      manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    sessions.repliesBySession.set(botSessionId, 'Dispatched both tasks.')
+    await end(botSessionId)
+    if (!first.sessionId || !second.sessionId) throw new Error('Expected two work sessions')
+    const card = () => sessions.handoffs.find((item) => item.entryId === entryId)
+    const updating = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const update = vi.mocked(sessions.bridge.updateHandoffEntry)
+    const write = update.getMockImplementation()
+    if (!write) throw new Error('Missing handoff update')
+    update.mockImplementationOnce(async (...args) => {
+      updating.resolve()
+      await resume.promise
+      await write(...args)
+    })
+    const finishing = end(first.sessionId)
+    try {
+      await updating.promise
+      await end(second.sessionId)
+      expect(card()?.status).toBe('sent')
+    } finally {
+      resume.resolve()
+      await finishing
+    }
+    expect(card()?.status).toBe('completed')
+    expect(card()?.dispatches?.map((item) => item.status)).toEqual(['delivered', 'delivered'])
+    expect(sessions.reports.filter((item) => item.sessionId === 'caller')).toHaveLength(1)
+  })
+
   it('keeps the handoff reply and its origin together when another turn ends first', async () => {
     let origin: TurnOrigin = 'owner'
     sessions.bridge.workOrigin = () => origin
