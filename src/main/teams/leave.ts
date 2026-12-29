@@ -8,7 +8,7 @@ import type {
   TeamDetailSnapshot,
 } from '@shared/teams'
 import { isServerRefusal, mapHttpError } from './failures'
-import { TeamHttpClient, type WireTeamSummary } from './http'
+import { TeamHttpClient } from './http'
 import { parseUuidField } from './ipc-validate'
 import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
 import {
@@ -99,11 +99,7 @@ async function checkProjects(
 }
 
 /** With no team left to report restore mode, an empty create request probes it without creating. */
-export async function isRestoring(
-  http: TeamHttpClient,
-  teams: readonly WireTeamSummary[] | null,
-): Promise<boolean | null> {
-  if (teams?.some((team) => team.restoreReplayMode)) return true
+export async function isRestoring(http: TeamHttpClient): Promise<boolean | null> {
   const res = await http.tryToWrite()
   if (res.ok || !res.fromServer) return null
   if (res.errorCode === 'restore_replay_mode') return true
@@ -121,12 +117,11 @@ async function membership(
   if (!result.ok) return 'unknown'
   const { teams } = result.data
   const team = teams.find((t) => t.id === teamId)
-  if (teams.some((t) => t.restoreReplayMode)) return 'unknown'
+  if (team?.restoreReplayMode) return 'unknown'
   if (!team) {
     if (projectId !== null) return 'unknown'
     const chain = await http.getTeamChain(teamId, 0)
-    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http, teams)) !== false)
-      return 'unknown'
+    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http)) !== false) return 'unknown'
     return 'absent'
   }
   if (projectId === null) return 'present'

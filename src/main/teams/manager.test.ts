@@ -53,6 +53,7 @@ import {
   readTeamState,
   teamDirPath,
   writeTeamSecrets,
+  writeTeamState,
   type StoredTeamDeviceKey,
 } from './storage'
 import { noteDigests } from './withdrawals'
@@ -665,6 +666,9 @@ class FakeTeamServer {
           (inv) => !inv.accountId && inv.claimedBy === accountId && !inv.confirmed && !inv.revoked,
         )
         if (!asking || !/^\/(chain\/from|devices\/requests)(\/|$)/.test(sub)) {
+          if (team.restoreReplayMode && sub.startsWith('/chain/from/')) {
+            return this.json(409, { error: 'restore_replay_mode' })
+          }
           return this.json(404, { error: 'not_found' })
         }
       }
@@ -1287,12 +1291,7 @@ class FakeTeamServer {
               : this.rollbackResourceVersion?.resourceId === id
                 ? this.rollbackResourceVersion.version
                 : undefined
-          const found =
-            requestedVer !== undefined
-              ? list.find((v) => v.version === requestedVer)
-              : list[list.length - 1]
-          if (!found) return this.json(404, { error: 'not_found' })
-          return this.json(200, { id, ...found })
+          return this.readRecord(team, key, requestedVer?.toString())
         }
         if (method === 'PUT' && !mTeamRes[2]) {
           if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
@@ -1864,12 +1863,7 @@ class FakeTeamServer {
                 : this.rollbackResourceVersion?.resourceId === id
                   ? this.rollbackResourceVersion.version
                   : undefined
-            const found =
-              requestedVer !== undefined
-                ? list.find((v) => v.version === requestedVer)
-                : list[list.length - 1]
-            if (!found) return this.json(404, { error: 'not_found' })
-            return this.json(200, { id, ...found })
+            return this.readRecord(team, key, requestedVer?.toString())
           }
           if (method === 'PUT' && !mProjRes[2]) {
             if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
@@ -5711,6 +5705,35 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   })
 
+  it('keeps the keys and lists of a locked project while it is unlisted', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId, resourceId } = await teamWithContent(owner)
+    const stopped = await owner.withdrawResourceVersion({
+      teamId,
+      projectId,
+      resourceId,
+      version: 1,
+      scope: 'project',
+      resourceScope: 'team',
+      reason: 'superseded',
+      mode: 'block-new',
+    })
+    expect(stopped.ok).toBe(true)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    await member.syncAllTeams()
+    const state = await readTeamState(memberDir, STORAGE_KEY, memberId, teamId)
+    state.projectLockStates[projectId] = { level: 'locked' }
+    await writeTeamState(memberDir, STORAGE_KEY, memberId, teamId, state)
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    await member.syncAllTeams()
+    const kept = (await secretsOf(memberDir, memberId, teamId))!
+    expect(kept.projectKeys).toHaveProperty(projectId)
+    expect(kept.offlineCache!.activations).toHaveProperty(projectId)
+    expect(kept.offlineCache!.withdrawals).toHaveProperty(projectId)
+  })
+
   it('says that the member is no longer in a project once their own list was read without it', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -6023,6 +6046,76 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       })
       expect(stopped.ok).toBe(true)
     }
+
+    it('shares team versions and only active project versions with a new member', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'newer')
+      const skill = { teamId, projectId, scope: 'project', kind: 'skill', name: 'Build' } as const
+      const first = await owner.publishResourceVersion({ ...skill, body: 'active' })
+      if (!first.ok) throw new Error('publish failed')
+      const id = first.data.resourceId
+      const second = await owner.publishResourceVersion({ ...skill, resourceId: id, body: 'next' })
+      if (!second.ok) throw new Error('update failed')
+      const entries = [
+        { resourceId: id, scope: 'project' as const, version: 1, digestHex: first.data.digestHex },
+      ]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'active' } },
+      ])
+      const { wraps } = server.teams.get(teamId)!
+      expect(wraps.has(`proj:${projectId}:3:${id}:2`)).toBe(false)
+      expect(wraps.has(`team:3:${resourceId}:1`)).toBe(true)
+      expect(member.snapshot().byTeamId[teamId]!.resources).toContainEqual(
+        expect.objectContaining({ body: 'newer' }),
+      )
+      await owner.syncAllTeams()
+      sent.length = 0
+      await owner.syncAllTeams()
+      expect(sent.filter((path) => path.includes('/versions/1'))).toEqual([])
+    })
+
+    it('retries missing wraps on sync and leaves current wraps alone', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      drop = { path: /objects\/wraps/, how: 'network' }
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      drop = null
+      expect(await member.runContent(teamId, projectId)).toBeNull()
+      await makeManager(ownerDir, ownerId).syncAllTeams()
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'c' } },
+      ])
+      sent.length = 0
+      await owner.syncAllTeams()
+      expect(sent.filter((path) => path.includes('/objects/wraps'))).toEqual([])
+    })
+
+    it('shares accepted lists and resources after a restore', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'newer', projectId)
+      await stopVersion(owner, content, 2)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      server.teams.get(teamId)!.wraps.clear()
+      await syncAndAccept(owner, teamId)
+      await syncAndAccept(member, teamId)
+      expect((await member.runContent(teamId, projectId))?.resources).toMatchObject([
+        { resource: { body: 'c' } },
+      ])
+    })
 
     it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
       const owner = makeManager(ownerDir, ownerId)
@@ -6415,6 +6508,42 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       })
     })
 
+    it.each(['withdrawals', 'detail'] as const)(
+      'refreshes a legacy cache without %s',
+      async (field) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await teamWithContent(owner)
+        const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+        Reflect.deleteProperty(saved.offlineCache!, field)
+        await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+        const computer = makeManager(ownerDir, ownerId)
+        expect((await computer.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+        expect((await secretsOf(ownerDir, ownerId, teamId))!.offlineCache![field]).toBeDefined()
+      },
+    )
+
+    it('indexes previous withdrawals once per list', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      const list = cache.withdrawals.team!
+      const entry = list.entries[0]!
+      let reads = 0
+      list.entries = Array.from({ length: 200 }, (_, i) => ({
+        ...entry,
+        get resourceId() {
+          reads++
+          return String(i)
+        },
+        digestHex: null,
+      }))
+      const next = structuredClone(cache)
+      reads = 0
+      noteDigests(next, cache)
+      expect(reads).toBeLessThan(400)
+      expect(next.withdrawals.team!.entries.every((e) => e.digestHex === null)).toBe(true)
+    })
+
     it('1 distinguishes a replacement when only the lists went back', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
@@ -6449,6 +6578,25 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         resources: [
           { resource: { version: 2, body: 'original' }, withdrawn: { mode: 'security-stop' } },
         ],
+      })
+    })
+
+    it('matches a cached withdrawal to the original content before confirmation', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      const computer = earlierCopy()
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      drop = { path: new RegExp(`/teams/${teamId}/withdrawals$`), how: 'network' }
+      await computer.syncAllTeams()
+      const shown = computer.snapshot().byTeamId[teamId]!
+      expect(shown.resources.find((r) => r.resourceId === resourceId)).toMatchObject({
+        body: 'replacement',
+        withdrawn: null,
       })
     })
 
@@ -7053,6 +7201,112 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await owner.replayRestoreHistory(teamId)).toEqual({ ok: false, code: 'restore_over' })
     })
 
+    it.each(['team', 'project'] as const)(
+      'locks a %s on a conflicting head at a known sequence',
+      async (which) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId, projectId } = await teamWithContent(owner)
+        const team = server.teams.get(teamId)!
+        const project = which === 'project'
+        const scope = project ? team.projects.get(projectId)! : team
+        const prefix = `/api/v1/teams/${teamId}${project ? '/projects/' + projectId : ''}/chain/from/`
+        const lock = () => {
+          const detail = owner.snapshot().byTeamId[teamId]!
+          return (project ? detail.projects[0]! : detail.summary).lockState
+        }
+        const last = scope.commits.at(-1)!
+        const earlier = scope.commits.at(-2)!
+        let head = { seq: earlier.seq, hash: earlier.hash }
+        between = async (path, forward) =>
+          path.startsWith(prefix) ? Response.json({ head, commits: [], hasMore: false }) : forward()
+        await owner.syncAllTeams()
+        expect(lock().level).toBe('none')
+        head = { seq: project ? earlier.seq : last.seq, hash: toBase64(randomBytes(32)) }
+        await owner.syncAllTeams()
+        expect(lock()).toMatchObject({ level: 'alarm', reasonCode: 'chain_conflict' })
+      },
+    )
+
+    it('expires unused consent when the latest resource is available', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'newer')
+      const key = `team:3:${resourceId}`
+      const [restore] = lose(teamId, key)
+      await owner.syncAllTeams()
+      restore!()
+      expect((await goOn(owner, teamId)).ok).toBe(true)
+      lose(teamId, key)
+      await owner.syncAllTeams()
+      expect(summaryOf(owner, teamId)?.lockState.reasonCode).toBe('content_rolled_back')
+    })
+
+    it('ignores an empty entry in saved version choices', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      const state = await readTeamState(ownerDir, STORAGE_KEY, ownerId, teamId)
+      state.acceptedVersions = { [`team:5:${teamId}`]: null! }
+      await writeTeamState(ownerDir, STORAGE_KEY, ownerId, teamId, state)
+      expect((await owner.syncTeam(server.instanceId, teamId)).ok).toBe(true)
+    })
+
+    it('bounds the restore grace period after a clock correction', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      clock = 365 * DAY
+      await member.syncAllTeams()
+      server.restoring = false
+      server.teams.get(teamId)!.restoreReplayMode = false
+      clock = 0
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+      clock = 8 * DAY
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    })
+
+    it('retains local team data on a restore response', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      server.restoring = false
+      await member.syncAllTeams()
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual(['secrets.enc.json'])
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+    })
+
+    it('waits for this team even on the first sync after server maintenance', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const goBack = server.backUp()
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      server.restore(goBack)
+      server.restoring = false
+      await member.syncAllTeams()
+      expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
+      server.teams.get(teamId)!.restoreReplayMode = false
+      clock = DAY
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('approved')
+    })
+
+    it('checks each missing membership independently', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const other = await bootstrapTeam(member)
+      server.teams.get(other.teamId)!.restoreReplayMode = true
+      server.teams.get(teamId)!.members.delete(memberId)
+      await member.syncAllTeams()
+      expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    })
+
     it('4 keeps the keys of someone who joined since until the records are back', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId } = await teamWithContent(owner)
@@ -7075,7 +7329,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         expect([wiped, leftProject].flatMap((told) => told.mock.calls)).toEqual([])
       }
       server.restore(goBack)
-      // At first nobody can tell that the server is being restored.
+      // An older server reports only instance maintenance.
+      server.teams.get(teamId)!.restoreReplayMode = false
       between = async (path, forward) =>
         path === '/api/v1/teams' && sent.at(-1)!.startsWith('POST')
           ? Response.json({ error: 'rate_limited', retryAfter: 60 }, { status: 429 })
@@ -7085,7 +7340,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const waiting = { restoreReplayMode: true, missingInRestore: true, connection: 'partial' }
       await staysWith(waiting)
       expect(restoreStep(summaryOf(member, teamId)!)).toBe('wait')
-      // It takes changes again, but this team is not over yet, and it cannot say that here.
+      server.teams.get(teamId)!.restoreReplayMode = true
       server.restoring = false
       await staysWith(waiting)
       expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
@@ -7102,6 +7357,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       server.restore(goBack)
       await member.syncAllTeams()
       server.restoring = false
+      server.teams.get(teamId)!.restoreReplayMode = false
       for (const [days, status] of [
         [6, 'approved'],
         [8, 'removed'],
