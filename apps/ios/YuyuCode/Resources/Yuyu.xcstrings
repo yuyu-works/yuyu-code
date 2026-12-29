@@ -23060,6 +23060,17 @@
           }
         }
       }
+    },
+    "New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -493,7 +493,9 @@ struct BotAgentPage: View {
         Text("Level in chats")
       } footer: {
         FormFootnoteMark {
-          Text("New chats of your own start at this level. Project work never goes beyond what you granted.")
+          Text(
+            "New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.",
+            tableName: "Yuyu")
         }
       }
     }

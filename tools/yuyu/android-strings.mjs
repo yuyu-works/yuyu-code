@@ -1583,6 +1583,16 @@ function brandTable(source) {
       'This name is reserved for the app. Choose another.',
       '这个名字留给应用自带的服务器，请换一个。',
     ],
+    [
+      'Direct chats start at this default permission level; dispatched project work stays within Access.',
+      'New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.',
+      '你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。',
+    ],
+    [
+      'New chats of your own start at this level. Project work never goes beyond what you granted.',
+      'New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.',
+      '你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

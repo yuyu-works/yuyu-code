@@ -147,7 +147,7 @@ object YuyuStrings {
     }
 
     private val enOverrides: Map<String, String> by lazy {
-        HashMap<String, String>(2352).apply {
+        HashMap<String, String>(2356).apply {
             this["%@ · through the Kettu relay"] = "%@ · through the Yuyu Code relay"
             this["%@ belongs to another Kettu account"] = "%@ belongs to another Yuyu Code account"
             this["%@ can't do this yet. Update Kettu on it, then try again."] = "%@ can't do this yet. Update Yuyu Code on it, then try again."
@@ -360,6 +360,7 @@ object YuyuStrings {
             this["Device limit reached for your Kettu account. Remove an unused device first."] = "Device limit reached for your Yuyu Code account. Remove an unused device first."
             this["Devices online now move with %@. The others follow the next time they connect on the same network, or pair again. This %@ needs your Kettu account for the Kettu relay."] = "Devices online now move with %@. The others follow the next time they connect on the same network, or pair again. This %@ needs your Yuyu Code account for the Yuyu Code relay."
             this["Direct (touch)"] = "Direct"
+            this["Direct chats start at this default permission level; dispatched project work stays within Access."] = "New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant."
             this["Direct LAN / P2P only · Community pool does not carry video"] = "Direct LAN / P2P only · The official relay does not carry video"
             this["Direct LAN / VPN connections always take highest priority whenever reachable. Community Sponsored Pool does not carry Remote Desktop video."] = "Direct LAN or VPN connections take priority when available. The official relay does not carry Remote Desktop video."
             this["Direct merge"] = "Merge"
@@ -728,6 +729,7 @@ object YuyuStrings {
             this["New (added)"] = "New"
             this["New (create)"] = "New"
             this["New addresses and prices from Kettu's list"] = "New addresses and prices from Yuyu Code's list"
+            this["New chats of your own start at this level. Project work never goes beyond what you granted."] = "New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant."
             this["New worktree from %@ · Kettu names the branch"] = "New worktree from %@ · Yuyu Code names the branch"
             this["Next (routine)"] = "Next"
             this["No desktop was found for Kettu."] = "No desktop was found for Yuyu Code."
@@ -5934,7 +5936,7 @@ object YuyuStrings {
         m["Direct chats follow the composer’s native permission mode; dispatched project work stays within Access."] = "当前对话直接遵循输入框原生权限模式；派往项目的工作会话受「授权」约束。"
         m["Direct chats follow the composer’s native permission mode. Work sessions dispatched to projects are always bounded by the grants below and any outside entry cap."] = "与 Bot 直接聊天遵循输入框原生权限模式；派往具体项目的工作会话始终受下方授权清单与外部入口上限的共同约束。"
         m["Direct chats follow the composer’s permission mode; dispatched project work stays within Access."] = "直接对话遵循输入框的权限模式，派发到项目的任务仍受“访问权限”限制。"
-        m["Direct chats start at this default permission level; dispatched project work stays within Access."] = "新建的 Bot 直接对话默认以此权限级别启动；派发到项目的工作仍受「访问权限」约束。"
+        m["Direct chats start at this default permission level; dispatched project work stays within Access."] = "你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。"
         m["Direct connected, but the secure handshake failed."] = "直连已接通，但安全握手失败。"
         m["Direct connection switches, port, and extra addresses can only be changed locally on %@ in Settings › Remote access."] = "直连开关、端口与附加地址只能在 %@ 本地的「设置 › 远程访问」中修改。"
         m["Direct connection switches, port, and extra addresses can only be changed on %@."] = "直连开关、端口与附加地址只能在 %@ 上修改。"
@@ -8885,7 +8887,7 @@ object YuyuStrings {
         m["new branch, not pushed yet"] = "新分支，还没有推送过"
         m["New chat"] = "新对话"
         m["New chat with %@"] = "与 %@ 新建对话"
-        m["New chats of your own start at this level. Project work never goes beyond what you granted."] = "你新开的对话从这个权限开始。项目里的活不会超出你给的授权。"
+        m["New chats of your own start at this level. Project work never goes beyond what you granted."] = "你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。"
         m["New chats, and channel chats whose entry picks none, start on it; each chat can switch in its composer."] = "新对话，以及没有另选的渠道对话，都用它开始；每个对话可以在输入框里切换。"
         m["New code"] = "换新码"
         m["New commands"] = "新命令"
