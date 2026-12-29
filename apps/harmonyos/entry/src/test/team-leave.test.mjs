@@ -513,6 +513,45 @@ test('an undelivered team leave keeps local data through a restore and restart',
   assert.equal(posts.length, 0);
 });
 
+test('a listed team with an unreadable record keeps its restore date after an undelivered leave', async () => {
+  const team = await example();
+  const { app, world, teamId, store, current, posts } = team;
+  const before = await store.read(teamId);
+  await disconnectBeforeLeave(team, null);
+  const answer = world.answer;
+  world.isMember = () => false;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : answer(request);
+  await app.desk.refresh();
+  const missed = app.now;
+  assert.equal((await store.read(teamId)).rows.missedAt, missed);
+
+  app.now += DAY;
+  delete world.isMember;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(503, { error: 'unavailable' }) : answer(request);
+  await app.desk.refresh();
+  assert.equal(await store.departure(teamId), null);
+  assert.equal((await store.read(teamId)).rows.missedAt, missed);
+
+  world.isMember = () => false;
+  world.answer = answer;
+  await app.desk.refresh();
+  const held = await store.read(teamId);
+  assert.equal(held.rows.missedAt, missed);
+  assert.equal(held.keys.device?.id, before.keys.device.id);
+  assert.equal(held.content, before.content);
+  assert.deepEqual(held.rows.scopes, before.rows.scopes);
+  assert.equal(current().team.farewell, null);
+  assert.equal(current().team.isRestoring, true);
+
+  delete world.isMember;
+  await app.desk.refresh();
+  assert.equal((await store.read(teamId)).rows.missedAt, 0);
+  assert.equal(current().team.content.projects.length, 2);
+  assert.equal(posts.length, 0);
+});
+
 test('the team record can report a restore during a pending team or project leave', async () => {
   for (const project of [false, true]) {
     const team = await example();
@@ -571,8 +610,11 @@ test('a lost reply followed by a restore keeps the team hidden for a week withou
   await app.use(SHANQUE, who);
   assert.equal(current().team.content, null);
   world.isRestoring = false;
-  app.now += 7 * DAY - 1;
+  app.now += 7 * DAY - 10 * MINUTE;
   await app.desk.setInFront(true);
+  assert.ok((await store.read(teamId)).keys.device);
+  app.now += 10 * MINUTE - 1;
+  await app.desk.refresh();
   assert.ok(current());
   assert.equal(current().team.content, null);
   assert.ok((await store.read(teamId)).keys.device);

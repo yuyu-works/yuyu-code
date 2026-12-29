@@ -19,7 +19,9 @@ import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
-import { checkProjectLeave, clearLeftProject, hasLeft, leaveFailure, retryLeaveAt, withoutProject } from './TeamLeave';
+import {
+  checkProjectLeave, clearLeftProject, confirmsRemoval, hasLeft, leaveFailure, retryLeaveAt, withoutProject,
+} from './TeamLeave';
 import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
 import { TeamPass } from './TeamPass';
@@ -483,6 +485,7 @@ export class TeamSync {
           (projectId === null && failure.code === 'leave_scope_unavailable');
         const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId, this.now());
         if (left === null) {
+          await this.save(entry);
           throw new TeamObstacle('restoring');
         }
         if (!left) {
@@ -1429,13 +1432,18 @@ export class TeamSync {
       } finally {
         this.show();
       }
-      return null;
+      // When the leave did not take effect, verify the returning record in this same pass.
+      if (entry.departure !== null || entry.isForgotten || listing === null || entry.work.saved.rows.missedAt === 0) {
+        return null;
+      }
     }
     entry.listing = listing;
     const { farewell, keys } = entry.work.saved;
     if (farewell !== null && (listing === null || farewell.reason === 'revoked')) {
-      if (listing === null && farewell.reason === 'revoked') {
-        // Only this device was out until now.
+      if (listing !== null) {
+        entry.work.restoreRetryAt = 0;
+      } else if (farewell.reason === 'revoked' && await confirmsRemoval(api, entry.work, this.now())
+        .catch((): boolean => false)) {
         await this.leave(entry, { ...farewell, reason: 'removed' });
       }
       entry.connection = 'online';

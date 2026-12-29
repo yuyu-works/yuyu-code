@@ -115,7 +115,7 @@ const RESTORE_RETRY_MS = 10 * 60 * 1000;
 /** A refusal from the team's own record takes precedence over a list read before it. */
 export function waitForTeamRestore(work: TeamWork, now: number): void {
   work.restoreRetryAt = now + RESTORE_RETRY_MS;
-  if (work.saved.rows.missedAt !== now) {
+  if (work.saved.farewell === null && work.saved.rows.missedAt !== now) {
     work.saved.rows.missedAt = now;
     work.hasNewRows = true;
   }

@@ -107,33 +107,43 @@ export async function hasLeft(
     return null;
   }
   if (listed) {
-    work.restoreRetryAt = 0;
-    markTeamMissed(work, 0);
+    // This settles the leave. Only a checked team record can end the restore window.
     if (projectId === null) {
       return false;
     }
     const projects = await api.projects(teamId);
     return !projects.some((p: TeamProjectRow): boolean => p.id === projectId);
   }
+  if (!await confirmsRemoval(api, work, now)) {
+    return null;
+  }
+  if (projectId === null) {
+    return isTeamAwaited(work.saved.rows, now) ? null : true;
+  }
+  throw new TeamObstacle('unreached');
+}
+
+/** The list omitted the team. Check its own record and the instance before changing a notice or settling a leave. */
+export async function confirmsRemoval(api: TeamApi, work: TeamWork, now: number): Promise<boolean> {
   try {
-    await api.chain(teamId, '', 0);
+    await api.chain(work.teamId, '', 0);
   } catch (error) {
     const failure = asTeamRequestError(error);
     if (failure.isTeamRestore) {
       waitForTeamRestore(work, now);
-      return null;
+      return false;
     }
     if (!failure.isDenial) {
       throw new TeamObstacle('unreached');
     }
     work.restoreRetryAt = 0;
     if (await api.isRestoring()) {
-      markTeamMissed(work, now);
-      return null;
+      if (work.saved.farewell === null) {
+        markTeamMissed(work, now);
+      }
+      return false;
     }
-    if (projectId === null) {
-      return isTeamAwaited(work.saved.rows, now) ? null : true;
-    }
+    return true;
   }
   throw new TeamObstacle('unreached');
 }
