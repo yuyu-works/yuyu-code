@@ -100,7 +100,7 @@ export interface DraftStorage {
   forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
-  watchRemoval?(clear: ((scope: string) => void) | null): void;
+  watchRemoval?(clear: ((scope: string, shareIds: string[]) => void) | null): void;
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -315,9 +315,15 @@ export function draftOwnerOnServer(owner: string | undefined, scope: string): bo
   }
 }
 
-function draftOnServer(key: string, scope: string, firstOwner?: string): boolean {
+export function workflowNoteOnServer(id: string, scope: string): boolean {
+  const note = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)workflow\/[^/]+\/(\[.*\])$/.exec(id);
+  return note !== null && draftOwnerOnServer(NEW_SESSION_DRAFT_PREFIX + note[1], scope);
+}
+
+function draftOnServer(key: string, scope: string, shareIds: string[], firstOwner?: string): boolean {
   const id = key.endsWith('.unreadable') ? key.slice(0, -'.unreadable'.length) : key;
-  if (draftOwnerOnServer(id, scope)) return true;
+  if (draftOwnerOnServer(id, scope) || workflowNoteOnServer(id, scope)) return true;
+  if (id.startsWith('new-session:') && shareIds.includes(id.slice('new-session:'.length))) return true;
   // Original and rotated pairing keys. Only the first Bot owner uses the unsuffixed form.
   const bot = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-chat\/[^/]+\/[^/]+(?:\/(new-session@.*))?$/.exec(id);
   if (!bot) return false;
@@ -326,12 +332,13 @@ function draftOnServer(key: string, scope: string, firstOwner?: string): boolean
 }
 
 /** Return null only for an exclusively owned draft. Preserve unsent messages and unrelated fields. */
-export function withoutServerDraft(key: string, encoded: string, scope: string): string | null {
+export function withoutServerDraft(key: string, encoded: string, scope: string,
+  shareIds: string[] = []): string | null {
   let draft: StoredDraft | undefined;
   if (key.includes('/bot-chat/') || encoded.includes('"voiceTexts"')) {
     try { draft = JSON.parse(encoded) as StoredDraft; } catch { /* A scoped backup still has its own key. */ }
   }
-  if (draftOnServer(key, scope, draft?.firstOwner)) return null;
+  if (draftOnServer(key, scope, shareIds, draft?.firstOwner)) return null;
   if (!draft || !Array.isArray(draft.voiceTexts)) return encoded;
   const kept = draft.voiceTexts.filter((voice: VoiceText): boolean => !draftOwnerOnServer(voice?.owner, scope));
   if (kept.length === draft.voiceTexts.length) return encoded;
@@ -826,10 +833,10 @@ export class ComposerDrafts {
   }
 
   /** Retire cached editors and delayed saves before the storage queue purges a removed server. */
-  forgetCompany(scope: string, release: (id: string) => void): void {
+  forgetCompany(scope: string, release: (id: string) => void, shareIds: string[] = []): void {
     if (!/^inst_[0-9a-f]{24}$/.test(scope)) return;
     this.drafts.forEach((draft: SessionDraft, id: string): void => {
-      if (draftOnServer(id, scope, draft.firstOwner)) {
+      if (draftOnServer(id, scope, shareIds, draft.firstOwner)) {
         release(id);
         this.clear(id);
         this.deleting.delete(id);

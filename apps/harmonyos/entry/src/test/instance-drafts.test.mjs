@@ -119,3 +119,43 @@ test('cached, pending and queued company drafts cannot reappear after removal', 
   assert.equal(disk.has(first), false);
   assert.ok(!disk.get('h1/s').includes('private'));
 });
+
+test('server removal retires workflow notes and exclusive share drafts, including older pairings', async () => {
+  const suffix = JSON.stringify([scope, 'alice']);
+  const id = 'h1/workflow/task/' + suffix;
+  const share = 'new-session:share-one';
+  const keep = new Map([
+    ['h1/workflow/task/' + JSON.stringify(['official', 'alice']), record('personal')],
+    ['h1/workflow/task/' + JSON.stringify(['inst_1123456789abcdef01234567', 'alice']), record('other')],
+    ['h1/session/' + suffix, record('not a workflow')],
+    ['new-session:share-two', record('shared')],
+    ['/h1/', JSON.stringify({ current: 3, pending: false })],
+  ]);
+  const disk = new Map([...keep, [id, record('company')], [id + '.unreadable', '{'],
+    ['/h1/3/workflow/task/' + suffix, record('paired')],
+    ['/h1/2/workflow/another/' + JSON.stringify([scope, 'bob']) + '.unreadable', '{'],
+    [share, record('share')], [share + '.unreadable', '{']]);
+  const storage = device(disk);
+  const { store } = openApp(new Map(), {
+    PreferencesDraftStorage: storage.PreferencesDraftStorage, currentHostStorageScope: () => scope,
+  });
+  store.signedInAccount = 'alice';
+  store.draftStorage.watchRemoval((scope, ids) => store.forgetCompanyDrafts(scope, ids));
+  const note = store.workflowNote('h1', 'task');
+  assert.equal(note.text(), 'paired');
+  note.write('pending');
+  store.drafts.change(share, { text: 'editing' });
+  const waiting = Promise.withResolvers();
+  const sent = [];
+  const sending = note.send(() => waiting.promise, async words => sent.push(words));
+  await storage.purgeInstanceDrafts(scope, ['share-one']);
+  assert.deepEqual(disk, keep);
+  waiting.resolve('step');
+  await sending;
+  note.write('late');
+  assert.deepEqual(sent, []);
+  assert.notEqual(store.workflowNote('h1', 'task'), note);
+  assert.equal(store.workflowNote('h1', 'task').text(), '');
+  assert.equal(store.drafts.load(share).text, '');
+  assert.deepEqual(disk, keep);
+});

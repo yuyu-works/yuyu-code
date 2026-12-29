@@ -96,6 +96,10 @@ function inbox(t) {
       },
       writeSync: (fd, bytes) => fs.writeSync(fd, new Uint8Array(bytes)),
       openSync: (path) => ({ fd: fs.openSync(path, 'w') }), closeSync: (file) => fs.closeSync(file.fd),
+      unlinkSync: (path) => {
+        try { fs.unlinkSync(path); }
+        catch (error) { if (error.code === 'ENOENT') error.code = 13900002; throw error; }
+      },
       unlink: async (path) => fs.unlinkSync(path),
       open: async (path, flags) => ({ fd: fs.openSync(flags === 0 ? fileURLToPath(path) : path, flags ? 'w' : 'r') }),
       stat: async (fd) => fs.fstatSync(fd), close: async (file) => fs.closeSync(file.fd),
@@ -107,6 +111,8 @@ function inbox(t) {
     const store = new Function(...Object.keys(deps), SOURCE + '\nreturn { initializeOfflineShares, stageSharedFileUri,' +
       ' beginOfflineShareLoad: () => beginOfflineShareLoad(), readOfflineShares, writeOfflineShares,' +
       ' claims: () => readOfflineShareClaims(), shareOwner, pendingShares,' +
+      ' purgeInstanceShares: (scope, clear) => purgeInstanceShares(scope, clear),' +
+      ' beginShareIntake: owner => beginShareIntake(owner),' +
       ' savePendingShare, removePendingShare,' +
       ' stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
     store.initializeOfflineShares(context);
@@ -1250,7 +1256,7 @@ test('unreadable share metadata prevents sweeping or overwriting copies', (t) =>
 });
 
 function shareReceiver(t, afterCopy = () => {}) {
-  const { restart, deps, accountSession, filesDir } = inbox(t);
+  const { restart, deps, accountSession, filesDir, switchScope } = inbox(t);
   const store = restart();
   const source = readFileSync(new URL('../main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8');
   const code = stripTypeScriptTypes('class Ability { shareSeq = 0;\n' + source.slice(source.indexOf('  private isOtherAppsFile(')));
@@ -1266,7 +1272,7 @@ function shareReceiver(t, afterCopy = () => {}) {
       const sizeBytes = kit.SHARED_ATTACHMENT_MAX_BYTES + Number(uri.endsWith('large'));
       if (sizeBytes <= kit.SHARED_ATTACHMENT_MAX_BYTES) {
         fs.writeFileSync(join(deps.stagePath, '123456789abc-' + name), 'copy');
-        afterCopy(accountSession);
+        await afterCopy(accountSession);
       }
       return { sizeBytes, oversized: sizeBytes > kit.SHARED_ATTACHMENT_MAX_BYTES,
         stagedUri: 'file://' + deps.stagePath + '/123456789abc-' + name };
@@ -1275,8 +1281,179 @@ function shareReceiver(t, afterCopy = () => {}) {
   const ability = new Function(...Object.keys(scope), code + '\nreturn new Ability()')(...Object.values(scope));
   ability.context = { abilityInfo: { bundleName: 'own.app' } };
   const capture = async (want) => { await ability.captureSystemShare(want); return events.at(-1).payload; };
-  return { capture, opened, events, accountSession, deps, filesDir };
+  return { capture, opened, events, accountSession, deps, filesDir, switchScope, store };
 }
+
+const removedScope = 'inst_' + 'a'.repeat(24);
+
+test('company share removal keeps other owners, their draft IDs and every referenced copy', async (t) => {
+  const { restart, switchScope, accountSession, filesDir, deps, prefs } = inbox(t);
+  const disk = restart();
+  switchScope(removedScope);
+  const { path, item } = fileShare(disk, deps);
+  const copy = name => {
+    const file = join(deps.stagePath, '123456789abc-' + name + '.txt');
+    fs.writeFileSync(file, name);
+    return pathToFileURL(file).href;
+  };
+  const shared = copy('inbox');
+  const queued = copy('queue');
+  const onlyBot = copy('bot');
+  const outside = join(filesDir, '123456789abc-user.txt');
+  fs.writeFileSync(outside, 'original');
+  const payload = kit.normalizeIncomingShareRecords('share-both', 2, [{ uri: shared }]);
+  accountSession.state = { status: 'signedIn', reading: { account: { id: 'two' } } };
+  assert.ok(disk.savePendingShare({ ...item, payload, owner: disk.shareOwner() }));
+  switchScope('official');
+  const personal = { ...item, payload, owner: disk.shareOwner() };
+  assert.ok(disk.savePendingShare(personal));
+
+  const bot = { hostId: 'h1', botId: 'bot-a', status: 'waiting_host' };
+  const receipt = { ...bot, id: JSON.stringify([removedScope, '', item.payload.id]), scope: removedScope };
+  const legacy = { ...bot, id: 'old', pairingKey: JSON.stringify([removedScope, 'h1', 0]),
+    fileUris: [shared, queued, onlyBot, pathToFileURL(outside).href] };
+  const other = { ...bot, id: 'other', scope: 'inst_' + 'b'.repeat(24), fileUris: [queued] };
+  await disk.writeOfflineShares([receipt, legacy, other]);
+  await disk.writeOfflineShares([legacy, other]);
+  assert.equal(disk.claims().length, 1);
+  const stops = join(filesDir, 'shared-cancellations.json');
+  fs.writeFileSync(stops, JSON.stringify([legacy.id, other.id]));
+  fs.writeFileSync(stops + '.tmp', JSON.stringify([receipt.id]));
+  const inboxFile = join(filesDir, 'shared-inbox.json');
+  const cleared = [];
+  await disk.purgeInstanceShares(removedScope, async (scope, ids) => {
+    assert.equal(scope, removedScope);
+    assert.equal(JSON.parse(fs.readFileSync(inboxFile, 'utf8')).length, 3);
+    cleared.push(...ids);
+  });
+  assert.deepEqual(cleared, [item.payload.id]);
+  assert.deepEqual(disk.claims(), []);
+  assert.ok(!prefs.get('claims'));
+  assert.equal(fs.existsSync(path), false);
+  assert.equal(disk.stagedShareFileExists(onlyBot), false);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'original');
+  for (const file of [stops, stops + '.tmp']) {
+    if (fs.existsSync(file)) assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).every(id => id === other.id));
+  }
+  const cold = restart();
+  assert.deepEqual(cold.pendingShares(), JSON.parse(JSON.stringify([personal])));
+  assert.deepEqual(cold.readOfflineShares().map(row => [row.id, row.failure?.kind]), [[other.id, 'cancel_failed']]);
+  assert.ok(cold.stagedShareFileExists(shared) && cold.stagedShareFileExists(queued));
+  switchScope(removedScope);
+  assert.deepEqual(cold.pendingShares(), []);
+  accountSession.state = { status: 'signedOut' };
+  assert.deepEqual(cold.pendingShares(), []);
+});
+
+test('company share removal waits for a Bot handoff and the live queue cannot put it back', async (t) => {
+  const { restart, switchScope, deps, storage } = inbox(t);
+  switchScope(removedScope);
+  const disk = restart();
+  const app = offlineApp({ ...disk, currentHostStorageScope: deps.currentHostStorageScope,
+    LiveHost: { pairingKey: id => JSON.stringify([deps.currentHostStorageScope(), id, 0]) } });
+  const { submit, path } = fileShare(disk, deps);
+  const { started, finish } = pauseFlush(storage);
+  const saving = submit(app);
+  await started;
+  switchScope('official');
+  const removing = disk.purgeInstanceShares(removedScope, async () => {});
+  finish.resolve();
+  await Promise.all([saving, removing]);
+  assert.equal(fs.existsSync(path), false);
+  assert.equal(app.botShareClaims.size, 0);
+  assert.deepEqual(app.queuedBotShares, []);
+  assert.ok(await app.handOverToBot(app.bots[0], 'Personal', '', [], [], [], 'share-one'));
+  assert.deepEqual(restart().readOfflineShares().map(row => row.promptText), ['Personal']);
+});
+
+for (const failure of ['read', 'draft', 'unlink', 'flush']) {
+  test('company share removal retries after a failed ' + failure, async (t) => {
+    const { restart, switchScope, deps, storage, prefs } = inbox(t);
+    switchScope(removedScope);
+    const first = restart();
+    const { path } = fileShare(first, deps);
+    await first.writeOfflineShares([{ id: 'old', scope: removedScope, hostId: 'h1', botId: 'bot-a' }]);
+    const { unlinkSync } = deps.fileIo;
+    const { flush } = storage;
+    const queue = prefs.get('queue');
+    if (failure === 'read') prefs.set('queue', '{');
+    const disk = restart();
+    if (failure === 'unlink') deps.fileIo.unlinkSync = file => {
+      if (file === path) throw new Error('busy');
+      unlinkSync(file);
+    };
+    if (failure === 'flush') storage.flush = async () => { throw new Error('full'); };
+    switchScope('official');
+    await assert.rejects(disk.purgeInstanceShares(removedScope, async () => {
+      if (failure === 'draft') throw new Error('locked');
+    }));
+    if (failure === 'read') prefs.set('queue', queue);
+    deps.fileIo.unlinkSync = unlinkSync;
+    storage.flush = flush;
+    const retry = failure === 'read' ? disk : restart();
+    await retry.purgeInstanceShares(removedScope, async () => {});
+    switchScope(removedScope);
+    const cold = restart();
+    assert.deepEqual(cold.pendingShares(), []);
+    assert.deepEqual(cold.readOfflineShares(), []);
+    assert.equal(fs.existsSync(path), false);
+  });
+}
+
+test('company share removal invalidates a late system copy even on return to the same account', async (t) => {
+  const copied = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { switchScope, capture, store, deps } = shareReceiver(t, () => {
+    copied.resolve();
+    return resume.promise;
+  });
+  const personal = store.beginShareIntake(store.shareOwner());
+  switchScope(removedScope);
+  const reading = capture({ uri: 'file://other/late.txt', parameters: { text: 'private' } });
+  await copied.promise;
+  switchScope('official');
+  const removing = store.purgeInstanceShares(removedScope, async () => {});
+  switchScope(removedScope);
+  resume.resolve();
+  await removing;
+  assert.equal(await reading, null);
+  assert.deepEqual(store.pendingShares(), []);
+  assert.deepEqual(fs.readdirSync(deps.stagePath), []);
+  switchScope('official');
+  assert.ok(personal());
+});
+
+test('company share removal waits for the original owner’s copy and retries an unfiled deletion', async (t) => {
+  const { restart, switchScope, deps, filesDir } = inbox(t);
+  const disk = restart();
+  const source = join(filesDir, 'note.txt');
+  fs.writeFileSync(source, 'original');
+  const copying = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { read, unlinkSync } = deps.fileIo;
+  deps.fileIo.read = async (fd, buffer) => {
+    copying.resolve();
+    await resume.promise;
+    return read(fd, buffer);
+  };
+  switchScope(removedScope);
+  const owner = disk.shareOwner();
+  switchScope('official');
+  const staging = disk.stageSharedFileUri(pathToFileURL(source).href, 'note.txt', owner);
+  await copying.promise;
+  deps.fileIo.unlinkSync = () => { throw new Error('busy'); };
+  const removing = disk.purgeInstanceShares(removedScope, async () => {});
+  const rejected = assert.rejects(removing, /busy/);
+  resume.resolve();
+  const file = await staging;
+  await rejected;
+  assert.ok(disk.stagedShareFileExists(file.stagedUri));
+  deps.fileIo.unlinkSync = unlinkSync;
+  await disk.purgeInstanceShares(removedScope, async () => { incoming(disk); });
+  assert.equal(disk.stagedShareFileExists(file.stagedUri), false);
+  assert.equal(fs.readFileSync(source, 'utf8'), 'original');
+  assert.equal(restart().pendingShares()[0].payload.combinedText, 'Hello');
+});
 
 test('unknown account rejects a share before reading it or removes copies if ownership becomes unknown', async (t) => {
   const { capture, opened, events, accountSession, deps, filesDir } = shareReceiver(t, (session) => {

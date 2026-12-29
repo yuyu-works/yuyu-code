@@ -1122,6 +1122,10 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     getAppVersionName: () => '0.1.21',
     botAvatarImageStore: { clearMemory() {}, async pendingDiskWrites() {} },
     purgeInstanceCache: () => {},
+    purgeInstanceShares: async (scope, clear) => {
+      await wired.purgeShares?.(scope);
+      await clear(scope, []);
+    },
     purgeInstanceDrafts: scope => wired.purgeDrafts?.(scope),
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
@@ -2067,6 +2071,22 @@ test('removing one installation clears all its addresses before reuse while keep
   assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
   assert.deepEqual(removed.slice(2), [company.id, company.id]);
   assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('unavailable offline shares keep the company pending until cleanup can finish', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-shares-');
+  store.onServerRemoved = async () => {};
+  wired.purgeShares = async () => { throw new Error('unreadable'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  assert.deepEqual(saved().pendingRemovals, [company.id]);
+  const again = restart(wired, dir);
+  const cleared = [];
+  wired.purgeShares = async scope => { cleared.push(scope); };
+  again.onServerRemoved = async () => {};
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+  assert.deepEqual(saved().pendingRemovals ?? [], []);
 });
 
 test('a failed company draft cleanup stays pending before the same installation can return', async t => {

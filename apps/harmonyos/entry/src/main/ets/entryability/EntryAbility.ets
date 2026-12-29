@@ -47,7 +47,8 @@ import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { crashReports } from '../state/CrashReportStore';
 import { initializeDrafts } from '../state/DraftStore';
 import {
-  cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare, shareOwner, stageSharedFileUri,
+  beginShareIntake, cleanupStagedShareFiles, initializeOfflineShares, nextShareSequence, savePendingShare,
+  shareOwner, stageSharedFileUri,
 } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
@@ -690,6 +691,7 @@ export default class EntryAbility extends UIAbility {
     const owner = shareOwner();
     const copies: string[] = [];
     if (!owner) return this.rejectUnownedShare(seq, copies);
+    const current = beginShareIntake(owner);
     const receivedAt = Date.now();
     const loading: ShareArrival = { seq, owner, loading: true, payload: null };
     AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(loading));
@@ -708,6 +710,7 @@ export default class EntryAbility extends UIAbility {
       failed = true;
     }
 
+    if (!current()) return;
     const params = want.parameters;
     const intentText = params?.['ohos.intent.param.TEXT'];
     const text = typeof intentText === 'string' ? intentText : params?.['text'];
@@ -735,13 +738,17 @@ export default class EntryAbility extends UIAbility {
       if (!this.isOtherAppsFile(uri)) rec.skipped = 'unreadable';
       else if (copies.length >= SHARED_ATTACHMENT_MAX_COUNT) rec.skipped = 'limit';
       else {
-        const staged = await stageSharedFileUri(uri, name);
+        const staged = await stageSharedFileUri(uri, name, owner);
         if (!staged) rec.skipped = 'unreadable';
         else if (staged.oversized) rec.skipped = 'oversized';
         else {
           rec.uri = staged.stagedUri;
           rec.sizeBytes = staged.sizeBytes;
           copies.push(staged.stagedUri);
+        }
+        if (!current()) {
+          cleanupStagedShareFiles(copies);
+          return;
         }
         if (!shareOwner()) return this.rejectUnownedShare(seq, copies);
       }

@@ -16,7 +16,7 @@ let storage: preferences.Preferences | undefined;
 // A separate preferences file holds only generation decisions the draft file could not flush.
 let recovery: preferences.Preferences | undefined;
 let writes: Promise<void> = Promise.resolve();
-let clearEditors: ((scope: string) => void) | null = null;
+let clearEditors: ((scope: string, shareIds: string[]) => void) | null = null;
 
 // The original pairing uses host/session. While old records remain, /host/
 // selects /host/generation/session, including its unreadable backup.
@@ -259,9 +259,9 @@ export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
 }
 
 /** A removed server can own a draft in any pairing generation. The generations themselves remain shared. */
-export async function purgeInstanceDrafts(scope: string): Promise<void> {
+export async function purgeInstanceDrafts(scope: string, shareIds: string[] = []): Promise<void> {
   if (!/^inst_[0-9a-f]{24}$/.test(scope)) throw new Error('Invalid draft scope');
-  clearEditors?.(scope);
+  clearEditors?.(scope, shareIds);
   const write = writes.then(async (): Promise<void> => {
     const prefs = storage;
     if (prefs === undefined) throw new Error('Session draft storage is unavailable');
@@ -276,7 +276,7 @@ export async function purgeInstanceDrafts(scope: string): Promise<void> {
     for (const key of keys) {
       if (key === LEGACY_DRAFT || key === LEGACY_OWNER) continue;
       const encoded = prefs.getSync(key, '');
-      const next = withoutServerDraft(key, typeof encoded === 'string' ? encoded : '', scope);
+      const next = withoutServerDraft(key, typeof encoded === 'string' ? encoded : '', scope, shareIds);
       if (next === null) prefs.deleteSync(key);
       else if (typeof encoded === 'string' && next !== encoded) prefs.putSync(key, next);
     }
@@ -288,7 +288,7 @@ export async function purgeInstanceDrafts(scope: string): Promise<void> {
 }
 
 export class PreferencesDraftStorage implements DraftStorage {
-  watchRemoval(clear: ((scope: string) => void) | null): void {
+  watchRemoval(clear: ((scope: string, shareIds: string[]) => void) | null): void {
     clearEditors = clear;
   }
 
