@@ -63,7 +63,6 @@ import {
   buildTeamAddMemberAndDeviceCommit,
   buildTeamAddOwnDeviceCommit,
   buildTeamGenesisCommit,
-  buildTeamRecoveryCommit,
   buildTeamRemoveMemberCommit,
   buildTeamRevokeDeviceCommit,
   buildTeamRoleChangeCommit,
@@ -124,6 +123,7 @@ import {
   type TeamRolledBackItem,
   type TeamSasChallengeView,
   type TeamScopeLockState,
+  type TeamsApi,
   type TeamsSnapshot,
   type TeamSummary,
   type TeamTaskAccess,
@@ -193,6 +193,12 @@ import {
 } from './storage'
 import { prepareList, type ListAction } from './list-publication'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
+import {
+  checkOwnerRecovery,
+  reconcileRecovery,
+  recoverOwner,
+  recoveryFailure,
+} from './owner-recovery'
 import { noOwnRekeys, rememberRemovals, removalStillPending } from './recovery-rekeys'
 import {
   checkSeen,
@@ -1152,7 +1158,8 @@ export class TeamManager {
     const device = secrets?.device
     if (!secrets || !device) return { ok: false, code: 'unauthorized' }
     const repairable = repair && localState.lockState.reasonCode === 'invalid_envelope'
-    if (secrets.recoveryRekeys && !repairable) return { ok: false, code: 'rekey_pending' }
+    if (secrets.pendingRecovery || (secrets.recoveryRekeys && !repairable))
+      return { ok: false, code: 'rekey_pending' }
     if (localState.method4Confirmation || (isLocked(localState, projectId) && !repairable)) {
       return { ok: false, code: 'scope_locked' }
     }
@@ -1985,6 +1992,10 @@ export class TeamManager {
     this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
+      // Never act on the old device's removal until its replacement has been checked.
+      if (local.secrets?.pendingRecovery) {
+        return asSaved(isSignInOver(pulled) ? 'signed-out' : 'offline', recoveryFailure(pulled))
+      }
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const paused =
         pulled.fromServer && pulled.status === 409 && pulled.errorCode === 'restore_replay_mode'
@@ -2053,6 +2064,17 @@ export class TeamManager {
       pulled.ok ? pulled : { chain, conflict: false },
     )
     if (!replay) return asSaved('online')
+    if (local.secrets?.pendingRecovery) {
+      const settled = reconcileRecovery(local.secrets, replay.verified)
+      if (!settled) return asSaved('partial', { ok: false, code: 'network' })
+      // Save the whole swap before any approval or revocation can act on the old keys.
+      try {
+        await this.saveSecrets(ctx, teamId, settled)
+      } catch (err) {
+        return asSaved('partial', mapProtocolError(err))
+      }
+      local.secrets = settled
+    }
     localState.removedInfo = null
     delete localState.leftVoluntarily
     delete localState.missingInRestoreAt
@@ -2951,7 +2973,10 @@ export class TeamManager {
           ...last.summary,
           membersCurrent: false,
           ...this.ownDevice(local),
-          rekeyPending: Boolean(secrets?.recoveryRekeys) || last.summary.rekeyPending,
+          pendingRecovery: secrets?.pendingRecovery ? true : undefined,
+          rekeyPending:
+            Boolean(secrets?.pendingRecovery || secrets?.recoveryRekeys) ||
+            last.summary.rekeyPending,
           instanceName: account.name,
           method4Confirmation: localState.method4Confirmation,
           connection,
@@ -4711,6 +4736,7 @@ export class TeamManager {
   private async enrollmentState(ctx: TeamTransportContext, teamId: string, alarmId?: string) {
     const local = await this.readLocal(ctx, teamId)
     const lock = local.localState.lockState
+    if (local.secrets?.pendingRecovery) return null
     if (lock.level !== 'alarm' || (alarmId && alarmId === lock.alarmId)) return local
     const connection = this.details.get(teamId)?.summary.connection ?? 'offline'
     this.show(this.savedDetail(ctx, teamId, local, connection))
@@ -5774,12 +5800,9 @@ export class TeamManager {
   }
 
   /** Recovers team ownership access using `YTRK`. Immediately rejects `YCRS` with `offline_only`. */
-  async recoverTeamWithCode(params: {
-    teamId: string
-    recoveryCode: string
-    newRecoveryDraftToken: string
-    confirmedGroups: Array<{ index: number; value: string }>
-  }): Promise<TeamActionResult<void>> {
+  async recoverTeamWithCode(
+    params: Parameters<TeamsApi['recoverTeamWithCode']>[0],
+  ): Promise<TeamActionResult<void>> {
     // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
     if (normalized.startsWith('YCRS')) {
@@ -5789,141 +5812,86 @@ export class TeamManager {
         message: 'Company recovery shares can only be used in the offline Company Recovery Tool.',
       }
     }
-    let oldSeed: Uint8Array
+    const { teamId, newRecoveryDraftToken, confirmedGroups } = params
+    let oldSeed: Uint8Array | undefined
+    let newSeed: Uint8Array | undefined
     try {
       oldSeed = decodeCode(params.recoveryCode, 3)
-    } catch (err) {
-      return mapProtocolError(err)
-    }
-
-    if (!(await this.ensureKeyring())) {
-      oldSeed.fill(0)
-      return { ok: false, code: 'keyring_unavailable' }
-    }
-    const resolved = await this.resolveTeamContext(params.teamId)
-    if (!resolved) {
-      oldSeed.fill(0)
-      return { ok: false, code: 'unauthorized' }
-    }
-    const { ctx, http } = resolved
-
-    // The old code ends here, so the owner needs a new one that they wrote down.
-    const consumed = this.consumeRecoveryDraft(
-      params.newRecoveryDraftToken,
-      3,
-      params.confirmedGroups,
-    )
-    if (!consumed.ok) {
-      oldSeed.fill(0)
-      return consumed
-    }
-    const newSeed = consumed.seed
-
-    const newDevice = generateDevice()
-    const oldKind3 = recovery(oldSeed, 3)
-    const newKind3 = recovery(newSeed, 3)
-    try {
-      const held = await this.readLocal(ctx, params.teamId)
+      if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
+      const resolved = await this.resolveTeamContext(teamId)
+      if (!resolved) {
+        const account = this.accountOf(teamId)
+        const code = account?.access === 'signed-out' ? 'reauth_required' : 'network'
+        if (account && (await this.readLocal(account, teamId)).secrets?.pendingRecovery)
+          return { ok: false, code, recoveryDraft: 'pending' }
+        return { ok: false, code }
+      }
+      const { ctx, http } = resolved
+      const held = await this.readLocal(ctx, teamId)
       const { localState } = held
+      const sync = () => this.syncTeam(ctx.instanceId, teamId)
+      const reconcile = (id: string) =>
+        checkOwnerRecovery(id, sync, async () => (await this.readLocal(ctx, teamId)).secrets)
+      if (held.secrets?.pendingRecovery)
+        return await reconcile(held.secrets.pendingRecovery.device.deviceId)
       if (held.secrets?.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
       if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
-      const teamReplay = await this.withReceiptKeys(ctx, () =>
-        this.checkTeamChain(ctx, params.teamId, localState.teamChain),
-      )
-      const teamState = teamReplay.state
-      const oldKind3Id = bytesToUuid(deviceID(oldKind3))
-      const onChain = teamState.devices.get(bytesToHex(deviceID(oldKind3)))
-      if (!onChain || onChain.revoked || onChain.kind !== 3) {
-        return { ok: false, code: 'invalid_code' }
-      }
+      const consumed = this.consumeRecoveryDraft(newRecoveryDraftToken, 3, confirmedGroups)
+      if (!consumed.ok) return { ...consumed, recoveryDraft: 'discard' }
+      newSeed = consumed.seed
 
-      // Pull & unwrap all historical TK envelopes held by old kind 3 with pagination.
-      const history = await this.fetchAllEnvelopes((fromEpoch) =>
-        http.getTeamEnvelopes(params.teamId, oldKind3Id, fromEpoch),
-      )
-      if (history.failed) return mapHttpError(history.failed)
-      const historicalTks: Record<string, string> = {}
-      const { secret } = oldKind3
-      await openEnvelopes(deviceID(oldKind3), secret, teamReplay, history.envelopes, historicalTks)
-
-      const anchorsRes = await http.getTeamAnchors(params.teamId, { accountIds: [ctx.accountId] })
-      if (!anchorsRes.ok) return mapHttpError(anchorsRes)
-      const anchors = anchorsRes.data.anchors.map((a) => ({
-        projectId: a.projectId,
-        head: [a.seq, fromBase64(a.hash)] as Head,
-      }))
-
-      const built = await buildTeamRecoveryCommit({
-        state: teamState,
-        oldRecoverySeed: oldSeed,
-        newOwnerDevice: newDevice,
-        newOwnerDeviceKind: 1,
-        newRecoverySeed: newSeed,
-        anchors,
+      return await recoverOwner({
+        teamId,
+        accountId: ctx.accountId,
+        http,
+        oldSeed,
+        newSeed,
+        secrets: held.secrets ?? emptyTeamSecrets(),
+        last: this.lastDetail(ctx, teamId, held.secrets),
+        receiptKeys: () => receiptKeysOf(ctx),
+        read: async (recipient, secret, refresh) => {
+          const pulled =
+            refresh &&
+            (await this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)))
+          if (pulled && !pulled.ok) return recoveryFailure(pulled)
+          if (pulled && (pulled.conflict || !pulled.head || !endsAt(pulled.chain, pulled.head))) {
+            return { ok: false, code: 'chain_conflict' }
+          }
+          const replay = await this.withReceiptKeys(ctx, () =>
+            this.checkTeamChain(ctx, teamId, pulled ? pulled.chain : localState.teamChain),
+          )
+          const onChain = replay.state.devices.get(bytesToHex(recipient))
+          if (!onChain || onChain.revoked || onChain.kind !== 3) {
+            return { ok: false, code: refresh ? 'chain_conflict' : 'invalid_code' }
+          }
+          const history = await this.fetchAllEnvelopes((from) =>
+            http.getTeamEnvelopes(teamId, bytesToUuid(recipient), from),
+          )
+          if (history.failed) return recoveryFailure(history.failed)
+          const keys: Record<string, string> = {}
+          await openEnvelopes(recipient, secret, replay, history.envelopes, keys)
+          return { ok: true, data: { state: replay.state, keys } }
+        },
+        save: async (secrets) => {
+          await this.saveSecrets(ctx, teamId, secrets, held.keysUnread)
+          // Only the first write may have to move unreadable keys aside.
+          held.keysUnread = false
+        },
+        append: (built, backfillEnvelopes) =>
+          http.appendTeamChain(teamId, {
+            commit: encodeEnvelopeJson(built),
+            envelopes: envelopeMapToWire(built.envelopes),
+            backfillEnvelopes,
+          }),
+        reconcile,
+        sync,
       })
-
-      const newKind3Id = bytesToUuid(deviceID(newKind3))
-      const newDevId = bytesToUuid(deviceID(newDevice))
-      const backfill = [
-        ...(await buildBackfillEnvelopesForDevice(
-          teamState,
-          newKind3Id,
-          newKind3.kem,
-          historicalTks,
-          1,
-        )),
-        ...(await buildBackfillEnvelopesForDevice(
-          teamState,
-          newDevId,
-          newDevice.kem,
-          historicalTks,
-          teamState.members.get(teamState.owner)?.epoch ?? 1,
-        )),
-      ]
-
-      const res = await http.appendTeamChain(params.teamId, {
-        commit: encodeEnvelopeJson(built),
-        envelopes: envelopeMapToWire(built.envelopes),
-        backfillEnvelopes: backfill,
-      })
-      if (!res.ok) return mapHttpError(res)
-
-      // The old device is out with its requests and checks. Its keys still open project content that
-      // the recovery code says nothing about.
-      const secrets: StoredTeamSecrets = {
-        ...(held.secrets ?? emptyTeamSecrets()),
-        recoveryRekeys: res.data.pendingRekeys ?? [],
-        pendingEnrollment: null,
-        approverChallenges: {},
-        pendingTransferAccept: null,
-      }
-      secrets.device = {
-        deviceId: newDevId,
-        kind: 1,
-        seedB64: toBase64(newDevice.seed),
-        secretB64: toBase64(newDevice.secret),
-        signB64: toBase64(newDevice.sign),
-        kemB64: toBase64(newDevice.kem),
-      }
-      secrets.teamKeys = {
-        ...secrets.teamKeys,
-        ...historicalTks,
-        [String(built.nextState.epoch)]: toBase64(built.epochKey),
-      }
-      await this.saveSecrets(ctx, params.teamId, secrets, held.keysUnread)
-      await this.syncTeam(ctx.instanceId, params.teamId)
-      return { ok: true, data: undefined }
     } catch (err) {
-      return mapProtocolError(err)
+      const failure = mapProtocolError(err)
+      return newSeed ? { ...failure, recoveryDraft: 'discard' } : failure
     } finally {
-      oldSeed.fill(0)
-      newSeed.fill(0)
-      newDevice.seed.fill(0)
-      newDevice.secret.fill(0)
-      oldKind3.signSeed.fill(0)
-      oldKind3.secret.fill(0)
-      newKind3.signSeed.fill(0)
-      newKind3.secret.fill(0)
+      oldSeed?.fill(0)
+      newSeed?.fill(0)
     }
   }
 
@@ -6017,7 +5985,8 @@ export class TeamManager {
     const kind4 = recovery(yprkSeed, 4)
     try {
       const { localState, secrets } = await this.readLocal(ctx, params.teamId)
-      if (secrets?.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
+      if (secrets?.pendingRecovery || secrets?.recoveryRekeys)
+        return { ok: false, code: 'rekey_pending' }
       if (isLocked(localState, params.projectId)) return { ok: false, code: 'scope_locked' }
       const teamReplay = await this.withReceiptKeys(ctx, () =>
         this.checkTeamChain(ctx, params.teamId, localState.teamChain),
@@ -7330,7 +7299,8 @@ export class TeamManager {
       ),
     }
     if (localState.removedInfo) return { ...scope, access: 'no_access' }
-    if (secrets?.recoveryRekeys) return { ...scope, access: 'rekey_pending' }
+    if (secrets?.pendingRecovery || secrets?.recoveryRekeys)
+      return { ...scope, access: 'rekey_pending' }
     if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
     if (!device || localState.method4Confirmation) return { ...scope, access: 'waiting_key' }
     if (!open || scope.receiptKeys.length === 0) return scope
@@ -7405,7 +7375,7 @@ export class TeamManager {
       const synced = await this.syncTeam(account.instanceId, teamId, teams)
       if (!synced.ok) return null
       const { secrets, localState } = await this.readLocal(account, teamId)
-      if (secrets?.recoveryRekeys) return null
+      if (secrets?.pendingRecovery || secrets?.recoveryRekeys) return null
       const lists = secrets?.offlineCache
       const read = await this.pullProject(ctx, http, teamId, projectId, localState)
       if (!lists || !read.team || !read.project || isLocked(localState, projectId)) return null
