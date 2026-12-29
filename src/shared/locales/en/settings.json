@@ -5984,8 +5984,8 @@
       "agentKeys_one": "The agent holds {{count}} key: {{names}}",
       "agentKeys_other": "The agent holds {{count}} keys: {{names}}",
       "configHint": "Signs in the way ssh does in your terminal, with your keys and config.",
-      "originSyncedKey": "Synced key",
-      "originSyncedPassword": "Synced password",
+      "originSyncedKey": "Managed key",
+      "originSyncedPassword": "Managed password",
       "originLocalFile": "Local file",
       "originLocalFileNamed": "Local file ({{file}})",
       "originLocalAgent": "SSH agent (local)"
