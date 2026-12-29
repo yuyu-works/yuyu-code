@@ -8,7 +8,6 @@ import { markHidden } from '@shared/hidden-text'
 import { markHiddenLines } from './approval-text'
 import type { ToolContent } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { isPathInsideProject } from '@renderer/features/overview/home-helpers'
 import { basename, dirname } from '@renderer/lib/format'
 import { toolText } from '@renderer/lib/host-words'
 import { Clamp } from '../clamp'
@@ -19,6 +18,7 @@ import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { LocalMedia } from '../media/local-media'
 import { DiffBlock } from './diff-block'
 import type { toolLabel } from './helpers'
+import { isPathInsideProject } from './raw-params'
 
 /** Paths keep their file name visible: only the folder part truncates. */
 export function Target({ label }: { label: ReturnType<typeof toolLabel> }) {

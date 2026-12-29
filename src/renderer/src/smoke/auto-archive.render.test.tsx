@@ -8,7 +8,6 @@
 //   and manually archived sessions retain original ArchivedComposer copy while allowing direct reply
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionSummary } from '@shared/agent-host'
@@ -22,11 +21,8 @@ import {
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
-import { InboxMessageView } from '@renderer/features/inbox/inbox-message-view'
-import { useInboxSenders } from '@renderer/features/inbox/senders-model'
-import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import * as sessionLinks from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -65,23 +61,6 @@ function installRequestInterceptor(
   }
 }
 
-// Exercise the embedded reader without mounting the upstream Overview page.
-function SummaryReader() {
-  const { senders } = useInboxSenders()
-  const selected = useInboxUiStore((s) => s.selectedSenderKey)
-  const sender = senders.find((row) => row.key === selected)
-  const replyInputRef = useRef<HTMLInputElement>(null)
-  return sender ? (
-    <InboxMessageView
-      embedded
-      sender={sender}
-      narrow={false}
-      replyInputRef={replyInputRef}
-      onAfterRemove={() => {}}
-    />
-  ) : null
-}
-
 let restoreKettu: (() => void) | null = null
 
 beforeEach(async () => {
@@ -92,6 +71,9 @@ beforeEach(async () => {
   resetInboxRequestsStore()
   useInboxUiStore.setState({
     selectedSenderKey: null,
+    selectedInboxItemKey: null,
+    pendingMessage: null,
+    visibleMessage: null,
     readingPaneMounted: false,
     readingPaneSenderKey: null,
     allClearShown: false,
@@ -111,6 +93,8 @@ beforeEach(async () => {
     enlargedDecision: null,
     inboxToast: null,
   })
+  useOverviewUiStore.getState().resetForTests()
+  useOverviewUiStore.setState({ tab: 'inbox' })
   useAgentInboxStore.setState({
     byId: {},
     hosts: {},
@@ -134,7 +118,7 @@ afterEach(() => {
 })
 
 describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () => {
-  it('falls back to the original session when a manual archive hid the message from Review', () => {
+  it('falls back to the original session when a manual archive hid the message from Inbox', () => {
     const session = useSessionsStore.getState().byId.archived!
     const item: AgentInboxItem = {
       id: 'hidden-report',
@@ -152,8 +136,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     expect(openInboxItem(item.id, null, item.sessionId)).toBe(false)
   })
 
-  it('opens a remote archive notice in Review with the remaining work and scoped links', async () => {
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+  it('opens remote archive notices with the remaining work and scoped links', async () => {
     const toast = vi.spyOn(toastMod, 'eventToast').mockReturnValue('archive-notice')
     const links = vi.spyOn(sessionLinks, 'sessionLinkProps')
     const previous = useOverviewUiStore.getState()
@@ -217,10 +200,11 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       const action = toast.mock.calls[0]?.[1]
       if (!action) throw new Error('Missing archive notice action')
       action.onClick(document.createElement('button'))
-      expect(useOverviewUiStore.getState()).toMatchObject({
-        tab: 'review',
-        hostFilter: 'studio',
-        pickedOpen: `msg:${item.id}`,
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().pendingMessage).toMatchObject({
+        itemId: item.id,
+        hostId: 'studio',
+        sessionId: item.sessionId,
       })
       const { container } = render(
         <TooltipProvider>
@@ -228,7 +212,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
         </TooltipProvider>,
       )
       await settle()
-      const detail = container.querySelector('.k-ov-stage-inner')
+      const detail = container.querySelector('[data-kettu-region="inbox-message"]')
       if (!detail) throw new Error('Missing Overview detail')
       expect(detail.textContent).toContain(item.title)
       expect(detail.textContent).toContain('没做的')
@@ -247,17 +231,18 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       expect(detail.querySelector('a[href^="file:"], a[href^="javascript:"]')).toBeNull()
       expect(links).toHaveBeenCalledWith(preview, item.sessionId)
       expect(links).toHaveBeenCalledWith(pull, item.sessionId)
-      const note = container.querySelector('.k-ov-note-input')
-      const send = container.querySelector('[data-ov-primary]')
-      if (!note || !send) throw new Error('Missing Review reply controls')
+      const note = container.querySelector('.k-ib-reply__input')
+      const send = container.querySelector('.k-ib-reply__send')
+      if (!note || !send) throw new Error('Missing Inbox reply controls')
       expect(detail.textContent).toContain('会话已归档')
       expect(note.getAttribute('placeholder')).toBe('回复它，会话会恢复并接着干…')
       expect(container.textContent).not.toContain('会话已恢复')
       fireEvent.change(note, { target: { value: 'Check mobile' } })
       fireEvent.click(send)
       await settle()
-      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' })
-      expect(container.querySelector('.k-ov-sent')?.textContent).toContain('会话已恢复')
+      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' }, undefined)
+      const status = container.querySelector('.k-ib-mine__status')
+      expect(status?.textContent).toContain('会话已恢复')
     } finally {
       cleanup()
       dismissAllAttentionNotices()
@@ -312,15 +297,14 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       byId: { 'ibx-sum-1': summaryItem },
       hosts: { 'ibx-sum-1': null },
     })
-    const previous = useOverviewUiStore.getState()
+
+    const previous = useInboxUiStore.getState()
     try {
       expect(openInboxItem(summaryItem.id, null, archivedSession.id)).toBe(true)
-      expect(useOverviewUiStore.getState()).toMatchObject({
-        tab: 'review',
-        pickedOpen: `msg:${summaryItem.id}`,
-      })
+      expect(useOverviewUiStore.getState().tab).toBe('inbox')
+      expect(useInboxUiStore.getState().pendingMessage?.itemId).toBe(summaryItem.id)
     } finally {
-      useOverviewUiStore.setState(previous)
+      useInboxUiStore.setState(previous)
     }
 
     let failAnswer = true
@@ -370,14 +354,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const toastSpy = vi.spyOn(toastMod, 'toast')
     render(
       <TooltipProvider>
-        <InboxSenderList variant="activity" />
-        <SummaryReader />
+        <OverviewPage />
       </TooltipProvider>,
     )
     await settle()
 
     // Lands in New (`新消息`), NOT Waiting (`等你`) -> click row to open reader.
-    const rowSub = screen.getByText('修复登录页闪烁', { selector: '.k-ib-row__sender' })
+    const rowSub = screen.getByText('修复登录页闪烁，已归档')
     const row = rowSub.closest('[data-inbox-sender]')!
     expect(row.hasAttribute('data-new')).toBe(true)
     expect(row.hasAttribute('data-wait')).toBe(false)
@@ -752,13 +735,12 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
 
     render(
       <TooltipProvider>
-        <InboxSenderList variant="activity" />
-        <SummaryReader />
+        <OverviewPage />
       </TooltipProvider>,
     )
     await settle()
 
-    const rowSub = screen.getByText('补退款文档', { selector: '.k-ib-row__sender' })
+    const rowSub = screen.getByText('补退款文档，已归档')
     await act(async () => {
       fireEvent.click(rowSub)
       await settle()

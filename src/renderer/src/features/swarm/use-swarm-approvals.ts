@@ -22,7 +22,7 @@ import {
   isEntryWaiting,
   isTruncatedRawInput,
   permissionRiskOf,
-} from '@renderer/features/overview/inbox-model'
+} from '@renderer/features/inbox/requests-model'
 import {
   hasMarkedHidden,
   hasMarkedHiddenLines,
@@ -32,7 +32,7 @@ import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
   refreshSessionRequests,
   useInboxRequestsStore,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
 import {
   answeredBy,
   labelText,

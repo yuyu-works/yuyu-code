@@ -1461,22 +1461,30 @@ describe('fresh re-verification before allowing on the island', () => {
     ],
   }
 
-  it('keeps a local Codex command eligible on the island and in Overview', async () => {
+  it('keeps the one-time option for local Codex commands on the island and in Inbox', async () => {
     const entry = mappedCommand('Codex', codexApproval)
     expect.soft(entry.commandInput).toBeUndefined()
     expect(entry.rawInput).toBe('touch a.txt')
-    // The renderer is a separate TypeScript project. Exercise its safe-command gate here too.
+    // The renderer is a separate TypeScript project. Check its individual request projection.
     const { entryToInboxItem } = await vi.importActual<{
       entryToInboxItem(
         tool: ToolEntry,
         summary: SessionSummary,
         now: number,
-      ): { batchOptions: { allowOnceId: string } | null } | null
-    }>('@renderer/features/overview/inbox-model')
+      ): { entry: ToolEntry } | null
+    }>('@renderer/features/inbox/requests-model')
     if (entry.kind !== 'tool' || !entry.permission) throw new Error('Expected a Codex command')
     const risky = riskyRequest(entry.toolKind, entry.rawInput)
     const tool = { ...entry, permission: { ...entry.permission, risky } }
-    expect.soft(entryToInboxItem(tool, session, NOW)?.batchOptions?.allowOnceId).toBe('allow_once')
+    const item = entryToInboxItem(tool, session, NOW)
+    expect.soft(item).toMatchObject({
+      requestKind: 'permission',
+      risk: 'safe',
+      title: 'touch a.txt',
+      monoTitle: true,
+    })
+    const singleUse = item?.entry.permission?.options.filter((o) => o.kind === 'allow_once')
+    expect.soft(singleUse?.map((o) => o.id)).toEqual(['allow_once'])
     const island = await runningMutable(() => entry)
     try {
       const once = island.card().options.find((o) => o.style === 'allow_once')

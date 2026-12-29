@@ -23,7 +23,7 @@ import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
-import { useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -85,6 +85,7 @@ export interface SidebarNavModel {
   /** Read with `useHasSessionDraft` by the row that marks it, so a draft renders that row alone. */
   newSessionDraftKey: string
   overviewWaiting: number
+  overviewUnread: number
   routineSignal: ReturnType<typeof strongestSignal>
   routineRunningCount: number
   routines: { end: ReactNode; name: string | undefined }
@@ -102,7 +103,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
   const pages = useSidebarPages()
   const routines = useRoutinesRow()
-  const overviewBadge = useOverviewBadge()
+  const overviewBadge = useOverviewNavBadge()
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
@@ -164,6 +165,7 @@ export function useSidebarNavModel(): SidebarNavModel {
     moreActive,
     newSessionDraftKey,
     overviewWaiting: overviewBadge.waiting,
+    overviewUnread: overviewBadge.unread,
     routineSignal: routines.signal,
     routineRunningCount: routines.runningCount,
     routines: { end: routines.end, name: routines.name },
@@ -198,6 +200,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     moreActive,
     newSessionDraftKey,
     overviewWaiting,
+    overviewUnread,
     routines,
     marketplaceSignal,
     remoteDesktop,
@@ -243,11 +246,16 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   }
   const ends: Record<OwnSidebarPage, PageEnd> = {
     overview: {
-      end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
+      end:
+        overviewWaiting > 0 || overviewUnread > 0 ? (
+          <OverviewBadge waiting={overviewWaiting} unread={overviewUnread} />
+        ) : undefined,
       detail:
         overviewWaiting > 0
           ? t('activityBar.signals.overviewWaiting', { count: overviewWaiting })
-          : undefined,
+          : overviewUnread > 0
+            ? t('activityBar.signals.overviewUnread', { count: overviewUnread })
+            : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },

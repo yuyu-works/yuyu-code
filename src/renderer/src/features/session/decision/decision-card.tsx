@@ -34,7 +34,7 @@ import {
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
 import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
@@ -629,7 +629,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       onEnlarge(entry)
       return
     }
-    openOverviewDecision(sessionId, entry.id, true)
+    openInboxRequest(sessionId, entry.id, true)
   }
 
   const pickNow = async () => {
