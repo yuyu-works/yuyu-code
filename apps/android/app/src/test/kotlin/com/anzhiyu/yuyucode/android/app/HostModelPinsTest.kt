@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
@@ -22,6 +25,8 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.PinScope
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -96,6 +101,98 @@ class HostModelPinsTest {
             nowMs = { 5_000L },
             onToast = { toasts += it },
         ).also { runCurrent() }
+
+    @Test
+    fun `a visible resume checks sidebar pins on the new connection`() = runTest {
+        checkResumedPins(quiet = false)
+    }
+
+    @Test
+    fun `a quiet resume checks sidebar pins without another Online message`() = runTest {
+        checkResumedPins(quiet = true)
+    }
+
+    private fun TestScope.checkResumedPins(quiet: Boolean) {
+        val channel = baseChannel(sidebarPins = true)
+        val host = makeHost(channel)
+        try {
+            assertTrue(host.state.value.supportsSidebarPins)
+            channel.clearRecorded()
+            val reply = CompletableDeferred<Unit>()
+            channel.handle("projects.noProject") {
+                reply.await()
+                buildJsonObject { put("sidebarPins", true) }
+            }
+            if (!quiet) host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            if (!quiet) host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+            assertEquals(1, channel.recorded.count { it.method == "projects.noProject" })
+            assertTrue(channel.recorded.none { it.method == "projects.list" })
+            assertFalse(host.state.value.supportsSidebarPins)
+            assertNull(host.pinBot("b1", PinScope.GLOBAL))
+
+            reply.complete(Unit)
+            runCurrent()
+            assertTrue(host.state.value.supportsSidebarPins)
+            assertNotNull(host.pinBot("b1", PinScope.SIDEBAR))
+            runCurrent()
+            assertEquals("sidebar", channel.recorded.single { it.method == "bots.pin" }.params.str("scope"))
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a failed pin check does not switch Bot pins to phone storage`() = runTest {
+        val channel = baseChannel(sidebarPins = true)
+        val host = makeHost(channel)
+        try {
+            channel.fail("projects.noProject", "internal")
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            runCurrent()
+            assertFalse(host.state.value.supportsSidebarPins)
+            assertNull(host.pinBot("b1", PinScope.GLOBAL))
+            channel.respondJson("projects.noProject", """{"sidebarPins":true}""")
+            advanceTimeBy(HostModel.CONFLICT_RETRY_BACKOFF_MS.first())
+            runCurrent()
+            assertTrue(host.state.value.supportsSidebarPins)
+            for (code in listOf("unknown_method", "method_not_found")) {
+                channel.fail("projects.noProject", code)
+                host.handleChannelMessage(ChannelMessage.Resumed)
+                runCurrent()
+                assertFalse(host.state.value.supportsSidebarPins)
+                assertNotNull(host.pinBot("b1", PinScope.GLOBAL))
+            }
+            assertTrue(channel.recorded.none { it.method == "bots.pin" })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `an earlier project refresh cannot restore pin support after a quiet resume`() = runTest {
+        val channel = baseChannel(sidebarPins = true)
+        val host = makeHost(channel)
+        try {
+            val oldReply = CompletableDeferred<Unit>()
+            channel.handle("projects.noProject") {
+                oldReply.await()
+                buildJsonObject { put("sidebarPins", true) }
+            }
+            val initial = launch { host.refreshAll() }
+            runCurrent()
+            channel.respondJson("projects.noProject", "{}")
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            runCurrent()
+            oldReply.complete(Unit)
+            initial.join()
+            assertFalse(host.state.value.supportsSidebarPins)
+            assertNull(host.pinSession("s1", PinScope.SIDEBAR))
+        } finally {
+            host.stop()
+        }
+    }
 
     @Test
     fun `a workflow and its source keep separate pin places when either is unpinned`() = runTest {

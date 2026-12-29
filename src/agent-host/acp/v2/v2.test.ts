@@ -5653,6 +5653,49 @@ describe('DualAcpConnection protocol negotiation', () => {
     }
   })
 
+  it('flushes Antigravity text buffered while a steer is in flight', async () => {
+    const sessionId = 's-steer'
+    const app = v2Agent({ name: 'antigravity' })
+      .onRequest(v2Methods.agent.initialize, () => ({
+        protocolVersion: 2,
+        info: { name: 'antigravity', version: '2.0.0' },
+        capabilities: { session: {} },
+      }))
+      .onRequest(v2Methods.agent.session.new, async (ctx) => {
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: 'state_update', state: 'running' },
+        })
+        return { sessionId }
+      })
+      .onRequest(v2Methods.agent.session.prompt, async (ctx) => {
+        await ctx.client.notify(v2Methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'm1',
+            content: { type: 'text', text: 'Done.\nuser' },
+          },
+        })
+        return { messageId: 'u1' }
+      })
+    const { hooks } = makeHooks({ agentId: 'antigravity' })
+    const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+    const state = makeTarget()
+    try {
+      await conn.initialize('2.0.0')
+      conn.register(sessionId, state.target)
+      await conn.newSession('/repo')
+      await vi.waitFor(() => {
+        expect(state.effects).toContainEqual({ kind: 'agentTurn', phase: 'started' })
+      })
+      expect(await conn.steer(sessionId, [{ type: 'text', text: 'go' }])).toBe('injected')
+      expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: 'Done.\nuser' }])
+    } finally {
+      conn.close()
+    }
+  })
+
   it.each([
     [
       '<SYSTEM_MESSAGE> blocks (#7856)',

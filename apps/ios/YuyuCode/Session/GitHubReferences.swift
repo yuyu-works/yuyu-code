@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension EnvironmentValues {
   /// The host's pull requests and issues, which a reply on a session's page draws its references
@@ -46,13 +46,13 @@ final class GitHubReferences {
   /// Each project's repository on github.com, which a bare `#12` names.
   private(set) var repositories: [String: GitStatus.GitHubRepository] = [:]
 
-  @ObservationIgnored private unowned let host: HostModel
+  @ObservationIgnored private weak var host: HostModel?
   @ObservationIgnored private var loading: Set<String> = []
   @ObservationIgnored private var failedAt: [String: Date] = [:]
   @ObservationIgnored private var readProjects: Set<String> = []
   @ObservationIgnored private var shown: [String: (reference: GitHubReference, count: Int)] = [:]
   @ObservationIgnored private var sent = ""
-  @ObservationIgnored private var syncing = false
+  @ObservationIgnored private var syncTask: Task<Void, Never>?
   @ObservationIgnored private var foreground = true
 
   /// The host follows this many for one connection.
@@ -61,6 +61,10 @@ final class GitHubReferences {
 
   init(host: HostModel) {
     self.host = host
+  }
+
+  isolated deinit {
+    syncTask?.cancel()
   }
 
   /// A reply with these references came on screen; `hide` when it leaves.
@@ -83,9 +87,12 @@ final class GitHubReferences {
   /// Reads the project's repository once for each connection. Reading the status has the host
   /// watch the project for this connection, as a window of the desktop does for every project.
   func needRepository(_ projectPath: String) {
+    guard let client = host?.client else { return }
     guard readProjects.insert(projectPath).inserted else { return }
-    Task {
-      guard let status = try? await host.client.gitStatus(projectPath) else {
+    Task { [weak self] in
+      let status = try? await client.gitStatus(projectPath)
+      guard let self, self.host != nil else { return }
+      guard let status else {
         readProjects.remove(projectPath)
         return
       }
@@ -122,18 +129,26 @@ final class GitHubReferences {
   }
 
   private func load(_ reference: GitHubReference) {
+    guard let client = host?.client else { return }
     let url = reference.url
     guard found[url] == nil, !loading.contains(url) else { return }
     if let failed = failedAt[url], Date.now.timeIntervalSince(failed) < Self.retryAfter { return }
     loading.insert(url)
-    Task {
+    Task { [weak self] in
+      let loaded: ReferenceFound?
       do {
         switch reference.kind {
-        case .pull: found[url] = .pull(try await host.client.pullRequest(url: url))
-        case .issue: found[url] = ReferenceFound(try await host.client.issue(url: url))
+        case .pull: loaded = .pull(try await client.pullRequest(url: url))
+        case .issue: loaded = ReferenceFound(try await client.issue(url: url))
         }
-        failedAt[url] = nil
       } catch {
+        loaded = nil
+      }
+      guard let self, self.host != nil else { return }
+      if let loaded {
+        found[url] = loaded
+        failedAt[url] = nil
+      } else {
         // Not readable now: no gh, signed out, private or gone. It stays gray and reads again later.
         failedAt[url] = .now
       }
@@ -144,11 +159,17 @@ final class GitHubReferences {
 
   // Scrolling shows and hides many at once, so one request carries the settled set.
   private func scheduleSync() {
-    guard !syncing else { return }
-    syncing = true
-    Task {
+    guard host != nil else {
+      syncTask?.cancel()
+      syncTask = nil
+      return
+    }
+    guard syncTask == nil else { return }
+    syncTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(300))
-      syncing = false
+      guard let self, !Task.isCancelled else { return }
+      syncTask = nil
+      guard host != nil else { return }
       sync(again: false)
     }
   }
@@ -156,12 +177,13 @@ final class GitHubReferences {
   /// Sends the shown references that are still open; `again` sends them though they did not
   /// change, which has the host read the stale ones at once.
   private func sync(again: Bool) {
+    guard let client = host?.client else { return }
     let urls =
       foreground ? Array(shown.keys.filter { found[$0]?.isSettled != true }.sorted().prefix(Self.watched)) : []
     let key = urls.joined(separator: "\n")
     guard key != sent || (again && !key.isEmpty) else { return }
     sent = key
-    Task { try? await host.client.watchReferences(urls) }
+    Task { try? await client.watchReferences(urls) }
   }
 }
 

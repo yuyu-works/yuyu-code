@@ -19,7 +19,7 @@ import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
 import { findPlaces, isBinary } from '@shared/remote/places'
 import { DEVICE_ID } from '@shared/remote/device'
-import { isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
+import { canWaitForHostPort, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -100,7 +100,7 @@ export function shouldWakeOnDemandMethod(method: string): boolean {
 /** Coordinates on-demand waking of standby SSH/WSL hosts for both RPC holds and bridge calls. */
 export function createOnDemandHostWaker(deps: {
   hosts(): readonly HostStatus[] | null
-  sessions: Pick<HostSessions, 'openHosts' | 'waitUntilOpen' | 'wakeFailed'>
+  sessions: Pick<HostSessions, 'openHosts' | 'waitUntilOpen' | 'beginWake'>
   wakeSsh(hostId: string): Promise<{ ok: boolean }>
   wakeWsl(hostId: string): Promise<{ ok: boolean }>
   timeoutMs?: number
@@ -108,31 +108,28 @@ export function createOnDemandHostWaker(deps: {
   trigger(hostId: string): boolean
   ensureOnline(hostId: string): Promise<boolean>
 } {
+  const start = async (host: HostStatus): Promise<void> => {
+    const failed = deps.sessions.beginWake(host.id)
+    if (!failed) return
+    try {
+      const result = await (host.wsl ? deps.wakeWsl(host.id) : deps.wakeSsh(host.id))
+      if (!result.ok) failed()
+    } catch {
+      failed()
+    }
+  }
   const trigger = (hostId: string): boolean => {
-    const host = (deps.hosts() ?? []).find((entry) => entry.id === hostId)
-    if (!isHostOnDemandStandby(host)) return false
-    const start = host!.wsl ? deps.wakeWsl(hostId) : deps.wakeSsh(hostId)
-    void start.then(
-      (result) => {
-        if (!result.ok) deps.sessions.wakeFailed(hostId)
-      },
-      () => deps.sessions.wakeFailed(hostId),
-    )
+    const host = deps.hosts()?.find((entry) => entry.id === hostId)
+    if (!host || !isHostOnDemandStandby(host)) return false
+    void start(host)
     return true
   }
   const ensureOnline = async (hostId: string): Promise<boolean> => {
     if (deps.sessions.openHosts().includes(hostId)) return true
-    const host = (deps.hosts() ?? []).find((entry) => entry.id === hostId)
-    if (!host) return false
-    if (host.connection.state === 'connecting') {
-      return deps.sessions.waitUntilOpen(hostId, deps.timeoutMs)
-    }
-    if (!isHostOnDemandStandby(host)) return false
+    const host = deps.hosts()?.find((entry) => entry.id === hostId)
+    if (!host || !canWaitForHostPort(host)) return false
     const wait = deps.sessions.waitUntilOpen(hostId, deps.timeoutMs)
-    if (!trigger(hostId)) {
-      deps.sessions.wakeFailed(hostId)
-      return false
-    }
+    if (isHostOnDemandStandby(host)) void start(host)
     return wait
   }
   return { trigger, ensureOnline }
@@ -283,10 +280,10 @@ export class HostSessions {
   private readonly mediaReadsInFlight = new Map<string, Set<number>>()
   /** Queued `media.read` requests waiting for a concurrency slot on a connected host. */
   private readonly mediaReadQueue = new Map<string, QueuedMediaRead[]>()
-  /** The hosts whose first try is under way, where requests wait rather than fail. */
+  /** The remote host may announce an online connection before it hands us the port. */
   private connecting = new Set<string>()
-  /** Hosts currently waking on demand before their status flips to `connecting`. */
-  private readonly waking = new Set<string>()
+  /** Hosts waking on demand, from the initial request until the port opens or the attempt ends. */
+  private readonly waking = new Map<string, () => void>()
   /** One-shot waiters notified when a host's session port opens or waking fails. */
   private readonly openWaiters = new Map<string, Set<(opened: boolean) => void>>()
   private nextId = 1
@@ -321,6 +318,7 @@ export class HostSessions {
     const previous = this.hosts.get(hostId)
     if (previous) this.ended(hostId, previous)
     this.unsupportedMethods.delete(hostId)
+    this.connecting.delete(hostId)
     this.waking.delete(hostId)
     this.hosts.set(hostId, port)
     this.resolveOpenWaiters(hostId, true)
@@ -354,17 +352,21 @@ export class HostSessions {
   connections(hosts: readonly HostStatus[] | null): void {
     const list = hosts ?? []
     const byId = new Map(list.map((h) => [h.id, h]))
+    const previous = this.connecting
     this.connecting = new Set(
-      list.filter((h) => h.connection.state === 'connecting').map((h) => h.id),
+      list
+        .filter(
+          (h) =>
+            h.connection.state === 'connecting' ||
+            (h.connection.state === 'online' && !this.hosts.has(h.id)),
+        )
+        .map((h) => h.id),
     )
-    for (const hostId of [...this.waking]) {
-      if (this.hosts.has(hostId)) {
-        this.waking.delete(hostId)
-        continue
-      }
+    for (const hostId of new Set([...this.waking.keys(), ...this.openWaiters.keys()])) {
       if (this.connecting.has(hostId)) continue
       const current = byId.get(hostId)
-      if (!current || !isHostOnDemandStandby(current)) {
+      // An idle snapshot can repeat before dialing starts. Returning to idle ends the try.
+      if (!this.waking.has(hostId) || previous.has(hostId) || !isHostOnDemandStandby(current)) {
         this.waking.delete(hostId)
         this.resolveOpenWaiters(hostId, false)
       }
@@ -372,6 +374,10 @@ export class HostSessions {
     for (const hostId of [...this.held.keys()]) {
       if (!this.connecting.has(hostId) && !this.waking.has(hostId)) this.failHeld(hostId)
     }
+  }
+
+  private releaseUnusedWake(hostId: string): void {
+    if (!this.held.has(hostId) && !this.openWaiters.has(hostId)) this.waking.delete(hostId)
   }
 
   /** Resolves once `hostId`'s session port is open, or `false` on wake failure / timeout. */
@@ -386,7 +392,10 @@ export class HostSessions {
       const finish = (opened: boolean): void => {
         clearTimeout(timer)
         waiters!.delete(finish)
-        if (waiters!.size === 0) this.openWaiters.delete(hostId)
+        if (waiters!.size === 0) {
+          this.openWaiters.delete(hostId)
+          this.releaseUnusedWake(hostId)
+        }
         resolve(opened)
       }
       const timer = setTimeout(() => finish(false), timeoutMs)
@@ -395,13 +404,18 @@ export class HostSessions {
     })
   }
 
-  /** Marks an in-flight on-demand wake attempt as failed so waiters and held calls settle promptly. */
-  wakeFailed(hostId: string): void {
-    this.waking.delete(hostId)
-    if (!this.hosts.has(hostId)) {
+  /** Only the first caller starts a wake. Its failure must never settle a later attempt. */
+  beginWake(hostId: string): (() => void) | undefined {
+    if (this.waking.has(hostId)) return
+    const failed = (): void => {
+      if (this.waking.get(hostId) !== failed) return
+      this.waking.delete(hostId)
+      if (this.connecting.has(hostId)) return
       this.resolveOpenWaiters(hostId, false)
-      if (!this.connecting.has(hostId)) this.failHeld(hostId)
+      this.failHeld(hostId)
     }
+    this.waking.set(hostId, failed)
+    return failed
   }
 
   private resolveOpenWaiters(hostId: string, opened: boolean): void {
@@ -540,7 +554,10 @@ export class HostSessions {
         return false
       })
       if (kept.length > 0) this.held.set(hostId, kept)
-      else this.held.delete(hostId)
+      else {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
     }
     for (const [hostId, list] of this.mediaReadQueue) {
       const kept = list.filter((entry) => !matches(hostId, entry.asker))
@@ -710,16 +727,10 @@ export class HostSessions {
   /** Sends now, wakes and holds for standby on-demand hosts, holds while connecting, or fails. */
   private ask(asker: Asker, hostId: string, method: string, params: unknown): void {
     if (this.hosts.has(hostId)) return this.send(asker, hostId, method, params)
-    if (
-      !this.connecting.has(hostId) &&
-      !this.waking.has(hostId) &&
-      shouldWakeOnDemandMethod(method) &&
-      this.options.wakeOnDemand?.(hostId)
-    ) {
-      this.waking.add(hostId)
-    }
+    const waiting = this.connecting.has(hostId) || this.waking.has(hostId)
+    const wake = !waiting && shouldWakeOnDemandMethod(method) && this.options.wakeOnDemand
     const list = this.held.get(hostId) ?? []
-    if ((!this.connecting.has(hostId) && !this.waking.has(hostId)) || list.length >= MAX_HELD) {
+    if ((!waiting && !wake) || list.length >= MAX_HELD) {
       return asker.answer({ type: 'error', error: offline() })
     }
     const timer = setTimeout(() => {
@@ -727,11 +738,21 @@ export class HostSessions {
       const at = waiting?.indexOf(held) ?? -1
       if (at < 0) return
       waiting!.splice(at, 1)
+      if (waiting!.length === 0) {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
       asker.answer({ type: 'error', error: offline() })
     }, this.options.holdMs ?? HOLD_MS)
     const held: Held = { asker, method, params, timer }
     list.push(held)
     this.held.set(hostId, list)
+    if (wake) {
+      const started = wake(hostId)
+      if (this.held.get(hostId) !== list) return
+      if (started) this.beginWake(hostId)
+      else this.failHeld(hostId)
+    }
   }
 
   private failHeld(hostId: string): void {

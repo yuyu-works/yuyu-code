@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { BYTES_PER_FRAME } from '@shared/remote/channel'
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { desktopUploads, LinkRequests, type RequestWire } from './link-requests'
+import { SshIdleMonitor } from './ssh-idle'
 import { frame, HOP_MS, line, Relay } from './testing/upload-relay'
 
 beforeEach(
@@ -231,6 +232,85 @@ function desktop() {
   }
   return { links, answers, send }
 }
+
+it.each([false, true])('retires a timed-out SSH probe (streaming: %s)', (streaming) => {
+  const { links, answers } = desktop()
+  const wire = uploadsOn('ssh')
+  links.attach(wire.wire, 0)
+  const controller = new AbortController()
+  void links.call('sessions.list', {}, controller.signal)
+  if (streaming) links.received({ type: 'response.stream', id: 1, stream: 2, size: 70_000 })
+  controller.abort()
+  expect(links.waiting).toBe(0)
+  if (streaming) expect(wire.sent.at(-1)).toEqual({ type: 'stream.cancel', stream: 2 })
+  links.detach()
+  const resumed = uploadsOn('ssh')
+  links.attach(resumed.wire, 0)
+  expect(resumed.sent).toEqual([])
+  links.received({ type: 'response', id: 1, result: [] })
+  expect(answers).toEqual([])
+  links.lose()
+})
+
+it('keeps SSH active while a streamed reply is being downloaded and resumed', () => {
+  const { links, answers } = desktop()
+  const monitor = new SshIdleMonitor({
+    timeoutMs: () => 0,
+    isOnline: () => true,
+    hasExternalWork: () => links.externalWaiting > 0,
+    onIdleDisconnect: vi.fn(),
+  })
+  links.attach(uploadsOn('ssh').wire, 0)
+  links.request({ type: 'request', id: 55, method: 'sessions.open', params: { sessionId: 's' } })
+  expect(monitor.hasActiveWork()).toBe(true)
+  const result = 'x'.repeat(69_998)
+  const bytes = Buffer.from(JSON.stringify(result))
+  links.received({ type: 'response.stream', id: 1, stream: 2, size: bytes.length })
+  links.bytes(2, bytes.subarray(0, 16_384))
+  expect(answers).toEqual([{ type: 'progress', id: 55 }])
+  links.detach()
+  expect(monitor.hasActiveWork()).toBe(true)
+  const next = uploadsOn('ssh')
+  links.attach(next.wire, 1)
+  expect(next.sent).toEqual([])
+  links.bytes(2, bytes.subarray(16_384))
+  links.received({ type: 'stream.end', stream: 2 })
+  expect(answers.at(-1)).toEqual({ type: 'response', id: 55, result })
+  expect(monitor.hasActiveWork()).toBe(false)
+  links.lose()
+})
+
+it.each(['cancel', 'error', 'complete'])(
+  'counts streamed fields once per external request until %s, ignoring internal downloads',
+  (end) => {
+    const { links, send } = desktop()
+    links.attach(uploadsOn('ssh').wire, 0)
+    void links.call('sessions.list', {})
+    links.received({ type: 'response.stream', id: 1, stream: 2, size: 70_000 })
+    expect(links.externalWaiting).toBe(0)
+    const id = send({}, 'files.read')
+    links.received({
+      type: 'response',
+      id: 2,
+      result: [
+        { $stream: 4, size: 70_000 },
+        { $stream: 6, size: 0 },
+      ],
+    })
+    links.bytes(4, new Uint8Array(16_384))
+    expect(links.externalWaiting).toBe(1)
+    if (end === 'cancel') links.cancel(id)
+    else if (end === 'error') links.received({ type: 'stream.cancel', stream: 4 })
+    else {
+      links.received({ type: 'stream.end', stream: 6 })
+      expect(links.externalWaiting).toBe(1)
+      links.bytes(4, new Uint8Array(70_000 - 16_384))
+      links.received({ type: 'stream.end', stream: 4 })
+    }
+    expect(links.externalWaiting).toBe(0)
+    links.lose()
+  },
+)
 
 it.each([
   'direct',

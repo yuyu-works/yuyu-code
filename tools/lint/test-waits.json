@@ -184,7 +184,7 @@
   "src/remote-host/relay-net.test.ts": 2,
   "src/remote-host/relay-regions.test.ts": 4,
   "src/remote-host/server.test.ts": 4,
-  "src/remote-host/ssh-client.test.ts": 11,
+  "src/remote-host/ssh-client.test.ts": 10,
   "src/remote-host/start.test.ts": 9,
   "src/remote-host/terminal-order.test.ts": 1,
   "src/remote-host/transfer-run.test.ts": 4,
