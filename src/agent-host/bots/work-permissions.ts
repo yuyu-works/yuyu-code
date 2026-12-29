@@ -45,9 +45,12 @@ export const SETTLED_WORK_PERMISSIONS_KEPT = 512
 
 /** Keep display arguments alongside the original command through both snapshot and card copies. */
 export function workRequestInput(
-  tool: Pick<ToolEntry, 'locations' | 'rawInput' | 'commandInput'> | undefined,
+  tool:
+    | (Pick<ToolEntry, 'locations' | 'rawInput' | 'commandInput'> & { projectPath?: string })
+    | undefined,
 ) {
   return {
+    ...(tool?.projectPath ? { workProjectPath: tool.projectPath } : {}),
     locations: tool?.locations ?? [],
     ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
     ...(tool?.commandInput ? { commandInput: tool.commandInput } : {}),

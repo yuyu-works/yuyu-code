@@ -772,6 +772,7 @@ it('routes notification answerPermission for bot_work through BotManager and sur
       .slice(beforeCommand)
       .find((m) => m.type === 'host:attention' && m.kind === 'permission'),
   ).toMatchObject({
+    title: expect.stringContaining('Mac · '),
     body: 'Wants to run rm -r out',
     parts: { kind: 'run', command: 'rm -r out' },
     allowOnce: { requestId: 'req-command-title', optionId: 'allow-once' },

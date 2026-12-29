@@ -10,6 +10,7 @@ import { maskCommand } from '@shared/command-preview'
 import { requestFacts } from './plugin-runtime/hooks'
 import type { SessionEvents } from './sessions/deps'
 import { MAX_BODY } from '@shared/attention'
+import { markHidden } from '@shared/hidden-text'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
 import { isExternalStarter } from '@shared/external-mcp'
@@ -434,6 +435,20 @@ export function permissionNotice(
     facts,
     meta,
   ]
+}
+
+/** Put the actual destination first, before the system truncates the chat title. */
+export function workRequestTitle(
+  draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  projectPath: string,
+  title: string,
+): string {
+  const host = draft.workHostName || draft.workHostId
+  const folder = draft.workProjectPath || (!draft.workHostId && projectPath)
+  return [host, folder || t('attention.projectUnknown'), title]
+    .filter((part): part is string => Boolean(part))
+    .map(markHidden)
+    .join(' · ')
 }
 
 /** What a Bot's chat notifies of a request of its work session, and the answers it may give. */
