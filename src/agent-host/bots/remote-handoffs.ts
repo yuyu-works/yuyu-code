@@ -1049,7 +1049,8 @@ export class RemoteBotHandoffs {
     this.outbound.set(record.id, record)
     await this.persist()
     this.host.syncRemoteEventsNeeded()
-    if (record.awaitingReceipt) this.checkResult(record)
+    // A fast child can finish before its id is known or events are subscribed.
+    this.checkResult(record)
     return { ...receipt, entryId }
   }
 
