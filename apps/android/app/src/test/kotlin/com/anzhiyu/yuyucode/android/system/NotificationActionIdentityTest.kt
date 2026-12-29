@@ -37,7 +37,8 @@ class NotificationActionIdentityTest {
         PendingWidgetApprovalCache.clear()
     }
 
-    private fun actions() = manager.activeNotifications.single().notification.actions.map { requireNotNull(it.actionIntent) }
+    private fun actions() = manager.activeNotifications.single { it.tag == null }
+        .notification.actions.map { requireNotNull(it.actionIntent) }
 
     @Test
     fun anApprovalWaitingForUnlockStillNamesTheOriginalRequestAndOption() {
@@ -113,6 +114,7 @@ class NotificationActionIdentityTest {
             lock.setIsDeviceLocked(true)
             NotificationActionReceiver().onReceive(app, tap)
             assertEquals(0, sent)
+            assertEquals(2, manager.activeNotifications.size)
             post()
             val target = shadowOf(actions().single()).savedIntent
             assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, target.component)
