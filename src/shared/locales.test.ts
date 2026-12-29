@@ -664,7 +664,6 @@ describe('locale catalogs (en vs zh-CN)', () => {
       'sidebar:project.archive.sessions_one',
       'sidebar:project.archive.sessions_other',
       'sidebar:project.archive.noSessions',
-      'usage:quota.empty.openSettings',
     ])
     const rawByLocale = {
       en: Object.fromEntries(pairs.map(({ ns }) => [ns, readCatalog('en', ns)])),

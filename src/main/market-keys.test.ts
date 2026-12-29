@@ -16,6 +16,8 @@ import {
   type MarketKeysPush,
 } from './market-keys'
 import { t } from './i18n'
+import { SettingsStore } from './settings'
+import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
 
@@ -2120,4 +2122,58 @@ describe('removing a Bot manual MCP server and clicking Undo', () => {
       heldKeys(changed, parseMarketKeys(pushedNow.values, pushedNow.keyTargets)?.get(changed.id)),
     ).toEqual(['API_KEY'])
   })
+})
+
+describe('app names for MCP servers in settings', () => {
+  const existing = { ...github, name: 'yuyu' }
+
+  it('keeps a saved server through edits, key changes and reload until removed', async () => {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ version: 1, marketplace: { mcp: [existing] } }),
+    )
+    const store = await SettingsStore.load(dir)
+    const saved = () => store.get().marketplace.mcp
+    expect(saved()).toMatchObject([existing])
+    servers = saved()
+    const keys = await load()
+    const set = (value: string) =>
+      keys.set({ serverId: existing.id, values: { Authorization: value } })
+    await set('first')
+    store.update({ cloud: { enabled: false } })
+    store.update({ marketplace: { mcpEdit: { put: [{ ...existing, on: false }] } } })
+    expect(saved()[0]?.on).toBe(false)
+    const upgraded = { ...existing, version: '2.0.0' }
+    store.update({ marketplace: { mcp: [upgraded] } })
+    servers = saved()
+    await set('second')
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    servers = again.get().marketplace.mcp
+    expect(servers).toMatchObject([upgraded])
+    expect((await load()).values()[existing.id]).toEqual({ Authorization: 'second' })
+    again.update({ marketplace: { mcpEdit: { remove: [existing.id] } } })
+    await again.flush()
+    expect((await SettingsStore.load(dir)).get().marketplace.mcp).toEqual([])
+  })
+
+  it.each(['yuyu', 'yuyu-code', 'yuyu_code'])(
+    'reserves %s on additions and renames only',
+    async (name) => {
+      const store = await SettingsStore.load(dir)
+      const item = { ...github, name }
+      const whole = { marketplace: { mcp: [item] } }
+      const edit = { marketplace: { mcpEdit: { put: [item] } } }
+      for (const before of [[], [github]]) {
+        store.update({ marketplace: { mcp: before } })
+        expect(() => store.update(edit)).toThrow(/reserved/)
+        expect(() => store.update(whole)).toThrow(/reserved/)
+      }
+      applyIsolatedSettingsPatch(store, whole, new Map(), { onSettingFailed: () => {} })
+      expect(store.get().marketplace.mcp).toMatchObject([item])
+      store.update(edit)
+      expect(store.get().marketplace.mcp).toMatchObject([item])
+      await store.flush()
+    },
+  )
 })

@@ -1,3 +1,4 @@
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type FSWatcher } from 'node:fs'
 import { lstat, open, stat } from 'node:fs/promises'
@@ -262,7 +263,8 @@ export class McpDiscoveryService {
       if (!group)
         throw new Error('The MCP configuration changed. Review it again before importing.')
       const name = choice.name.trim()
-      if (!MARKET_NAME.test(name) || name === 'kettu' || names.has(safeName(name))) {
+      if (!MARKET_NAME.test(name) || isAppMcpName(name) || names.has(safeName(name))) {
+        // yuyu: app names
         throw new Error('Choose an available MCP server name.')
       }
       const selection = choice.sourceId && group.endpoints.get(choice.sourceId)
@@ -349,7 +351,7 @@ export class McpDiscoveryService {
         )
       }
       row.nameConflict =
-        names.has(safeName(row.name)) || !MARKET_NAME.test(row.name) || row.name === 'kettu'
+        names.has(safeName(row.name)) || !MARKET_NAME.test(row.name) || isAppMcpName(row.name) // yuyu: app names
       if (!this.known.has(fingerprint) && row.existing.length === 0) {
         this.fresh.add(fingerprint)
         this.notice = randomUUID()

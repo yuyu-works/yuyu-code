@@ -114,7 +114,7 @@
     "cachePct": "{{percent}}% 缓存",
     "emptyTitle": "今日暂无用量记录",
     "emptyWeekTitle": "近 7 天暂无用量记录",
-    "emptySub": "发起会话或导入本地 Agent 日志",
+    "emptySub": "发起会话或导入本地智能体日志",
     "open": "打开"
   },
   "limits": {
@@ -130,7 +130,7 @@
     "seeUsage": "查看用量",
     "openUsage": "点按打开用量",
     "emptyTitle": "暂无套餐限额",
-    "emptySub": "登录任意 Agent 账号后即可查看额度"
+    "emptySub": "登录任意智能体账号后即可查看额度"
   },
   "widgets": {
     "newSessionShort": "新建",
@@ -179,7 +179,7 @@
     },
     "usage": {
       "name": "用量明细",
-      "desc": "费用、微柱趋势与 Agent 拆解"
+      "desc": "费用、微柱趋势与智能体拆解"
     },
     "limits": {
       "name": "套餐限额",
