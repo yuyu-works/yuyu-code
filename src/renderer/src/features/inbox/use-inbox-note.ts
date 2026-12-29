@@ -39,7 +39,7 @@ export async function respondWithInboxNote(
   const note = ui.drafts[key]?.trim()
   const edit = ui.draftEdits[key]
   const respond = (id: string, text?: string) =>
-    respondToPermission(item.sessionId, permission.requestId, id, text, permission.version)
+    respondToPermission(item.sessionId, permission, id, text)
   // A note already sent separately must not be submitted again with the answer.
   if (!note || ui.busyBySender[key]) return respond(option.id)
 

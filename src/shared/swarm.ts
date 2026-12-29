@@ -772,6 +772,7 @@ export interface SwarmPendingApproval {
   sessionId: string
   entryId: string
   requestId: string | null
+  version?: number
   title: string
   /** The title as its card shows it; none where that only repeats the command. */
   heading?: string

@@ -106,7 +106,7 @@ function QuestionRoundCard({
     if (busy) return
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send('submit', () =>
-      respondToQuestions(targetSessionId, permission.requestId, toAnswers(from)),
+      respondToQuestions(sessionId, permission, toAnswers(from), targetSessionId),
     )
     if (sent) {
       submittedRef.current = true

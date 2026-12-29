@@ -24,7 +24,7 @@ import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
-import { respondToPermission } from '@renderer/features/session/entries/helpers'
+import { respondToPermission, respondWithValues } from '@renderer/features/session/entries/helpers'
 import { openOverview } from '@renderer/stores/view'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
@@ -494,7 +494,9 @@ describe('Overview request receipts', () => {
 
   it('keeps a question draft after a failed submission, including while composing', async () => {
     const onAnswered = vi.fn()
-    render(inlineCard(makeQuestion(), onAnswered))
+    const question = makeQuestion()
+    question.permission!.version = 7
+    render(inlineCard(question, onAnswered))
     await settle()
     const field = () => control<HTMLInputElement>('input.k-ib-opt__input')!
     fireEvent.change(field(), { target: { value: 'Preview environment' } })
@@ -509,6 +511,7 @@ describe('Overview request receipts', () => {
     expect(rpc.params).toEqual({
       sessionId: SESSION_ID,
       requestId: 'req-q-1',
+      version: 7,
       answers: [{ question: 0, choices: [], text: 'Preview environment' }],
     })
     await act(async () => rpc.reject(new Error('Network down')))
@@ -613,16 +616,40 @@ describe('Overview request receipts', () => {
     expect(rpcsOf('decisions.answer')).toHaveLength(0)
   })
 
+  it('sends each revision once and keeps the work host revision off a forwarded form', async () => {
+    const shown = { requestId: 'reopened', version: 4 }
+    const next = { ...shown, version: 5 }
+    const values = { team: 'eng' }
+    const original = respondWithValues(SESSION_ID, shown, values)
+    const retry = respondWithValues(SESSION_ID, next, values)
+    const forwarded = respondWithValues(SESSION_ID, next, values, 'running')
+    const sends = rpcsOf('permissions.respond')
+    expect(sends.map((rpc) => rpc.params)).toEqual([
+      { sessionId: SESSION_ID, ...shown, values },
+      { sessionId: SESSION_ID, ...next, values },
+      { sessionId: 'running', requestId: shown.requestId, values },
+    ])
+    await act(async () => {
+      sends[0]!.resolve({})
+      await original
+      await expect(respondWithValues(SESSION_ID, next, values)).rejects.toThrow()
+      sends[1]!.resolve({})
+      sends[2]!.resolve({})
+      await Promise.all([retry, forwarded])
+    })
+  })
+
   it('prevents a second reply when moving between the inbox and the session', async () => {
     const first = makePermissionEntry('moving', 'req-moving')
+    const permission = first.permission!
     const onAnswered = vi.fn()
     render(inlineCard(first, onAnswered))
     await settle()
     fireEvent.click(button('Allow once')!)
-    const other = respondToPermission(SESSION_ID, 'req-moving', 'reject-once').catch(
+    const other = respondToPermission(SESSION_ID, permission, 'reject-once').catch(
       (error: unknown) => error,
     )
-    const separate = respondToPermission('running', 'req-moving', 'reject-once')
+    const separate = respondToPermission('running', permission, 'reject-once')
     const sends = rpcsOf('permissions.respond')
     expect(sends.map((rpc) => rpc.params.sessionId)).toEqual([SESSION_ID, 'running'])
     await act(async () => {
@@ -631,7 +658,7 @@ describe('Overview request receipts', () => {
       await separate
     })
     expect(await other).toBeInstanceOf(Error)
-    const retry = respondToPermission(SESSION_ID, 'req-moving', 'reject-once')
+    const retry = respondToPermission(SESSION_ID, permission, 'reject-once')
     fireEvent.click(button('Allow once')!)
     expect(rpcsOf('permissions.respond')).toHaveLength(3)
     await act(async () => {

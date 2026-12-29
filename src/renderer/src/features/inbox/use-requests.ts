@@ -459,8 +459,8 @@ export function optimisticallyClearedSessions(
     countBySession.set(rec.sessionId, (countBySession.get(rec.sessionId) ?? 0) + 1)
   }
   const cleared = new Set<string>()
-  // Permission receipts are tied to request IDs. A replacement at the same
-  // entry ID must immediately restore the badge, even before the summary changes.
+  // Only the displayed permission is dismissed. A replacement must restore the badge
+  // even before the summary changes.
   for (const [sessionId, bucket] of Object.entries(buckets)) {
     if (!bucket.dismissed?.size || !bucket.loaded || bucket.error) continue
     const summary = sessionsById[sessionId]
@@ -570,9 +570,9 @@ export function requestInstance(item: InboxRequestItem): string {
 
 function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucket = useInboxRequestsStore.getState().bySession[sessionId]
+  const replica = useThreadsStore.getState().replicas[sessionId]?.state
   const live =
-    useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
-    bucket?.entries.find((candidate) => candidate.id === entryId)
+    replica?.byId[entryId] ?? bucket?.entries.find((candidate) => candidate.id === entryId)
   const matches =
     live === entry ||
     (live &&
@@ -580,12 +580,25 @@ function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
         entry.kind !== 'decision' ||
         decisionReopen(live) === decisionReopen(entry)) &&
       JSON.stringify(live) === JSON.stringify(entry))
-  return { live, matches, dismissed: bucket?.dismissed }
+  return { live, matches, bucket, replica }
 }
 
 /** A receipt can outlive its card. A normal transition to answered still owns its undo. */
 export function requestWasReplaced(item: InboxEntryItem): boolean {
-  const { live, matches } = requestSnapshot(item)
+  const { live, matches, bucket, replica } = requestSnapshot(item)
+  // A failed handoff can reopen a settled work card under a new entry ID.
+  const prior = item.entry.kind === 'bot_work_request' && item.entry.permission
+  if (prior && (!live || !isEntryWaiting(live))) {
+    const reopened = (entry: ThreadEntry) =>
+      entry.kind === 'bot_work_request' &&
+      entry.id !== item.entryId &&
+      entry.permission?.requestId === prior.requestId &&
+      (prior.version === undefined ||
+        entry.permission.version === undefined ||
+        entry.permission.version > prior.version)
+    if (replica && waitingEntriesOfReplica(replica).some(reopened)) return true
+    if (bucket?.entries.some((entry) => reopened(replica?.byId[entry.id] ?? entry))) return true
+  }
   if (!live || matches) return false
   if (live.kind === 'decision' && item.entry.kind === 'decision') {
     return live.version !== item.entry.version || isEntryWaiting(live)
@@ -605,8 +618,8 @@ export function isCurrentRequest(item: InboxEntryItem): boolean {
       return false
   }
   if (!requestHostOnline(source) || !requestHostOnline(item.hostId)) return false
-  const { live, matches, dismissed } = requestSnapshot(item)
-  return Boolean(live && matches && isEntryWaiting(live) && !isDismissed(live, dismissed))
+  const { live, matches, bucket } = requestSnapshot(item)
+  return Boolean(live && matches && isEntryWaiting(live) && !isDismissed(live, bucket?.dismissed))
 }
 
 export function refreshSessionRequests(sessionId: string): void {
@@ -620,7 +633,12 @@ export function refreshSessionRequests(sessionId: string): void {
  * Dismisses a stale request entry immediately when the host reports `not_found`, clearing it from
  * the local inbox cache right away and refreshing the session bucket if it is still open and waiting.
  */
-export function dismissStaleRequest(sessionId: string, entryId?: string, requestId?: string): void {
+export function dismissStaleRequest(
+  sessionId: string,
+  entryId?: string,
+  requestId?: string,
+  version?: number,
+): void {
   const store = useInboxRequestsStore.getState()
   const summary = useSessionsStore.getState().byId[sessionId]
   const bucket = store.bySession[sessionId]
@@ -638,7 +656,7 @@ export function dismissStaleRequest(sessionId: string, entryId?: string, request
       error: null,
     }
     const dismissed = new Set(bucket?.dismissed)
-    if (requestId) dismissed.add(requestId)
+    if (requestId) dismissed.add(permissionKey(entryId, requestId, version))
     const entries = current.entries.filter(
       (entry) => entry.id !== entryId || (requestId && !isDismissed(entry, dismissed)),
     )
@@ -647,11 +665,16 @@ export function dismissStaleRequest(sessionId: string, entryId?: string, request
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
 }
 
-function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
-  return (
-    (entry.kind === 'tool' || entry.kind === 'bot_work_request') &&
-    Boolean(entry.permission && dismissed?.has(entry.permission.requestId))
-  )
+// A tool can replace its permission in place, and a Bot can post the same request on a new card.
+function permissionKey(entryId: string, requestId: string, version?: number): string {
+  return JSON.stringify([entryId, requestId, version])
+}
+
+export function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
+  if (!dismissed?.size || (entry.kind !== 'tool' && entry.kind !== 'bot_work_request')) return false
+  if (!entry.permission) return false
+  const { requestId, version } = entry.permission
+  return dismissed.has(permissionKey(entry.id, requestId, version))
 }
 
 function hostKeyFor(

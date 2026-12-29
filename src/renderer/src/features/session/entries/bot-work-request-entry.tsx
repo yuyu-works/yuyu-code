@@ -135,7 +135,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
             key={permission.requestId}
             ref={ref}
             sessionId={sessionId}
-            requestId={permission.requestId}
+            permission={permission}
             asker={from}
             job={
               <>
