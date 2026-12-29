@@ -413,6 +413,7 @@ const BACKFILL_BATCH_MAX = 500
 const CHECK_MS = 10 * 60_000
 /** How long to wait before a server that could not be reached is asked again. */
 const RETRY_MS = 60_000
+const RESTORE_RETRY_MS = 10 * 60_000
 
 function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
@@ -613,6 +614,7 @@ interface PublishedRecords {
 /** A team or project whose shared content is read: its chain, and the keys that open the content. */
 interface ContentScope extends PublishedRecords {
   wraps: PublishedWraps
+  listsVerified?: boolean
   projectId?: string
   projectStates?: Map<number, State>
   publications: Map<string, Map<number, Publication>>
@@ -1160,6 +1162,7 @@ export class TeamManager {
   /** Checking a signature is slow, so a chain that grew only has its new commits checked. */
   private passed = new Map<string, PassedTeam>()
   private knownAccounts = ''
+  private restoreRetryAt = new Map<string, number>()
   private retry: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
   private readonly rekeyJitterMs: number
@@ -1998,7 +2001,9 @@ export class TeamManager {
         if (state === 'failed') waiting.add(instanceId)
       }
       for (const { summary } of this.details.values()) {
-        if (needsRetry(summary)) waiting.add(summary.instanceId)
+        if (!needsRetry(summary)) continue
+        if (this.waitingForRestore(summary.teamId)) this.retryLater()
+        else waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
         for (const id of this.departures.pendingFor(account)) {
@@ -2027,11 +2032,19 @@ export class TeamManager {
     return this.snapshot()
   }
 
+  private waitingForRestore(teamId: string): boolean {
+    return (this.restoreRetryAt.get(teamId) ?? 0) > this.now()
+  }
+
   private async syncAccount(account: TeamAccount, timed = false): Promise<void> {
     const { instanceId, storageKey, accountId } = account
     const saved = await listLocalTeamIds(this.options.userDataPath, storageKey, accountId)
     const each = async (teamId: string, run: () => Promise<unknown>) => {
-      if (timed && this.details.get(teamId)?.summary.deviceNotAllowed) return
+      if (
+        timed &&
+        (this.waitingForRestore(teamId) || this.details.get(teamId)?.summary.deviceNotAllowed)
+      )
+        return
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
@@ -2056,7 +2069,12 @@ export class TeamManager {
     if (closed) return
     const ctx = await this.options.resolveTransport(instanceId)
     if (ctx && ctx.accountId !== accountId) return
-    const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
+    const list =
+      ctx &&
+      (await this.unlessBusy(
+        () => new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams(),
+        REPLAY_WAIT_MAX_S,
+      ))
     if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
@@ -2138,7 +2156,9 @@ export class TeamManager {
       return asSaved('offline', { ok: false, code: 'service' })
     }
 
-    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true)
+    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true, (send) =>
+      this.unlessBusy(send, REPLAY_WAIT_MAX_S),
+    )
     const [teams, pulled] = await Promise.all([
       listed === undefined
         ? http.listTeams().then((res) => (res.ok ? res.data.teams : null))
@@ -2146,11 +2166,13 @@ export class TeamManager {
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     const meta = teams?.find((t) => t.id === teamId)
+    this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const paused =
         pulled.fromServer && pulled.status === 409 && pulled.errorCode === 'restore_replay_mode'
+      if (paused) this.restoreRetryAt.set(teamId, this.now() + RESTORE_RETRY_MS)
       const out = paused || (isServerRefusal(pulled) && teams !== null && !meta)
       if (!out) {
         const failure = mapHttpError(pulled)
@@ -2796,33 +2818,55 @@ export class TeamManager {
       !pass.checking.size
     ) {
       const account = bytesToHex(uuidToBytes(ctx.accountId))
-      for (const scope of pass.scopes) {
-        const { state, projectId, wraps } = scope
-        if (isLocked(localState, projectId) || state.recovering || state.epoch <= 1) continue
-        if (projectId ? !lead(state, replay.state, account) : !isTeamManager(state, account))
-          continue
-        const active = projectId
-          ? entriesInForce(pass.lists.activations[projectId], scope, 4, projectId)
-          : null
-        await wraps
-          .rewrapPublished({
-            http,
-            teamId,
-            projectId,
-            state,
-            team: replay.state,
-            device: pass.secrets.device,
-            keys: scope.keys,
-            teamStates: replay.statesBySeq,
-            projectStates: scope.projectStates,
-            active: active ?? [],
-            read: async (id, version) => {
-              await this.readResource({ ...pass, missing: [] }, scope, id, version)
-            },
-          })
-          .catch(() => {
-            // The next pass retries missing wraps independently of this successful sync.
-          })
+      // A cached list can still be displayed when this pass could not verify it.
+      const ready = new Set(
+        pass.scopes
+          .filter(
+            (s) => s.listsVerified && !s.state.recovering && !isLocked(localState, s.projectId),
+          )
+          .map((s) => s.projectId),
+      )
+      const confirmed = projectsRes.ok && !pass.behind && ready.has(undefined)
+      const allVisible = confirmed && projects.every((p) => ready.has(p.projectId))
+      for (const phase of ['controls', 'resources'] as const) {
+        for (const scope of pass.scopes) {
+          const { state, projectId, wraps } = scope
+          if (isLocked(localState, projectId) || state.recovering || state.epoch <= 1) continue
+          if (projectId ? !lead(state, replay.state, account) : !isTeamManager(state, account))
+            continue
+          const active =
+            phase === 'resources' && (projectId ? confirmed && ready.has(projectId) : allVisible)
+              ? resources.filter(
+                  (r) =>
+                    r.projectId === (projectId ?? null) &&
+                    !r.withdrawn &&
+                    r.activeProjectIds?.some((id) =>
+                      projectId ? id === projectId : ready.has(id),
+                    ),
+                )
+              : []
+          if (phase === 'resources' && !active.length) continue
+          await wraps
+            .rewrapPublished({
+              http,
+              teamId,
+              projectId,
+              state,
+              team: replay.state,
+              device: pass.secrets.device,
+              keys: scope.keys,
+              teamStates: replay.statesBySeq,
+              projectStates: scope.projectStates,
+              phase,
+              active,
+              read: async (id, version) => {
+                await this.readResource({ ...pass, missing: [] }, scope, id, version)
+              },
+            })
+            .catch(() => {
+              // The next pass retries missing wraps independently of this successful sync.
+            })
+        }
       }
     }
     return { detail: applyLocks(detail, localState), behind: pass.behind }
@@ -2887,6 +2931,7 @@ export class TeamManager {
   }
 
   private forgetTeam(teamId: string): void {
+    this.restoreRetryAt.delete(teamId)
     this.details.delete(teamId)
     this.passed.delete(teamId)
     this.teamInstances.delete(teamId)
@@ -3586,6 +3631,7 @@ export class TeamManager {
       'team',
       withKnown(read, scope, lists.withdrawals.team, teamId),
     )
+    scope.listsVerified = current && (!read || !!read.value)
     const kept = pass.last?.resources.filter((r) => r.scope === 'team') ?? []
     pass.resources.push(...(await this.readResources(pass, scope, kept)))
     return current
@@ -3939,6 +3985,11 @@ export class TeamManager {
         projectId,
         withKnown(withdrawals, scope, lists.withdrawals[projectId], projectId),
       )
+      scope.listsVerified =
+        tableRead &&
+        withdrawalsRead &&
+        (!table || !!table.value) &&
+        (!withdrawals || !!withdrawals.value)
       if (tableRead && withdrawalsRead) addActive(pass, projectId)
 
       pass.resources.push(...(await this.readResources(pass, scope, kept)))
@@ -4406,7 +4457,10 @@ export class TeamManager {
     maxSeconds = 1,
   ): Promise<R> {
     const res = await send()
-    const seconds = !res.ok && res.errorCode === 'rate_limited' ? Number(res.body?.retryAfter) : NaN
+    const seconds =
+      !res.ok && res.status === 429 && res.fromServer && res.errorCode === 'rate_limited'
+        ? Number(res.body?.retryAfter)
+        : NaN
     if (!(seconds >= 1 && seconds <= maxSeconds)) return res
     await (this.options.wait ?? sleep)(seconds * 1_000)
     return send()
@@ -7625,6 +7679,7 @@ export class TeamManager {
     for (const draft of this.recoveryDrafts.values()) {
       draft.seed.fill(0)
     }
+    this.restoreRetryAt.clear()
     this.recoveryDrafts.clear()
     this.passed.clear()
   }

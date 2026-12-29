@@ -96,7 +96,7 @@ export function unwrapObjectDek(
 
 // A new verified state (including a full recheck) starts a fresh look at historical versions.
 const checkedHistory = new WeakMap<State, Set<string>>()
-const TEAM_VERSION_LIMIT = 1000
+const WRAP_BATCH_SIZE = 16
 
 type VerifiedObject = ReturnType<typeof verifyObject>
 interface Scope {
@@ -109,6 +109,7 @@ interface Scope {
   keys: Record<string, string>
   teamStates: Map<number, State>
   projectStates?: Map<number, State>
+  phase: 'controls' | 'resources'
   active: readonly ActivationTableEntry[]
   read: (id: string, version: number) => Promise<void>
 }
@@ -134,8 +135,7 @@ export class PublishedWraps {
   }
 
   async rewrapPublished(scope: Scope) {
-    const { http, teamId, projectId, state, team, device, keys, teamStates, projectStates, read } =
-      scope
+    const { projectId, state, team, keys, read } = scope
     const current = keys[String(state.epoch)]
     if (!current) return
     // A member has the keys from their first epoch on. A rotation alone adds no readers.
@@ -146,54 +146,60 @@ export class PublishedWraps {
     if (newestJoin <= 1) return
     const checked = checkedHistory.get(state) ?? new Set<string>()
     checkedHistory.set(state, checked)
-    const active = new Map(
-      scope.active
-        .filter((e) => e.scope === 'project')
-        .map((e) => [`3:${e.resourceId}:${e.version}`, e]),
-    )
-    if (projectId) {
-      for (const [key, entry] of active) {
-        if (!checked.has(key) && !this.objects.has(key)) await read(entry.resourceId, entry.version)
+    const selected = new Map<string, ActivationTableEntry | undefined>()
+    if (scope.phase === 'controls') {
+      for (const [name, object] of this.objects) {
+        if (object.verified.ctx.type !== 3) selected.set(name, undefined)
       }
     } else {
-      // A team version may be in use by a project this computer cannot list.
-      const latest = new Map<string, number>()
-      for (const {
-        verified: { ctx },
-      } of this.objects.values()) {
-        if (ctx.type !== 3) continue
-        const id = bytesToUuid(ctx.id)
-        latest.set(id, Math.max(latest.get(id) ?? 0, ctx.version))
-      }
-      let left = TEAM_VERSION_LIMIT
-      for (const [id, last] of latest) {
-        for (let v = 1; v < last && left > 0; v++, left--) {
-          const key = `3:${id}:${v}`
-          if (!checked.has(key) && !this.objects.has(key)) await read(id, v)
-        }
+      for (const entry of scope.active) {
+        if (entry.scope !== (projectId ? 'project' : 'team')) continue
+        selected.set(`3:${entry.resourceId}:${entry.version}`, entry)
       }
     }
+    const entries = [...selected]
+    for (let i = 0; i < entries.length; i += WRAP_BATCH_SIZE) {
+      const batch = entries.slice(i, i + WRAP_BATCH_SIZE)
+      for (const [name, entry] of batch) {
+        if (entry && !this.objects.has(name) && !checked.has(`${name}:${entry.digestHex}`)) {
+          await read(entry.resourceId, entry.version)
+        }
+      }
+      if (!(await this.sendBatch(scope, current, batch, checked, newestJoin))) break
+    }
+  }
+
+  private async sendBatch(
+    scope: Scope,
+    current: string,
+    batch: [string, ActivationTableEntry | undefined][],
+    checked: Set<string>,
+    newestJoin: number,
+  ) {
+    const { http, teamId, projectId, state, team, device, keys, teamStates, projectStates } = scope
     const key = fromBase64(current)
     const seed = fromBase64(device.seedB64)
     const pending: NonNullable<WireObjectRecord['wraps']> = []
     try {
-      for (const [name, object] of this.objects) {
-        const { verified, digest } = object
+      for (const [name, entry] of batch) {
+        const object = this.objects.get(name)
+        if (!object || object.digest !== entry?.digestHex) continue
+        const marker = `${name}:${object.digest}`
+        const { verified } = object
         const { ctx } = verified
         if (ctx.epoch >= newestJoin) {
-          if (ctx.type === 3) checked.add(name)
+          if (ctx.type === 3) checked.add(marker)
           continue
         }
-        if (projectId && ctx.type === 3 && active.get(name)?.digestHex !== digest) continue
         const ready = unwrapObjectDek(teamStates, projectStates, verified, object, {
           [state.epoch]: current,
         })
         if (ready) {
           ready.fill(0)
-          if (ctx.type === 3) checked.add(name)
+          if (ctx.type === 3) checked.add(marker)
           continue
         }
-        checked.delete(name)
+        checked.delete(marker)
         const dek = unwrapObjectDek(teamStates, projectStates, verified, object, keys)
         if (!dek) continue
         try {
@@ -215,12 +221,10 @@ export class PublishedWraps {
       seed.fill(0)
       key.fill(0)
     }
-    for (let i = 0; i < pending.length; i += 100) {
-      const batch = { wraps: pending.slice(i, i + 100) }
-      const result = await (projectId
-        ? http.postProjectObjectWraps(teamId, projectId, batch)
-        : http.postTeamObjectWraps(teamId, batch))
-      if (!result.ok) break
-    }
+    if (!pending.length) return true
+    const result = await (projectId
+      ? http.postProjectObjectWraps(teamId, projectId, { wraps: pending })
+      : http.postTeamObjectWraps(teamId, { wraps: pending }))
+    return result.ok
   }
 }
