@@ -490,6 +490,35 @@ describe('ForkedHost', () => {
     await expectOneProcess()
   })
 
+  it('clears the failure streak after a healthy folder move but keeps the crash budget', async () => {
+    gate.open()
+    let now = 1
+    const failures: number[] = []
+    makeHost({
+      now: () => now,
+      policy: {
+        initialDelayMs: 10,
+        maxDelayMs: 10,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 120_000,
+      },
+      initMessage: (_, failedStarts) => {
+        const start = failures.push(failedStarts)
+        if (start < 3 || start > 4) throw new Error('Failed to initialize')
+        return { type: 'init', start, mode: 'renew-after-ready', folderMoveId: `move-${start}` }
+      },
+      onReady: () => {
+        // Only the second of the two clean moves follows a healthy run.
+        if (failures.length === 4) now += 60_001
+      },
+    })
+    host.start()
+    await vi.waitFor(() => expect(host.state).toBe('failed'), { timeout: 10_000 })
+    expect(failures).toEqual([0, 1, 2, 2, 0])
+    expect(running()).toHaveLength(0)
+  })
+
   it('still bounds repeated renewals for the same folder move', async () => {
     gate.open()
     const failures: number[] = []

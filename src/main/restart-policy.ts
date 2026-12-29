@@ -29,10 +29,16 @@ export class RestartPolicy {
     this.healthySince = now
   }
 
-  crashed(now: number): RestartDecision {
-    const { initialDelayMs, maxDelayMs, healthyAfterMs, maxCrashes, crashWindowMs } = this.options
-    if (this.healthySince !== null && now - this.healthySince >= healthyAfterMs) this.attempt = 0
+  /** A healthy run ends the failure streak without erasing crashes still in the budget window. */
+  endRun(now: number): void {
+    const since = this.healthySince
+    if (since !== null && now - since >= this.options.healthyAfterMs) this.attempt = 0
     this.healthySince = null
+  }
+
+  crashed(now: number): RestartDecision {
+    const { initialDelayMs, maxDelayMs, maxCrashes, crashWindowMs } = this.options
+    this.endRun(now)
     this.crashes = this.crashes.filter((at) => now - at < crashWindowMs)
     this.crashes.push(now)
     if (this.crashes.length >= maxCrashes) return { kind: 'give-up' }
