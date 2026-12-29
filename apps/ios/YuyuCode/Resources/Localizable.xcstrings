@@ -114345,7 +114345,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次读取：%@"
+            "value": "上次读取 %@"
           }
         }
       }
@@ -116403,6 +116403,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这张动图太大，没附上"
+          }
+        }
+      }
+    },
+    "Offline · Last read %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已离线 · 上次读取 %@"
           }
         }
       }

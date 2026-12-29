@@ -3491,7 +3491,7 @@ type BotWorkOwner = { botId: string; requestId: string }
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
-  | { kind: 'list_targets' }
+  | { kind: 'list_targets'; detail?: 'hosts' | 'projects' }
   | { kind: 'account_context' }
   | {
       kind: 'dispatch_session'
@@ -3789,6 +3789,7 @@ export interface BotWorkSessionState extends BotWorker {
   error: string | null
   lastTurnEndedAt: number | null
   lastTurnId?: string
+  deliveryAt?: number
   resumedAt?: number
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   lastTurnContinuesAt?: number | null
@@ -3804,8 +3805,7 @@ export interface BotWorkSessionState extends BotWorker {
   outsideOnly?: true
   /** What comes from outside runs there at its own level, whatever the session's mode is. */
   outsideTurns?: true
-  /** Webhook calls the session took but never ran, by delivery id. */
-  droppedCalls?: string[]
+  droppedCalls?: string[] // Webhook calls the session took but never ran, by delivery id.
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

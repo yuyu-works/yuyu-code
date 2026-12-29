@@ -61,20 +61,19 @@ final class UsagePageModel {
     var reading: UsageReading
     var status: UsageStatus?
     var readAt: Date
+    var owner: PairingAccount?
+    var access: DeviceCache.UsageAccess?
   }
 
   /// How the page's own read of an agent's plan limits goes.
   typealias LimitRead = PlanLimitReadTracker.State
 
-  @ObservationIgnored static var saved: [String: Saved] = [:]
   @ObservationIgnored private static var keptRange = UsageRange.days(30)
   @ObservationIgnored private static var keptMetric = UsageMetric.tokens
   @ObservationIgnored private static var keptGroup = UsageGroup.model
   /// Shared across page visits and sheets so automatic limit refreshes coalesce and stay
   /// rate-limited per account/agent key, while manual refreshes always run immediately.
   @ObservationIgnored private static var sharedReads = PlanLimitReadTracker()
-  /// How long a host's read may take before the page goes on without it.
-  private static let patience = Duration.seconds(5)
 
   private(set) var range: UsageRange
   private(set) var window: UsageWindow?
@@ -110,22 +109,39 @@ final class UsagePageModel {
   private(set) var used: [String: [String]] = [:]
   /// When the newest answer came.
   private(set) var readAt: Date?
+  private(set) var showingSaved = false
+  private(set) var waiting: [String] = []
+  private(set) var failed: [String] = []
   /// The hosts whose figures are not in the sums.
   private(set) var missing: [String] = []
 
   @ObservationIgnored private var hosts: [HostModel] = []
   @ObservationIgnored private var readings: [String: UsageReading] = [:]
   @ObservationIgnored private var statuses: [String: UsageStatus] = [:]
-  /// Per host: the read under way, and whether it is to read again once it ends because the
-  /// filters or the host's usage changed meanwhile. A host has one read at a time.
+  @ObservationIgnored private var active = false
+  @ObservationIgnored private var owner: PairingAccount?
+  private struct Connection: Equatable {
+    let host: ObjectIdentifier
+    let revision: Int
+  }
+  @ObservationIgnored private var connected: [String: Connection] = [:]
+  /// Includes offline computers, whose records can also be cleared while the page is open.
+  @ObservationIgnored private var boardRecords: [String: Connection] = [:]
+  @ObservationIgnored private var savedDates: [String: Date] = [:]
+  @ObservationIgnored private var pace: [String: UsageReadPace] = [:]
+  @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var readers: [String: Task<Void, Never>] = [:]
-  @ObservationIgnored private var stale: Set<String> = []
-  @ObservationIgnored private var late: Set<String> = []
+  private struct Query: Equatable {
+    var ask: UsageAsk
+    var today: Double
+  }
+  @ObservationIgnored private var queries: [String: Query] = [:]
   @ObservationIgnored private var failures: [String: String] = [:]
   /// Per host: the range catching up last read it for, so it does so once per range.
   @ObservationIgnored private var caughtUp: [String: DayRange] = [:]
   @ObservationIgnored private var latest: String?
-  @ObservationIgnored private var syncs: Set<String> = []
+  @ObservationIgnored private let starts = UsageLogStarts()
+  @ObservationIgnored private var syncs: [String: UUID] = [:]
   /// The connected hosts whose plan limits were asked while the page shows.
   @ObservationIgnored private var limitsAsked: Set<String> = []
   @ObservationIgnored private var expired = ExpiredPlanReads()
@@ -143,7 +159,8 @@ final class UsagePageModel {
   var readingLimits: Bool { limitReads.values.contains(.reading) }
   var busy: Bool { readingLimits || syncing }
   /// The figures still answer the filters of a moment ago.
-  var behind: Bool { board.map { $0.ask != ask } ?? false }
+  private(set) var behind = false
+  var canExport: Bool { !behind && board?.empty == false && page != nil }
   var neverCounted: Bool {
     UsagePageMerge.neverCounted(first: board?.first, plain: board?.ask.plain, focused: focus != nil)
   }
@@ -209,48 +226,142 @@ final class UsagePageModel {
     load()
   }
 
+  func resetFiltersForHostChange() {
+    focus = nil
+    window = nil
+    modelFilter = nil
+    projectFilter = nil
+  }
+
   // MARK: Reading
 
-  /// Shows what was last read of the hosts, then reads those online again and follows their
-  /// changes while the page shows. Each host is read on its own, so one that is slow or silent
-  /// holds back only its own figures.
-  func open(_ hosts: [HostModel]) async {
+  func pause() {
+    active = false
+    starts.stopAll()
+    syncs.removeAll()
+    syncing = false
     for reader in readers.values { reader.cancel() }
+    for timer in timers.values { timer.cancel() }
     readers = [:]
-    stale = []
-    late = []
+    timers = [:]
+    pace = [:]
+    connected = [:]
+    queries = [:]
     loading = false
-    if self.hosts.map(\.id) != hosts.map(\.id) {
+  }
+
+  /// A connection change restarts the SwiftUI task for the whole page. Keep the other
+  /// computers' reads and deadlines, even if the list was reordered.
+  func open(_ hosts: [HostModel]) async {
+    guard !Task.isCancelled else { return }
+    let account = hosts.first?.app?.account.pairingAccount
+    let switched = owner !== account
+    if switched { pause() }
+    owner = account
+    let live = hosts.filter { $0.state.isConnected }
+    let next = Dictionary(
+      uniqueKeysWithValues: live.map {
+        ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+      })
+    let joining = live.filter { connected[$0.id] != next[$0.id] }
+    for id in connected.keys where connected[id] != next[id] {
+      starts.stop(id)
+      syncs[id] = nil
+      readers.removeValue(forKey: id)?.cancel()
+      timers.removeValue(forKey: id)?.cancel()
+      pace[id] = nil
+      queries[id] = nil
+    }
+    let scopeChanged = Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))
+    if (switched || scopeChanged) && !self.hosts.isEmpty { resetFiltersForHostChange() }
+    if switched || scopeChanged || !active || connected.contains(where: { next[$0.key] != $0.value }) {
       board = nil
       tile = nil
+      page = nil
+      used = [:]
+      missing = []
+      readAt = nil
     }
     self.hosts = hosts
-    readings = [:]
-    statuses = [:]
-    failures = [:]
+    active = true
+    syncing = !syncs.isEmpty
+    loading = !readers.isEmpty
+    let continuing = Set(live.filter { connected[$0.id] == next[$0.id] }.map(\.id))
+    connected = next
+    readings = readings.filter { continuing.contains($0.key) && savedDates[$0.key] == nil }
+    statuses = statuses.filter { continuing.contains($0.key) }
+    failures = failures.filter { continuing.contains($0.key) }
+    savedDates = [:]
     caughtUp = [:]
-    latest = nil
-    let live = hosts.filter { $0.state.isConnected }
-    for host in hosts {
-      guard let saved = Self.saved[host.id] else { continue }
-      readings[host.id] = live.isEmpty ? Self.sliced(saved.reading, to: range) : saved.reading
-      statuses[host.id] = saved.status
+    if let latest, !continuing.contains(latest) { self.latest = nil }
+    var restore: [HostModel] = []
+    for host in hosts where readings[host.id] == nil {
+      if let saved = saved(on: host) {
+        display(saved, on: host)
+      } else if host.deviceCache != nil {
+        restore.append(host)
+      }
     }
     show()
-    guard !live.isEmpty else { return }
+    for host in live where readings[host.id]?.ask != ask || !continuing.contains(host.id) {
+      read(host)
+    }
+    for host in live { start(host) }
     await withTaskGroup(of: Void.self) { group in
-      group.addTask { await QuotaSources.shared.read(live) }
-      for host in live {
-        group.addTask { await self.start(host) }
-        group.addTask { await self.follow(host) }
-      }
+      for host in restore { group.addTask { await self.restore(host) } }
+      if !joining.isEmpty { group.addTask { await QuotaSources.shared.read(joining) } }
+      for host in live { group.addTask { await self.follow(host) } }
     }
   }
 
-  private func start(_ host: HostModel) async {
-    read(host)
-    await readStatus(host)
-    await sync(host)
+  private func saved(on host: HostModel) -> Saved? {
+    guard let saved = host.savedUsage, saved.owner === owner, saved.owner?.isCurrent != false,
+      saved.access?.isCurrent != false
+    else { return nil }
+    return saved
+  }
+
+  private func display(_ saved: Saved, on host: HostModel) {
+    guard ask.plain, ask.span == nil else { return }
+    if matches(saved.reading) {
+      readings[host.id] = saved.reading
+    } else {
+      let calendar = UsageCalendar()
+      guard !hosts.contains(where: \.state.isConnected),
+        let page = saved.reading.base.offlineSlice(for: range, today: calendar.day(of: Self.now), calendar: calendar)
+      else { return }
+      readings[host.id] = UsageReading(ask: ask, page: page, base: page)
+    }
+    savedDates[host.id] = saved.readAt
+    statuses[host.id] = statuses[host.id] ?? saved.status
+  }
+
+  private func restore(_ host: HostModel) async {
+    guard let owner, let access = host.deviceCache?.usage(on: host.id, owner: owner), let figures = await access.load(),
+      !Task.isCancelled, shows(host), access.isCurrent, readings[host.id] == nil
+    else { return }
+    let calendar = UsageCalendar()
+    guard let page = figures.page(for: range, today: calendar.day(of: Self.now), calendar: calendar) else { return }
+    if let newer = saved(on: host), newer.readAt >= figures.readAt {
+      display(newer, on: host)
+      show()
+      return
+    }
+    let saved = Saved(
+      reading: UsageReading(ask: UsageAsk(range: range), page: page, base: page), status: nil,
+      readAt: figures.readAt, owner: owner, access: access)
+    host.savedUsage = saved
+    display(saved, on: host)
+    show()
+  }
+
+  private func start(_ host: HostModel) {
+    guard shows(host), host.isInFront else { return }
+    starts.start(host.id) { [weak self] in
+      guard let self else { return }
+      await self.readStatus(host)
+      await self.sync(host)
+    }
   }
 
   private func follow(_ host: HostModel) async {
@@ -258,15 +369,21 @@ final class UsagePageModel {
       // A closed page's stream still hands over what it holds; none of it is read.
       guard !Task.isCancelled, shows(host) else { return }
       // Each host's follower hears the app come back; one of them reads for them all.
-      if case .foreground = update, host.id == hosts.first(where: \.state.isConnected)?.id {
-        Task { await readAgain() }
+      if case .foreground = update {
+        if pace[host.id]?.startedReading != true {
+          read(host)
+          start(host)
+        }
+        if host.id == hosts.first(where: \.state.isConnected)?.id { Task { await readAgain() } }
       }
       guard case .event(let event) = update else { continue }
       switch event["type"]?.stringValue {
-      case "usage.changed": read(host)
+      case "usage.changed":
+        pace[host.id, default: UsageReadPace()].changed()
+        scheduleChange(host)
       case "usage.status":
-        statuses[host.id] = try? (event["status"] ?? .null).decode()
-        keep(host)
+        guard let status = try? event["status"]?.decode(as: UsageStatus.self) else { continue }
+        statuses[host.id] = status
         showStatus()
       case "usage.externalQuotasChanged": await QuotaSources.shared.read([host], bypassCooldown: true)
       default: break
@@ -274,28 +391,49 @@ final class UsagePageModel {
     }
   }
 
-  private func shows(_ host: HostModel) -> Bool { hosts.contains { $0.id == host.id } }
+  private func shows(_ host: HostModel) -> Bool {
+    active && owner?.isCurrent != false && !host.wasRemoved && hosts.contains { $0 === host }
+      && host.app?.allHosts.contains { $0 === host } == true
+  }
+
+  private func scheduleChange(_ host: HostModel) {
+    let id = host.id
+    guard timers[id] == nil, shows(host), host.state.isConnected,
+      let delay = pace[id]?.delay(foreground: host.isInFront, reading: readers[id] != nil || syncs[id] != nil)
+    else { return }
+    if delay == .zero {
+      read(host)
+      return
+    }
+    timers[id] = Task {
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard !Task.isCancelled else { return }
+      timers[id] = nil
+      scheduleChange(host)
+    }
+  }
 
   /// Read again: the plan limits, the other sources and the agents' logs.
   func refresh() async {
+    guard active else { return }
     let live = hosts.filter { $0.state.isConnected }
     await withTaskGroup(of: Void.self) { group in
       group.addTask { await self.readLimits(live, force: true) }
       group.addTask { await QuotaSources.shared.read(live, again: true) }
       for host in live {
         group.addTask {
-          await self.sync(host)
-          await MainActor.run { self.read(host) }
+          await self.sync(host, refresh: true)
         }
       }
     }
   }
 
-  private func readStatus(_ host: HostModel) async {
-    guard let status = try? await host.client.usageStatus(), !Task.isCancelled, shows(host) else { return }
+  @discardableResult
+  private func readStatus(_ host: HostModel) async -> Bool {
+    guard let status = try? await host.client.usageStatus(), !Task.isCancelled, shows(host) else { return false }
     statuses[host.id] = status
-    keep(host)
     showStatus()
+    return true
   }
 
   /// Asks for the plan limits once the computers said which agents they have. The page opens again
@@ -309,6 +447,7 @@ final class UsagePageModel {
   /// The next time the page shows, it asks every computer again (subject to the automatic
   /// cooldown) and drops stale failure indicators from the prior visit.
   func leftPage() {
+    pause()
     limitsAsked = []
     Self.sharedReads.clearFailures()
   }
@@ -427,8 +566,7 @@ final class UsagePageModel {
     do {
       _ = try await host.client.updateHostSettings(HostSettingsPatch().usageFromComputer(true))
       await readStatus(host)
-      await sync(host)
-      read(host)
+      await sync(host, refresh: true)
     } catch {
       refusal = error.localizedDescription
     }
@@ -436,49 +574,56 @@ final class UsagePageModel {
 
   /// Reads the figures for the filters: from the hosts online, else from what was last read.
   func load() {
+    guard active else { return }
     caughtUp = [:]
-    let live = hosts.filter { $0.state.isConnected }
-    if live.isEmpty {
-      for host in hosts {
-        if let saved = Self.saved[host.id] { readings[host.id] = Self.sliced(saved.reading, to: range) }
+    readings = readings.filter { matches($0.value) }
+    savedDates = savedDates.filter { readings[$0.key] != nil }
+    if let latest, readings[latest] == nil { self.latest = nil }
+    for host in hosts where readings[host.id] == nil {
+      if let saved = saved(on: host) {
+        display(saved, on: host)
+      } else if ask.plain, ask.span == nil, host.deviceCache != nil {
+        // The first open may have asked for a different range while offline.
+        Task { await restore(host) }
       }
-      show()
-      return
     }
-    for host in live { read(host) }
+    for host in hosts where host.state.isConnected { read(host) }
+    show()
   }
 
-  /// Reads a host's figures for the filters: at once when none is under way, otherwise once more
-  /// after the one under way, with the filters of then.
+  /// A matching request covers another tap. A new filter or day supersedes a slow response.
   private func read(_ host: HostModel) {
-    guard host.state.isConnected, shows(host) else { return }
-    guard readers[host.id] == nil else {
-      stale.insert(host.id)
-      return
-    }
+    guard host.state.isConnected, shows(host), host.isInFront else { return }
+    let query = Query(ask: ask, today: UsageCalendar().day(of: Self.now))
+    guard queries[host.id] != query else { return }
+    readers[host.id]?.cancel()
+    queries[host.id] = query
+    timers.removeValue(forKey: host.id)?.cancel()
+    pace[host.id, default: UsageReadPace()].started()
+    failures[host.id] = nil
     loading = true
     readers[host.id] = Task {
-      repeat {
-        stale.remove(host.id)
-        await readOnce(host)
-      } while !Task.isCancelled && stale.contains(host.id) && host.state.isConnected && shows(host)
+      if !Task.isCancelled, shows(host), host.isInFront { await readOnce(host) }
       guard !Task.isCancelled else { return }
       readers[host.id] = nil
+      queries[host.id] = nil
       loading = !readers.isEmpty
       show()
       catchUp()
+      scheduleChange(host)
     }
   }
 
   /// All time starts at the first day with usage on any host, so a host read before another moved
   /// it reads again, once for each range it is behind.
   private func catchUp() {
-    guard window == nil else { return }
+    guard window == nil, range == .all else { return }
     let calendar = UsageCalendar()
     let wanted = calendar.range(range, today: calendar.day(of: Self.now), first: earliest)
     for host in hosts
     where host.state.isConnected && readers[host.id] == nil && failures[host.id] == nil
-      && caughtUp[host.id] != wanted && readings[host.id].map({ $0.page.range != wanted }) == true
+      && savedDates[host.id] == nil && caughtUp[host.id] != wanted
+      && readings[host.id].map({ $0.ask == ask && $0.page.range != wanted }) == true
     {
       caughtUp[host.id] = wanted
       read(host)
@@ -490,22 +635,19 @@ final class UsagePageModel {
   /// Reads one host's figures and shows them as soon as they are here. An answer to filters
   /// changed meanwhile is dropped and the host read again.
   private func readOnce(_ host: HostModel) async {
-    late.remove(host.id)
-    let waiting = Task {
-      try? await Task.sleep(for: Self.patience)
-      guard !Task.isCancelled else { return }
-      late.insert(host.id)
-      show()
-    }
-    defer { waiting.cancel() }
+    let access = owner.flatMap { host.deviceCache?.usage(on: host.id, owner: $0) }
     let ask = ask
     do {
-      let reading = try await Self.read(host.client, ask, first: earliest)
-      guard !Task.isCancelled, shows(host) else { return }
-      guard ask == self.ask else {
-        stale.insert(host.id)
-        return
+      let reading = try await Self.read(host.client, ask, first: earliest) { daily in
+        guard !Task.isCancelled, shows(host), access?.isCurrent != false, ask == self.ask else { return }
+        readings[host.id] = UsageReading(ask: ask, page: daily, base: daily)
+        savedDates[host.id] = nil
+        latest = host.id
+        readAt = .now
+        show()
       }
+      guard !Task.isCancelled, shows(host), access?.isCurrent != false else { return }
+      guard ask == self.ask else { return }
       guard reading.page.summary.keeps(model: ask.model, project: ask.project) else {
         // Its Kettu does not know the filter and answered with everything.
         modelFilter = nil
@@ -514,24 +656,40 @@ final class UsagePageModel {
         load()
         return
       }
+      if reading.page.summary.days.isEmpty {
+        // A temporarily unavailable database also returns an empty summary.
+        if ask.plain, ask.span == nil, statuses[host.id] == nil || saved(on: host) != nil {
+          let confirmed = await readStatus(host)
+          guard !Task.isCancelled, shows(host), ask == self.ask, access?.isCurrent != false else { return }
+          if !confirmed, saved(on: host) != nil {
+            failures[host.id] = String(localized: "Couldn’t read usage")
+            return
+          }
+        }
+        if statuses[host.id]?.unavailable == true {
+          failures[host.id] = String(localized: "Couldn’t read usage")
+          return
+        }
+      }
       readings[host.id] = reading
+      savedDates[host.id] = nil
       failures[host.id] = nil
       latest = host.id
-      readAt = .now
-      keep(host)
-      show()
-    } catch {
-      guard !Task.isCancelled, shows(host) else { return }
-      guard ask == self.ask else {
-        stale.insert(host.id)
-        return
+      let date = Date.now
+      readAt = date
+      if ask.plain, ask.span == nil, !reading.page.summary.days.isEmpty || statuses[host.id]?.unavailable == false {
+        host.savedUsage = Saved(reading: reading, status: statuses[host.id], readAt: date, owner: owner, access: access)
+        access?.save(reading.page, at: date, allTime: ask.range == .all)
       }
+    } catch {
+      guard !Task.isCancelled, shows(host), ask == self.ask else { return }
       failures[host.id] = error.localizedDescription
-      show()
     }
   }
 
-  private static func read(_ client: HostClient, _ ask: UsageAsk, first known: Double?) async throws -> UsageReading {
+  private static func read(
+    _ client: HostClient, _ ask: UsageAsk, first known: Double?, onDaily: (UsagePage) -> Void
+  ) async throws -> UsageReading {
     let calendar = UsageCalendar()
     let now = Self.now
     let today = calendar.day(of: now)
@@ -549,6 +707,7 @@ final class UsagePageModel {
       let summary = try await client.usageSummary(
         dayStarts: starts, from: range.from, to: range.to, scope: ask.scope, clock: request, model: ask.model,
         project: ask.project)
+      try Task.checkCancellation()
       // This host's first day with usage is known only from its answer.
       let seen = [first, summary.first].compactMap(\.self).filter(\.isFinite).min()
       if ask.span == nil, seen != first, calendar.range(ask.range, today: today, first: seen).from != range.from {
@@ -568,17 +727,34 @@ final class UsagePageModel {
           dayStarts: starts, from: range.from, to: range.to, scope: scope, model: model, project: project)
       }
       let fine = UsageBoard.fineStarts(ask, range, today: today, calendar)
+      let dailyFirst = fine != nil && ask.plain && ask.span == nil && !summary.days.isEmpty
+      if dailyFirst {
+        var daily = page(summary)
+        daily.readingHours = true
+        onDaily(daily)
+      }
+      let modelBase = ask.model != nil && ask.project == nil && ask.scope == .computer
+      let projectBase = ask.project != nil && ask.model == nil && ask.scope == .computer
       async let hours = more(fine, ask.model, ask.project, ask.scope)
       async let base = more(ask.plain ? nil : starts, nil, nil, .computer)
-      async let models = more(ask.model == nil ? nil : starts, nil, ask.project, ask.scope)
-      async let projects = more(ask.project == nil ? nil : starts, ask.model, nil, ask.scope)
+      async let models = more(ask.model == nil || modelBase ? nil : starts, nil, ask.project, ask.scope)
+      async let projects = more(ask.project == nil || projectBase ? nil : starts, ask.model, nil, ask.scope)
       async let earlier = Self.yesterday(client, ask, today: today, now: now, calendar)
-      let fineSummary = try await hours
+      let fineSummary: UsageSummary?
+      do {
+        fineSummary = try await hours
+      } catch {
+        guard dailyFirst else { throw error }
+        try Task.checkCancellation()
+        fineSummary = nil
+      }
       let main = page(
         summary, hours: fine.flatMap { starts in fineSummary.map { .init(starts: starts, summary: $0) } })
-      return try await UsageReading(
-        ask: ask, page: main, base: base.map { page($0) } ?? main, models: models.map { page($0) },
-        projects: projects.map { page($0) }, earlier: earlier)
+      let wide = try await base.map { page($0) } ?? main
+      let (modelRows, projectRows) = try await (models, projects)
+      return await UsageReading(
+        ask: ask, page: main, base: wide, models: modelBase ? wide : modelRows.map { page($0) },
+        projects: projectBase ? wide : projectRows.map { page($0) }, earlier: earlier)
     }
   }
 
@@ -594,42 +770,35 @@ final class UsagePageModel {
       dayStarts: [from, to], from: from, to: to, scope: ask.scope, model: ask.model, project: ask.project)
   }
 
-  private func sync(_ host: HostModel) async {
-    guard host.state.isConnected, statuses[host.id]?.fromComputer == true, !syncs.contains(host.id) else { return }
-    syncs.insert(host.id)
+  private func sync(_ host: HostModel, refresh: Bool = false) async {
+    guard !Task.isCancelled, shows(host), host.isInFront else { return }
+    guard host.state.isConnected, statuses[host.id]?.fromComputer == true, syncs[host.id] == nil else {
+      if refresh { read(host) }
+      return
+    }
+    let token = UUID()
+    syncs[host.id] = token
     syncing = true
     defer {
-      syncs.remove(host.id)
-      syncing = !syncs.isEmpty
+      if syncs[host.id] == token {
+        syncs[host.id] = nil
+        syncing = !syncs.isEmpty
+        if refresh && !Task.isCancelled { read(host) }
+        scheduleChange(host)
+      }
     }
     try? await host.client.syncUsage()
-    await readStatus(host)
-  }
-
-  private func keep(_ host: HostModel) {
-    guard let reading = readings[host.id], reading.ask.plain, reading.ask.span == nil else { return }
-    Self.saved[host.id] = Saved(reading: reading, status: statuses[host.id], readAt: .now)
+    if !Task.isCancelled, shows(host), host.isInFront { await readStatus(host) }
   }
 
   private var earliest: Double? { readings.values.compactMap(\.base.summary.first).min() }
 
-  /// What was read of an offline computer, cut to another range. The models and projects are of
-  /// the range they were read for, so another one goes without.
-  private static func sliced(_ reading: UsageReading, to range: UsageRange) -> UsageReading {
-    var page = reading.base
-    // A day read before today is not today's.
-    let stale = page.today != page.calendar.day(of: Self.now)
-    let shown = range == .days(1) && stale ? .days(7) : range
-    let next = page.calendar.range(shown, today: page.today, first: page.summary.first)
-    if next != page.range {
-      page.range = next
-      page.summary.models = []
-      page.summary.projects = []
-      page.summary.clock = []
-      page.hours = nil
-      page.clock = page.calendar.clockRange(next)
-    }
-    return UsageReading(ask: UsageAsk(range: range), page: page, base: page)
+  private func matches(_ reading: UsageReading) -> Bool {
+    guard reading.ask == ask else { return false }
+    if let span = ask.span { return reading.page.range == span }
+    let calendar = UsageCalendar()
+    return reading.page.range
+      == calendar.range(range, today: calendar.day(of: Self.now), first: reading.page.range.from)
   }
 
   // MARK: Drawing
@@ -661,22 +830,50 @@ final class UsagePageModel {
   private func draw() {
     let slots = hosts.map { UsageHostSlot(id: $0.id, isConnected: $0.state.isConnected) }
     let ask = ask
-    let current = readings.filter { $0.value.ask == ask }
-    // A change waits for every computer that answers in time, so the sums do not climb in steps.
-    let waiting = hosts.contains { host in
-      host.state.isConnected && current[host.id] == nil && failures[host.id] == nil && !late.contains(host.id)
-    }
+    let focus = focus
+    let current = readings.filter { matches($0.value) && (focus == nil || !$0.value.page.isPreview) }
+    let fresh = current.filter { savedDates[$0.key] == nil }
+    let newest = latest.flatMap { fresh[$0] == nil ? nil : $0 } ?? fresh.keys.first
+    waiting = hosts.filter {
+      $0.state.isConnected && fresh[$0.id] == nil && failures[$0.id] == nil
+    }.map(\.displayName)
+    failed = hosts.filter { failures[$0.id] != nil }.map(\.displayName)
     func merge(_ keep: (String, UsageReading) -> UsagePage?) -> UsagePageMerge.Result {
       var pages: [String: UsagePage] = [:]
       for (id, reading) in current { pages[id] = keep(id, reading) }
-      return UsagePageMerge.merge(hosts: slots, pages: pages, statuses: statuses, latest: latest)
+      return UsagePageMerge.merge(
+        hosts: slots, pages: pages, statuses: statuses, latest: newest, failed: Set(failures.keys))
     }
     let all = merge { $1.base }
     showStatus()
-    if used != all.used, !current.isEmpty { used = all.used }
-    guard board == nil || board?.ask == ask || !waiting else { return }
+    showingSaved = !current.isEmpty && fresh.isEmpty
+    if showingSaved { readAt = current.keys.compactMap { savedDates[$0] }.max() }
+    if current.isEmpty { readAt = nil }
+    let records = Dictionary(
+      uniqueKeysWithValues: hosts.map {
+        ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+      })
+    let sameRecords = boardRecords == records && owner?.isCurrent != false
+    if !current.isEmpty, used != all.used { used = all.used }
+    if current.isEmpty, !sameRecords, !used.isEmpty { used = [:] }
+    if let board {
+      let today = UsageCalendar().day(of: Self.now)
+      // Switching back before a reply can match the board's filters without
+      // having any current reading, especially for a model or project.
+      if UsagePageMerge.keepPrevious(
+        changed: behind || board.ask != ask, reading: queries.values.contains(Query(ask: ask, today: today)),
+        hasCurrent: !current.isEmpty,
+        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview,
+        focused: focus != nil)
+      {
+        // Keep the display in place without letting export use the old answers.
+        behind = true
+        page = nil
+        return
+      }
+    }
+    behind = false
     let names = UsageNames(hosts: hosts)
-    let focus = focus
     func own(_ id: String, _ page: UsagePage?) -> UsagePage? {
       guard var page, let focus else { return page }
       let ids = focus.places[id] ?? []
@@ -691,13 +888,15 @@ final class UsagePageModel {
       missing = []
       return
     }
-    self.page = rawPage
+    self.page = rawPage.exportable ? rawPage : nil
     let currencies = rawPage.summary.currencyTotals(agent: nil).pricedCurrencies.map(\.currency)
     let activeCurrency = currency.flatMap { currencies.contains($0) ? $0 : nil } ?? currencies.first ?? "USD"
     let rawModels = ask.model == nil ? nil : merge { own($0, $1.models) }.page
     let rawProjects = ask.project == nil ? nil : merge { own($0, $1.projects) }.page
-    let counted = current.filter { $0.value.page.range == rawPage.range && $0.value.page.starts == rawPage.starts }
-    missing = hosts.filter { counted[$0.id] == nil && (!$0.state.isConnected || late.contains($0.id)) }
+    let counted = current.filter {
+      all.used[$0.key] != nil && $0.value.page.range == rawPage.range && $0.value.page.starts == rawPage.starts
+    }
+    missing = hosts.filter { counted[$0.id] == nil && !$0.state.isConnected }
       .map(\.displayName)
     let earlier = counted.compactMap { id, reading in
       reading.earlier.map { summary in focus.map { summary.only($0.places[id] ?? []) } ?? summary }
@@ -708,6 +907,7 @@ final class UsagePageModel {
     let metricModels = rawModels?.selectingCost(activeCurrency)
     let metricProjects = rawProjects?.selectingCost(activeCurrency)
     let metricEarlier = mergedEarlier?.selectingCost(activeCurrency)
+    boardRecords = records
     board = UsageBoard(
       ask: ask, page: metricPage, wide: metricWide, models: metricModels, projects: metricProjects,
       earlier: metricEarlier, focus: focus, metric: metric, names: names, now: Self.now,
@@ -737,6 +937,7 @@ struct UsageNames {
   }
 
   func agentName(_ id: String) -> String {
+    if id.isEmpty { return String(localized: "All agents") }
     if let aliases {
       if let focus, let key = focus.card, focus.places.values.contains(where: { $0.contains(id) }),
         let label = aliases[key]

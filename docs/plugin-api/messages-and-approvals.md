@@ -6,7 +6,7 @@ The moments at which a plugin may step in: a message before it is sent, a turn b
 
 Name the event under `events` in the manifest, ask for one of its permissions, and return an answer from the listener. Kettu waits 0.5 seconds for each plugin and no longer. A plugin that is late, throws or answers something Kettu cannot use changes nothing: the message is sent as it was, the turn stays where it was, and the request goes to the user. The first event after Kettu starts also has to load the script within that time, so keep the script small and what it needs in storage, and do not call the network from a hook.
 
-Hooks are asked only about the user's own sessions, never about a Bot's, a Routine's, a workflow's or one Kettu keeps for itself.
+Hooks are asked about the user's own sessions, never about a Routine's, a workflow's or one Kettu keeps for itself (for a Bot, only `session.permissionRequested` can run, deny-only with `canApprove: false`, on a work session in Full access).
 
 ## Permissions
 
@@ -21,18 +21,18 @@ Hooks are asked only about the user's own sessions, never about a Bot's, a Routi
 
 Before a message the user wrote goes to the agent. Messages of other sessions, of plugins and of Kettu itself are not offered, nor are the agent's own commands, such as `/compact`. One that came over a chat channel can be attached to, but not rewritten or held.
 
-| Field         | Type                               | Meaning                                                                                                             |
-| ------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `sessionId`   | `string`                           | The session.                                                                                                        |
-| `session`     | `SessionInfo`                      | Only with `sessions.summary`.                                                                                       |
-| `text`        | `string`                           | What the user wrote. Only with `prompt.rewrite` or `sessions.content`; for the latter cut after 100,000 characters. |
-| `command`     | `string \| null`                   | Only with `prompt.rewrite`: the command the user picked, such as `/review`.                                         |
-| `attachments` | `{ kind: string; name: string }[]` | Only with `prompt.rewrite`: what goes with the message, by kind and name.                                           |
+| Field         | Type                               | Meaning                                                                                                                                                  |
+| ------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`   | `string`                           | The session.                                                                                                                                             |
+| `session`     | `SessionInfo`                      | Only with `sessions.summary`.                                                                                                                            |
+| `text`        | `string`                           | What the user wrote. Only with `prompt.rewrite` (messages over 250,000 characters are not offered) or `sessions.content` (cut after 100,000 characters). |
+| `command`     | `string \| null`                   | Only with `prompt.rewrite`: the command the user picked, such as `/review`.                                                                              |
+| `attachments` | `{ kind: string; name: string }[]` | Only with `prompt.rewrite`: what goes with the message, by kind and name.                                                                                |
 
 | Answer                 | Needs            | What it does                                                                                                                   |
 | ---------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `attach: Attachment[]` | `prompt.attach`  | Adds up to 5 texts of 16,000 characters, 32,000 in all, after what the user wrote. The message shows them.                     |
-| `rewrite: { text }`    | `prompt.rewrite` | Sends `text` in place of what the user wrote.                                                                                  |
+| `rewrite: { text }`    | `prompt.rewrite` | Sends `text` in place of what the user wrote, up to 250,000 characters (empty or longer text is ignored).                      |
 | `hold: { reason }`     | `prompt.rewrite` | Does not send the message. It goes back to the composer with all it carried, and the thread says which plugin held it and why. |
 
 ```js

@@ -1,11 +1,9 @@
-import { setImmediate as nextTurn } from 'node:timers/promises'
+import { hostPaused, readPendingInput } from '../response-timeout'
 import type { GetAccountResponse } from './protocol'
 import { RpcError, type RpcPeer } from './rpc'
 import { METHOD_NOT_FOUND } from './thread-lifecycle'
 
 type Timers = Set<ReturnType<typeof setTimeout>>
-
-const HOST_DELAY_MS = 1_000
 
 /** Give Node a chance to read replies already in the pipe before aborting a probe. */
 export function stallTimer(
@@ -16,12 +14,7 @@ export function stallTimer(
 ) {
   const due = performance.now() + ms
   const check = async () => {
-    // From a timer the next check phase follows poll. After a host pause, allow
-    // a full extra turn to drain queued input, even for the initial warning.
-    if (kind === 'probe' || performance.now() - due >= HOST_DELAY_MS) {
-      await nextTurn()
-      if (performance.now() - due >= HOST_DELAY_MS) await nextTurn()
-    }
+    if (kind === 'probe' || hostPaused(due)) await readPendingInput(due)
     if (timers.delete(timer)) fire()
   }
   const timer = setTimeout(() => void check(), ms)
@@ -126,6 +119,6 @@ export async function probeAppServer(
     // A busy server can keep serving other threads while the probe waits in its queue.
     if (answered !== null || rpc.receivedCount !== received || rpc.isClosed) return true
     // A host pause says nothing about the server. Give a fresh probe its full window.
-    if (performance.now() - due < HOST_DELAY_MS) return false
+    if (!hostPaused(due)) return false
   }
 }
