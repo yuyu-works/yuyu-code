@@ -247,7 +247,7 @@ export class HostFolderChange {
     const { exit, userDataPath, send } = this.host.options
     if (!exit) throw new Error('This host cannot start itself again.')
     await requestMove(userDataPath, { ...request, at: Date.now() })
-    send({ type: 'host:renewing' })
+    send({ type: 'host:renewing', folderMoveId: request.id })
     await this.host.shutdown().catch((error: unknown) => {
       writeLog('warn', 'host', `Did not stop in order: ${String(error)}`)
     })
