@@ -74,6 +74,10 @@ internal object BareTexFencer {
         "array", "subarray", "CD",
     )
 
+    private val NON_AMPERSAND_ENVIRONMENTS = setOf(
+        "equation", "equation*", "subarray",
+    )
+
     private val ENV_WITH_EXTRA_ARG = setOf(
         "array", "alignedat", "alignat", "alignat*", "subarray",
     )
@@ -310,6 +314,7 @@ internal object BareTexFencer {
                 cp in 0x3400..0x4DBF ||
                 cp in 0xF900..0xFAFF ||
                 cp in 0x20000..0x2FA1F ||
+                cp in 0x30000..0x3347F ||
                 cp in 0x3040..0x309F ||
                 cp in 0x30A0..0x30FF ||
                 cp in 0x31F0..0x31FF ||
@@ -319,12 +324,14 @@ internal object BareTexFencer {
                 cp in 0x2018..0x201F ||
                 cp == 0x3001 ||
                 cp == 0x3002 ||
+                cp == 0x3005 ||
+                cp == 0x3007 ||
                 cp in 0x3008..0x3011 ||
                 cp in 0x3014..0x301B ||
                 cp in 0xFF01..0xFF0F ||
                 cp in 0xFF1A..0xFF20 ||
                 cp in 0xFF3B..0xFF40 ||
-                cp in 0xFF5B..0xFF65
+                cp in 0xFF5B..0xFF9F
             ) {
                 return true
             }
@@ -340,7 +347,7 @@ internal object BareTexFencer {
                 i += 2
                 continue
             }
-            if (ch == '#') return true
+            if (ch == '#' || ch == '&') return true
             i += 1
         }
         return false
@@ -507,6 +514,29 @@ internal object BareTexFencer {
         return if (matched > 0) EnvState.MATCHED else EnvState.NONE
     }
 
+    private class EnvFrame(
+        val allowsAmp: Boolean,
+        val braceDepth: Int,
+        val leftRightDepth: Int,
+    )
+
+    private class ScriptFrame(
+        var hasSup: Boolean = false,
+        var hasSub: Boolean = false,
+        var pendingScriptArgs: Int = 0,
+        val isScriptGroup: Boolean = false,
+    )
+
+    private fun resetScript(frame: ScriptFrame) {
+        frame.hasSup = false
+        frame.hasSub = false
+    }
+
+    private fun finishAtom(frame: ScriptFrame) {
+        if (frame.pendingScriptArgs > 0) frame.pendingScriptArgs -= 1
+        else resetScript(frame)
+    }
+
     /**
      * Synchronous structural validator for bare display TeX when KaTeX is not run synchronously:
      * checks brace balance, `\left`/`\right` balance, environment matching, required argument counts
@@ -519,27 +549,73 @@ internal object BareTexFencer {
 
         var braceDepth = 0
         val leftRightBraceDepths = ArrayList<Int>()
+        val envStack = ArrayList<EnvFrame>()
+        val scriptStack = ArrayList<ScriptFrame>()
+        scriptStack.add(ScriptFrame())
         var i = 0
         while (i < trimmed.length) {
             val ch = trimmed[i]
+            val frame = scriptStack[scriptStack.lastIndex]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+                continue
+            }
             if (ch == '{') {
+                val isScriptGroup = frame.pendingScriptArgs > 0
+                finishAtom(frame)
+                scriptStack.add(ScriptFrame(isScriptGroup = isScriptGroup))
                 braceDepth += 1
                 i += 1
                 continue
             }
             if (ch == '}') {
+                if (frame.pendingScriptArgs > 0) return false
                 if (leftRightBraceDepths.isNotEmpty() && leftRightBraceDepths[leftRightBraceDepths.lastIndex] == braceDepth) {
                     return false
                 }
                 braceDepth -= 1
                 if (braceDepth < 0) return false
+                val popped = scriptStack.removeAt(scriptStack.lastIndex)
+                if (!popped.isScriptGroup && scriptStack.isNotEmpty()) {
+                    resetScript(scriptStack[scriptStack.lastIndex])
+                }
                 i += 1
                 continue
             }
             if (ch == '#') return false
+            if (ch == '&') {
+                if (frame.pendingScriptArgs > 0 || envStack.isEmpty()) return false
+                val envTop = envStack[envStack.lastIndex]
+                if (!envTop.allowsAmp || envTop.braceDepth != braceDepth || envTop.leftRightDepth != leftRightBraceDepths.size) {
+                    return false
+                }
+                resetScript(frame)
+                i += 1
+                continue
+            }
+            if (ch == '^' || ch == '_') {
+                if (frame.pendingScriptArgs > 0) return false
+                if (ch == '^') {
+                    if (frame.hasSup) return false
+                    frame.hasSup = true
+                } else {
+                    if (frame.hasSub) return false
+                    frame.hasSub = true
+                }
+                frame.pendingScriptArgs = 1
+                i += 1
+                continue
+            }
+            if (ch == '\'') {
+                if (frame.pendingScriptArgs > 0 || frame.hasSup) return false
+                i += 1
+                continue
+            }
             if (ch == '\\') {
                 if (i + 1 >= trimmed.length) return false
                 if (!isAsciiLetter(trimmed[i + 1])) {
+                    if (frame.pendingScriptArgs > 0 && trimmed[i + 1] == '\\') return false
+                    finishAtom(frame)
                     i += 2
                     continue
                 }
@@ -547,38 +623,64 @@ internal object BareTexFencer {
                 while (j < trimmed.length && isAsciiLetter(trimmed[j])) j++
                 val cmd = trimmed.substring(i + 1, j)
                 if (cmd in DISALLOWED_LATEX_COMMANDS || cmd !in KNOWN_KATEX_COMMANDS) return false
+                val wasScriptArg = frame.pendingScriptArgs > 0
                 i = j
 
+                if (cmd == "limits" || cmd == "nolimits") {
+                    if (wasScriptArg) return false
+                    continue
+                }
                 if (cmd == "left") {
+                    if (wasScriptArg) return false
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
                     leftRightBraceDepths.add(braceDepth)
+                    resetScript(frame)
                     i = delimEnd
                     continue
                 }
                 if (cmd == "right") {
+                    if (wasScriptArg) return false
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
                     if (leftRightBraceDepths.isEmpty() || leftRightBraceDepths[leftRightBraceDepths.lastIndex] != braceDepth) {
                         return false
                     }
                     leftRightBraceDepths.removeAt(leftRightBraceDepths.lastIndex)
+                    resetScript(frame)
                     i = delimEnd
                     continue
                 }
                 if (cmd == "begin" || cmd == "end") {
+                    if (wasScriptArg) return false
                     while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
                     val closeEnv = skipBalancedBraces(trimmed, i)
                     if (closeEnv == -1) return false
                     val envName = trimmed.substring(i + 1, closeEnv - 1).trim()
                     if (envName !in MATH_ENVIRONMENTS) return false
                     i = closeEnv
-                    if (cmd == "begin" && envName in ENV_WITH_EXTRA_ARG) {
-                        while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
-                        val closeExtra = skipBalancedBraces(trimmed, i)
-                        if (closeExtra == -1) return false
-                        i = closeExtra
+                    if (cmd == "begin") {
+                        if (envName in ENV_WITH_EXTRA_ARG) {
+                            while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
+                            val closeExtra = skipBalancedBraces(trimmed, i)
+                            if (closeExtra == -1) return false
+                            i = closeExtra
+                        }
+                        envStack.add(
+                            EnvFrame(
+                                allowsAmp = envName !in NON_AMPERSAND_ENVIRONMENTS,
+                                braceDepth = braceDepth,
+                                leftRightDepth = leftRightBraceDepths.size,
+                            ),
+                        )
+                    } else {
+                        if (envStack.isEmpty()) return false
+                        val envTop = envStack.removeAt(envStack.lastIndex)
+                        if (envTop.braceDepth != braceDepth || envTop.leftRightDepth != leftRightBraceDepths.size) {
+                            return false
+                        }
                     }
+                    resetScript(frame)
                     continue
                 }
                 if (cmd in PLAIN_TEXT_ARG_COMMANDS) {
@@ -590,12 +692,14 @@ internal object BareTexFencer {
                         if (closeArg == -1) return false
                         if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false
                         i = closeArg
+                        finishAtom(frame)
                         continue
                     }
                     if (scan >= trimmed.length || trimmed[scan] == '#') return false
                     val argEnd = readTexArgEnd(trimmed, scan)
                     if (argEnd == -1) return false
                     i = argEnd
+                    finishAtom(frame)
                     continue
                 }
                 if (cmd == "color") {
@@ -604,6 +708,7 @@ internal object BareTexFencer {
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
                     i = colorEnd
+                    finishAtom(frame)
                     continue
                 }
                 if (cmd == "textcolor") {
@@ -620,6 +725,7 @@ internal object BareTexFencer {
                     }
                     if (skipBalancedBraces(trimmed, bodyStart) == -1) return false
                     i = bodyStart
+                    if (!wasScriptArg) resetScript(frame)
                     continue
                 }
                 if (cmd in TWO_ARG_COMMANDS) {
@@ -631,6 +737,12 @@ internal object BareTexFencer {
                     val firstEnd = readTexArgEnd(trimmed, scan)
                     if (firstEnd == -1) return false
                     if (readTexArgEnd(trimmed, firstEnd) == -1) return false
+                    if (wasScriptArg) {
+                        if (cmd == "stackrel") i = scan
+                        frame.pendingScriptArgs += 1
+                    } else {
+                        resetScript(frame)
+                    }
                     continue
                 }
                 if (cmd in ONE_ARG_COMMANDS) {
@@ -641,14 +753,24 @@ internal object BareTexFencer {
                         if (scan == -1) return false
                     }
                     if (readTexArgEnd(trimmed, scan) == -1) return false
+                    if (wasScriptArg) {
+                        if (cmd == "sqrt") i = scan
+                    } else {
+                        resetScript(frame)
+                    }
                     continue
                 }
+                finishAtom(frame)
                 continue
             }
+            finishAtom(frame)
             i += 1
         }
 
-        return braceDepth == 0 && leftRightBraceDepths.isEmpty()
+        return braceDepth == 0 &&
+            leftRightBraceDepths.isEmpty() &&
+            envStack.isEmpty() &&
+            scriptStack[0].pendingScriptArgs == 0
     }
 
     /**
