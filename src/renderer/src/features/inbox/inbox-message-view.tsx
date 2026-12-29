@@ -66,7 +66,6 @@ import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { BarGroup, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, host, routineKey } from '@renderer/lib/host'
@@ -87,6 +86,8 @@ import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
+import { localizeAutoFailedInboxItem, localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
+import { useMessageActions } from './message-actions'
 import { sendInboxNote } from './send-note'
 import {
   isInboxItemSessionArchived,
@@ -105,6 +106,10 @@ import {
 
 const ATTACHMENTS_GLIDE = rowGlide('.k-ib-att')
 const EMPTY_PICKS: Readonly<Record<string, InboxSubItemPick>> = {}
+
+function isWebLink(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim()) && URL.canParse(url)
+}
 
 function linkHostOf(url: string): string {
   try {
@@ -333,8 +338,14 @@ export function InboxSenderTopBar({
   const handleRemoveSender = useCallback(async () => {
     const { hostId, sender: targetSender, itemIds, name } = sender
     try {
+      const before = useInboxUiStore.getState()
       const result = await useAgentInboxStore.getState().removeSender(hostId, targetSender, itemIds)
-      onAfterRemove()
+      const after = useInboxUiStore.getState()
+      if (
+        before.selectedSenderKey === after.selectedSenderKey &&
+        before.selectedInboxItemKey === after.selectedInboxItemKey &&
+        before.pendingMessage === after.pendingMessage
+      ) onAfterRemove()
       showToast(
         t('inbox.toast.removed', { name }),
         {
@@ -541,7 +552,26 @@ export function InboxMessageView({
   const snoozeRef = useRef<HTMLButtonElement>(null)
   const talkRef = useRef<HTMLDivElement>(null)
 
-  const latest = sender.latest
+  const latest = useMemo(
+    () => sender.latest && localizeAutoFailedInboxItem(sender.latest, i18n.language),
+    [sender.latest, i18n.language],
+  )
+  const itemId = latest?.id
+  const sessionId = latest?.sessionId
+  useEffect(() => {
+    if (!itemId || !sessionId) return
+    const target = { itemId, hostId: sender.hostId, sessionId }
+    useInboxUiStore.setState(({ inboxToast }) => ({
+      visibleMessage: target,
+      inboxToast: inboxToast?.itemId === itemId && inboxToast.sessionId === sessionId &&
+        inboxToast.hostId === sender.hostId ? null : inboxToast,
+    }))
+    return () => {
+      if (useInboxUiStore.getState().visibleMessage === target) {
+        useInboxUiStore.setState({ visibleMessage: null })
+      }
+    }
+  }, [itemId, sessionId, sender.hostId])
   const messageKey = latest?.id ?? sender.key
   const earlierOpen = earlierOpenFor === messageKey
   const laterMenuOpen = laterMenuFor === messageKey
@@ -604,7 +634,7 @@ export function InboxMessageView({
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const recordReply = useInboxUiStore((s) => s.recordReply)
   const removeReply = useInboxUiStore((s) => s.removeReply)
-  const scheduleCommit = useInboxUiStore((s) => s.scheduleCommit)
+  const { canSend, scheduleCommit, selectionSource } = useMessageActions(sender, draft)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
 
@@ -666,10 +696,10 @@ export function InboxMessageView({
     const openIds = new Set(unansweredSubItems.map((sub) => sub.id))
     const filtered: Record<string, InboxSubItemPick> = {}
     for (const [id, pick] of Object.entries(rawPicks)) {
-      if (openIds.has(id)) filtered[id] = pick
+      if (openIds.has(id) && pick.source === selectionSource) filtered[id] = pick
     }
     return filtered
-  }, [hasUnansweredItems, unansweredSubItems, rawPicks])
+  }, [hasUnansweredItems, unansweredSubItems, rawPicks, selectionSource])
   const pickedCount = Object.keys(activePicks).length
 
   const sessionRunning = Boolean(
@@ -789,6 +819,7 @@ export function InboxMessageView({
       number: number
       state?: 'open' | 'draft' | 'merged' | 'closed' | null
     }) => {
+      if (!isWebLink(pr.url)) return
       const parsed = parseGithubPrUrl(pr.url)
       const repo = (parsed?.repo ?? pr.repo).trim()
       const key = parsed?.key ?? `${repo.toLowerCase()}#${pr.number}`
@@ -830,7 +861,7 @@ export function InboxMessageView({
       }
     }
 
-    if (latest.link && (embedded || latest.kind !== 'failed')) {
+    if (latest.link && isWebLink(latest.link.url) && (embedded || latest.kind !== 'failed')) {
       const linkPr = parseGithubPrUrl(latest.link.url)
       if (linkPr) {
         pushPrRow({ url: latest.link.url, repo: linkPr.repo, number: linkPr.number })
@@ -853,10 +884,13 @@ export function InboxMessageView({
       const isAutoSummary = latest.autoArchiveSummary === true
       for (let i = 0; i < latest.facts.length; i++) {
         const fact = latest.facts[i]!
-        if (fact.url) {
+        if (fact.url && isWebLink(fact.url)) {
           const factPr = parseGithubPrUrl(fact.url)
           if (factPr) {
             pushPrRow({ url: fact.url, repo: factPr.repo, number: factPr.number })
+            if (fact.value && !factDuplicatesKnownPr(fact.label, fact.value, knownPrs)) {
+              rows.push({ key: `value:${i}`, icon: InformationCircleIcon, title: fact.label, detail: fact.value })
+            }
             continue
           }
           const host = linkHostOf(fact.url)
@@ -1017,6 +1051,7 @@ export function InboxMessageView({
   // Immediate send for non-todo messages (New / Seen): stays in place and shows working status.
   const submitImmediateReply = useCallback(
     async (input: SubmitReplyInput) => {
+      if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
       const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
@@ -1069,6 +1104,7 @@ export function InboxMessageView({
       }
     },
     [
+      canSend,
       sender,
       messageKey,
       latest,
@@ -1083,6 +1119,7 @@ export function InboxMessageView({
   // Delayed 6-second Undo commit for todo replies (hand_off, failed, reminder-only).
   const submitTodoReply = useCallback(
     (input: SubmitReplyInput) => {
+      if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
       const trimmedText = input.kind === 'text' ? input.text.trim() : (input.noteText ?? '').trim()
@@ -1150,6 +1187,7 @@ export function InboxMessageView({
       advanceAfterTodo('item')
     },
     [
+      canSend,
       sender,
       messageKey,
       draft,
@@ -1175,7 +1213,7 @@ export function InboxMessageView({
 
   // Multi-item submit (full or partial), wired to 6-second Undo.
   const handleSubmitItems = useCallback(() => {
-    if (!latest || !latest.items || !hasUnansweredItems) return
+    if (!latest || !latest.items || !hasUnansweredItems || !canSend()) return
     const trimmedNote = draft.trim()
     const orderedAnswers: AgentInboxItemAnswerInput[] = []
     const answeredMap: Record<string, AgentInboxSubItemAnswer> = {}
@@ -1263,6 +1301,7 @@ export function InboxMessageView({
       advanceAfterTodo('item')
     }
   }, [
+    canSend,
     latest,
     hasUnansweredItems,
     draft,
@@ -1282,6 +1321,7 @@ export function InboxMessageView({
 
   // "Done" on hand_off or reminder-only, wired to 6-second Undo.
   const handleMarkDone = useCallback(() => {
+    if (!canSend()) return
     const targetSenderKey = sender.key
     const targetMessageKey = messageKey
     const bannerLabel = t('inbox.undo.done', { name: sender.name })
@@ -1325,11 +1365,12 @@ export function InboxMessageView({
       onError: (caught) => toast(errorMessage(caught), undefined, { tone: 'warning' }),
     })
     advanceAfterTodo('item')
-  }, [sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo])
+  }, [canSend, sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo])
 
   // "Later" preset or custom time, wired to 6-second Undo.
   const handleScheduleLater = useCallback(
     (until: number, whenLabel: string, wall?: string) => {
+      if (!canSend()) return
       const targetSenderKey = sender.key
       const targetMessageKey = messageKey
       const bannerLabel = t('inbox.undo.later', { name: sender.name, when: whenLabel })
@@ -1382,7 +1423,7 @@ export function InboxMessageView({
       })
       advanceAfterTodo('item')
     },
-    [sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo],
+    [canSend, sender, messageKey, isReminderOnly, latest, t, scheduleCommit, advanceAfterTodo],
   )
 
   // Separate reminder card actions (when a sender has BOTH an inbox message and a due reminder).
@@ -1723,7 +1764,7 @@ export function InboxMessageView({
                     selectable
                   />
                 )}
-                {latest.link && (
+                {latest.link && isWebLink(latest.link.url) && (
                   <a
                     className="k-ib-btn k-ib-err__btn"
                     {...sessionLinkProps(latest.link.url, latest.sessionId)}
@@ -1760,9 +1801,9 @@ export function InboxMessageView({
               messageKey={messageKey}
               items={latest.items}
               sessionId={latest.sessionId}
-              picks={rawPicks}
+              picks={activePicks}
               disabled={busy}
-              onPick={(subId, pick) => setItemPick(messageKey, subId, pick)}
+              onPick={(subId, pick) => setItemPick(messageKey, subId, pick && { ...pick, source: selectionSource })}
             />
           )}
 
@@ -1886,7 +1927,6 @@ export function InboxMessageView({
               ))}
               {(sessionRunning || expectsOptimisticWork) && (
                 <span className="k-ib-mine__status">
-                  <TurnDots phase="working" />
                   <span>{liveDoingText}</span>
                 </span>
               )}
@@ -1914,7 +1954,7 @@ export function InboxMessageView({
                       </time>
                       <span className="min-w-0 flex-1">
                         <span className="k-ib-old__headline" dir="auto">
-                          {old.title}
+                          {localizeAutoFailedInboxTitle(old)}
                         </span>
                         {reply && (
                           <span className="k-ib-old__me" dir="auto">

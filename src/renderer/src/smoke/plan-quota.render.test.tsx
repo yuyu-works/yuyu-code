@@ -1,4 +1,3 @@
-import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
 import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -357,7 +356,7 @@ it('names a disconnected computer without sending it a request', async () => {
   expect(row()).not.toContain('没存到')
 })
 
-it('keeps the sidebar and overview clear when subscription notices are off', async () => {
+it('keeps the sidebar clear when subscription notices are off', async () => {
   seedStores()
   await applyLanguage('en')
   useAgentsStore.getState().setAll([
@@ -369,9 +368,6 @@ it('keeps the sidebar and overview clear when subscription notices are off', asy
     },
   ])
   expect(renderHook(() => useSubscriptionNotices()).result.current).toEqual([])
-  expect(render(<OverviewAlertStrip hostFilter={null} />).container.textContent).not.toContain(
-    'Codex’s subscription stopped',
-  )
 })
 
 it('formats English days remaining and separates simultaneous save errors', async () => {

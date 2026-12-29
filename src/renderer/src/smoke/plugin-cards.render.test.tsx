@@ -121,8 +121,7 @@ describe('retired overview.card plugin slot', () => {
     expect(document.querySelector('.k-slot-card')).toBeNull()
   })
 
-  // yuyu: Overview still hosts cards, so its slot stays visible in the plugin summary.
-  it('lists overview.card alongside usage.card in Marketplace summaries', () => {
+  it('omits overview.card from Marketplace summaries while keeping usage.card', () => {
     const t = i18n.getFixedT('en', 'marketplace')
     const contents = makePluginContents([
       {
@@ -140,7 +139,7 @@ describe('retired overview.card plugin slot', () => {
     ])
 
     const lines = contentsCan(t, contents)
-    expect(lines.some((line) => line.key === 'slot:overview.card')).toBe(true)
+    expect(lines.some((line) => line.key === 'slot:overview.card')).toBe(false)
     expect(lines.some((line) => line.key === 'slot:usage.card')).toBe(true)
   })
 })

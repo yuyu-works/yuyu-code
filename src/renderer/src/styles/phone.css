@@ -83,7 +83,7 @@
     top: 50px;
   }
   /* Pages whose name and tools the title row holds elsewhere, clear of the corner's buttons. */
-  :root .k-ov-topbar {
+  :root .yy-board-topbar {
     height: 44px;
     border-bottom: 1px solid var(--border-subtle);
   }

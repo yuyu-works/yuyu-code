@@ -208,6 +208,8 @@ export function PluginWhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) 
   }
   const slots = contents.slots ?? []
   for (const slot of slots) {
+    // Legacy plugins can still declare this slot, but Overview no longer renders it.
+    if (slot.slot === 'overview.card') continue
     const view = contents.views.find((item) => item.id === slot.view)
     const title = languageText(slot.title, locale)
     const entry = { decl: slot, plugin: { pluginId: plugin.id }, offered: slotOffered(slot, slots) }

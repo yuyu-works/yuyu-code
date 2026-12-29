@@ -1,20 +1,18 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { BotGrantAsk, BotRequest } from '@shared/bots'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotGrantAsk } from '@shared/bots'
 import type { ToolEntry } from '@shared/thread'
 import type { TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
-import {
-  HomeBatchDetail,
-  HomeBlockingEntryBody,
-  NativeBotDeliveryDetail,
-} from '@renderer/features/overview/home-blocking-detail'
-import { entryToInboxItem } from '@renderer/features/overview/inbox-model'
+import { RequestCardBody } from '@renderer/features/inbox/request-card'
+import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
+import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
+import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
 import { NeedCards } from '@renderer/features/tasks/needs'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
@@ -23,6 +21,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
+
+vi.mock('@renderer/features/session/entries/use-diff-stats', () => ({
+  useDiffStats: () => {},
+  cachedStats: () => null,
+}))
 
 const SESSION = 'waiting'
 const PROJECT = '/Users/me/code/app'
@@ -59,7 +62,56 @@ afterEach(() => {
 })
 
 describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
-  it('wraps HomeBlockingEntryBody extraContent diffs and Always allow buttons inside ProtectedSurface', async () => {
+  it('keeps the inline permission details and grant inside ProtectedSurface', async () => {
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id: 'run-prot',
+      title: 'Run command',
+      toolKind: 'execute',
+      status: 'pending',
+      locations: [],
+      content: [],
+      rawInput: 'echo protected',
+      permission: {
+        requestId: 'req-run',
+        risk: 'safe',
+        options: [
+          { id: 'once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    } as ToolEntry
+    const summary = useSessionsStore.getState().byId[SESSION]!
+    const item = entryToInboxItem(entry, summary, Date.now())!
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          status: 'ready',
+          state: { order: [entry.id], byId: { [entry.id]: entry }, session: summary },
+        },
+      } as never,
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <RequestCardBody
+          item={item}
+          ts={i18n.getFixedT('en', 'session')}
+          onAnswered={() => {}}
+          onEnlargeDecision={() => {}}
+          onClose={() => {}}
+        />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(container.textContent).not.toContain('echo protected')
+    expect(container.textContent).not.toContain('Allow once')
+    expect(protectedText()).toContain('echo protected')
+    expect(protectedText()).toContain('Allow once')
+  })
+
+  it('protects the full session diff and grant controls', async () => {
     const entry: ToolEntry = {
       kind: 'tool',
       id: 'perm-prot',
@@ -81,34 +133,25 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       },
       permissionResult: null,
     } as ToolEntry
-    const summary = {
-      ...useSessionsStore.getState().byId[SESSION]!,
-      id: SESSION,
-      projectPath: PROJECT,
-      permissionCount: 1,
-      status: 'awaiting_permission' as const,
-    }
-    const item = entryToInboxItem(entry, summary, Date.now())!
     const { container } = render(
       <TooltipProvider>
-        <HomeBlockingEntryBody
-          item={item}
-          header={<h2>Edit</h2>}
-          replyRef={createRef()}
-          onMarkActed={() => {}}
-          onLater={() => {}}
+        <PermissionEntry
+          ref={createRef()}
+          sessionId={SESSION}
+          entry={entry}
+          projectPath={PROJECT}
+          agentName="Agent"
+          media={[]}
         />
       </TooltipProvider>,
     )
     await settle()
-
-    expect(container.querySelector('.k-ov-extra-content')).toBeNull()
-    expect(container.querySelector('.k-ov-inline-extra')).toBeNull()
-    expect(queryInProtected('.k-ov-extra-content').length).toBe(1)
-    expect(queryInProtected('.k-ov-inline-extra button').length).toBe(1)
+    expect(container.querySelector('.ui-prc')).toBeNull()
+    expect(queryInProtected('.ui-prc__btn--primary')).toHaveLength(1)
+    expect(protectedText()).toContain('a.ts')
   })
 
-  it('wraps HomeBlockingEntryBody plan body and mode choices inside ProtectedSurface', async () => {
+  it('protects the plan body and mode choices in the full session', async () => {
     const entry: ToolEntry = {
       kind: 'tool',
       id: 'plan-prot',
@@ -128,122 +171,17 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       },
       permissionResult: null,
     } as ToolEntry
-    const summary = {
-      ...useSessionsStore.getState().byId[SESSION]!,
-      id: SESSION,
-      projectPath: PROJECT,
-      permissionCount: 1,
-      status: 'awaiting_permission' as const,
-    }
-    const item = entryToInboxItem(entry, summary, Date.now())!
     const { container } = render(
       <TooltipProvider>
-        <HomeBlockingEntryBody
-          item={item}
-          header={<h2>Plan</h2>}
-          replyRef={createRef()}
-          onMarkActed={() => {}}
-          onLater={() => {}}
-        />
+        <PlanCard ref={createRef()} sessionId={SESSION} entry={entry} agentName="Agent" />
       </TooltipProvider>,
     )
     await settle()
 
-    expect(container.querySelector('.k-ov-plan-body')).toBeNull()
-    expect(container.querySelector('.k-ov-plan-modes')).toBeNull()
-    expect(queryInProtected('.k-ov-plan-body').length).toBe(1)
-    expect(queryInProtected('.k-ov-plan-modes').length).toBe(1)
-  })
-
-  it('wraps NativeBotDeliveryDetail and HomeBatchDetail inside ProtectedSurface', async () => {
-    const req: BotRequest = {
-      id: 'del-1',
-      botId: BOT_ID,
-      title: 'Ship patch',
-      status: 'delivered',
-      createdAt: 1,
-      updatedAt: 2,
-      startedAt: 1,
-      endedAt: 2,
-      archivedAt: null,
-      projectPath: PROJECT,
-      projectName: 'app',
-      agentId: 'codex',
-      targetHostId: null,
-      sessionId: SESSION,
-      branch: 'feat/demo',
-      delivery: {
-        summary: 'Ready to merge patch',
-        base: 'main',
-        files: 2,
-        added: 10,
-        removed: 3,
-        checks: [],
-        steps: [{ kind: 'merge', state: 'pending' }],
-        rule: 'Merge to main',
-        reportedAt: 2,
-      },
-    } as unknown as BotRequest
-    const deliveryView = render(
-      <TooltipProvider>
-        <NativeBotDeliveryDetail
-          request={req}
-          header={<h2>Delivery</h2>}
-          replyRef={createRef()}
-          onLater={() => {}}
-          onActed={() => {}}
-        />
-      </TooltipProvider>,
-    )
-    await settle()
-    expect(deliveryView.container.querySelector('[data-ov-primary]')).toBeNull()
-    expect(queryInProtected('[data-ov-primary]').length).toBe(1)
-    expect(protectedText()).toContain('Ready to merge patch')
-    deliveryView.unmount()
-
-    const summary = {
-      ...useSessionsStore.getState().byId[SESSION]!,
-      id: SESSION,
-      projectPath: PROJECT,
-      permissionCount: 1,
-      status: 'awaiting_permission' as const,
-    }
-    const readEntry: ToolEntry = {
-      kind: 'tool',
-      id: 'read-1',
-      title: 'Read a.ts',
-      toolKind: 'read',
-      status: 'pending',
-      locations: [{ path: `${PROJECT}/src/a.ts` }],
-      content: [],
-      permission: {
-        requestId: 'req-r1',
-        risk: 'safe',
-        options: [
-          { id: 'once', name: 'Allow once', kind: 'allow_once' },
-          { id: 'deny', name: 'Deny', kind: 'reject_once' },
-        ],
-      },
-      permissionResult: null,
-    } as ToolEntry
-    const item = entryToInboxItem(readEntry, summary, Date.now())!
-    const batchView = render(
-      <TooltipProvider>
-        <HomeBatchDetail
-          picked={[item]}
-          allBlocking={[item]}
-          busy={false}
-          error={null}
-          onRemove={() => {}}
-          onClear={() => {}}
-          onRespond={() => {}}
-        />
-      </TooltipProvider>,
-    )
-    await settle()
-    expect(batchView.container.querySelector('.k-ov-batch-list')).toBeNull()
-    expect(queryInProtected('.k-ov-batch-list').length).toBe(1)
-    expect(queryInProtected('[data-ov-primary]').length).toBe(1)
+    expect(container.querySelector('.ks-plan')).toBeNull()
+    expect(queryInProtected('.ks-plan')).toHaveLength(1)
+    expect(queryInProtected('.ks-plan button').length).toBeGreaterThanOrEqual(2)
+    expect(protectedText()).toContain('Deploy safely')
   })
 
   it('wraps non-Review task need cards (MergeCard, CircuitBreakerCard, PersonCard) inside ProtectedSurface', async () => {

@@ -24,9 +24,12 @@ import { eventToast, toast } from '@renderer/components/ui/toast'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-import { openInboxItem } from '@renderer/features/inbox/inbox-store'
+import {
+  openInboxItem,
+  openInboxRequest,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
-import { openOverviewDecision, useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
@@ -178,7 +181,7 @@ export function useAppCommands(): void {
         useTasksStore.subscribe(onHydrationUpdate),
         useConnectionStore.subscribe(onHydrationUpdate),
         subscribeHostLists(onHydrationUpdate),
-        useOverviewUiStore.subscribe((state, previous) => {
+        useInboxUiStore.subscribe((state, previous) => {
           // Picking another summary can leave the window on the same page.
           if (state.pendingMessage && state.pendingMessage !== previous.pendingMessage) {
             coordinator.cancel()
@@ -355,10 +358,14 @@ export function useAppCommands(): void {
       },
     })
 
-    const commandSessionId = (sessionId: string, hostId?: string): string => {
-      if (!hostId || hostId === 'self' || hostId === 'local') return rawSessionId(sessionId)
-      const selfId = useHostsStore.getState().status?.self.hostId ?? null
-      const effectiveHost = selfId !== null && hostId === selfId ? null : hostId
+    const commandHostId = (hostId?: string | null): string | null => {
+      if (!hostId || hostId === 'self' || hostId === 'local') return null
+      return hostId === useHostsStore.getState().status?.self.hostId ? null : hostId
+    }
+
+    const commandSessionId = (sessionId: string, hostId?: string | null): string => {
+      const effectiveHost = commandHostId(hostId)
+      if (effectiveHost === null) return rawSessionId(sessionId)
       const scoped = sessionKey(effectiveHost, sessionId)
       return useSessionsStore.getState().byId[scoped] ? scoped : sessionId
     }
@@ -435,14 +442,24 @@ export function useAppCommands(): void {
         case 'open-request':
           coordinator.submit(command)
           break
-        case 'open-overview-request':
+        case 'open-overview-request': {
           coordinator.cancel()
-          openOverviewDecision(
-            commandSessionId(command.sessionId, command.hostId),
-            command.entryId,
-            Boolean(command.enlarge),
-          )
+          const hostId = commandHostId(command.hostId ?? hostOfSessionKey(command.sessionId))
+          const sessionId = commandSessionId(command.sessionId, hostId)
+          const summary = useSessionsStore.getState().byId[sessionId]
+          if (!summary || hostOfSession(summary) !== hostId) {
+            // The island can get ahead of the window's session list. Never open a namesake.
+            coordinator.submit({
+              kind: 'open-session',
+              hostId: hostId ?? 'self',
+              sessionId: rawSessionId(command.sessionId),
+              entryId: command.entryId,
+            })
+            break
+          }
+          openInboxRequest(sessionId, command.entryId, Boolean(command.enlarge))
           break
+        }
         case 'open-inbox-item':
           coordinator.cancel()
           if (
