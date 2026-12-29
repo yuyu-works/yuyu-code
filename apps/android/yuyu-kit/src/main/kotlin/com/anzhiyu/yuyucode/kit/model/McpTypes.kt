@@ -284,8 +284,11 @@ data class McpImportPick(
     val checked: Boolean,
     val copy: Boolean = false,
     val another: Boolean = false,
+    val nameEdited: Boolean = false,
 ) {
     val id: String get() = if (copy) "$rowId#copy" else rowId
+
+    fun rename(value: String) = copy(name = value, nameEdited = true)
 
     companion object {
         fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick {
@@ -319,7 +322,7 @@ object McpImportPlan {
     /** A source switch can keep an edit, including the empty name between keystrokes. */
     fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean {
         val sourceName = row.sources.firstOrNull { it.id == pick.sourceId }?.name ?: row.name
-        return row.nameConflict || pick.copy || !validName(row.name) ||
+        return pick.nameEdited || row.nameConflict || pick.copy || !validName(row.name) ||
             !validName(sourceName) || pick.name != sourceName
     }
 
@@ -333,7 +336,7 @@ object McpImportPlan {
         val previous = row.sources.firstOrNull { it.id == pick.sourceId }
         val chosen = row.sources.firstOrNull { it.id == sourceId }
         val conflict = row.nameConflict || isReservedName(row.name) || (chosen != null && isReservedName(chosen.name))
-        val shouldFollowName = !pick.copy && !conflict && (previous == null || pick.name == previous.name)
+        val shouldFollowName = !pick.nameEdited && !pick.copy && !conflict && (previous == null || pick.name == previous.name)
         return if (shouldFollowName && chosen != null) {
             pick.copy(sourceId = sourceId, name = chosen.name, checked = false)
         } else {

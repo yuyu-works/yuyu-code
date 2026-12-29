@@ -331,12 +331,17 @@ class ArtifactsAndMcpLogicTest {
         )
         val first = McpImportPlan.choose("b", row, McpImportPick.from(row, checked = true))
         assertTrue(McpImportPlan.needsNameField(row, first))
-        val back = McpImportPlan.choose("a", row, first.copy(name = ""))
+        val back = McpImportPlan.choose("a", row, first.rename(""))
         assertTrue(McpImportPlan.needsNameField(row, back))
         assertNull(McpImportPlan.choices(listOf(back), add = true, keptNames = emptyList()))
-        val edited = back.copy(name = "build")
+        var edited = back
+        for (letter in "builder2") {
+            edited = edited.rename(edited.name + letter)
+            assertTrue(McpImportPlan.needsNameField(row, edited))
+            assertEquals(edited.name, McpImportPlan.choose("b", row, edited).name)
+        }
         assertTrue(McpImportPlan.needsNameField(row, edited))
-        assertEquals("build", McpImportPlan.choices(listOf(edited), add = true, keptNames = emptyList())?.single()?.name)
+        assertEquals("builder2", McpImportPlan.choices(listOf(edited), add = true, keptNames = emptyList())?.single()?.name)
     }
 
     @Test

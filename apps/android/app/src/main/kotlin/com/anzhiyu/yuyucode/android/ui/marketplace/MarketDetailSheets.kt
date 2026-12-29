@@ -1587,7 +1587,7 @@ internal fun McpImportSheet(
                         MarketTextField(
                             value = pick.name,
                             onValueChange = { nextName ->
-                                picks = picks.toMutableList().also { it[idx] = pick.copy(name = nextName.lowercase(Locale.ROOT)) }
+                                picks = picks.toMutableList().also { it[idx] = pick.rename(nextName.lowercase(Locale.ROOT)) }
                             },
                             placeholder = "server-name",
                             mono = true,
