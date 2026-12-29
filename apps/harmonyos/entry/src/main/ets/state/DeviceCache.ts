@@ -680,6 +680,7 @@ export class DeviceCache {
   private queuedFlushUpToSeq: number = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private firstSaveAt: number = 0;
+  private retired: boolean = false;
 
   constructor(
     folder: string,
@@ -717,6 +718,7 @@ export class DeviceCache {
   private blockedUsage: Set<string> = new Set();
 
   selectUsageOwner(owner: string): void {
+    if (this.retired) return;
     if (owner === this.usageOwner && this.usageKey) return;
     const switching = this.usageOwner !== undefined && owner !== this.usageOwner;
     this.usageOwner = owner;
@@ -741,7 +743,8 @@ export class DeviceCache {
     const revision = this.projectTreeRevision(hostId);
     const owner = this.usageKey;
     const reset = this.usageResets.get(hostId);
-    const sameHost = (): boolean => owner !== undefined && owner === this.usageKey && revision === this.projectTreeRevision(hostId);
+    const sameHost = (): boolean => !this.retired && owner !== undefined && owner === this.usageKey &&
+      revision === this.projectTreeRevision(hostId);
     const valid = (): boolean => sameHost() && reset === this.usageResets.get(hostId);
     const path = async (): Promise<string> => {
       const key = await owner;
@@ -833,7 +836,7 @@ export class DeviceCache {
   }
 
   private isReadingCurrent(reading: ThreadReading): boolean {
-    return this.generation(reading.hostId) === reading.generation &&
+    return !this.retired && this.generation(reading.hostId) === reading.generation &&
       this.cleared === reading.cleared &&
       this.changeOf(reading.hostId, reading.key) === reading.change;
   }
@@ -955,6 +958,7 @@ export class DeviceCache {
 
   /** Known notes of each saved thread of `hostId`, keyed by raw sessionId; undefined when unreadable. */
   notes(hostId: string): Promise<Map<string, CachedThreadNote> | undefined> {
+    if (this.retired) return Promise.resolve(undefined);
     this.addHostCount(this.busyThreadHosts, hostId, 1);
     return this.enqueue(async (): Promise<Map<string, CachedThreadNote> | undefined> => {
       try {
@@ -1196,6 +1200,7 @@ export class DeviceCache {
   }
 
   private put(key: string, save: PendingSave): void {
+    if (this.retired) return;
     this.pending.set(key, save);
     if (this.firstSaveAt === 0) this.firstSaveAt = Date.now();
     this.schedule();
@@ -1221,6 +1226,7 @@ export class DeviceCache {
 
   // Writes what is waiting now, as before the app is suspended.
   flush(): void {
+    if (this.retired) return;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -1231,6 +1237,14 @@ export class DeviceCache {
   /** Flushes pending saves and waits until every queued disk operation has settled. */
   flushAsync(): Promise<void> {
     this.flush();
+    return this.queue;
+  }
+
+  /** A previous company session can still hold this cache after the next one has opened. */
+  retire(): Promise<void> {
+    this.flush();
+    this.retired = true;
+    this.pictures?.retire();
     return this.queue;
   }
 
@@ -1407,7 +1421,7 @@ export class DeviceCache {
 
   /** Deletes cached threads for the given sessions, voiding pending saves and in-flight read-aheads. */
   removeSessions(hostId: string, sessionIds: ReadonlyArray<string>): void {
-    if (sessionIds.length === 0) return;
+    if (this.retired || sessionIds.length === 0) return;
     const keys: string[] = [];
     const seen = new Set<string>();
     const cachedNotes = this.notesCache.get(hostId);
@@ -1457,6 +1471,7 @@ export class DeviceCache {
 
   // Deletes all this device saved of the host, and what was still waiting to be written.
   remove(hostId: string): void {
+    if (this.retired) return;
     const nextGen = this.generation(hostId) + 1;
     this.generations.set(hostId, nextGen);
     for (const [key, save] of this.pending) {
@@ -1491,6 +1506,7 @@ export class DeviceCache {
 
   // Deletes everything saved, as when the user clears it from Storage settings.
   removeAll(): void {
+    if (this.retired) return;
     const nextCleared = this.cleared + 1;
     this.cleared = nextCleared;
     this.pending.clear();

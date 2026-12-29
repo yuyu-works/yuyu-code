@@ -230,6 +230,9 @@ test('the secrets of a company sign-in are in Asset Store on this device alone, 
   vaultA.remove('signIn');
   assert.equal(vaultA.read('signIn'), null);
   vaultA.write('signIn', 'key-a');
+  store.failure = 24000005;
+  assert.throws(() => VaultClass.purgeScope(dir, scopeA), (error) => error.code === 'storage');
+  store.failure = 0;
   VaultClass.purgeScope(dir, scopeA);
   assert.deepEqual([...keyMap.values()].map((secret) => Buffer.from(secret).toString('utf8')), ['token-b']);
 });
@@ -1100,7 +1103,7 @@ function createWiredInstances(TEAM_INSTANCES = true) {
       if (wired.probeQueue.length > 0) return wired.probeQueue.shift()(origin);
       return { ok: false, error: 'network', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
     },
-    accountAvatarStore: { setUrlAllowed() {}, onInstanceSwitched() {} },
+    accountAvatarStore: { setUrlAllowed() {}, onInstanceSwitched() {}, async pendingDiskWrites() {} },
     resetAccountComputersForInstanceSwitch: () => {},
     setOfficialDiscoveryAllowed: () => {},
     setOwnRelayAllowed: (fn) => { wired.gates.ownRelay = fn; },
@@ -1110,7 +1113,7 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     SecureAccountVault: VaultClass,
     appUpdateStore: { setUpdateCheckAllowed(fn) { wired.gates.updateCheck = fn; }, resetForInstanceSwitch() {} },
     getAppVersionName: () => '0.1.21',
-    botAvatarImageStore: { clearMemory() {} },
+    botAvatarImageStore: { clearMemory() {}, async pendingDiskWrites() {} },
     purgeInstanceCache: () => {},
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
@@ -1507,7 +1510,7 @@ function restart(wired, dir, managed = null) {
 }
 
 /** The teams of the app: what pages are told of them, and what the device keeps. */
-function wireTeams(wired, store, parts = {}, { files, safe } = { files: new MemoryFiles(), safe: new MemorySafe() }) {
+function wireTeams(wired, store, parts = {}, { files, safe } = { files: new MemoryFiles(), safe: new MemorySafe() }, demo = false) {
   const told = new Map();
   const { initializeTeams, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
     ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
@@ -1517,7 +1520,7 @@ function wireTeams(wired, store, parts = {}, { files, safe } = { files: new Memo
     hilog: { warn: (_domain, _tag, _format, line) => { wired.logged.push(line); } },
     setTimeout: (run, delayMs) => setTimeout(run, delayMs).unref(), clearTimeout, ...parts,
   });
-  initializeTeams('/data');
+  initializeTeams('/data', demo);
   void teamDesk()?.setInFront(true);
   return {
     files, safe, told, desk: teamDesk(), openTeam, showComputers, backToMyComputers,
@@ -1684,6 +1687,118 @@ test('removing a server that is not in use takes its teams off the list', async 
   assert.deepEqual([teams.files.find('/record.json').length, teams.safe.keys.size], [1, 1]);
   assert.deepEqual(wired.pinnedRequests, []);
   await until(() => teams.list.join() === 'official* 读书会 online');
+});
+
+test('a removed server is retried at startup without touching the personal account or saved code', async (t) => {
+  const { wired, dir, store, company, teams } = await wiredWithTeams(t, 'yuyu-remove-start-');
+  const scope = kit.storageScopeKeyForInstance(company);
+  const code = join(dir, 'instances', scope, 'checkout', 'main.ts');
+  fs.mkdirSync(dirname(code), { recursive: true });
+  fs.writeFileSync(code, 'keep');
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  teams.safe.isLocked = true;
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(saved().instances.map((item) => item.id), [kit.OFFICIAL_INSTANCE_ID]);
+  assert.deepEqual(saved().pendingRemovals, [scope]);
+  assert.equal(teams.safe.keys.size, 2);
+  teams.safe.isLocked = false;
+  wireTeams(wired, restart(wired, dir), {}, teams, true);
+  await settle();
+  assert.deepEqual(saved().pendingRemovals, [scope]);
+  assert.equal(teams.safe.keys.size, 2);
+  const again = restart(wired, dir);
+  wireTeams(wired, again, {}, teams);
+  await until(() => !saved().pendingRemovals?.length);
+  assert.deepEqual([teams.safe.keys.size, teams.files.find('/record.json').length], [1, 1]);
+  const personal = Buffer.from(kit.OFFICIAL_INSTANCE_ID).toString('hex');
+  assert.equal(teams.files.find('/record.json')[0].startsWith(`teams/${personal}/`), true);
+  assert.equal(fs.readFileSync(code, 'utf8'), 'keep');
+});
+
+test('re-adding a server waits for its cleanup and cannot reopen it after a failed attempt', async (t) => {
+  const { wired, store, company, teams, probe } = await wiredWithTeams(t, 'yuyu-remove-again-');
+  const scope = kit.storageScopeKeyForInstance(company);
+  const probeAgain = async () => {
+    wired.probeQueue.push(() => probe);
+    return store.probeCompanyServer(COMPANY_A_ORIGIN);
+  };
+  const previous = await probeAgain();
+  const confirm = (outcome) => store.confirmAndSelectCompanyServer(outcome, probe.certificate.fingerprintSha256);
+  const paused = heldReply();
+  let waiting = false;
+  teams.files.waits = (step) => {
+    if (!step.startsWith('remove ')) return null;
+    waiting = true;
+    return paused.reply;
+  };
+  const removing = store.removeCompanyServer(company.id);
+  await until(() => waiting);
+  assert.equal(confirm(previous).ok, false);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [scope]);
+  teams.files.fails = (step) => step.startsWith('remove ');
+  paused.send();
+  await removing;
+  const blocked = await probeAgain();
+  assert.equal(blocked.ok && confirm(blocked).ok, false);
+  assert.equal(store.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
+  teams.files.fails = () => false;
+  await addCompany(wired, store, probe, COMPANY_A_ORIGIN);
+  assert.equal(teams.files.find('/record.json').length, 1);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('a failed registry flush does not discard a server or start deleting its files', async (t) => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-flush-');
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let leaves = 0;
+  store.onServerLeaving = async () => { leaves++; };
+  let purges = 0;
+  store.onServerRemoved = async () => { purges++; };
+  store.prefs.flush = async () => { throw new Error('no space'); };
+  assert.equal(await store.removeCompanyServer(company.id), false);
+  assert.equal(leaves, 0);
+  assert.equal(store.activeInstance().id, company.id);
+  assert.equal(purges, 0);
+  assert.equal(store.listInstances().length, 2);
+  assert.equal(restart(wired, dir).listInstances().length, 2);
+});
+
+test('a persisted removal cannot be undone by a switch during revocation or a failed final flush', async (t) => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-final-');
+  assert.equal(store.switchInstance(company.id).ok, true);
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  const during = [];
+  const flush = store.prefs.flush;
+  store.prefs.flush = async () => {
+    during.push(store.switchInstance(company.id).ok);
+    await flush();
+  };
+  store.onServerLeaving = async () => {
+    during.push(store.activeInstance().id, saved().pendingRemovals, store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok);
+  };
+  store.onServerRemoved = async () => { store.prefs.flush = async () => { throw new Error('no space'); }; };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(during, [false, company.id, [company.id], false]);
+  assert.deepEqual(saved().pendingRemovals, [company.id]);
+  const again = restart(wired, dir);
+  const cleared = [];
+  again.onServerRemoved = async (scope) => { cleared.push(scope); };
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+  assert.deepEqual(saved().pendingRemovals ?? [], []);
+});
+
+test('a saved server hidden by policy and the personal service never authorize cleanup', async (t) => {
+  const { wired, dir, company } = await wiredWithCompany(t, 'yuyu-remove-hidden-');
+  const saved = JSON.parse(wired.prefs.get('registryJson'));
+  saved.pendingRemovals = [company.id, kit.OFFICIAL_INSTANCE_ID, '../etc', kit.RECOVERY_INSTANCE_ID];
+  wired.prefs.set('registryJson', JSON.stringify(saved));
+  const store = restart(wired, dir, { kind: 'corrupted' });
+  const cleared = [];
+  store.onServerRemoved = async (scope) => { cleared.push(scope); };
+  await store.retryRemovals();
+  assert.deepEqual(cleared, []);
+  assert.equal(store.listInstances().length, 2);
 });
 
 test('teams are open only on servers that may be used, and once the sign-in is known', async (t) => {
@@ -1980,7 +2095,10 @@ test('company settings for this device close every server unless they can be rea
     // The lock ends with the settings that set it.
     const lifted = start(managedSettings({}));
     assert.equal(lifted.isManagedLocked(), false, label);
+    // Re-adding this server in the next case needs the same cleanup owner as the app.
+    wireTeams(wired, lifted);
     assert.equal(await lifted.removeCompanyServer(saved.id), true, label);
+    assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], [], label);
     assert.deepEqual(official(lifted), open, label);
   }
 

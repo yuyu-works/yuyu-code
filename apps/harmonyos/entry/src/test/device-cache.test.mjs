@@ -6,6 +6,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { PictureStore, PICTURE_CACHE_BYTES, removePictures } from '../main/ets/state/PictureCache.ts';
 
 import {
   DeviceCache,
@@ -168,6 +170,49 @@ async function readAhead(cache, host, id, opts = {}) {
 }
 
 const HOST = 'mac';
+
+test('a company cache retries media cleanup without touching exports, code, or personal files', async (t) => {
+  const dir = makeFolder(t);
+  const scope = 'inst_' + 'a'.repeat(24);
+  const root = join(dir, 'instances', scope);
+  const media = join(root, 'media-tmp', 'movie');
+  const keep = [join(dir, 'media-tmp', 'movie'), join(root, 'exports', 'archive'), join(root, 'code', 'main.ts')];
+  const files = diskFiles();
+  for (const file of [media, ...keep]) files.write(file, 'saved');
+  let locked = true;
+  const fileIo = {
+    access: existsSync, stat: statSync, listFile: readdirSync, rmdir: (path) => rmSync(path, { recursive: true }),
+    unlink(path) {
+      if (locked && path === media) throw new Error('locked');
+      rmSync(path);
+    },
+  };
+  const storage = load('state/DeviceCacheStore.ets', {
+    fileIo, util: { Base64Helper: class {} }, DeviceCache, PictureStore, PICTURE_CACHE_BYTES, removePictures,
+  });
+  storage.initializeDeviceCache(dir);
+  await assert.rejects(storage.purgeInstanceCache(scope));
+  assert.equal(existsSync(media), true);
+  locked = false;
+  await storage.purgeInstanceCache(scope);
+  assert.equal(existsSync(media), false);
+  assert.ok(keep.every((file) => files.read(file) === 'saved'));
+});
+
+test('a retired company cache finishes old writes and never recreates a removed folder', async (t) => {
+  const folder = makeFolder(t);
+  const files = diskFiles();
+  const cache = new DeviceCache(folder, files);
+  const reading = cache.reading(HOST, 's');
+  cache.saveThread(HOST, 's', () => ({ savedAt: 1, thread: makeThread('s') }));
+  await cache.retire();
+  assert.ok(jsonFilesUnder(folder).length > 0);
+  files.remove(folder, true);
+  cache.saveThread(HOST, 's', () => ({ savedAt: 2, thread: makeThread('s') }));
+  assert.equal(await cache.saveReadAhead(HOST, 's', makeThread('s'), reading, listedSummary('s')), false);
+  await cache.flushAsync();
+  assert.equal(existsSync(folder), false);
+});
 
 test('project listings restore by owner and path and disappear with the paired computer', t => {
   const folder = makeFolder(t);

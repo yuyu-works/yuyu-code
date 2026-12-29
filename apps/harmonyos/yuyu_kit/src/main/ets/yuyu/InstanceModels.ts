@@ -98,6 +98,7 @@ export interface InstanceRegistrySnapshot {
   managedInstanceId: string | null;
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
+  pendingRemovals?: string[];
 }
 
 export type OriginParseError =
@@ -167,7 +168,7 @@ export interface UpsertInstanceOk {
 
 export interface UpsertInstanceFail {
   ok: false;
-  error: 'invalid_record' | 'instance_id_changed' | 'managed_locked' | 'limit_reached';
+  error: 'invalid_record' | 'instance_id_changed' | 'managed_locked' | 'limit_reached' | 'cleanup_pending';
 }
 
 export type RegistryRestoreError =
@@ -197,6 +198,7 @@ interface SerializedInstanceRegistry {
   managedInstanceId: string | null;
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
+  pendingRemovals?: string[];
 }
 
 export interface InstanceSwitchTransition {
@@ -1132,6 +1134,7 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
  */
 export class InstanceRegistry {
   private instances: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
+  private readonly removed = new Set<string>();
   private activeId: string = OFFICIAL_INSTANCE_ID;
   private managedInstanceId: string | null = null;
   private managedOrigin: string | null = null;
@@ -1166,7 +1169,17 @@ export class InstanceRegistry {
       managedInstanceId: this.managedInstanceId,
       managedOrigin: this.managedOrigin,
       instances: list,
+      pendingRemovals: this.pendingRemovals(),
     };
+  }
+
+  /** Only an explicit removal can authorize cleanup. A hidden server still owns its files. */
+  pendingRemovals(): string[] {
+    return Array.from(this.removed);
+  }
+
+  finishRemoval(scope: string): void {
+    this.removed.delete(scope);
   }
 
   activeInstance(): SavedInstanceRecord {
@@ -1291,6 +1304,10 @@ export class InstanceRegistry {
     if (this.isManagedLocked() && !this.matchesManagedLock(record)) {
       return { ok: false, error: 'managed_locked' };
     }
+    // A confirmation page can predate the removal or a previous cleanup attempt.
+    if (this.removed.has(storageScopeKeyForInstance(record))) {
+      return { ok: false, error: 'cleanup_pending' };
+    }
     let existingByOriginIdx = -1;
     for (let i = 0; i < this.instances.length; i++) {
       if (this.instances[i].origin === record.origin) {
@@ -1382,6 +1399,7 @@ export class InstanceRegistry {
       }
     }
     this.instances = nextList;
+    this.removed.add(removedScope);
     if (wasActive) {
       this.activeId = OFFICIAL_INSTANCE_ID;
       const official = this.activeInstance();
@@ -1443,6 +1461,7 @@ export class InstanceRegistry {
       managedOrigin: this.managedOrigin,
       instances: this.instances,
     };
+    if (this.removed.size > 0) payload.pendingRemovals = this.pendingRemovals();
     return JSON.stringify(payload);
   }
 
@@ -1488,8 +1507,11 @@ export class InstanceRegistry {
       ? (parsed['managedOrigin'] as string).trim() : null;
 
     const validCompanies: SavedInstanceRecord[] = [];
+    const savedIds = new Set<string>([rawActive, rawManaged ?? '']);
     let droppedCorrupted = 0;
     for (let i = 0; i < listRaw.length; i++) {
+      const id = asObj(listRaw[i] as Object)?.['id'];
+      if (typeof id === 'string') savedIds.add(id.trim());
       const rec = parseStoredInstanceRecord(listRaw[i] as Object);
       if (rec === null) {
         droppedCorrupted++;
@@ -1525,6 +1547,17 @@ export class InstanceRegistry {
       pushIfRoom(validCompanies[i]);
     }
 
+    const pending: string[] = [];
+    const removed = parsed['pendingRemovals'];
+    if (removed !== undefined) {
+      if (!Array.isArray(removed)) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      for (let i = 0; i < removed.length; i++) {
+        const scope = removed[i] as Object;
+        // A malformed record or an older registry may also name a saved or managed server.
+        if (typeof scope !== 'string' || !/^inst_[0-9a-f]{24}$/.test(scope)) continue;
+        if (!savedIds.has(scope)) pending.push(scope);
+      }
+    }
     const loaded: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
     for (let i = 0; i < prioritized.length; i++) {
       loaded.push(prioritized[i]);
@@ -1534,6 +1567,7 @@ export class InstanceRegistry {
       managedInstanceId: rawManaged && rawManaged.length > 0 ? rawManaged : null,
       managedOrigin: rawManagedOrigin && rawManagedOrigin.length > 0 ? rawManagedOrigin : null,
       instances: loaded,
+      pendingRemovals: pending,
     });
 
     if (this.recoveryPending || (rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive)) {
@@ -1557,6 +1591,10 @@ export class InstanceRegistry {
       }
     }
     this.instances = next;
+    this.removed.clear();
+    for (const scope of snap.pendingRemovals ?? []) {
+      if (/^inst_[0-9a-f]{24}$/.test(scope) && this.findById(scope) === null) this.removed.add(scope);
+    }
     let restoredOrigin: string | null = null;
     if (snap.managedOrigin !== undefined && snap.managedOrigin !== null && snap.managedOrigin.trim().length > 0) {
       const check = canonicalizeCompanyServerOrigin(snap.managedOrigin);

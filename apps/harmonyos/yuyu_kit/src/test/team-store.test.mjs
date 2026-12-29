@@ -218,6 +218,24 @@ test('removing a server takes the teams of every account with it and no others',
   assert.equal((await kept.store.read(kept.teamId)).hasLostKeys, false);
 });
 
+test('a locked team key stays discoverable for retry while other accounts are cleared', async () => {
+  const { files, safe, store, teamId } = await savedPhone();
+  const locked = [...safe.keys.keys()][0];
+  const other = await savedPhone({ files, safe });
+  const forget = safe.forget.bind(safe);
+  safe.forget = async (name) => {
+    if (name === locked) throw new Error('locked');
+    await forget(name);
+  };
+  await assert.rejects(TeamStore.forgetServer(files, safe, SERVER));
+  assert.deepEqual(await store.teams(), [teamId]);
+  assert.deepEqual(await other.store.teams(), []);
+  assert.deepEqual([...safe.keys.keys()], [locked]);
+  safe.forget = forget;
+  await TeamStore.forgetServer(files, safe, SERVER);
+  assert.deepEqual([files.all.size, safe.keys.size], [0, 0]);
+});
+
 test('only an ID gets into a path', async () => {
   const { store, files } = await savedPhone();
   files.log = [];

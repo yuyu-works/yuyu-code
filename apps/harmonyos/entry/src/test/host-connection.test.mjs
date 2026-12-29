@@ -2425,7 +2425,8 @@ function pairedFixtureForUI(parity, ...records) {
   const f = storeFixture(parity);
   f.regions.onStateChange = () => {};
   const Tag = { ALIAS: 'alias', DATA_LABEL_NORMAL_1: 'group', DATA_LABEL_NORMAL_2: 'data', DATA_LABEL_NORMAL_3: 'version', SECRET: 'secret',
-    ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return' };
+    ACCESSIBILITY: 'accessibility', SYNC_TYPE: 'sync', CONFLICT_RESOLUTION: 'conflict', RETURN_TYPE: 'return',
+    RETURN_LIMIT: 'limit', RETURN_OFFSET: 'offset' };
   const NOT_FOUND = 24000002;
   const rows = new Map();
   const missing = () => Object.assign(new Error('not found'), { code: NOT_FOUND });
@@ -2434,6 +2435,16 @@ function pairedFixtureForUI(parity, ...records) {
     Tag, ReturnType: { ATTRIBUTES: 0, ALL: 1 }, ErrorCode: { NOT_FOUND }, Accessibility: {}, SyncType: {}, ConflictResolution: { THROW_ERROR: 1, OVERWRITE: 0 },
     async query(query) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
+      if (query.has(Tag.RETURN_LIMIT)) {
+        assert.equal(query.get(Tag.RETURN_TYPE), asset.ReturnType.ATTRIBUTES);
+        const offset = query.get(Tag.RETURN_OFFSET) ?? 0;
+        return [...rows.keys()].slice(offset, offset + query.get(Tag.RETURN_LIMIT)).map((alias) => ({
+          get(tag) {
+            assert.equal(tag, Tag.ALIAS);
+            return kit.utf8Encode(alias);
+          },
+        }));
+      }
       const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
       const found = [...rows.values()].filter(row => (!query.has(Tag.ALIAS) || alias(row) === alias(query)) && row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group);
       if (found.length === 0) throw missing();
@@ -2454,7 +2465,7 @@ function pairedFixtureForUI(parity, ...records) {
       if (f.locked) throw Object.assign(new Error('locked'), { code: 24000005 });
       if (!query.has(Tag.ALIAS)) {
         const group = kit.utf8Decode(query.get(Tag.DATA_LABEL_NORMAL_1));
-        assert.equal(group, 'yuyu.pending-pairing.v1');
+        assert.ok(f.allowedRemovalGroups.has(group), group);
         for (const [key, row] of rows) {
           if (row.has(Tag.DATA_LABEL_NORMAL_1) && kit.utf8Decode(row.get(Tag.DATA_LABEL_NORMAL_1)) === group) rows.delete(key);
         }
@@ -2464,12 +2475,15 @@ function pairedFixtureForUI(parity, ...records) {
     },
     async update(query, attributes) { for (const [tag, value] of attributes) rows.get(alias(query)).set(tag, value); },
   };
-  const deps = { ...kit, IOS_PARITY_UI: parity, asset, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
+  const { removeCompanyAliases } = load('state/CompanyAssets.ets', { asset, utf8Encode: kit.utf8Encode });
+  const deps = { ...kit, IOS_PARITY_UI: parity, asset, removeCompanyAliases, registerHarmonyCrypto() {}, HarmonyTransportDialer: class {}, relayRegions: f.regions };
   const code = source('state/LiveHost.ets').replace(/^\{ LiveHostCallbacks[^\n]*\n/m, '');
   const storage = new Function(...Object.keys(deps),
     code + '\nreturn { LiveHost, currentHostStorageScope, setHostStorageScope };')(...Object.values(deps));
   f.currentHostStorageScope = storage.currentHostStorageScope;
   f.setHostStorageScope = storage.setHostStorageScope;
+  f.purgeScopeHosts = storage.LiveHost.purgeScopeHosts;
+  f.allowedRemovalGroups = new Set(['yuyu.pending-pairing.v1']);
   for (const name of ['loadPairedHosts', 'savePairedHost', 'updatePairedHost', 'forgetHost', 'pairingKey', 'beginPairingReview', 'clearPairingReview']) f.LiveHost[name] = storage.LiveHost[name];
   f.connected = [];
   f.store.reconnect = async id => { f.connected.push(f.store.savedHosts.get(id).name); };
@@ -2499,6 +2513,28 @@ function pairedFixtureForUI(parity, ...records) {
   for (const record of records) f.put(record.id, JSON.stringify(record));
   return f;
 }
+
+test('a company host cleanup reports storage failures and also clears its isolated damaged copies', async () => {
+  const f = pairedFixture(desk);
+  const scope = kit.computeInstanceScopeKey('https://corp.example', '550e8400-e29b-41d4-a716-446655440010');
+  const alias = `yuyu.inst.${scope}.host.${desk.id}`;
+  f.allowedRemovalGroups.add(`yuyu.inst.${scope}.paired-host.v1`);
+  const other = `yuyu.inst.${scope}.damaged-host-other.${desk.id}`;
+  f.rows.set(other, new Map());
+  f.rows.set(`yuyu.inst.${scope}.damaged-host.${travel.id}`, new Map());
+  f.rows.set(alias, new Map([
+    ['alias', kit.utf8Encode(alias)], ['group', kit.utf8Encode(`yuyu.inst.${scope}.paired-host.v1`)],
+    ['data', kit.utf8Encode('{broken')],
+  ]));
+  f.setHostStorageScope(scope);
+  assert.deepEqual((await f.LiveHost.loadPairedHosts()).copied, [desk.id]);
+  f.setHostStorageScope('official');
+  f.locked = true;
+  await assert.rejects(f.purgeScopeHosts(scope));
+  f.locked = false;
+  await f.purgeScopeHosts(scope);
+  assert.deepEqual([...f.rows.keys()], [`kettu.host.${desk.id}`, other]);
+});
 
 test('wide computer choice survives two restores of the same two records at different times', async t => {
   let now = 10000;

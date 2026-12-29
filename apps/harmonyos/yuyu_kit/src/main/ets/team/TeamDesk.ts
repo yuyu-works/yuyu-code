@@ -242,6 +242,7 @@ export class TeamDesk {
     this.chosen.set(server.scope, teamId);
     this.tell();
     return this.inOrder('saving a choice', async (): Promise<void> => {
+      if (!this.servers.some((current: TeamServer): boolean => current.scope === server.scope)) return;
       const { accountId } = await this.lastUse(server.scope);
       await this.saveUse(server.scope, accountId);
     });
@@ -477,14 +478,22 @@ export class TeamDesk {
 
   /** Destroys everything there is of the teams on a server that the app no longer knows. */
   forget(scope: string): Promise<void> {
-    return this.inOrder('forgetting a server', async (): Promise<void> => {
+    this.servers = this.servers.filter((server: TeamServer): boolean => server.scope !== scope);
+    const removing = this.tail.then(async (): Promise<void> => {
       this.letGo(scope);
       this.uses.delete(scope);
       this.unsaved.delete(scope);
       this.chosen.delete(scope);
+      const prefix = JSON.stringify([scope]).slice(0, -1) + ',';
+      for (const key of this.restores.keys()) {
+        if (key.startsWith(prefix)) this.restores.delete(key);
+      }
       await this.ending.get(scope);
       await TeamStore.forgetServer(this.options.files, this.options.safe, scope);
     });
+    // Keep the queue usable but let the registry know a later attempt is needed.
+    this.tail = this.attempt('forgetting a server', removing);
+    return removing;
   }
 
   private inOrder(what: string, run: () => Promise<void>): Promise<void> {

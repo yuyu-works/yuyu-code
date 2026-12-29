@@ -170,6 +170,7 @@ export type CompanyProbeErrorCode =
   | 'official_domain'
   | 'managed_locked'
   | 'limit_reached'
+  | 'cleanup_pending'
   | 'network'
   | 'timeout'
   | 'invalid_certificate'
@@ -231,7 +232,7 @@ export function emptyInstanceSnapshot(): InstanceViewSnapshot {
   };
 }
 
-/** The outcome of a check that ended before any request went out. */
+/** The outcome of a check refused by a local rule. */
 function refusedProbe(
   error: CompanyProbeErrorCode,
   origin: string,
@@ -285,6 +286,8 @@ export class InstanceStore {
   private serverReachability: CompanyServerReachability = 'unknown';
   private certAlert: RuntimeCertificateAlert | null = null;
   private leavingId: string = '';
+  private readonly clearing = new Map<string, Promise<void>>();
+  private removalWrites: Promise<void> = Promise.resolve();
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -729,6 +732,13 @@ export class InstanceStore {
         policy: null,
       };
     }
+    // Finish a previous removal before a confirmation can open its vault again.
+    if (this.registry.pendingRemovals().includes(previewRecord.id)) {
+      await this.retryRemoval(previewRecord.id);
+      if (this.registry.pendingRemovals().includes(previewRecord.id)) {
+        return refusedProbe('cleanup_pending', validOrigin, '');
+      }
+    }
     const policy = evaluateInstancePolicy(previewRecord, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
       managedPolicy: this.managedPolicy ?? undefined,
@@ -759,6 +769,9 @@ export class InstanceStore {
     userItFingerprint: string,
     nowMs: number = Date.now(),
   ): ConfirmCompanyServerResult {
+    if (this.leavingId !== '') {
+      return { ok: false, error: 'cleanup_pending', record: null, policy: null };
+    }
     if (this.managedCorrupted) {
       return { ok: false, error: 'managed_policy_corrupted', record: null, policy: null };
     }
@@ -840,6 +853,7 @@ export class InstanceStore {
 
   /** Records a successful certificate re-check when the saved certificate is unchanged (no re-paste required). */
   acknowledgeUnchangedCertificate(probe: CompanyServerProbeOutcome, nowMs: number = Date.now()): boolean {
+    if (this.leavingId !== '') return false;
     if (this.managedCorrupted || !probe.ok || probe.existing === null || probe.certificate === null || probe.discovery === null) {
       return false;
     }
@@ -894,7 +908,7 @@ export class InstanceStore {
   /** Switches active server instance (Official Hosted or a saved Company Server). */
   switchInstance(id: string): InstanceSwitchTransition {
     const previousActive = this.registry.activeInstance();
-    if (this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
+    if (this.leavingId !== '' || this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
       return {
         ok: false,
         error: 'managed_locked',
@@ -931,47 +945,107 @@ export class InstanceStore {
 
   /** Removes a saved company server and purges its isolated vault, hosts, discovery links, and cache. */
   async removeCompanyServer(id: string): Promise<boolean> {
-    if (!this.mayRemove(id)) {
+    if (!TEAM_INSTANCES || this.leavingId !== '' || !this.mayRemove(id)) {
       return false;
     }
-    const leaving = this.registry.activeInstance();
-    if (this.onServerLeaving !== null && leaving.id === id) {
-      // Only the server in use can be asked for anything, and only as long as the sign-in there is good.
-      this.leavingId = id;
-      this.publish();
-      await this.onServerLeaving(storageScopeKeyForInstance(leaving));
+    // Keep other registry writers out until the old session has finished leaving.
+    this.leavingId = id;
+    this.publish();
+    try {
+      if (!await this.recordRemoval(id, true)) return false;
+    } finally {
       this.leavingId = '';
       this.publish();
-      if (!this.mayRemove(id)) {
-        return false;
-      }
     }
-    const previousActive = this.registry.activeInstance();
-    if (previousActive.id === id && previousActive.mode === 'self-hosted') {
-      leaveActiveSelfHostedAccount();
+    await this.retryRemoval(id);
+    return true;
+  }
+
+  /** Runs once the team store and all other owners are ready. Never infer removal from the visible list. */
+  async retryRemovals(): Promise<void> {
+    if (!TEAM_INSTANCES) return;
+    for (const scope of this.registry.pendingRemovals()) await this.retryRemoval(scope);
+  }
+
+  private retryRemoval(scope: string): Promise<void> {
+    const pending = this.clearing.get(scope);
+    if (pending !== undefined) return pending;
+    const work = this.purgeRemoved(scope).finally((): void => { this.clearing.delete(scope); });
+    this.clearing.set(scope, work);
+    return work;
+  }
+
+  private async purgeRemoved(scope: string): Promise<void> {
+    if (!TEAM_INSTANCES || !this.registry.pendingRemovals().includes(scope) ||
+      this.registry.findById(scope) !== null || this.openScopeKey === scope) return;
+    // Independent stores can make progress while another is locked. Every operation is idempotent.
+    let done = true;
+    try { SecureAccountVault.purgeScope(this.filesDir, scope); } catch { done = false; }
+    try { await LiveHost.purgeScopeHosts(scope); } catch { done = false; }
+    try { await ownRelayDiscoveryStore.purgeScope(scope); } catch { done = false; }
+    // An old avatar save may already be renaming the file when the switch invalidates its owner.
+    try { await accountAvatarStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
+    try { await botAvatarImageStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
+    try { await purgeInstanceCache(scope); } catch { done = false; }
+    if (this.onServerRemoved === null) return;
+    try { await this.onServerRemoved(scope); } catch { done = false; }
+    if (done) await this.recordRemoval(scope, false);
+  }
+
+  private recordRemoval(scope: string, starting: boolean): Promise<boolean> {
+    const result = this.removalWrites.then((): Promise<boolean> => this.writeRemoval(scope, starting));
+    this.removalWrites = result.then((): void => {}, (): void => {});
+    return result;
+  }
+
+  /** The registry and its retry list share a single value. A failed flush must leave both unchanged. */
+  private async writeRemoval(scope: string, starting: boolean): Promise<boolean> {
+    const prefs = this.prefs;
+    if (prefs === undefined) return false;
+    const before = this.registry.serialize();
+    const next = new InstanceRegistry(this.registry.snapshot());
+    if (starting) {
+      if (!this.mayRemove(scope) || !next.remove(scope).removed) return false;
+    } else {
+      if (!next.pendingRemovals().includes(scope)) return false;
+      next.finishRemoval(scope);
     }
-    const result = this.registry.remove(id);
-    if (!result.removed) {
+    const updated = next.serialize();
+    let saved = false;
+    try {
+      prefs.putSync(KEY_REGISTRY_JSON, updated);
+      await prefs.flush();
+      // A switch while finishing cleanup can write the old retry list even if it picked the same server.
+      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && this.registry.serialize() === before &&
+        (!starting || this.mayRemove(scope));
+    } catch {
+      // getSync can still see an unflushed value. Replace it before another preference is written.
+    }
+    if (!saved) {
+      this.persistRegistry();
       return false;
     }
-    if (this.certAlert !== null && this.certAlert.recordId === id) {
-      this.certAlert = null;
+    if (!starting) {
+      this.registry.finishRemoval(scope);
+      return true;
     }
-    this.observedPolicyVersions.delete(id);
-    this.persistRegistry();
-
-    // Purge all isolated per-instance data for the removed scope.
-    SecureAccountVault.purgeScope(this.filesDir, result.removedScope);
-    purgeInstanceCache(result.removedScope);
-    await LiveHost.purgeScopeHosts(result.removedScope);
-    await ownRelayDiscoveryStore.purgeScope(result.removedScope);
-    await this.onServerRemoved?.(result.removedScope);
-
-    if (result.transition !== null) {
-      this.applyActiveScope(true);
+    if (this.registry.activeInstance().id === scope) {
+      // No remote revocation before the local removal is durable. The account still belongs to this server.
+      if (this.onServerLeaving !== null && this.openScopeKey === scope) {
+        try {
+          await this.onServerLeaving(scope);
+        } catch {
+          // Revocation is best effort. The confirmed removal still has to clear this phone.
+        }
+      }
+      leaveActiveSelfHostedAccount();
     }
-    this.publish();
-    return true;
+    const removed = this.registry.remove(scope);
+    if (this.certAlert?.recordId === scope) this.certAlert = null;
+    this.observedPolicyVersions.delete(scope);
+    // Retire writers before deleting data, including those attached to the selected server.
+    if (removed.transition !== null) this.applyActiveScope(true);
+    return removed.removed;
   }
 
   reportRuntimeCertificateChange(

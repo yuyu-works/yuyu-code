@@ -179,7 +179,7 @@ export default class EntryAbility extends UIAbility {
     initializeAccount(this.context.filesDir);
     crashReports.start(this.context.filesDir, launchParam);
     initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
-    initializeTeams(this.context.filesDir);
+    initializeTeams(this.context.filesDir, TEAM_INSTANCES && this.isDemoLaunch(want));
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.observeFoldStatus();
@@ -570,19 +570,15 @@ export default class EntryAbility extends UIAbility {
     return out;
   }
 
+  private isDemoLaunch(want: Want): boolean {
+    if (!BuildProfile.DEBUG || want.parameters === undefined) return false;
+    const flag = want.parameters['kettu_demo'];
+    return flag === true || flag === 'true' || flag === 1;
+  }
+
   private captureDemoLaunch(want: Want): void {
-    if (!BuildProfile.DEBUG) {
-      return;
-    }
     const params = want.parameters;
-    if (params === undefined) {
-      return;
-    }
-    const rawFlag = params['kettu_demo'];
-    const enabled = rawFlag === true || rawFlag === 'true' || rawFlag === 1;
-    if (!enabled) {
-      return;
-    }
+    if (params === undefined || !this.isDemoLaunch(want)) return;
     this.demoSeq += 1;
     const rawTextSize = params['kettu_demo_text_size'];
     const parsedTextSize = typeof rawTextSize === 'number' ? rawTextSize :

@@ -363,14 +363,28 @@ export class TeamStore {
   /** Destroys what there is of every team on a server, whoever was signed in to it. */
   static async forgetServer(files: TeamFiles, safe: TeamSafe, server: string): Promise<void> {
     const folder = TeamStore.folderOf(server);
+    let incomplete = false;
     for (const accountId of await files.list(folder)) {
       if (isTeamUuid(accountId)) {
         const store = new TeamStore(files, safe, server, accountId);
-        for (const teamId of await store.teams()) {
-          await store.forget(teamId);
+        let teams: string[];
+        try {
+          teams = await store.teams();
+        } catch {
+          incomplete = true;
+          continue;
+        }
+        for (const teamId of teams) {
+          try {
+            await store.forget(teamId);
+          } catch {
+            // Its directory is also the index of the key to retry once the store is available.
+            incomplete = true;
+          }
         }
       }
     }
+    if (incomplete) throw new TeamStoreError('unreadable');
     await files.remove(folder);
   }
 
