@@ -3282,6 +3282,7 @@
     "more": "More",
     "rename": "Rename",
     "keep": "Turn into a session",
+    "keepReadOnly": "Turning this read-only chat into a session uses the main chat’s permissions. Review the mode in the permissions menu and choose “Match main chat” first.",
     "delete": "Delete",
     "hide": "Hide",
     "waiting": "Needs you",
