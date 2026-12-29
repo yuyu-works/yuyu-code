@@ -20,6 +20,7 @@ import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { addComment } from '@renderer/stores/reply-comments'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useBotSideQuestions } from '@renderer/stores/sides'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
@@ -215,14 +216,18 @@ export function ReplyToSelection({
     setPassage(null)
   }
 
-  // A sub-agent's page or a Bot chat without SidePanelArea has no side chat.
+  const botQuestions = useBotSideQuestions(sessionId)
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const inSide = useSideChat() !== null
   const sideOn = useSessionsStore((s) => {
     const origin = s.byId[sessionId]?.origin
-    return sidePanelAvailable && !inSide && origin !== 'subagent' && origin !== 'bot_main'
+    return (
+      !inSide &&
+      origin !== 'subagent' &&
+      (origin === 'bot_main' ? botQuestions : sidePanelAvailable)
+    )
   })
   const { hostId } = useSessionHost(sessionId)
   const actions = useSlotActions('message.action', {
