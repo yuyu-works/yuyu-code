@@ -1699,7 +1699,6 @@ private fun TabletMainShell(
                 hostName = hostState?.name,
             )
         }
-        is AppRoute.Overview -> TabletColumn3Context.None
         else -> TabletColumn3Context.None
     }
 
@@ -2126,15 +2125,6 @@ private fun TabletMainShell(
                         embedded = true,
                     )
                 }
-            },
-            overviewDetailContent = { sel ->
-                InboxView(
-                    app = app,
-                    hostId = sel.hostId,
-                    parentId = sel.parentId,
-                    onBack = { workbenchState.close() },
-                    onNavigate = onNavigate,
-                )
             },
         )
 
