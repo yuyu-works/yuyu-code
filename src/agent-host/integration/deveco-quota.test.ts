@@ -4,7 +4,7 @@ import { t } from '../i18n'
 import { parseDevEcoQuota } from '../vendor-usage/deveco-quota'
 
 const quota = { enabled: true, total: 100, used: 25 }
-const account = { kind: 'account', label: t('usageRead.deveco.account'), email: null }
+const account = { kind: 'external', label: t('usageRead.deveco.account'), email: null }
 const reset = Date.UTC(2026, 10, 13, 10)
 
 beforeAll(() => {

@@ -19,7 +19,8 @@ export function parseDevEcoQuota(value: unknown): VendorUsage | null {
   const body = object(value)
   if (!body) throw new Error(t('agent.unknownUsageReply'))
   const usage: VendorUsage = {
-    account: { kind: 'account', label: t('usageRead.deveco.account'), email: null },
+    // This is a sign-in method. An account label would be shown as a subscription plan.
+    account: { kind: 'external', label: t('usageRead.deveco.account'), email: null },
     limits: [],
     balances: [],
   }

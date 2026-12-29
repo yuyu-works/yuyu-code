@@ -37,29 +37,35 @@ function waitForServer(server: ChildProcess, url: string, signal: AbortSignal): 
   })
 }
 
-async function stopServer(server: ChildProcess, quitting: boolean): Promise<void> {
-  if (!server.pid || server.exitCode !== null || server.signalCode !== null) return
-  const pid = server.pid
-  const exited = new Promise<void>((resolve) => server.once('exit', () => resolve()))
+async function stopServer(
+  server: ChildProcess,
+  closed: Promise<void>,
+  quitting: boolean,
+): Promise<void> {
+  const { pid } = server
+  if (!pid) return
   if (process.platform === 'win32') {
-    // Both the batch shim and a Node entry script can have a child running the actual server.
-    await processControl('win32').taskkill([pid], { quitting }).catch(() => {})
-    if (server.exitCode === null && server.signalCode === null) server.kill()
-    await exited
-    return
+    // Both a batch shim and a Node entry script can have a child running the actual server.
+    if (server.exitCode === null && server.signalCode === null) {
+      await processControl('win32')
+        .taskkill([pid], { quitting })
+        .catch(() => {})
+      if (server.exitCode === null && server.signalCode === null) server.kill()
+    }
+    return closed
   }
 
-  // The launcher and native executable share a private process group.
-  const kill = (signal: NodeJS.Signals): void => {
+  // The launcher can exit first. Its child still holds stdout and shares its private group.
+  const killGroup = (signal: NodeJS.Signals): void => {
     try {
       process.kill(-pid, signal)
     } catch {
-      server.kill(signal)
+      // The group has already exited.
     }
   }
-  kill('SIGTERM')
-  const force = setTimeout(() => kill('SIGKILL'), 750)
-  await exited
+  killGroup('SIGTERM')
+  const force = setTimeout(() => killGroup('SIGKILL'), 750)
+  await closed
   clearTimeout(force)
 }
 
@@ -84,7 +90,10 @@ export async function readDevEcoQuota(
       delete childEnv[key]
     }
   }
-  const cwd = await mkdtemp(path.join(os.tmpdir(), 'deveco-quota-'))
+  const timeout = AbortSignal.timeout(Math.min(12_000, options.timeoutMs ?? 12_000))
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'deveco-quota-')).catch(() => {
+    throw new Error(t('usageRead.deveco.unavailable'))
+  })
   try {
     if (options.signal?.aborted) throw new Error(t('usageRead.deveco.exited'))
     let server: ChildProcess
@@ -111,15 +120,20 @@ export async function readDevEcoQuota(
     const stop = new AbortController()
     server.on('error', () => stop.abort())
     server.once('exit', () => stop.abort())
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 12_000)
+    server.stdout!.on('error', () => stop.abort())
+    const closed = new Promise<void>((resolve) => server.once('close', () => resolve()))
     const signal = AbortSignal.any([
       stop.signal,
       timeout,
       ...(options.signal ? [options.signal] : []),
     ])
+    const checkStopped = (): void => {
+      if (timeout.aborted) throw new Error(t('usageRead.deveco.timedOut'))
+      if (signal.aborted) throw new Error(t('usageRead.deveco.exited'))
+    }
     try {
       await waitForServer(server, url, signal)
-      signal.throwIfAborted()
+      checkStopped()
       const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
       const response = await loopbackFetch(`${url}/stats/quota`, {
         signal,
@@ -141,14 +155,15 @@ export async function readDevEcoQuota(
       }
       return parseDevEcoQuota(body)
     } catch (error) {
-      if (timeout.aborted) throw new Error(t('usageRead.deveco.timedOut'))
-      if (signal.aborted) throw new Error(t('usageRead.deveco.exited'))
+      checkStopped()
       throw error
     } finally {
       stop.abort()
-      await stopServer(server, Boolean(options.signal?.aborted))
+      await stopServer(server, closed, Boolean(options.signal?.aborted))
     }
   } finally {
-    await rm(cwd, { force: true, recursive: true, maxRetries: 3 })
+    await rm(cwd, { force: true, recursive: true, maxRetries: 3 }).catch(() => {
+      throw new Error(t('usageRead.deveco.unavailable'))
+    })
   }
 }

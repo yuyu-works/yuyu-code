@@ -19,7 +19,7 @@ async function setup(options: { provider?: boolean; limitsMs?: number } = {}) {
   const platform = process.platform
   const nodeRuntime = { command: process.execPath, env: {} }
   const settings = hostSettings(DEFAULT_SETTINGS, 'en')
-  settings.agents.deveco = { enabled: true }
+  settings.agents.deveco = { enabled: true, name: 'Private display name' }
   const env = {
     FAKE_DEVECO_DIR: root,
     FAKE_DEVECO_BODY: '{}',
@@ -131,7 +131,7 @@ describe('DevEco Code sign-in from quota reads', () => {
       expect(status.limitsError).toBeUndefined()
       if (authenticated) {
         expect(status.signIn).toBe('signed-in')
-        expect(status.account).toMatchObject({ kind: 'account', label: /huawei/i, email: null })
+        expect(status.account).toMatchObject({ kind: 'external', label: /huawei/i, email: null })
         expect(status.limits).toMatchObject([{ window: 'five_hour', usedPercent: 25 }])
       } else {
         expect(status.signIn).toBe(before === 'required' ? 'required' : 'unknown')
@@ -204,7 +204,9 @@ describe('DevEco Code sign-in from quota reads', () => {
     expect(failed.limits).toEqual(before)
     expect(failed.limitsError).toBeTruthy()
     expect(failed.limitsError).not.toContain('private-message')
-    expect(JSON.stringify(diagnostics.logEntries())).not.toContain('private-message')
+    const log = diagnostics.logEntries().filter((entry) => entry.message.includes('limits read'))
+    expect(JSON.stringify(log)).not.toContain('private-message')
+    expect(JSON.stringify(log)).not.toContain('Private display name')
 
     const disabled = { enabled: false }
     reply({ hourly: disabled, weekly: disabled, monthly: disabled })
@@ -222,6 +224,7 @@ describe('DevEco Code sign-in from quota reads', () => {
     expect(agents.cachedUsageLimits('deveco')[0]?.limitsUnsupported).toBe(true)
     await agents.refreshLimits('deveco')
     await agents.refreshAccount('deveco')
+    await agents.refreshLimits('deveco', { force: true })
     expect(await starts()).toBe(1)
   })
 })

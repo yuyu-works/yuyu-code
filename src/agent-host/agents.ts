@@ -3495,7 +3495,8 @@ export class AgentManager {
         }
         this.usageLimits.refreshLimits(slot.id).catch((error: unknown) => {
           const message = (error as Error).message
-          this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
+          const name = slot.def.id === 'deveco' ? slot.def.name : slot.name
+          this.deps.diagnostics.log('warn', `${name}: the plan limits read failed: ${message}`)
         })
       }
       this.refreshProviderStates()
@@ -7737,9 +7738,10 @@ export class AgentManager {
         await this.usageLimits
           .refreshLimits(agentId, { force: force || afterSignIn })
           .catch((error: unknown) => {
+            const name = viaQuota ? slot.def.name : slot.name
             this.deps.diagnostics.log(
               'warn',
-              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
+              `${name}: the plan limits read failed: ${agentError(error).message}`,
             )
           })
       }

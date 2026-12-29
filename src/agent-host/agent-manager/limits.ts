@@ -545,11 +545,10 @@ export class UsageLimits {
       const usage = await readDevEcoQuota(command.command, args, env, {
         platform: this.host.deps.platform,
         signal: abort.signal,
-        timeoutMs: Math.min(12_000, this.host.timings.limitsReadMs),
+        timeoutMs: this.host.timings.limitsReadMs,
       })
-      if (abort.signal.aborted || readForOther(slot, epoch) || this.host.isOfficialDisabled(slot.id)) {
-        return
-      }
+      if (abort.signal.aborted || readForOther(slot, epoch)) return
+      if (this.host.isOfficialDisabled(slot.id)) return
       if (usage === 'unsupported') {
         slot.limitsUnsupported = true
         slot.devEcoUnsupportedVersion = runningVersion(slot)

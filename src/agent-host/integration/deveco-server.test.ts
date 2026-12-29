@@ -114,6 +114,18 @@ describe('DevEco Code quota server', () => {
     expectStopped((await starts(dir))[0])
   })
 
+  it('stops the server even if its launcher exits first', async () => {
+    const dir = await tempFolder('deveco-')
+    await read(dir, { FAKE_DEVECO_MODE: 'launcher' })
+    const [child] = await starts(dir)
+    try {
+      await vi.waitFor(() => expectStopped(child))
+    } catch (error) {
+      process.kill(child.pid, 'SIGKILL')
+      throw error
+    }
+  })
+
   it('stops the server when shutdown interrupts a pending request', async () => {
     const dir = await tempFolder('deveco-')
     const shutdown = new AbortController()
