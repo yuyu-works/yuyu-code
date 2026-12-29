@@ -1857,12 +1857,8 @@ export class FilesService {
             const { hash, size } = expectedStamp
             if (hash !== undefined) {
               try {
-                const real = await this.resolveInside(root, relative)
                 const target = this.paths.join(parent, nameOf(relative))
-                if (this.lockKey(real) !== this.lockKey(target)) return false
-                const info = await this.entryStat(target, relative)
-                if (!info.isFile() || info.size !== size) return false
-                return await this.matchesVersion(real, relative, hash, size)
+                return await this.matchesExport(root, relative, target, { size, hash })
               } catch (error) {
                 if (error instanceof HostError && error.code === 'not_found') return false
                 throw error
@@ -1887,24 +1883,31 @@ export class FilesService {
   ): Promise<void> {
     const relative = this.editable(relativePath)
     const target = await this.entry(root, relative)
+    if (await this.matchesExport(root, relative, target, expected)) await unlink(target)
+  }
+
+  /** A slow read may finish on a file an editor has already replaced. Recheck the entry last. */
+  private async matchesExport(
+    root: string,
+    relative: string,
+    target: string,
+    expected: { mtime?: number; size: number; hash: string },
+  ): Promise<boolean> {
     const before = await this.entryStat(target, relative)
-    if (!before.isFile() || before.mtimeMs !== expected.mtime || before.size !== expected.size) {
-      return
-    }
+    if (!before.isFile() || before.size !== expected.size) return false
+    if (expected.mtime !== undefined && before.mtimeMs !== expected.mtime) return false
     const real = await this.resolveInside(root, relative)
-    if (this.lockKey(real) !== this.lockKey(target)) return
-    if (!(await this.matchesVersion(real, relative, expected.hash, expected.size))) return
+    if (this.lockKey(real) !== this.lockKey(target)) return false
+    if (!(await this.matchesVersion(real, relative, expected.hash, expected.size))) return false
     const now = await this.entryStat(target, relative)
-    if (
+    return (
       now.isFile() &&
       now.dev === before.dev &&
       now.ino === before.ino &&
       now.ctimeMs === before.ctimeMs &&
-      now.mtimeMs === expected.mtime &&
-      now.size === expected.size
-    ) {
-      await unlink(target)
-    }
+      now.mtimeMs === before.mtimeMs &&
+      now.size === before.size
+    )
   }
 
   /**

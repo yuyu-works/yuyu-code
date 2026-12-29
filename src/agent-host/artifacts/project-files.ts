@@ -596,7 +596,7 @@ export class ArtifactProjectFiles {
       await this.queue(input.id, async () => {
         const existing = this.data.synced[input.id]
         const sameSynced = existing?.path === file
-        // yuyu: Clients implicitly set replace for the current link, even without a prompt.
+        // yuyu: Older clients implicitly set replace for the current link, even without a prompt.
         if (wasSynced && !sameSynced) throw new ExternalChangeConflictError(file)
         let written: WriteVersionResult | undefined
         try {
@@ -796,7 +796,12 @@ export class ArtifactProjectFiles {
     })
   }
 
-  private async stopOnConflict(id: string, file: string, gen: number, error: unknown): Promise<void> {
+  private async stopOnConflict(
+    id: string,
+    file: string,
+    gen: number,
+    error: unknown,
+  ): Promise<void> {
     if (
       error instanceof ExternalChangeConflictError &&
       this.generationOf(id) === gen &&
@@ -1012,16 +1017,20 @@ export class ArtifactProjectFiles {
     if (expectedStamp) {
       try {
         const now = await this.deps.stamp(project, file)
-        if (now?.size === expectedStamp.size) {
-          const bytes = await this.deps.bytes(project, file)
-          if (contentHash(bytes) === expectedStamp.hash) return
+        if (
+          now?.size !== expectedStamp.size ||
+          contentHash(await this.deps.bytes(project, file)) !== expectedStamp.hash
+        ) {
+          throw new ExternalChangeConflictError(file)
         }
       } catch (error) {
-        if (!isNotFound(error) && !isDirectoryError(error)) throw error
+        if (isNotFound(error) || isDirectoryError(error)) {
+          throw new ExternalChangeConflictError(file)
+        }
+        throw error
       }
-      throw new ExternalChangeConflictError(file)
     }
-    if (!replace && (await this.deps.stamp(project, file)) !== null) {
+    if (!replace && (expectedStamp || (await this.deps.stamp(project, file)) !== null)) {
       throw new HostError('conflict', t('files.alreadyExists', { path: file }))
     }
   }
@@ -1157,10 +1166,7 @@ export class ArtifactProjectFiles {
       const entry = writtenPictures[i]!
       if (entry.beforeBytes === null) continue
       try {
-        const now = await this.deps.stamp(project, entry.relative)
-        if (sameStamp(entry.afterStamp, now)) {
-          await this.deps.write(project, entry.relative, entry.beforeBytes, true, entry.afterStamp)
-        }
+        await this.deps.write(project, entry.relative, entry.beforeBytes, true, entry.afterStamp)
       } catch (error) {
         this.deps.log(
           'warn',
@@ -1250,8 +1256,13 @@ export class ArtifactProjectFiles {
             try {
               const before = await this.deps.stamp(project, relative)
               if (before) {
-                const bytes = await this.deps.bytes(project, relative)
-                if (bytes.byteLength === before.size && contentHash(bytes) === previousHash) {
+                // Unreadable or oversized pictures keep their names. Create a new file instead.
+                const bytes = await this.deps.bytes(project, relative).catch(() => null)
+                if (
+                  bytes &&
+                  bytes.byteLength === before.size &&
+                  contentHash(bytes) === previousHash
+                ) {
                   beforeBytes = bytes
                   expected = { ...before, hash: previousHash }
                 }

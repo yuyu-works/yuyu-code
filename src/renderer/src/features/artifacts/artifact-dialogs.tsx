@@ -154,8 +154,8 @@ function SaveToProjectForm({
   const trimmed = file.trim()
   const invalid = trimmed !== '' && projectFileProblem(trimmed) !== null
   const valid = trimmed !== '' && !invalid
-  // The file it already writes is its own to overwrite.
-  const replace = taken === trimmed || trimmed === dialog.synced
+  // yuyu: Sync can stop while this dialog is open. Only Replace confirms an overwrite.
+  const replace = taken === trimmed
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()

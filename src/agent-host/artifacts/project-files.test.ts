@@ -906,6 +906,18 @@ describe('ArtifactProjectFiles', () => {
     expect(await again.store.synced(ID)).toBe('plan.md')
   })
 
+  it('keeps a healthy link while the manual save waits for confirmation', async () => {
+    const { project, store, stopped } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    await expect(store.save(save)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await store.synced(ID)).toBe('plan.md')
+    expect(stopped).toEqual([])
+    await writeFile(path.join(project, 'plan.md'), 'mine')
+    await expect(store.save({ ...save, replace: true })).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('mine')
+  })
+
   it('checks an implicit replacement of the synced path on a manual save', async () => {
     const { project, store, stopped } = await setup()
     const save = { id: ID, version: 1, file: 'plan.md', sync: true }
@@ -929,6 +941,20 @@ describe('ArtifactProjectFiles', () => {
     await newVersion(md)
     expect(await readFile(file, 'utf8')).toBe('mine!')
     expect(await readFile(path.join(project, 'images/plan/chart-2.png'), 'utf8')).toBe('png 4')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart-2.png)',
+    )
+  })
+
+  it('uses a free name when a replacement picture is too large to read', async () => {
+    const { project, store, newVersion } = await setup()
+    const md = '![chart](images/chart.png)'
+    await newVersion(md)
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    const file = path.join(project, 'images/plan/chart.png')
+    await writeFile(file, Buffer.alloc(1_000_001))
+    await newVersion(md)
+    expect((await stat(file)).size).toBe(1_000_001)
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
       '![chart](images/plan/chart-2.png)',
     )
@@ -1251,6 +1277,9 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: async (root, relative, bytes, replace, expectedStamp) => {
         if (failSecondImage && relative.endsWith('/b.png')) {
+          // yuyu: Sync software may touch the first picture before rollback.
+          const time = new Date(1_600_000_000_000)
+          await utimes(path.join(project, 'images/report/a.png'), time, time)
           throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
