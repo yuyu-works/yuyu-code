@@ -1,5 +1,4 @@
-// A host without sessions.sides keeps the questions on the main session. Stay on its
-// side-question protocol and never turn the old conversation into a writable session.
+// Bot chats and older hosts keep their questions on the main session.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SIDE_QUOTE_CHARS } from '@shared/attachments'
@@ -17,6 +16,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { resolveAttachmentError, resolveAttachmentName } from '@renderer/stores/attachments'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { setSideWindow, useBotSideQuestions, useSideWindow } from '@renderer/stores/sides'
 import {
   askSide,
   attachSideImages,
@@ -43,10 +43,12 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
   const kept = useKeptPage(sessionId)
   const draft = useSideChatStore((s) => s.drafts[sessionId])
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const error = useSideWindow(sessionId, (window) => window.error)
+  const setError = (error: string | null) => setSideWindow(sessionId, { error })
   const tell = (reason: unknown) => setError(errorMessage(reason))
   const running = side?.entries.some((entry) => entry.status === 'answering')
-  const unavailable = !side || (side.route === 'none' && !side.answerAgent)
+  const botQuestions = useBotSideQuestions(sessionId)
+  const unavailable = !side || (!botQuestions && side.route === 'none' && !side.answerAgent)
   const blocked = kept || sending || unavailable
 
   const input = useRef<HTMLTextAreaElement>(null)
@@ -151,7 +153,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
           sessionId,
           draft.text,
           draft.quote,
-          side?.answerAgent ?? undefined,
+          botQuestions ? undefined : (side?.answerAgent ?? undefined),
           'queue',
           images,
           undefined,
@@ -271,9 +273,13 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
           </div>
         ))}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="max-h-24 overflow-auto break-words">
+          {error}
+        </p>
+      )}
       {draft?.quote && (
-        <blockquote>
+        <blockquote className="max-h-24 overflow-auto break-words">
           {draft.quote}
           <button type="button" onClick={() => setSideDraft(sessionId, { quote: null })}>
             {t('queue.remove')}

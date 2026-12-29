@@ -1,5 +1,5 @@
 import { EXTERNAL_BOTS } from '@renderer/features/bots/external/settings-pages'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
@@ -8,10 +8,14 @@ import type { AgentId, SessionView as ThreadSessionView, ThreadEntry } from '@sh
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotWorkbench from '@renderer/features/bots/bot-workbench'
 import { SessionView } from '@renderer/features/session/session-view'
+import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSideChatStore } from '@renderer/stores/side-chat'
+import { useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
@@ -24,6 +28,8 @@ Object.assign(globalThis, { Highlight: class {} })
 const PROJECT_PATH = '/Users/me/code/app'
 const AGENT_ID = 'claude-code' as AgentId
 const NOW = 1_770_000_000_000
+const SIDE_SESSION = 'bot-selection-session'
+const agents = window.kettu.agents
 
 let guard: ReturnType<typeof mountGuard>
 
@@ -156,7 +162,7 @@ function seedBot(id: string, sessionId: string, overrides: Partial<BotView> = {}
   }))
 }
 
-async function selectAgentReply(container: HTMLElement): Promise<void> {
+async function selectAgentReply(container: HTMLElement, text?: string): Promise<void> {
   const message = await waitFor(() => {
     const node = container.querySelector<HTMLElement>('[data-agent-message]')
     expect(node).not.toBeNull()
@@ -166,9 +172,12 @@ async function selectAgentReply(container: HTMLElement): Promise<void> {
     message.closest<HTMLElement>('[data-slot="message-scroller-viewport"]') ??
     message.parentElement!
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 600))
+  // A mouse selection focuses the thread. Setting a Range alone leaves CodeMirror
+  // focused, so its next update can reclaim the selection before the click.
+  act(() => viewport.focus())
   const rect = new DOMRect(40, 120, 160, 20)
   const range = document.createRange()
-  range.selectNodeContents(message)
+  range.selectNodeContents(text ? within(message).getByText(text) : message)
   vi.spyOn(range, 'getBoundingClientRect').mockReturnValue(rect)
   vi.spyOn(range, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList)
   const selection = document.getSelection()!
@@ -188,6 +197,11 @@ beforeEach(async () => {
 afterEach(() => {
   document.getSelection()?.removeAllRanges()
   cleanup()
+  Object.assign(window.kettu, { agents })
+  forgetSessionHost(SIDE_SESSION)
+  useViewStore.setState({ main: useViewStore.getInitialState().main })
+  useSideChatStore.setState(useSideChatStore.getInitialState())
+  useSidesStore.setState(useSidesStore.getInitialState())
   useThreadsStore.setState({ replicas: {} })
   document.body.replaceChildren()
   guard.restore()
@@ -220,6 +234,40 @@ describe('reply selection actions across session types (#11490)', () => {
     await selectAgentReply(container)
     expect(await screen.findByRole('button', { name: 'Quote' })).toBeTruthy()
     expect(await screen.findByRole('button', { name: 'Reply' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Side chat' })).toBeNull()
+  })
+
+  it('quotes a selected Bot reply in the side window when the host provides sideChat', async () => {
+    const botId = 'selection-bot'
+    const bot = { botId, botName: 'Built-in Bot', role: 'main', visibility: 'bot_private' } as const
+    const reply = 'The release checks passed.'
+    seedSession(SIDE_SESSION, 'bot_main', reply, {
+      summary: { bot },
+      session: { bot, sideChat: { route: 'claude', answerAgent: null, entries: [] } },
+    })
+    seedBot(botId, SIDE_SESSION)
+    useViewStore.setState({ main: { kind: 'bot', botId } })
+    markSessionLocal(SIDE_SESSION)
+    Object.assign(window.kettu, {
+      agents: {
+        request: (method: string) =>
+          method === 'sessions.sides'
+            ? Promise.resolve({ way: 'none', readOnly: false, rereads: null, sides: [] })
+            : new Promise(() => {}),
+      },
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <BotWorkbench botId={botId} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await selectAgentReply(container, reply)
+    const quote = await screen.findByRole('button', { name: 'Quote' })
+    fireEvent.click(within(quote.parentElement!).getByRole('button', { name: 'Side chat' }))
+    const side = await screen.findByRole('region', { name: 'Side chat' })
+    expect(await within(side).findByText(reply, { selector: 'blockquote' })).toBeTruthy()
+    guard.expectNoCrash('Bot side question with a quote')
   })
 
   it('hides Quote and Reply in an external Bot chat that uses a custom composer', async () => {

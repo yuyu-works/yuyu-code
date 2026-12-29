@@ -9,6 +9,7 @@ import {
   type HostExternalQuotaCard,
   type HostExternalQuotaSource,
   type NativeDedupCardInput,
+  type ReconciledExternalCard,
   type ReconciledExternalSourceGroup,
 } from '@shared/external-quotas'
 import {
@@ -41,7 +42,7 @@ import {
   type PlanTarget,
 } from '@shared/plan-subscriptions'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, HarnessId } from '@shared/thread'
 import { limitShortScope } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -79,13 +80,7 @@ import {
   useUsageHostAway,
   type UsageViewMode,
 } from '@renderer/stores/usage'
-import {
-  cardRings,
-  externalUsageCard,
-  usageCards,
-  type CardRing,
-  type UsageCard,
-} from './plan-cards'
+import { cardRings, usageCards, type CardRing, type CardState, type UsageCard } from './plan-cards'
 
 const EMPTY_LIMIT_WAYS: ReadonlyMap<string, readonly PlanLimitReadWay[]> = new Map()
 const EMPTY_READS: PlanReads = {}
@@ -102,6 +97,45 @@ function unchangedFailure(before: AgentStatus | undefined, way: PlanLimitReadWay
     samePlanOwner(before, current) &&
     readAtOf(current.limits) === readAtOf(before.limits)
   )
+}
+
+/** Converts one reconciled external quota card into the unified `UsageCard` presentation model. */
+function externalUsageCard(entry: ReconciledExternalCard, now: number): UsageCard {
+  const { hostId, card, provenance } = entry
+  const rings = cardRings(card.limits, now)
+  const unmeasured = card.limits.filter((l) => l.usedPercent === null && l.amount !== undefined)
+  const hasData = rings.length > 0 || unmeasured.length > 0 || card.balances.length > 0
+  const state: CardState = card.state === 'error' ? 'failed' : hasData ? 'ready' : 'notYet'
+  const mergedExternalCount = Math.max(0, provenance.length - 1)
+  return {
+    key: `${hostId ?? ''}\0${card.key}`,
+    agentId: (card.brand ?? 'custom') as AgentId,
+    harnessId: (card.brand ?? 'custom') as HarnessId,
+    hostId,
+    name: card.title,
+    email: null,
+    plan: card.tier,
+    tier: card.tier,
+    rings,
+    ...(unmeasured.length > 0 ? { unmeasured } : {}),
+    balances: card.balances,
+    state,
+    readAt: card.observedAt,
+    places: [],
+    resets: null,
+    showHostLabel: false,
+    externalBrand: card.brand,
+    externalSource: {
+      sourceKey: card.sourceKey,
+      kind: card.sourceKind,
+      title: card.sourceTitle,
+      pooledCount: card.pooled?.count ?? null,
+      activeRoute: card.route?.active === true,
+      error: card.error,
+    },
+    ...(state === 'failed' && card.error ? { limitsError: card.error } : {}),
+    ...(provenance.length > 1 ? { provenance, mergedExternalCount } : {}),
+  }
 }
 
 function cardUsesResourcePackCoverage(card: UsageCard): boolean {

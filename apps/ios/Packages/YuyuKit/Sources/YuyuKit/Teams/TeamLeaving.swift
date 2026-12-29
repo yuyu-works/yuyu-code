@@ -246,7 +246,7 @@ extension TeamSync {
     let rows: [TeamWire.Team]
     do { rows = try await api.teams() } catch { throw TeamLeaveError(error) }
     guard let row = rows.first(where: { $0.id == team }) else { throw .changed }
-    guard !rows.contains(where: { $0.restoreReplayMode == true }) else { throw .restoring }
+    guard row.restoreReplayMode != true else { throw .restoring }
     guard TeamRole(rawValue: row.role) != nil else { throw .changed }
     let projects: [TeamWire.Project]
     do { projects = try await api.projects(team).filter { $0.id == project } } catch { throw TeamLeaveError(error) }
@@ -325,8 +325,8 @@ extension TeamSync {
 
   func stillIn(_ team: String, _ project: String?) async -> Bool {
     let api = account.api.forOneSync()
-    guard let rows = try? await api.teams(), !rows.contains(where: { $0.restoreReplayMode == true }),
-      rows.contains(where: { $0.id == team })
+    guard let rows = try? await api.teams(), let row = rows.first(where: { $0.id == team }),
+      row.restoreReplayMode != true
     else { return false }
     guard let project else { return true }
     return (try? await api.projects(team).contains { $0.id == project }) == true

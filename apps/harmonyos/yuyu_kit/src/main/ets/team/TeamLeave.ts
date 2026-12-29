@@ -4,8 +4,6 @@ import { asTeamRequestError, isTeamUuid } from './TeamHttp';
 import type { TeamApi, TeamListing, TeamProjectGrant, TeamProjectRow, TeamRequestError } from './TeamHttp';
 import type { TeamSecret } from './TeamKeys';
 import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
-import { markTeamMissed } from './TeamPass';
-import { isTeamAwaited } from './TeamStore';
 import type { TeamWork } from './TeamWork';
 
 export type LeaveWait = (cancel: (() => void) | null) => void;
@@ -66,7 +64,7 @@ export async function checkProjectLeave(
 ): Promise<void> {
   const teams = await api.teams();
   const team = teams.find((row: TeamListing): boolean => row.id === teamId);
-  if (teams.some((row: TeamListing): boolean => row.isRestoring)) {
+  if (team?.isRestoring) {
     throw new TeamObstacle('restoring');
   }
   if (team === undefined) {
@@ -95,39 +93,51 @@ export async function checkProjectLeave(
 
 /** Only fresh evidence can settle a missing receipt. Null while a restore could explain the absence. */
 export async function hasLeft(
-  api: TeamApi, work: TeamWork, projectId: string | null, now: number, listings?: TeamListing[]
+  api: TeamApi, work: TeamWork, projectId: string | null, listings?: TeamListing[]
 ): Promise<boolean | null> {
   const { teamId } = work;
-  const restoring = (row: TeamListing): boolean => row.isRestoring;
-  const teams = listings?.some(restoring) ? listings : await api.teams();
-  const listed = teams.some((row: TeamListing): boolean => row.id === teamId);
-  if (teams.some(restoring)) {
-    if (!listed) {
-      markTeamMissed(work, now);
-    }
+  const matches = (row: TeamListing): boolean => row.id === teamId;
+  // A refresh and a leave confirmation take separate turns. Only the immediate receipt check needs a new list.
+  const listed = (listings ?? await api.teams()).find(matches);
+  if (listed?.isRestoring) {
     return null;
   }
   if (listed) {
-    markTeamMissed(work, 0);
+    // This settles the leave. Only a checked team record can end the restore window.
     if (projectId === null) {
       return false;
     }
     const projects = await api.projects(teamId);
     return !projects.some((p: TeamProjectRow): boolean => p.id === projectId);
   }
+  if (!await confirmsRemoval(api, work)) {
+    return null;
+  }
+  if (projectId === null) {
+    return work.restore.stillMissing() ? true : null;
+  }
+  throw new TeamObstacle('unreached');
+}
+
+/** The list omitted the team. Check its own record and the instance before changing a notice or settling a leave. */
+export async function confirmsRemoval(api: TeamApi, work: TeamWork): Promise<boolean> {
   try {
-    await api.chain(teamId, '', 0);
+    await api.chain(work.teamId, '', 0);
   } catch (error) {
-    if (!asTeamRequestError(error).isDenial) {
+    const failure = asTeamRequestError(error);
+    if (failure.isTeamRestore) {
+      work.restore.wait(work, true);
+      return false;
+    }
+    if (!failure.isDenial) {
       throw new TeamObstacle('unreached');
     }
+    work.restore.retryAt = 0;
     if (await api.isRestoring()) {
-      markTeamMissed(work, now);
-      return null;
+      work.restore.wait(work, false);
+      return false;
     }
-    if (projectId === null) {
-      return isTeamAwaited(work.saved.rows, now) ? null : true;
-    }
+    return true;
   }
   throw new TeamObstacle('unreached');
 }

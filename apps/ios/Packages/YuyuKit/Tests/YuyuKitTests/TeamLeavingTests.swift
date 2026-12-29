@@ -451,6 +451,20 @@ struct TeamLeavingTests {
     #expect(s.posts.isEmpty)
   }
 
+  @Test func anotherTeamsRestoreDoesNotBlockLeavingAProject() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let here: JSONValue = ["id": .string(s.world.id), "name": "Atlas", "role": "member"]
+    let other: JSONValue = [
+      "id": .string(TeamWorld.id(999)), "name": "Maps", "role": "member", "restoreReplayMode": true,
+    ]
+    s.world.change { $0.instead["teams"] = .json(200, ["teams": [other, here]]) }
+    #expect(await sync.stillIn(s.world.id, s.project))
+    let review = try await sync.reviewLeave(s.world.id, project: s.project)
+    #expect(try await sync.leave(review) == .cleared)
+    #expect(s.posts.count == 1)
+  }
+
   @Test func singleProjectLeaveStillRechecksMembers() async throws {
     let s = try Setting()
     let sync = try await s.open()

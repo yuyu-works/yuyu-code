@@ -3,6 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { splitLeadingThinking } from '@shared/leading-thinking'
+import { mayHaveArrived } from '@shared/pending-send'
 import type { SideQuote } from '@shared/prompt-stash'
 import { hostOfSessionKey } from '@shared/session-keys'
 import type { SideAccess, SidePassage, SideSessions } from '@shared/side-sessions'
@@ -13,19 +14,32 @@ import { toast, undoToast } from '@renderer/components/ui/toast'
 import {
   addDraftQuote,
   hydrateDraftQuotes,
+  quoteFingerprint,
   quoteToken,
   type DraftQuoteInput,
 } from '@renderer/features/session/composer/draft-quotes'
-import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import {
+  flushDraft,
+  readDraft,
+  readDraftQuotes,
+  writeDraft,
+} from '@renderer/features/session/composer/drafts'
 import { trackSideCommand } from '@renderer/features/session/composer/returned-text'
 import { userText } from '@renderer/features/session/entries/user-text'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { pageIsKept } from '@renderer/stores/kept-page'
-import { joinSideQuotes, openSideChat, setSideDraft, sideDraft } from '@renderer/stores/side-chat'
+import {
+  askSide,
+  joinSideQuotes,
+  openSideChat,
+  setSideDraft,
+  sideDraft,
+} from '@renderer/stores/side-chat'
 import { sideChatsOf, useSessionsStore } from '@renderer/stores/sessions'
 import {
   askedAmong,
+  canAskBotAside,
   setSideWindow,
   sideWindowOf,
   useSidesStore,
@@ -51,6 +65,12 @@ export const asksHere = (setup: SideSetup | null): boolean =>
 
 const loading = new Map<string, Promise<SideSetup | null>>()
 
+function legacySide(sessionId: string): SideSetup {
+  const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
+  setSideWindow(sessionId, { setup, shown: null })
+  return setup
+}
+
 /** Reads a session's side chats and how a new one would answer; null when its host did not say. */
 export function loadSides(sessionId: string): Promise<SideSetup | null> {
   const running = loading.get(sessionId)
@@ -67,9 +87,14 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
         }
         throw error
       }
-      const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
-      setSideWindow(sessionId, { setup, shown: null })
-      return setup
+      return legacySide(sessionId)
+    }
+    // Bot chats can answer on the main thread even though they cannot open a side session.
+    if (
+      result.way === 'none' &&
+      canAskBotAside(useThreadsStore.getState().replicas[sessionId]?.state?.session)
+    ) {
+      return legacySide(sessionId)
     }
     const { sides, ...setup } = result
     useSessionsStore.getState().upsertMany(sides)
@@ -161,13 +186,16 @@ function validSide(main: string, id: string): boolean {
 }
 
 function offerQuestion(main: string, options: OpenOptions): SideQuestion {
-  const command = options.command ? trackSideCommand(main, options.command) : null
+  const raw = options.command
+  const command = raw ? trackSideCommand(main, raw) : null
+  const quotes = () => (raw ? quoteFingerprint(raw, readDraftQuotes(main)) : null)
+  const sentQuotes = quotes()
   const question: SideQuestion = {
     text: options.question ?? '',
     paneId: options.paneId,
     accepted() {
       if (!command) return
-      const next = command.cut(readDraft(main))
+      const next = quotes() === sentQuotes ? command.cut(readDraft(main)) : null
       command.release()
       if (next === null) return
       writeDraft(main, next)
@@ -178,7 +206,7 @@ function offerQuestion(main: string, options: OpenOptions): SideQuestion {
     current(id) {
       const { open, shown, setup } = sideWindowOf(main)
       if (questions.get(main) !== question || !open || pageIsKept(main)) return false
-      if (command && !command.intact(readDraft(main))) return false
+      if (command && (!command.intact(readDraft(main)) || quotes() !== sentQuotes)) return false
       if (id === undefined) return true
       return question.arrival?.id === id && shown === id && asksHere(setup) && validSide(main, id)
     },
@@ -211,12 +239,14 @@ export function openSide(sessionId: string, options: OpenOptions = {}): void {
     error: null,
     ...(!open && setup?.way === 'old' ? { setup: null } : {}),
   })
+  let awaitingReceipt = false
   void show(sessionId, { ...options, fresh }, request)
     .catch((error: unknown) => {
+      awaitingReceipt = Boolean(request?.sending && mayHaveArrived(error))
       if (!request || request.current()) setSideWindow(sessionId, { error: errorMessage(error) })
     })
     .finally(() => {
-      if (!request?.arrival) request?.release()
+      if (!request?.arrival) request?.release(awaitingReceipt)
     })
 }
 
@@ -231,7 +261,27 @@ async function show(
   if (closed()) return
   const { passage, question } = options
   if (setup?.way === 'old') {
-    // A selection and /btw belong in the old host's own draft, never a new session.
+    const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+    const bot = session?.origin === 'bot_main'
+    if (bot && !canAskBotAside(session)) return
+    if (question && request && (bot || options.command)) {
+      // Keep the command in its own draft until the host accepts the question.
+      openSideChat(sessionId)
+      request.sending = true
+      await askSide(
+        sessionId,
+        question,
+        null,
+        undefined,
+        'queue',
+        undefined,
+        undefined,
+        request.accepted,
+      )
+      request.accepted()
+      return
+    }
+    // A suggestion without a submitted command still only fills the old host's side draft.
     const draft = sideDraft(sessionId)
     if (question) {
       setSideDraft(sessionId, { text: [draft.text, question].filter(Boolean).join('\n\n') })
@@ -309,6 +359,8 @@ export function pickSide(sessionId: string, sideId: string): void {
 const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
 
 export function nameSide(sideId: string, title: string): void {
+  const mainId = useSessionsStore.getState().byId[sideId]?.side?.of
+  if (pageIsKept(sideId) || (mainId !== undefined && pageIsKept(mainId))) return
   const name = title.trim()
   if (name) renameSession(sideId, name).catch(tell)
 }

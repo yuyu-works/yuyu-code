@@ -40,6 +40,8 @@ final class TeamsModel {
   @ObservationIgnored private var change: Task<Void, Never>?
   @ObservationIgnored private var changes = 0
   @ObservationIgnored private var loop: Task<Void, Never>?
+  @ObservationIgnored private var pausing: Task<Void, Never>?
+  @ObservationIgnored private var rechecks: [UUID: Task<TeamSync.Recheck, Never>] = [:]
   @ObservationIgnored private var late: Task<Void, Never>?
   private let defaults = UserDefaults.standard
 
@@ -160,7 +162,9 @@ final class TeamsModel {
       lastAccount: { TeamSync.lastAccount(on: server) }, account: account.teamAccount
     ) {
     case .ignore: return
-    case .restart: restart()
+    case .restart:
+      // A profile update on the same sign-in can come from the very check we just started.
+      if loop == nil { restart() }
     case .replace(let next, let clear):
       if clear {
         all = []
@@ -217,15 +221,13 @@ final class TeamsModel {
         let account = TeamAccount(server: scope.instanceKey, id: id, api: nobody, identify: { nil })
       else { continue }
       let isSignedIn = (try? AccountStore(scope: scope).signedInId())?.lowercased() == id
-      let sync = TeamSync(account)
-      found[server.id] = await sync.load().map { saved in
+      found[server.id] = await following.savedTeams(of: account).map { saved in
         var team = saved
         team.reach = isSignedIn ? .current : .signInNeeded
         // Whether they still wait is not known.
         team.waiting = []
         return team
       }
-      await sync.end()
     }
     if elsewhere != found { elsewhere = found }
   }
@@ -258,6 +260,11 @@ final class TeamsModel {
 
   // MARK: - Asking the server
 
+  private var canRead: Bool {
+    guard let app else { return false }
+    return app.isInFront && app.online && app.phase == .main && sync != nil
+  }
+
   /// Asks now, then again: each minute while there are teams, sooner after a failure.
   func restart() { go(after: 0) }
 
@@ -268,36 +275,56 @@ final class TeamsModel {
     isSlow = false
   }
 
+  /// Stop delayed renewals and individual checks too. A new foreground read waits for this stop only.
+  func pause() {
+    stop()
+    for check in rechecks.values { check.cancel() }
+    if let sync {
+      pausing = Task { [pausing] in
+        await pausing?.value
+        await sync.stopWaiting()
+      }
+    }
+  }
+
   /// Asks for a pull on the page, which goes on until the answer is there.
   func refresh() async {
     stop()
-    let wait = await look()
-    // Something else may have asked in the meantime.
-    if loop == nil { go(after: wait ?? 0) }
+    guard canRead else { return }
+    // A pull is stopped by the same background and network changes as a poll.
+    let pull = Task { [weak self] in
+      guard let wait = await self?.look(), !Task.isCancelled else { return }
+      self?.go(after: wait)
+    }
+    loop = pull
+    await pull.value
   }
 
   private func go(after wait: Double) {
     stop()
-    guard let app, app.isInFront, app.phase == .main, sync != nil else { return }
+    guard canRead else { return }
     loop = Task { [weak self] in
       var next: Double? = wait
       while let wait = next {
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-        guard !Task.isCancelled else { return }
-        next = await self?.look()
+        guard !Task.isCancelled, self?.canRead == true else { return }
+        next = await self?.look(timed: wait > 0)
+        if Task.isCancelled { return }
       }
     }
   }
 
   /// One attempt; how long to wait for the next, or nil when another took its place.
-  private func look() async -> Double? {
-    guard let sync else { return nil }
+  private func look(timed: Bool = false) async -> Double? {
+    await pausing?.value
+    guard !Task.isCancelled, canRead, let sync else { return nil }
     late = Task { [weak self] in
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.isSlow = true }
     }
-    let listing = await sync.refresh(open: shown?.id)
+    let listing = await sync.refresh(open: shown?.id, timed: timed)
+    guard !Task.isCancelled, canRead, sync === self.sync else { return nil }
     let teams = await sync.load()
-    guard !Task.isCancelled, sync === self.sync else { return nil }
+    guard !Task.isCancelled, canRead, sync === self.sync else { return nil }
     late?.cancel()
     isSlow = false
     take(teams, from: sync)
@@ -371,8 +398,16 @@ final class TeamsModel {
 
   /// Checks a paused team again from the start of its record.
   func check(again team: String) async -> TeamSync.Recheck {
-    guard let sync else { return .unreached }
-    let came = await sync.check(again: team)
+    guard canRead, let sync else { return .unreached }
+    let id = UUID()
+    let check = Task { [pausing] in
+      await pausing?.value
+      return await sync.check(again: team)
+    }
+    rechecks[id] = check
+    defer { rechecks[id] = nil }
+    let came = await check.value
+    guard !check.isCancelled, sync === self.sync else { return .unreached }
     take(await sync.load(), from: sync)
     return came
   }
@@ -404,6 +439,7 @@ final class TeamsModel {
     Task {
       await sync.startOver(team)
       take(await sync.load(), from: sync)
+      guard sync === self.sync, let current = self.team(team), current.ending == nil else { return }
       app?.join(team)
     }
   }

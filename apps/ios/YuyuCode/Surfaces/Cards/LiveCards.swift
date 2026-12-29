@@ -901,7 +901,7 @@ private struct IslandClock: View {
   var body: some View {
     IslandWidth { isNarrow in
       if !isNarrow { LiveClock(since: since).foregroundStyle(inks.hot) }
-      IslandDots(size: 14)
+      StillDots(size: 14)
     }
   }
 }
@@ -934,7 +934,8 @@ struct IslandCount<Mark: View>: View {
           if !markLast { number }
         }
       }
-      mark
+      // ViewThatFits archives both layouts. Only the wider one needs animation timers.
+      mark.environment(\.islandMotion, .still)
       Circle().frame(width: 8, height: 8).accessibilityHidden(true)
     }
     .accessibilityElement(children: .ignore)

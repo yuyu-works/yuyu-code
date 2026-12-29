@@ -7,6 +7,7 @@ import {
   parseAccountRelayGroups,
   parseNodeTokens,
   relayTokenGroups,
+  relayTokenLifetime,
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
@@ -258,6 +259,8 @@ export class AccountServiceError extends Error {
     readonly interval: number | null = null,
     /** 当返回 `device_limit` 时附带的当前设备占用数与套餐上限。 */
     readonly deviceLimit: { devices: number; maxDevices: number } | null = null,
+    /** Seconds to wait before retrying, when the service answers `429` or sets `Retry-After`. */
+    readonly retryAfter: number | null = null,
   ) {
     super(message)
     this.name = 'AccountServiceError'
@@ -293,6 +296,23 @@ const isCount = (value: unknown): value is number =>
 
 const isFiniteNonNegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+function parseRetryAfterSeconds(
+  bodyValue: unknown,
+  headerValue: string | null,
+  relay: boolean,
+): number | null {
+  const seconds = isFiniteNonNegative(bodyValue) && bodyValue > 0 ? bodyValue : null
+  if (seconds !== null && !relay) return seconds
+  if (headerValue) {
+    const trimmed = headerValue.trim()
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed)
+      if (Number.isFinite(parsed) && parsed > 0) return Math.max(seconds ?? 0, parsed)
+    }
+  }
+  return seconds
+}
 
 function betaSummaryOf(value: unknown): BetaVerificationSummary | null {
   const summary = record(value)
@@ -763,8 +783,9 @@ export class AccountApi {
   }
 
   /**
-   * A relay token for the access token: only the relays take it, and only for about an hour, so
-   * the relays never hold anything that can act on the account.
+   * A relay token for the access token: only the relays take it, and it expires in hours, so the
+   * relays never hold anything that can act on the account. Normalizes expiry to the local clock
+   * via `expiresIn` or the HTTP `Date` response header so skewed system clocks do not loop.
    */
   async relayToken(
     accessToken: string,
@@ -776,7 +797,8 @@ export class AccountApi {
     /** What each listed relay node gets instead, by region id. */
     nodeTokens?: NodeTokens
   }> {
-    const body = await this.request(rd ? '/api/v1/relay/token?rd=1' : '/api/v1/relay/token', {
+    const path = rd ? '/api/v1/relay/token?rd=1' : '/api/v1/relay/token'
+    const { body, response } = await this.requestWithResponse(path, {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}` },
     })
@@ -785,6 +807,26 @@ export class AccountApi {
     if (!isText(token) || token.length > MAX_RELAY_TOKEN || !isCount(expiresAt)) {
       throw this.unexpected('/api/v1/relay/token')
     }
+    // The latest plausible service time gives the shortest remaining lifetime. A proxy
+    // may have cached Date, so even that estimate cannot predate the token's issuance.
+    const now = this.now()
+    const date = Date.parse(response.headers.get('date') ?? '')
+    const expiresIn = body?.expiresIn
+    const hintedNow = Math.max(
+      Number.isFinite(date) ? date : -Infinity,
+      isFiniteNonNegative(expiresIn) ? expiresAt - Math.floor(expiresIn * 1000) : -Infinity,
+    )
+    const serverNow = Math.max(
+      Number.isFinite(hintedNow) ? hintedNow : now,
+      expiresAt - relayTokenLifetime(token),
+    )
+    const nodeTokens = body?.nodeTokens === undefined ? undefined : parseNodeTokens(body.nodeTokens)
+    // yuyu: Keep the signed expiry intact for Remote Desktop. Only ordinary relay selection
+    // uses the local cutoff, calculated from the same response as the main token.
+    for (const node of Object.values(nodeTokens ?? {})) {
+      node.localExpiresAt =
+        now + Math.min(node.expiresAt - serverNow, relayTokenLifetime(node.token))
+    }
     const relayGroups =
       parseAccountRelayGroups(body?.relayGroups) ??
       parseAccountRelayGroups(body?.relay_groups) ??
@@ -792,9 +834,9 @@ export class AccountApi {
       undefined
     return {
       token,
-      expiresAt,
+      expiresAt: now + (expiresAt - serverNow),
       ...(relayGroups ? { relayGroups } : {}),
-      ...(body?.nodeTokens !== undefined ? { nodeTokens: parseNodeTokens(body.nodeTokens) } : {}),
+      ...(nodeTokens ? { nodeTokens } : {}),
     }
   }
 
@@ -828,6 +870,16 @@ export class AccountApi {
     timeoutMs = TIMEOUT_MS,
     expectedStatus?: number,
   ): Promise<Record<string, unknown> | null> {
+    const { body } = await this.requestWithResponse(path, init, timeoutMs, expectedStatus)
+    return body
+  }
+
+  private async requestWithResponse(
+    path: string,
+    init: RequestInit,
+    timeoutMs = TIMEOUT_MS,
+    expectedStatus?: number,
+  ): Promise<{ body: Record<string, unknown> | null; response: Response }> {
     let response: Response
     try {
       const timeout = AbortSignal.timeout(timeoutMs)
@@ -854,14 +906,23 @@ export class AccountApi {
     if (response.ok) {
       if ((expectedStatus !== undefined && response.status !== expectedStatus) || (text && !body))
         throw this.unexpected(path)
-      return body
+      return { body, response }
     }
+    const retryAfter = parseRetryAfterSeconds(
+      body?.retryAfter,
+      response.headers.get('retry-after'),
+      path === '/api/v1/relay/token' || path === '/api/v1/relay/token?rd=1',
+    )
     const code = body?.error
     if (!isText(code)) {
       throw new AccountServiceError(
         'server_error',
         `${path} answered ${response.status}`,
         response.status,
+        null,
+        null,
+        null,
+        retryAfter,
       )
     }
     if (path === '/api/v1/reports' && code !== 'report_quota_exceeded') {
@@ -882,6 +943,7 @@ export class AccountApi {
       isText(body?.reason) ? body.reason : null,
       typeof body?.interval === 'number' ? body.interval : null,
       deviceLimit,
+      retryAfter,
     )
   }
 

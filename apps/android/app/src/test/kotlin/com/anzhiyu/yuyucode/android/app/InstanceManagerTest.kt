@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgress
 import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
 import com.anzhiyu.yuyucode.kit.instance.InstanceIdentityProvider
@@ -42,6 +43,7 @@ import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -50,6 +52,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -714,6 +719,126 @@ class InstanceManagerTest {
             assertSame(teams, with.teamsOf(server))
         }
         assertNull(with.teamsOf(ServerInstance.recoveryBlocked()))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a pull reads once without losing another request or the check after a failed probe`() = runTest {
+        val server = company(InstancePolicyDocument())
+        var answers = 0
+        var fails = false
+        val reads = mutableListOf<Boolean>()
+        val monitor = CompanyServerMonitor(
+            scope = backgroundScope,
+            isDeviceOnline = { true },
+            discover = {
+                if (fails) InstanceDiscoveryResult.HttpError(502)
+                else InstanceDiscoveryResult.Success(checkNotNull(server.discovery))
+            },
+            probe = { error("No certificate problem") },
+            record = { _, _ -> },
+            onCertificateChanged = {},
+            renewSignIn = {},
+            onAnswered = {
+                answers++
+                null
+            },
+            teams = TeamReads { reads.add(it) },
+        )
+        monitor.follow(server)
+        monitor.setInFront(true)
+        runCurrent()
+        assertEquals(listOf(false), reads)
+        monitor.pullTeams()
+        advanceTimeBy(601)
+        assertEquals(2, answers)
+        assertEquals(listOf(false, false), reads)
+        monitor.pullTeams()
+        advanceTimeBy(601)
+        monitor.checkNow()
+        runCurrent()
+        assertEquals(listOf(false, false, false, false), reads)
+        fails = true
+        monitor.pullTeams()
+        advanceTimeBy(601)
+        fails = false
+        advanceTimeBy(5_000)
+        assertEquals(6, reads.size)
+        assertFalse(reads.last())
+        advanceTimeBy(60_000)
+        assertTrue(reads.last())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a paused team read cannot continue or retry until the app is back online in front`() = runTest {
+        val server = company(InstancePolicyDocument())
+        for (official in listOf(false, true)) {
+            var online = true
+            var started = 0
+            var stopped = 0
+            var checks = 0
+            suspend fun holdRead() {
+                started++
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopped++
+                }
+            }
+            val reads = TeamReads { holdRead() }
+            val monitor = CompanyServerMonitor(
+                scope = backgroundScope,
+                isDeviceOnline = {
+                    checks++
+                    online
+                },
+                discover = { InstanceDiscoveryResult.Success(checkNotNull(server.discovery)) },
+                probe = { error("No certificate problem") },
+                record = { _, _ -> },
+                onCertificateChanged = {},
+                renewSignIn = {},
+                onAnswered = { null },
+                teams = reads,
+            )
+            if (official) backgroundScope.launch { reads.poll(60_000) }
+            monitor.follow(server.takeUnless { official })
+            monitor.setInFront(true)
+            runCurrent()
+            assertEquals(1, started)
+            monitor.setInFront(false)
+            runCurrent()
+            assertEquals(1, stopped)
+            advanceTimeBy(120_000)
+            monitor.setInFront(true)
+            runCurrent()
+            assertEquals(2, started)
+            val pull = launch { monitor.pullTeams() }
+            val changed = launch { reads.whileActive(::holdRead) }
+            runCurrent()
+            assertEquals(4, started)
+            online = false
+            monitor.checkNow()
+            runCurrent()
+            assertEquals(4, stopped)
+            assertTrue(pull.isCompleted && !pull.isCancelled)
+            assertTrue(changed.isCompleted && !changed.isCancelled)
+            val offline = checks
+            advanceTimeBy(120_000)
+            assertEquals(offline, checks)
+            assertEquals(4, started)
+            online = true
+            monitor.checkNow()
+            runCurrent()
+            assertEquals(5, started)
+            monitor.setInFront(false)
+            monitor.setInFront(true)
+            runCurrent()
+            assertEquals(6, started)
+            monitor.setInFront(false)
+            runCurrent()
+            assertEquals(6, stopped)
+        }
     }
 
     @Test

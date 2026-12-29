@@ -197,6 +197,8 @@ import {
   openConflicts,
   portableBookmark,
   settleAgreedBookmarks,
+  settleBookmarkLogin,
+  stagedBookmark,
   twinConflict,
   updateKeptBookmarks,
 } from './ssh-bookmarks'
@@ -296,6 +298,7 @@ export interface SyncApplyItemOutcome {
   itemId: string
   status: SyncApplyItemStatus
   reason?: string
+  pendingLocalChecksum?: string
 }
 
 /** Per-field outcome for a setting inside `SyncApplyBatch.settings`. */
@@ -846,6 +849,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
   plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
@@ -3285,6 +3289,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      bookmarks: raw.hostsNetwork?.sshBookmarks ?? raw.optional?.sshBookmarks,
       plugins: raw.plugins,
       settings,
       unset,
@@ -4346,14 +4351,7 @@ export class ConfigSyncManager {
     return stored && computeSyncChecksum(stored.state) === computeSyncChecksum(state) ? last : null
   }
 
-  /**
-   * Writes the incoming batch to this computer. The local side is read once more right before, so
-   * what changed since the round began becomes a conflict instead of being overwritten, and once
-   * more after, to see what really landed. A joining mode can change even on a pull with no writes.
-   *
-   * The snapshot comes before that read, since taking it is slow. It holds what was read first,
-   * and nothing that differs from it by then is replaced.
-   */
+  // Read again after the slow snapshot to catch edits, then after the write to see what landed.
   private async applyIncoming(
     round: SyncRound,
     first: LocalRead,
@@ -4484,15 +4482,20 @@ export class ConfigSyncManager {
     }
 
     const after = await this.readLocal(state)
+    const outcomes = [...(result?.upserts ?? []), ...(result?.deletes ?? [])]
+    for (const { domain, itemId, reason } of outcomes) {
+      if (domain !== 'skills' && domain !== 'mcp') continue
+      if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
+      const entry = state.items[itemKey(domain, itemId)]
+      const here = exportedItem(after.exported, domain, itemId)
+      if (entry) this.keepConcurrentChange(round, entry, here)
+    }
     this.checkLanded(round, before, after, incoming, applied)
     return after
   }
 
-  /**
-   * The settings to write, with `null` for each start mode that was cleared in the cloud. One the
-   * cloud never had is a choice made here and stays. When nothing tells them apart it goes, so
-   * that access taken back on another computer does not return from this one.
-   */
+  // Clear modes removed in the cloud unless known to be local-only. Restoring a revoked
+  // grant is worse than clearing a mode whose origin is unknown.
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
@@ -4526,11 +4529,8 @@ export class ConfigSyncManager {
     )
   }
 
-  /**
-   * Preferences also travel as individual settings. While the user is choosing,
-   * neither side's scalar copy may replace the other and come back as a new edit.
-   * Keep the cloud field in its group so unrelated settings can still go out.
-   */
+  // Keep the cloud value in the group while its scalar setting awaits a choice.
+  // This lets other edits sync without feeding either copy back as a new edit.
   private holdConflictedPreferences(round: SyncRound, incoming: IncomingChanges): void {
     const held = this.conflictedPreferences(round.state)
     if (!held) return
@@ -5490,6 +5490,7 @@ export class ConfigSyncManager {
           continue
         }
         if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
+        if (stagedBookmark(entry)) clearPendingApply(entry)
         if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
@@ -5760,6 +5761,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const value = withoutUnusedFields(exported, state.items[key]?.record.value)
     const pending = state.items[key]
+    settleBookmarkLogin(pending, local.bookmarks, value, computeSyncChecksum)
     if (pending?.pendingMemoryDelete) {
       if (computeSyncChecksum(value) !== pending.record.baseChecksum) {
         delete pending.pendingMemoryDelete
@@ -6815,10 +6817,7 @@ export class ConfigSyncManager {
     })
   }
 
-  /**
-   * Updates `pendingApply` on tracked items based on adapter apply outcomes and returns
-   * the set of item keys that were confirmed applied.
-   */
+  /** Updates `pendingApply` from adapter outcomes and returns the confirmed item keys. */
   private recordApplyOutcomes(
     upserts: SyncApplyBatch['upserts'],
     result: SyncApplyResult | void,
@@ -6836,13 +6835,13 @@ export class ConfigSyncManager {
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
           notePendingApply(entry, outcome.status, outcome.reason, this.now())
+          if (outcome.pendingLocalChecksum)
+            entry.pendingLocalChecksum = outcome.pendingLocalChecksum
         }
       } else {
         appliedKeys.add(key)
         if (entry) clearPendingApply(entry)
-        if (entry?.encryptedValue) {
-          delete entry.encryptedValue
-        }
+        if (entry?.encryptedValue) delete entry.encryptedValue
       }
     }
     return appliedKeys

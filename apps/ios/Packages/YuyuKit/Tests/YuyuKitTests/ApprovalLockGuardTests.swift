@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import YuyuKit
 
 /// Guards that every UI approval entry point in `YuyuCode` checks `AppLock` before sending an
 /// allowing RPC and re-checks that the request is still open after authentication.
@@ -64,6 +65,37 @@ struct ApprovalLockGuardTests {
     let send = try slice(source, from: "private func send(", to: "func permission(")
     #expect(send.contains("guard await AppLock.mayAuthorize("))
     #expect(send.contains("else { return }"))
+  }
+
+  @Test func elicitationLinkAwaitsTheReviewedPermission() throws {
+    let cards = try read("YuyuCode/Session/ElicitationCards.swift")
+    let action = try slice(cards, from: "private func answer(open:", to: "private var card:")
+    #expect(!action.contains("openURL(page)"))
+    #expect(action.contains("envAnswerer ?? model.answerer"))
+    #expect(action.contains("answerer.answerLink(link, open: open"))
+    #expect(cards.contains("openURL(page) { [weak model] accepted in"))
+    let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
+    let answer = try slice(source, from: "func answerLink(")
+    let unlock = try slice(
+      answer, from: "await AppLock.mayAuthorize(", to: "try await target.client.respondToPermission(")
+    #expect(unlock.contains("choosesFullAccess: option.choosesFullAccess"))
+    #expect(unlock.contains("guard isStillOpen(.permission(tool))"))
+    #expect(unlock.contains("guard wait.current(attempt)"))
+    let receipt = try slice(answer, from: "try await target.client.respondToPermission(", to: "openPage()")
+    #expect(receipt.contains("guard wait.finish(attempt, allowed: open), open"))
+    #expect(receipt.contains("target.app?.lock.locked != true"))
+  }
+
+  @Test func botLinkReviewTracksTheRequestedPage() {
+    var request = BotWorkRequestEntry(
+      id: "entry", workSessionId: "work",
+      permission: PendingPermission(
+        requestId: "request", options: [.init(id: "open", name: "Open", kind: .allowOnce)],
+        elicitation: .url(server: "example", message: "Open", url: "https://example.org/start")))
+    let key = request.syntheticToolEntry.permissionReviewKey
+    #expect(request.syntheticToolEntry.permissionReviewKey == key)
+    request.permission?.elicitation = .url(server: "example", message: "Open", url: "https://example.org/other")
+    #expect(request.syntheticToolEntry.permissionReviewKey != key)
   }
 
   /// Any file calling an approval RPC directly (via `client.`, `$0.`, or a `HostModel` forwarding

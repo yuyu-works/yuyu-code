@@ -476,6 +476,9 @@ export interface DiffFile {
 /** Kettu-synthesized option id for session-scoped "Always allow in this session". */
 export const KETTU_ALLOW_SESSION_OPTION_ID: string = '__kettu_allow_session__';
 
+/** Read-only actions in the current workflow step. */
+export const KETTU_ALLOW_READ_ONLY_OPTION_ID: string = '__kettu_allow_read_only__';
+
 /** Kettu-synthesized option id for Bot-scoped persistent MCP tool authorization ("Always allow for this Bot"). */
 export const KETTU_ALLOW_BOT_MCP_OPTION_ID: string = '__kettu_allow_bot_mcp__';
 

@@ -3,7 +3,7 @@
 import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 
 /** Whether a step began and never finished: its workflow, or an earlier step begun again, cut it. */
-export function wasCut(step: TaskStepSummary): boolean {
+export function wasCut(step: Pick<TaskStepSummary, 'state' | 'startedAt'>): boolean {
   return step.state !== 'done' && step.startedAt !== null
 }
 

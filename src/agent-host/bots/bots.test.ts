@@ -13695,7 +13695,7 @@ describe('Bots hand work along a chain started by the user, and private Bots (#4
       now: () => clock,
       reportDebounceMs: 10,
     })
-    // The startup sweep creates workspace folders even for a read-only ledger check.
+    // Even a read-only ledger check can overlap the startup sweep.
     const sweep = vi.spyOn(instance, 'sweepTempFolders')
     await instance.load()
     await sweep.mock.results[0]?.value

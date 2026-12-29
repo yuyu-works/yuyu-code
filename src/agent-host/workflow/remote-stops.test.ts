@@ -8,6 +8,7 @@ import { TaskEngine, type TaskEngineDeps } from './engine'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { WorkflowAgent } from './picks'
+import { workflowStopsFile } from './remote-stop-store'
 
 const HOST = 'host-mini'
 const SELF_HOST = 'host-local'
@@ -64,6 +65,7 @@ const AGENT: WorkflowAgent = {
 async function createRemoteHarness(options: {
   workflow?: string
   stored?: TaskRecord[]
+  remoteStopsFile?: TaskEngineDeps['remoteStopsFile']
   now?: () => number
   stopRetryDelaysMs?: readonly number[]
   onRemoteCall: (call: HostBridgeCall) => Promise<HostBridgeAnswer> | HostBridgeAnswer
@@ -92,6 +94,7 @@ async function createRemoteHarness(options: {
   const eventsNeeded: boolean[] = []
 
   const deps: TaskEngineDeps = {
+    remoteStopsFile: options.remoteStopsFile,
     store: {
       put: async (task) => {
         store.set(task.id, structuredClone(task))
@@ -218,12 +221,15 @@ function inspectAnswer(
 }
 
 describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
-  it('records failed offline stops, keeps remote events active, retries on host_online, and persists across restart', async () => {
+  async function cancelOffline(
+    firstStop?: Promise<HostBridgeAnswer>,
+    remoteStopsFile?: TaskEngineDeps['remoteStopsFile'],
+  ) {
     let online = true
     const stops: string[] = []
     let taskOriginId = ''
 
-    const handleCall = (call: HostBridgeCall): HostBridgeAnswer => {
+    const handleCall = (call: HostBridgeCall): HostBridgeAnswer | Promise<HostBridgeAnswer> => {
       if (call.kind === 'list_targets') return targetAnswer(online)
       if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
       if (call.kind === 'create_session') {
@@ -241,13 +247,14 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
       }
       if (call.kind === 'stop_session') {
         stops.push(call.sessionId)
+        if (!online && firstStop) return firstStop
         if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
         return { ok: true, data: { stopped: true } }
       }
       return { ok: true, data: null }
     }
 
-    const h = await createRemoteHarness({ onRemoteCall: handleCall })
+    const h = await createRemoteHarness({ onRemoteCall: handleCall, remoteStopsFile })
     const task = await h.engine.start({
       projectPath: '/local/repo',
       workflowId: h.workflowId,
@@ -266,7 +273,201 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     online = false
     await h.engine.cancel(task.id)
     await h.settle()
+    const reconnect = () => {
+      online = true
+    }
+    return { h, task, stops, handleCall, reconnect }
+  }
 
+  function stopStore() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-workflow-stops-'))
+    dirs.push(dir)
+    return workflowStopsFile(dir, () => {})
+  }
+
+  it('deletes an offline task and retries only its original step after restart', async () => {
+    const file = stopStore()
+    const { h, task, stops, reconnect, handleCall } = await cancelOffline(undefined, file)
+    await h.engine.delete(task.id)
+    expect(h.store.has(task.id)).toBe(false)
+    expect(h.eventsNeeded.at(-1)).toBe(true)
+    h.engine.close()
+
+    const restarted = await createRemoteHarness({ remoteStopsFile: file, onRemoteCall: handleCall })
+    await restarted.settle()
+    expect(restarted.store.size).toBe(0)
+    expect(restarted.eventsNeeded.at(-1)).toBe(true)
+    reconnect()
+    restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await restarted.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect(restarted.eventsNeeded.at(-1)).toBe(false)
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it('remembers a step created after its cancelled task was deleted', async () => {
+    const file = stopStore()
+    const created = Promise.withResolvers<HostBridgeAnswer>()
+    const starting = Promise.withResolvers<void>()
+    let online = true
+    let origin = ''
+    const stopped: string[] = []
+    const h = await createRemoteHarness({
+      remoteStopsFile: file,
+      onRemoteCall: (call) => {
+        if (call.kind === 'list_targets') return targetAnswer(online)
+        if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+        if (call.kind === 'create_session') {
+          origin = call.params.remoteStartedBy?.sessionId ?? ''
+          starting.resolve()
+          return created.promise
+        }
+        if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+        if (call.kind === 'inspect_session') {
+          return inspectAnswer(call.sessionId, {
+            remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: origin },
+            summaryExtra: { turnStartedAt: 123 },
+          })
+        }
+        if (call.kind === 'stop_session') stopped.push(call.sessionId)
+        return { ok: true, data: null }
+      },
+    })
+    const task = await h.engine.start({
+      projectPath: '/local/repo',
+      workflowId: h.workflowId,
+      text: 'Cancel before creation returns',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await starting.promise
+    online = false
+    await h.engine.cancel(task.id)
+    await h.engine.delete(task.id)
+    created.resolve({
+      ok: true,
+      data: {
+        id: 'remote-late',
+        status: 'running',
+        turnStartedAt: 123,
+        projectPath: '/remote/repo',
+      },
+    })
+    await h.settle()
+    expect(h.store.has(task.id)).toBe(false)
+    expect((await file.load()).stops).toMatchObject([
+      { id: task.id, pendingRemoteStops: [{ sessionId: 'remote-late', turnStartedAt: 123 }] },
+    ])
+    online = true
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stopped).toEqual(['remote-late'])
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it('drops a deleted task stop after a user takes over mid-flight', async () => {
+    const file = stopStore()
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, reconnect } = await cancelOffline(reply.promise, file)
+    await h.engine.delete(task.id)
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: HOST,
+      summary: { id: 'remote-s1', status: 'running', userTurnAt: 1000 } as SessionSummary,
+    })
+    reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
+    await h.settle()
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1'])
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it('forgets a deleted task stop older than 30 days without contacting the session', async () => {
+    const file = stopStore()
+    const { h, task, stops, reconnect, handleCall } = await cancelOffline(undefined, file)
+    await h.engine.delete(task.id)
+    h.engine.close()
+    reconnect()
+    const restarted = await createRemoteHarness({
+      remoteStopsFile: file,
+      now: () => Date.now() + 31 * 86_400_000,
+      onRemoteCall: handleCall,
+    })
+    await restarted.settle()
+    expect(stops).toEqual(['remote-s1'])
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it('forgets a pending stop when the bridge confirms an unpaired computer', async () => {
+    const { h, task, stops } = await cancelOffline(
+      Promise.resolve({ ok: false, code: 'offline', unpaired: true, message: 'Unknown host' }),
+    )
+    expect(stops).toEqual(['remote-s1'])
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+    expect(h.eventsNeeded.at(-1)).toBe(false)
+  })
+
+  it('retries a stop after closing before the first answer arrives', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, handleCall, reconnect } = await cancelOffline(reply.promise)
+    expect(stops).toEqual(['remote-s1'])
+    h.engine.close()
+    const saved = taskRecordOf(structuredClone(h.store.get(task.id)))!
+    expect(saved.status).toBe('cancelled')
+    reconnect()
+    const restarted = await createRemoteHarness({ stored: [saved], onRemoteCall: handleCall })
+    await restarted.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect(restarted.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+  })
+
+  it('remembers a reconnect that arrived before the initial stop failed', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, reconnect } = await cancelOffline(reply.promise)
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1'])
+    reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+  })
+
+  it('retains a stop without a detached store and ignores its late failure after takeover', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, reconnect } = await cancelOffline(reply.promise)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: HOST,
+      summary: { id: 'remote-s1', status: 'running', userTurnAt: 1000 } as SessionSummary,
+    })
+    reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
+    await h.settle()
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1'])
+  })
+
+  it('keeps a cancelled task when there is no store for detached stops', async () => {
+    const { h, task, stops, reconnect } = await cancelOffline()
+    expect(h.store.get(task.id)?.pendingRemoteStops).toHaveLength(1)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    await h.engine.delete(task.id)
+    expect(h.store.has(task.id)).toBe(false)
+  })
+
+  it('records failed offline stops, keeps remote events active, retries on host_online, and persists across restart', async () => {
+    const { h, task, stops, handleCall, reconnect } = await cancelOffline()
     const cancelled = h.engine.get(task.id)
     expect(cancelled.status).toBe('cancelled')
     expect(stops).toEqual(['remote-s1'])
@@ -296,7 +497,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(restarted.eventsNeeded.at(-1)).toBe(true)
 
     // Paired computer reconnects -> verifies ownership and retries stop_session.
-    online = true
+    reconnect()
     restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
     await restarted.settle()
 

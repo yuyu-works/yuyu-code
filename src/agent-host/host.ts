@@ -387,7 +387,7 @@ import {
 import { GithubPublish } from './marketplace/github-publish'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
-import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
+import { ROUTINE_WAIT_MS, routineActions, RoutineTools } from './routines/tools'
 import { BotLibrary } from './host/bot-library'
 import { BotAdds } from './marketplace/bot-adds'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
@@ -583,6 +583,7 @@ import { routineBots } from './host/routine-bots'
 import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { cancelTask } from './workflow/cancel'
+import { workflowStopsFile } from './workflow/remote-stop-store'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
@@ -2087,15 +2088,10 @@ export class AgentHost {
       },
     })
     this.routineTools = new RoutineTools({
-      list: () => this.routines.list(),
-      create: (draft, by, check) => this.routines.create(draft, by, check),
-      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
-      delete: (routineId) => this.routines.delete(routineId),
-      runNow: async (routineId, by, sessionId) => {
-        const run = await this.routines.runNow(routineId, by)
-        this.sessions.followedBrowser.workStarted(run.id, { sessionId })
-        return run
-      },
+      ...routineActions(
+        () => this.routines,
+        (runId, sessionId) => this.sessions.followedBrowser.workStarted(runId, { sessionId }),
+      ),
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
@@ -2705,6 +2701,7 @@ export class AgentHost {
     this.marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
       appVersion: options.appVersion,
+      kettuVersion: KETTU_VERSION, // yuyu: plugin.json extensions["sh.kettu"].kettu names Kettu's versions
       log,
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
@@ -4653,8 +4650,8 @@ export class AgentHost {
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
-      botWorkHasActiveRequest: (sessionId) =>
-        this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
+      botWorkHasActiveRequest: (id) => this.bots?.hasActiveRequestForWorkSession(id) ?? false,
+      reserveBotLimitSlot: (id, wake) => this.bots.reserveLimitSlot(id, wake),
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {
@@ -5015,17 +5012,6 @@ export class AgentHost {
             ...templates,
           }),
       },
-    })
-    this.userSends = new BotWorkUserSends(this.sessions, {
-      rearmForRework: (...args) => this.bots.rearmForRework(...args),
-    })
-    this.terminalRuns = new TerminalRuns({
-      runsHeld: () => this.runsHeld(),
-      sessions: this.sessions,
-      projects: this.projects,
-      agents: this.agents,
-      userSends: this.userSends,
-      terminalCall: (call) => this.terminalCall(call),
     })
     const channelCredentials: BotChannelCredentials = {
       loaded: () => this.botChannelSecretsLoaded,
@@ -5465,6 +5451,15 @@ export class AgentHost {
       },
       log,
     })
+    this.userSends = new BotWorkUserSends(this.sessions, this.bots)
+    this.terminalRuns = new TerminalRuns({
+      runsHeld: () => this.runsHeld(),
+      sessions: this.sessions,
+      projects: this.projects,
+      agents: this.agents,
+      userSends: this.userSends,
+      terminalCall: (call) => this.terminalCall(call),
+    })
     this.webhookConnector = new WebhookConnector({
       url: connectorUrl,
       hostId: () => {
@@ -5581,13 +5576,12 @@ export class AgentHost {
     routineHooks.current = this.routines.hooks
     const threads = this.threads
     this.tasks = new TaskEngine({
-      store: threads
-        ? {
-            put: (task) => threads.task('put', { task }),
-            all: () => threads.task('all', undefined),
-            remove: (taskId) => threads.task('remove', { taskId }),
-          }
-        : { put: async () => null, all: async () => [], remove: async () => null },
+      remoteStopsFile: workflowStopsFile(options.userDataPath, log),
+      store: {
+        put: (task) => threads?.task('put', { task }) ?? Promise.resolve(null),
+        all: () => threads?.task('all', undefined) ?? Promise.resolve([]),
+        remove: (taskId) => threads?.task('remove', { taskId }) ?? Promise.resolve(null),
+      },
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
@@ -13364,15 +13358,16 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId, skipUnread, keepHere, confirmOffline }, { device }) => {
-        if (keepHere === undefined) return this.bots.moveHome(botId, hostId, skipUnread)
+      'bots.moveHome': (p, { device }) => {
+        if (p.keepHere === undefined) return this.bots.moveHome(p.botId, p.hostId, p.skipUnread)
         if (device) throw new HostError('restricted', 'Keep the Bot from its home computer.')
-        return this.bots.keepHere(botId, keepHere, confirmOffline === true)
+        return this.bots.keepHere(p.botId, p.keepHere, p.confirmArrived, p.keepThere)
       },
-      'bots.moveIn': (bundle, { device }) => {
-        // Only another computer moving its Bot here sends this, never a window of this one.
+      'bots.moveIn': (p, { device }) => {
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
-        return this.bots.moveIn(bundle, device.id)
+        if ('cancelMove' in p)
+          return this.bots.cancelMoveIn(p.botId, p.cancelMove, device, p.withdraw)
+        return this.bots.moveIn(p, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
