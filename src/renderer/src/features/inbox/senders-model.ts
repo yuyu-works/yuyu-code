@@ -19,6 +19,7 @@ import {
   resolveSenderDisplayState,
   type InboxGroupId,
   type InboxVisualKind,
+  visualKindOfInboxItem,
 } from '@shared/inbox-groups'
 import type { RoutineView } from '@shared/routines'
 import { rawSessionId } from '@shared/session-keys'
@@ -43,7 +44,7 @@ import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { useInboxUiStore, type OptimisticInboxCommit } from './inbox-store'
+import { useInboxUiStore, type InboxMessageTarget, type OptimisticInboxCommit } from './inbox-store'
 
 export interface InboxSenderRow {
   /** Stable key across hosts: `<hostKey>:<kind>:<rawId>`. */
@@ -321,6 +322,7 @@ function applyOptimisticCommits(
 }
 
 export interface BuildInboxSendersInput {
+  pendingMessage?: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
   hosts: Readonly<Record<string, string | null>>
   mutedByHost?: Readonly<Record<string, AgentInboxSender[]>>
@@ -478,8 +480,15 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       now,
     })
 
-    const latest = display.primary
-    const earlier = display.earlier
+    // A notification may refer to an older message by the same sender. Keep the
+    // sender's badge and group, but derive the reader and its controls from that message.
+    const target = input.pendingMessage
+    const selected =
+      target && target.hostId === hostId
+        ? items.find((item) => item.id === target.itemId && item.sessionId === target.sessionId)
+        : undefined
+    const latest = selected ?? display.primary
+    const earlier = selected ? items.filter((item) => item !== selected) : display.earlier
     const baseGroup: InboxGroupId =
       !display.hasTodo && !display.isUnread && display.laterAt === null && snoozedRem
         ? 'later'
@@ -536,6 +545,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     )
 
     const reminderLeadsHeadline =
+      !selected &&
       dueReminder !== null &&
       (latest === null ||
         latest.status === 'done' ||
@@ -582,8 +592,10 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       laterAt,
       headline,
       baseGroup,
-      visualKind: display.visualKind,
-      isSettledTodo: display.isSettledTodo,
+      visualKind: selected
+        ? visualKindOfInboxItem(selected, sender.kind, false)
+        : display.visualKind,
+      isSettledTodo: !selected && display.isSettledTodo,
       activeTodoCount: display.activeTodos.length,
       hasHandOff,
       isUnread,
@@ -600,6 +612,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
 // ---------- Shared memoized projection across all subscribers ----------
 
 interface SharedInputs {
+  pendingMessage: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
   hosts: Readonly<Record<string, string | null>>
   mutedByHost: Readonly<Record<string, AgentInboxSender[]>> | undefined
@@ -642,6 +655,7 @@ function scheduleDeferWake(nextDeferAt: number | null): void {
 
 function sameSharedInputs(a: SharedInputs, b: SharedInputs): boolean {
   return (
+    a.pendingMessage === b.pendingMessage &&
     a.byId === b.byId &&
     a.hosts === b.hosts &&
     a.mutedByHost === b.mutedByHost &&
@@ -663,6 +677,7 @@ function computeSharedProjection(inputs: SharedInputs): SharedCache {
   }
   const now = Date.now()
   const built = buildInboxSenders({
+    pendingMessage: inputs.pendingMessage,
     byId: inputs.byId,
     hosts: inputs.hosts,
     mutedByHost: inputs.mutedByHost,
@@ -733,7 +748,9 @@ export function useInboxSenders(): {
   const optimisticCommits = useInboxUiStore((s) => s.optimisticCommits)
   const deferTick = useDeferTick()
 
+  const pendingMessage = useInboxUiStore((s) => s.pendingMessage)
   const projected = computeSharedProjection({
+    pendingMessage,
     byId,
     hosts,
     mutedByHost,

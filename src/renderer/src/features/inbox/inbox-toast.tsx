@@ -10,7 +10,10 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { inboxVisualIcon } from './inbox-icons'
 import { InboxIdentityMark } from './inbox-mark'
-import { openInboxSender, useInboxUiStore, type InboxToastPayload } from './inbox-store'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { openSession } from '@renderer/stores/view'
+import './inbox.css'
+import { openInboxItem, useInboxUiStore, type InboxToastPayload } from './inbox-store'
 
 const DEFAULT_TOAST_MS = 8_000
 
@@ -88,7 +91,13 @@ export default function InboxToastHost() {
       <button
         type="button"
         className="k-ib-btn"
-        onClick={() => openInboxSender(toastItem.senderKey)}
+        onClick={() => {
+          const { itemId, hostId, sessionId } = toastItem
+          dismiss(itemId)
+          if (openInboxItem(itemId, hostId, sessionId)) return
+          const session = useSessionsStore.getState().byId[sessionId]
+          if (session && hostOfSession(session) === hostId) openSession(sessionId, session.projectPath)
+        }}
       >
         {t('inbox.actions.open')}
       </button>

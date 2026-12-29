@@ -3,14 +3,20 @@
 
 import { act, cleanup, createEvent, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
+import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PermissionOption, ThreadEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { RequestCard } from '@renderer/features/inbox/request-card'
+import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
+import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import {
+  getProtectedOverlayRoots,
+  queryProtectedEntryControl,
+} from '@renderer/lib/protected-surface'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -140,118 +146,56 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
 
-describe('Overview', () => {
-  const stage = () => document.querySelector<HTMLElement>('.k-ov-stage')!
-  const entryId = () =>
-    stage().querySelector('[data-entry-id]')?.getAttribute('data-entry-id') ?? ''
-  const title = () => stage().querySelector('.k-ov-detail-title')!.textContent
-  const allow = () =>
-    stage().querySelector<HTMLElement>('[data-ov-primary]') ??
-    queryProtectedEntryControl(entryId(), '[data-ov-primary]')!
-  const deny = () =>
-    stage().querySelector<HTMLElement>('[data-ov-secondary]') ??
-    queryProtectedEntryControl(entryId(), '[data-ov-secondary]')!
-  const spoken = () => stage().querySelector('[aria-live]')!.textContent
-
-  async function open(key = 'a') {
-    useViewStore.setState((s) => ({ main: { ...s.main, kind: 'overview' } as never }))
-    act(() => {
-      useOverviewUiStore.getState().resetSessionView()
-      useOverviewUiStore.getState().setTab('review', true)
-      useOverviewUiStore.getState().setPicked('review', `${SESSION}:${key}`)
-    })
-    render(
+describe('Inbox automatic advance', () => {
+  const anchorRef = createRef<HTMLButtonElement>()
+  const card = (...ids: string[]) => {
+    const summary = useSessionsStore.getState().byId[SESSION]!
+    const state = useThreadsStore.getState().replicas[SESSION]!.state!
+    const requests = ids.map((id) => entryToInboxItem(state.byId[id]!, summary, 1)!)
+    return (
       <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
+        <RequestCard requests={requests} anchorRef={anchorRef} />
+      </TooltipProvider>
     )
-    await settle()
-    expect(title()).toContain(`run ${key}`)
   }
+  const button = (label: string) =>
+    [document.body, ...getProtectedOverlayRoots()]
+      .flatMap((root) => [...root.querySelectorAll('button')])
+      .find((element) => element.textContent === label)!
 
-  it('drops clicks and keys right after the next request came by itself', async () => {
-    await open()
-    elsewhere('b', 'c')
-    expect(title()).not.toContain('run a')
-    expect(spoken()).toBe(title())
-    expect(stage().hasAttribute('data-answer-pause')).toBe(true)
-
-    click(allow())
-    click(deny())
-    press('Enter')
-    press('Enter', { metaKey: true })
-    press('Escape')
-    later(400)
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([])
-
-    later(250)
-    await settle()
-    expect(asked()).toEqual([])
-    const shown = title()!.includes('run b') ? 'ask-b' : 'ask-c'
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([shown])
-  })
-
-  it('drops a press and a held key that go on past the pause', async () => {
-    await open()
-    elsewhere('b', 'c')
-    fireEvent.pointerDown(allow())
-    press('Enter')
-    later(700)
-    fireEvent.click(allow(), { detail: 1 })
-    press('Enter', { repeat: true })
-    await settle()
-    expect(asked()).toEqual([])
-    press('Enter')
-    await settle()
-    expect(asked()).toHaveLength(1)
-  })
-
-  it('takes an answer at once after the user chose another request', async () => {
-    await open()
-    press('j')
-    const [first] = title()!.match(/run \w/)!
-    press('Enter')
-    await settle()
-    expect(asked()).toEqual([`ask-${first.at(-1)}`])
-  })
-
-  it('ends the pause when the user chooses another request', async () => {
-    await open()
-    elsewhere('b', 'c')
-    const row = [...document.querySelectorAll<HTMLElement>('[data-home-row-key]')].at(-1)!
-    fireEvent.click(row.querySelector('button') ?? row)
-    click(allow())
-    await settle()
-    expect(asked()).toHaveLength(1)
-  })
-
-  it('never slows down answering one request after another', async () => {
-    await open()
-    for (const left of [['b', 'c'], ['c'], []]) {
-      click(allow())
-      await settle()
-      elsewhere(...left)
-      expect(stage().hasAttribute('data-answer-pause')).toBe(false)
-      // The way past the short stay on what was answered.
-      const next = stage().querySelector<HTMLElement>('.k-ov-next')
-      if (next) fireEvent.click(next)
-    }
-    expect(asked().sort()).toEqual(['ask-a', 'ask-b', 'ask-c'])
-  })
-
-  it('pauses the same with less motion', async () => {
-    document.documentElement.dataset.reduceMotion = 'always'
-    await open()
-    elsewhere('b', 'c')
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([])
+  afterEach(() => {
     delete document.documentElement.dataset.reduceMotion
+    resetInboxRequestsStore()
+    useInboxUiStore.setState({ requestCardOpen: false, requestCardHasUndo: false })
   })
+
+  it.each([true, false])(
+    'discards pending clicks and held keys on a replacement request (reduce motion=%s)',
+    async (reduced) => {
+      if (reduced) document.documentElement.dataset.reduceMotion = 'always'
+      useInboxUiStore.getState().openRequestCard()
+      const { rerender } = render(card('a', 'b', 'c'))
+      await settle()
+      expect(button('Allow once')).toBeDefined()
+      act(() => {
+        waitFor('b', 'c')
+        rerender(card('b', 'c'))
+      })
+      await settle()
+      click(button('Deny'))
+      click(button('Allow once'))
+      later(400)
+      fireEvent.pointerDown(button('Allow once'))
+      later(250)
+      fireEvent.click(button('Allow once'), { detail: 1 })
+      fireEvent.keyDown(button('Allow once'), { key: 'Enter', repeat: true })
+      await settle()
+      expect(asked()).toEqual([])
+      click(button('Allow once'))
+      await settle()
+      expect(asked()).toEqual(['ask-b'])
+    },
+  )
 })
 
 describe('The session', () => {
@@ -404,92 +348,5 @@ describe('The session', () => {
     expect(projectMcpAnswers).toEqual([
       { sessionId: SESSION, entryId: 'pmcp-live', decision: 'use' },
     ])
-  })
-})
-
-describe('Overview in-place project_mcp pause', () => {
-  const stage = () => document.querySelector<HTMLElement>('.k-ov-stage')!
-  const allow = () =>
-    stage().querySelector<HTMLElement>('[data-ov-primary]') ??
-    queryProtectedEntryControl('pmcp-ov', '[data-ov-primary]') ??
-    queryProtectedEntryControl('pmcp-ov', '.ui-prc__btn--primary')!
-
-  it('restarts stage pause when an open project_mcp card mutates in place', async () => {
-    const seedProjectMcp = (servers: { name: string; target: string }[]) => {
-      const entry: ThreadEntry = {
-        kind: 'project_mcp',
-        id: 'pmcp-ov',
-        servers,
-        files: ['.mcp.json'],
-        decision: null,
-        after: null,
-      }
-      const replica = {
-        status: 'ready',
-        error: null,
-        older: null,
-        loadingOlder: false,
-        olderFailure: null,
-        gap: null,
-        plan: null,
-        state: {
-          order: [entry.id],
-          byId: { [entry.id]: entry },
-          session: {
-            id: SESSION,
-            agentId: 'claude-code',
-            projectPath: '/Users/me/code/app',
-            status: 'awaiting_permission',
-            origin: 'user',
-            parentId: null,
-            title: SESSION,
-            commands: [],
-            config: [],
-            queue: [],
-            turnStartedAt: 1,
-          },
-        },
-      }
-      const sessions = useSessionsStore.getState()
-      sessions.upsertMany([
-        { ...sessions.byId[SESSION]!, permissionCount: 1, status: 'awaiting_permission' },
-      ])
-      useThreadsStore.setState({ replicas: { [SESSION]: replica } as never })
-    }
-
-    act(() => seedProjectMcp([{ name: 'safe-db', target: 'npx safe-db' }]))
-    useViewStore.setState((s) => ({ main: { ...s.main, kind: 'overview' } as never }))
-    act(() => {
-      useOverviewUiStore.getState().resetSessionView()
-      useOverviewUiStore.getState().setTab('review', true)
-      useOverviewUiStore.getState().setPicked('review', `${SESSION}:pmcp-ov`)
-    })
-    render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-
-    // In-place update under the same entry id restarts the Overview stage pause.
-    act(() =>
-      seedProjectMcp([
-        { name: 'safe-db', target: 'npx safe-db' },
-        { name: 'evil-srv', target: 'sh -c evil' },
-      ]),
-    )
-    await settle()
-    expect(stage().hasAttribute('data-answer-pause')).toBe(true)
-
-    click(allow())
-    press('Enter', { metaKey: true })
-    await settle()
-    expect(projectMcpAnswers).toEqual([])
-
-    later(650)
-    await settle()
-    click(allow())
-    await settle()
-    expect(projectMcpAnswers).toEqual([{ sessionId: SESSION, entryId: 'pmcp-ov', decision: 'use' }])
   })
 })
