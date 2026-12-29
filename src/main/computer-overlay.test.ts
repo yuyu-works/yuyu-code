@@ -417,6 +417,20 @@ describe('ComputerOverlay', () => {
       expect(mocks.monitor).not.toHaveBeenCalled()
     })
 
+    it('honors power saving via shownReduceMotion even when reduceMotion is system', async () => {
+      settings.appearance.reduceMotion = 'system'
+      settings.appearance.powerSaving = true
+      const ready = requestMacPermission({ permission: 'screen-recording', both: false })
+      const win = mocks.createdWindows[0]!
+      await vi.advanceTimersByTimeAsync(0)
+      expect(win.webContents.send).toHaveBeenCalledWith(
+        PANEL.state,
+        expect.objectContaining({ reduceMotion: true }),
+      )
+      mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
+      await ready
+    })
+
     it.each(['win32', 'linux'])('creates no window or probe on %s', async (platform) => {
       vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
       await requestMacPermission({ permission: 'screen-recording', both: true })
