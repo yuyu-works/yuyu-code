@@ -1368,11 +1368,13 @@ export class BotManager {
       },
       startWork: (bot, params, job) =>
         this.handoffToWork(bot, { ...params, turnOrigin: job.origin }, job),
-      deliverOutboundReport: (syn, payload, releaseSettling) =>
-        deliverHandoffReportToCaller(this.handoffDeliveryHost(), syn, payload, {
+      deliverOutboundReport: async (syn, payload, releaseSettling) => {
+        await deliverHandoffReportToCaller(this.handoffDeliveryHost(), syn, payload, {
           recordOutcome: true,
           releaseSettling,
-        }),
+        })
+        await this.recheckArchivedPause(syn.sourceRequestId)
+      },
     })
     this.workLevels = new WorkLevels({
       deps: this.deps,
@@ -16042,21 +16044,23 @@ export class BotManager {
       })
     }
     const now = this.now()
-    // Look before detaching handoffs and advancing the request generation.
-    const idle = req.status === 'paused' && !this.hasOpenChildWork(req)
+    // Keep the current attempt linked until its last child settles.
+    const waiting = req.status === 'paused' && this.hasOpenChildWork(req)
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
     this.heldAnswers.delete(req.id)
     this.pendingRework.delete(req.id)
     this.wakeBoundaries.delete(req.id)
     this.clearWorkStallMonitor(req.id)
-    this.bumpRequestGeneration(req.id)
+    if (!waiting) this.bumpRequestGeneration(req.id)
     const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
-    const detachOutbound = this.remoteHandoffs.detachOutboundForRequest(req.id, req.sessionId)
+    const detachOutbound = waiting
+      ? undefined
+      : this.remoteHandoffs.detachOutboundForRequest(req.id, req.sessionId)
     this.dropPendingReport(req.botId, req.id)
     delete req.cutAt
     delete req.continuesAt
     delete req.reconnectedAt
-    settleArchivedWork(req, now, idle ? this.deps.sessions : undefined)
+    settleArchivedWork(req, now, waiting ? undefined : this.deps.sessions)
     this.syncClock(req)
     req.archivedAt = now
     this.remoteRetries.delete(req.id)
@@ -19020,7 +19024,16 @@ export class BotManager {
     request: BotRequest,
     options: { treatMissingAsFailed: boolean },
   ): Promise<void> {
+    if (request.archivedAt !== null) return this.recheckArchivedPause(request.id)
     return this.remoteReconciler.reconcileLocalRequest(request, options)
+  }
+
+  private async recheckArchivedPause(id?: string): Promise<void> {
+    const request = id && this.requests.get(id)
+    if (!request || request.status !== 'paused' || request.archivedAt === null) return
+    if (this.disposed || request.supersededBy || request.targetHostId || !request.sessionId) return
+    const state = this.deps.sessions.workState?.(request.sessionId)
+    if (state?.archivedAt != null) await this.applySessionState(request, state)
   }
 
   /**
@@ -19039,7 +19052,7 @@ export class BotManager {
       const candidates = [...this.requests.values()].filter(
         (r) =>
           r.targetHostId === null &&
-          r.archivedAt === null &&
+          (r.archivedAt === null || r.status === 'paused') &&
           !r.supersededBy &&
           !BOT_TERMINAL_STATUSES.has(r.status) &&
           r.sessionId !== null &&
@@ -19055,29 +19068,19 @@ export class BotManager {
       }
     }
     if (this.disposed) return
+    const ready = (h: BotHandoffRecord) =>
+      (!options.botId || h.botId === options.botId) &&
+      !this.startingHandoffs.has(h.id) &&
+      h.phase === 'waiting_requests' &&
+      !this.hasActiveHandoffRequests(h) &&
+      !this.hasPendingMainReportForHandoff(h.botId, h) &&
+      !this.hasActiveChildHandoffs(h)
     const staleHandoffs = [...this.handoffs.values()]
-      .filter(
-        (h) =>
-          (!options.botId || h.botId === options.botId) &&
-          !this.startingHandoffs.has(h.id) &&
-          h.phase === 'waiting_requests' &&
-          !this.hasActiveHandoffRequests(h) &&
-          !this.hasPendingMainReportForHandoff(h.botId, h) &&
-          !this.hasActiveChildHandoffs(h),
-      )
+      .filter(ready)
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.disposed) return
-      if (
-        this.startingHandoffs.has(handoff.id) ||
-        !this.handoffs.has(handoff.id) ||
-        handoff.phase !== 'waiting_requests' ||
-        this.hasActiveHandoffRequests(handoff) ||
-        this.hasPendingMainReportForHandoff(handoff.botId, handoff) ||
-        this.hasActiveChildHandoffs(handoff)
-      ) {
-        continue
-      }
+      if (!this.handoffs.has(handoff.id) || !ready(handoff)) continue
       await this.settleHandoffFromRequests(handoff)
     }
   }
@@ -20197,6 +20200,7 @@ export class BotManager {
     // The first summary of a finished retry can already carry its archive time.
     // Keep that time while recording the outcome once, without reopening an archived request.
     const finishingRetry = newlyArchived && retryResult
+    const checkArchive = newlyArchived || (request.status === 'paused' && update.archivedAt != null)
     let clearedStaleEscalation = false
     // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；
     // 仅由 sendToWorkSession 与 rearmForRework 在显式返工发送前重新武装。
@@ -20209,7 +20213,7 @@ export class BotManager {
       this.lastWaitingProbeFailure.delete(request.id)
       delete request.cutAt
       delete request.reconnectedAt
-      if (newlyArchived) {
+      if (checkArchive) {
         this.clearWorkStallMonitor(request.id)
         this.heldAnswers.delete(request.id)
         delete request.queuedSince
@@ -20682,8 +20686,8 @@ export class BotManager {
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)
     }
-    if (newlyArchived || enteredLimitWait) {
-      if (newlyArchived) await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+    if (checkArchive || enteredLimitWait) {
+      if (checkArchive) await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
       this.drainAfter(request)
     } else if (request.status !== prevStatus) {
@@ -22164,11 +22168,12 @@ export class BotManager {
     })
   }
 
-  private isChildHandoffOfRequest(handoff: BotHandoffRecord, request: BotRequest): boolean {
+  private isChildHandoffOfRequest(h: BotHandoffRecord, req: BotRequest, use?: 'tracking'): boolean {
     return matchesRequestAttempt(
-      this.withLocalHandoffAttempt(handoff),
-      request,
-      this.requestGenerationOf(request.id),
+      this.withLocalHandoffAttempt(h),
+      req,
+      this.requestGenerationOf(req.id),
+      use,
     )
   }
 
@@ -22194,11 +22199,10 @@ export class BotManager {
     ) {
       return true
     }
-    for (const handoff of this.handoffs.values()) {
-      if (this.isChildHandoffOfRequest(handoff, request)) return true
-    }
-    for (const handoff of this.settlingHandoffs.values()) {
-      if (this.isChildHandoffOfRequest(handoff, request)) return true
+    for (const group of [this.handoffs, this.settlingHandoffs]) {
+      for (const handoff of group.values()) {
+        if (this.isChildHandoffOfRequest(handoff, request, 'tracking')) return true
+      }
     }
     return false
   }
@@ -22670,9 +22674,9 @@ export class BotManager {
     this.settlingHandoffs.set(handoff.id, handoff)
     this.handoffs.delete(handoff.id)
     this.mainTurns.removeHandoff(handoff.id)
-    const handoffWithAttempt = this.withLocalHandoffAttempt(handoff)
+    const attempt = this.withLocalHandoffAttempt(handoff)
     if (report) {
-      recordChildHandoffOutcome(this.handoffDeliveryHost(), handoffWithAttempt, status, summary)
+      recordChildHandoffOutcome(this.handoffDeliveryHost(), attempt, status, summary)
     }
     try {
       const dispatches = this.buildHandoffDispatches(handoff)
@@ -22730,17 +22734,10 @@ export class BotManager {
         return
       }
       if (report) {
-        await this.reportHandoff(
-          handoffWithAttempt,
-          status,
-          summary,
-          endedAt,
-          handoffFiles,
-          writtenBy,
-        )
+        await this.reportHandoff(attempt, status, summary, endedAt, handoffFiles, writtenBy)
       } else {
         this.settlingHandoffs.delete(handoff.id)
-        await reconcileParentAfterChildHandoff(this.handoffDeliveryHost(), handoffWithAttempt, {
+        await reconcileParentAfterChildHandoff(this.handoffDeliveryHost(), attempt, {
           delivered: false,
           report: false,
         })
@@ -22751,6 +22748,7 @@ export class BotManager {
       this.settlingHandoffs.delete(handoff.id)
       this.localHandoffAttempts.delete(handoff.id)
     }
+    await this.recheckArchivedPause(handoff.sourceRequestId)
   }
 
   /** Whether work started from this folder work is still open, so the folder work is not done. */
@@ -22781,6 +22779,9 @@ export class BotManager {
     if (this.folderReported.has(request.id)) return
     const parent = this.requests.get(request.parentRequestId)
     if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
+    if (parent.status === 'paused' && parent.archivedAt !== null) {
+      return this.recheckArchivedPause(parent.id)
+    }
     this.folderReported.add(request.id)
     if (request.source.reportPolicy === 'on_error' && request.status === 'delivered') {
       await this.settleFolderWorkAfterDroppedReport(parent)
@@ -23091,29 +23092,11 @@ export class BotManager {
     handoff: HandoffWithAttempt,
     status: 'completed' | 'failed',
     summary: string | null,
-    endedAt = this.now(),
-    preloadedFiles?: readonly { name: string; path: string; bytes: number; absolute: string }[],
+    endedAt: number,
+    files: readonly { name: string; path: string; bytes: number; absolute: string }[],
     writtenBy?: { origin: TurnOrigin | undefined },
   ): Promise<void> {
-    const resolvedParent = this.resolveParentWorkRequest(handoff)
-    if (resolvedParent.kind === 'stale_or_stopped' || !this.deps.sessions.deliverReport) {
-      this.settlingHandoffs.delete(handoff.id)
-      if (resolvedParent.kind !== 'stale_or_stopped') {
-        await reconcileParentAfterChildHandoff(this.handoffDeliveryHost(), handoff, {
-          delivered: false,
-          report: true,
-        })
-      }
-      return
-    }
     const bot = this.bots.get(handoff.botId)
-    const files =
-      preloadedFiles ??
-      (bot
-        ? await this.storage
-            .listHandoffFiles(bot.id, handoff.id, this.deps.platform, FROM_HANDOFF_MAX_FILES)
-            .catch(() => [])
-        : [])
     const deliverables = this.collectHandoffDeliverables(handoff, files)
     const replySuggestion =
       summary && status === 'completed' && this.isPersonalBot(handoff.fromBotId)

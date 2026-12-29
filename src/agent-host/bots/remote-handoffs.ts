@@ -1088,7 +1088,7 @@ export class RemoteBotHandoffs {
           const parent = this.host.requests.get(record.sourceRequestId)
           const generation = this.host.requestGenerationOf?.(record.sourceRequestId) ?? 0
           if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
-          if (!matchesRequestAttempt(record, parent, generation)) return
+          if (!matchesRequestAttempt(record, parent, generation, 'tracking')) return
         }
         void this.readResult(record, Math.min(delay * 2, WAITING_LOOK_MAX_MS)).catch((error) =>
           this.host.deps.log('warn', `Failed to reconcile remote handoff: ${String(error)}`),
