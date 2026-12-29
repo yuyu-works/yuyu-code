@@ -4479,15 +4479,10 @@ export class ConfigSyncManager {
     return after
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   /**
    * Clear absent entries by name. Keep start modes known only to this device. When we cannot
    * tell which those are, honor the removal so access taken back elsewhere does not return.
    */
-=======
-  // Clear modes removed in the cloud unless known to be local-only. Restoring a revoked
-  // grant is worse than clearing a mode whose origin is unknown.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
