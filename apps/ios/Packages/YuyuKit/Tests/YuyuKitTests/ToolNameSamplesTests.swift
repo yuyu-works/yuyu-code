@@ -787,6 +787,101 @@ private struct ToolNameSamples: Decodable, Sendable {
     #expect(reloadedAgain == [fork, thirdPartyYuyu])
   }
 
+  @Test(arguments: ["en", "zh-Hans"])
+  func contextServerOnlyRowsBrandBuiltinServersOnly(language: String) async {
+    await ShownLanguageTestGate.withLanguage(language) {
+      for listName in ["MCP tools", "MCP Tools"] {
+        for server in ["kettu", "kettu-kettu", "kettu-kettu-2"] {
+          for emptyDetail in [nil as String?, ""] {
+            let row = ContextList.Item(name: server, detail: emptyDetail, tokens: "8k tokens")
+              .displayRow(listName: listName)
+            #expect(row.name == YuyuBrand.shownName)
+            #expect(row.detail == nil)
+            #expect(!Self.containsKettu(row.name))
+          }
+        }
+        for otherServer in ["github", "kettu-fork"] {
+          let row = ContextList.Item(name: otherServer, detail: nil, tokens: "4k tokens")
+            .displayRow(listName: listName)
+          #expect(row.name == otherServer)
+          #expect(row.detail == nil)
+          #expect(!Self.containsBrand(row.name))
+        }
+      }
+
+      let memoryNoDetail = ContextList.Item(name: "kettu", detail: nil, tokens: "~40")
+        .displayRow(listName: "Memory Files")
+      #expect(memoryNoDetail.name == "kettu")
+      #expect(memoryNoDetail.detail == nil)
+      #expect(!Self.containsBrand(memoryNoDetail.name))
+
+      let memoryWithDetail = ContextList.Item(name: "kettu", detail: "project", tokens: "~40")
+        .displayRow(listName: "Memory Files")
+      #expect(memoryWithDetail.name == "kettu")
+      #expect(memoryWithDetail.detail == "project")
+      #expect(!Self.containsBrand(memoryWithDetail.name))
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func sessionActivityDisplayTextRespectsToolKind(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let localizedTabs = language == "zh-Hans" ? "浏览器标签页" : "Browser tabs"
+      let builtinName: (String) -> String? = { tool in
+        switch tool {
+        case "browser_tabs": localizedTabs
+        case "sync", "log": "WRONG"
+        default: nil
+        }
+      }
+
+      // Ambiguous titles stay verbatim for execute and read.
+      let execAmbiguous = SessionActivity(entryId: "a1", toolKind: .execute, title: "kettu_sync", startedAt: 0)
+      #expect(execAmbiguous.displayText == "kettu_sync")
+      #expect(execAmbiguous.displayText(builtinName: builtinName) == "kettu_sync")
+
+      let readAmbiguous = SessionActivity(entryId: "a2", toolKind: .read, title: "kettu.log", startedAt: 0)
+      #expect(readAmbiguous.displayText == "kettu.log")
+      #expect(readAmbiguous.displayText(builtinName: builtinName) == "kettu.log")
+
+      // Explicit built-in titles still brand for execute, preferring builtinName when supplied.
+      let execExplicit = SessionActivity(
+        entryId: "a3", toolKind: .execute, title: "mcp__kettu__browser_tabs", startedAt: 0)
+      let execFallback = try #require(execExplicit.displayText)
+      #expect(execFallback == YuyuBrand.builtinToolTitle("browser_tabs"))
+      #expect(!Self.containsKettu(execFallback))
+      #expect(execExplicit.displayText(builtinName: builtinName) == localizedTabs)
+
+      let execColon = SessionActivity(entryId: "a3b", toolKind: .execute, title: "kettu: browser_tabs", startedAt: 0)
+      #expect(execColon.displayText == YuyuBrand.builtinToolTitle("browser_tabs"))
+      #expect(execColon.displayText(builtinName: builtinName) == localizedTabs)
+
+      // Ambiguous built-in titles still brand for other.
+      let otherDot = SessionActivity(entryId: "a4", toolKind: .other, title: "kettu.browser_tabs", startedAt: 0)
+      let otherFallback = try #require(otherDot.displayText)
+      #expect(otherFallback == YuyuBrand.builtinToolTitle("browser_tabs"))
+      #expect(!Self.containsKettu(otherFallback))
+      #expect(otherDot.displayText(builtinName: builtinName) == localizedTabs)
+
+      // Explicit detail always wins over title formatting.
+      let withDetailExec = SessionActivity(
+        entryId: "a5", toolKind: .execute, title: "mcp__kettu__browser_tabs", detail: "pnpm test", startedAt: 0)
+      #expect(withDetailExec.displayText == "pnpm test")
+      #expect(withDetailExec.displayText(builtinName: builtinName) == "pnpm test")
+
+      let withDetailOther = SessionActivity(
+        entryId: "a6", toolKind: .other, title: "kettu.browser_tabs", detail: "kettu_sync --dry-run", startedAt: 0)
+      #expect(withDetailOther.displayText == "kettu_sync --dry-run")
+      #expect(withDetailOther.displayText(builtinName: builtinName) == "kettu_sync --dry-run")
+
+      // Third-party MCP tools keep their existing formatting regardless of kind.
+      let thirdParty = SessionActivity(
+        entryId: "a7", toolKind: .execute, title: "mcp__github__kettu_search", startedAt: 0)
+      #expect(thirdParty.displayText == "github: kettu_search")
+      #expect(thirdParty.displayText(builtinName: builtinName) == "github: kettu_search")
+    }
+  }
+
   @Test func widgetCatalogLocalizesKettu() throws {
     let widgetCatalogData = try Data(
       contentsOf: Self.iosRoot.appendingPathComponent("YuyuWidgets/Localizable.xcstrings"))

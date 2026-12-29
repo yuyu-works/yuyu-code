@@ -64,7 +64,7 @@ public enum YuyuBrand {
     return object["command"] == nil && object["cmd"] == nil
   }
 
-  private static func isExplicitBuiltinPrefix(_ name: String) -> Bool {
+  static func isExplicitBuiltinPrefix(_ name: String) -> Bool {
     if name.hasPrefix("mcp__kettu__") { return true }
     guard name.hasPrefix("kettu") else { return false }
     var cursor = name.index(name.startIndex, offsetBy: 5)

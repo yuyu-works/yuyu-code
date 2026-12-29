@@ -611,6 +611,9 @@ public struct ContextList: Codable, Hashable, Sendable {
           }
           return (name, detail)
         }
+        if YuyuBrand.isBuiltinContextServer(name.trimmingCharacters(in: .whitespacesAndNewlines)) {
+          return (YuyuBrand.shownName, nil)
+        }
         return (YuyuBrand.toolTitle(name), nil)
       }
       return (name, !isSkills && rawDetail?.isEmpty == false ? detail : nil)
