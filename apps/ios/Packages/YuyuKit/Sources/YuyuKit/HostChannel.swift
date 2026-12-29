@@ -92,6 +92,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var p2pReason: P2pFailureReason?
   /// Local observations only. A peer cannot supply these through an error payload.
   public var dataLaneFailure: DataLaneFailure?
+  /// True only when the local channel rejected the request before sending any bytes.
+  public var unsentLocally: Bool = false
   /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
   public var retryAfterMs: Int?
   /// Why the Marketplace refused, where the host passes that on: its `data.code`.
@@ -112,7 +114,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     retryAfterMs: Int? = nil,
     marketCode: String? = nil,
     problems: [MarketPublishEntry.Problem] = [],
-    reply: ReplyFailure? = nil
+    reply: ReplyFailure? = nil,
+    unsentLocally: Bool = false
   ) {
     self.code = code
     self.message = message
@@ -128,6 +131,32 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.marketCode = marketCode
     self.problems = problems
     self.reply = reply
+    self.unsentLocally = unsentLocally
+  }
+
+  // `unsentLocally` is a local transport observation and does not change wire error identity.
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.code == rhs.code && lhs.message == rhs.message && lhs.reason == rhs.reason
+      && lhs.params == rhs.params && lhs.key == rhs.key
+      && lhs.officialRelayRestricted == rhs.officialRelayRestricted
+      && lhs.p2pReason == rhs.p2pReason && lhs.dataLaneFailure == rhs.dataLaneFailure
+      && lhs.retryAfterMs == rhs.retryAfterMs && lhs.marketCode == rhs.marketCode
+      && lhs.problems == rhs.problems && lhs.reply == rhs.reply
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(code)
+    hasher.combine(message)
+    hasher.combine(reason)
+    hasher.combine(params)
+    hasher.combine(key)
+    hasher.combine(officialRelayRestricted)
+    hasher.combine(p2pReason)
+    hasher.combine(dataLaneFailure)
+    hasher.combine(retryAfterMs)
+    hasher.combine(marketCode)
+    hasher.combine(problems)
+    hasher.combine(reply)
   }
 
   /// The connection went before the answer came. The channel says so as a change of state too.
