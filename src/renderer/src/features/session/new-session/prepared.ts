@@ -920,7 +920,8 @@ export function hostRestarted(hostId: string | null = null): void {
   setPrepared(null)
   discarded.clear()
   if (!shown || !target || idle) return
-  const resumeCovered = current?.summary && current.key === coveredDraftKey
+  // A second reconnect can interrupt the first replacement before it has a summary.
+  const resumeCovered = current && current.key === coveredDraftKey
   if (useViewStore.getState().settings.open && !resumeCovered) return
   void prepare(target)
 }

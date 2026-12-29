@@ -1,16 +1,29 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ChangedFile, GitStatus } from '@shared/git'
 import type { ToolEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { clearChangesCache } from '@renderer/features/git/use-git-data'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
+import type { DiffJob, DiffJobResult } from '@renderer/features/session/entries/use-diff-stats'
+import { diffStats } from '@renderer/features/session/markdown/diff-stats'
 import { useGitStore } from '@renderer/stores/git'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
+
+// The simulated page has no Worker. Run the same counter and deliver the reply asynchronously.
+vi.mock('@renderer/features/session/markdown/diff-stats-worker?worker', () => ({
+  default: class {
+    onmessage?: (event: MessageEvent<DiffJobResult>) => void
+    postMessage({ id, diffs }: DiffJob) {
+      const data = { id, stats: diffs.map((diff) => diffStats(diff)) }
+      queueMicrotask(() => this.onmessage?.(new MessageEvent('message', { data })))
+    }
+  },
+}))
 
 const REPO = '/Users/me/code/app'
 const NON_GIT = '/Users/me/code/notes'

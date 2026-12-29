@@ -280,7 +280,7 @@ export const PromptStashControl = memo(function PromptStashControl({
                 type="button"
                 className="ks-stash-trigger focus-ring"
                 data-kettu-slot="composer-stash-trigger"
-                data-count={count > 0 ? count : undefined}
+                data-count={count > 0 || undo ? count : undefined}
                 aria-label={
                   count > 0 ? t('stash.regionLabel', { count }) : t('stash.triggerBoxLabel')
                 }

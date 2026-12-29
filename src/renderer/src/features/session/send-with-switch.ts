@@ -4,11 +4,12 @@
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
+import { fingerprint } from '@shared/pending-send'
 import { providerHandoffTarget, resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { QueuedComments, UserContent } from '@shared/thread'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { sendOnce } from '@renderer/lib/send-once'
+import { pendingSendRoute, sendOnce } from '@renderer/lib/send-once'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   setPendingSwitch,
@@ -215,7 +216,7 @@ export interface SendSessionMessageOptions {
   sessionId: string
   content: UserContent[]
   /** Queue-current keeps a staged handoff for the next idle turn. */
-  method: 'prompt' | 'queue' | 'queue-current'
+  method: 'prompt' | 'queue' | 'queue-current' | 'queue-file'
   /** Deduplication place label passed to `sendOnce` when `requestId` is omitted. */
   place: string
   /** Deduplication payload passed to `sendOnce` when `requestId` is omitted. */
@@ -261,7 +262,14 @@ export async function sendSessionMessage(
     onArrived,
   } = options
   const choices = stagedChoices(sessionId)
-  const staged = method === 'queue-current' ? null : stagedSwitchTarget(sessionId, choices)
+  const file = method === 'queue-current' || method === 'queue-file'
+  const target = stagedSwitchTarget(sessionId, choices)
+  // An unanswered file question stays on its original route across busy/idle transitions.
+  // A live update can also clear a switch already accepted by the host.
+  const prior = file ? pendingSendRoute(place, sessionId, sent) : undefined
+  const route = file && target ? fingerprint(target) : undefined
+  const queueCurrent = prior === '' || (method === 'queue-current' && (!route || prior !== route))
+  const staged = queueCurrent ? null : target
   const shouldUnarchive =
     explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
@@ -324,7 +332,7 @@ export async function sendSessionMessage(
         }),
     )
     const itemId = result?.itemId ?? null
-    if (method === 'queue' && itemId === null && choices.provider?.mode === 'same-protocol') {
+    if (!queueCurrent && itemId === null && choices.provider?.mode === 'same-protocol') {
       clearStagedSwitch(sessionId, { provider: choices.provider })
     }
     return { itemId, switched: false }
@@ -338,7 +346,8 @@ export async function sendSessionMessage(
     place,
     hostId: sessionHost(sessionId),
     scope: sessionId,
-    sent: staged ? [sent, staged] : sent,
+    sent: staged && !file ? [sent, staged] : sent,
+    route: staged ? route : prior,
     send: dispatch,
     onArrived: () => {
       if (staged) clearStagedSwitch(sessionId, choices)
