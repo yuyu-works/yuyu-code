@@ -17,6 +17,7 @@ import type {
 } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
+import { HostError } from '../errors'
 import { corruptName } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
@@ -269,6 +270,32 @@ describe('unreadable Bot ledger guards', () => {
       check(restarted)
     },
   )
+
+  it('retries an unavailable local archive summary at the next sweep if still idle', async () => {
+    const seed = new BotStorage(dir, log)
+    await seed.saveRequests([job('done-job', { sessionId: 's-done' })])
+    await seed.close()
+    listed.set('s-done', state('ready', { lastTurnEndedAt: clock }))
+    const host = await start(true)
+    const archive = vi
+      .spyOn(host['deps'].sessions, 'archiveSession')
+      .mockRejectedValueOnce(new HostError('unavailable', 'Failed to save summary'))
+    const sweep = () => host['deliveryActions'].archiveFinishedWork()
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    expect(archived).toEqual([])
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    clock += 15 * 60_000
+    listed.set('s-done', state('running'))
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(1)
+    listed.set('s-done', state('ready', { lastTurnEndedAt: clock }))
+    await sweep()
+    await sweep()
+    expect(archive).toHaveBeenCalledTimes(2)
+    expect(archived).toEqual(['s-done'])
+  })
 
   it('does not auto-archive finished work when the requests ledger has unreadable entries', async () => {
     await mkdir(path.join(dir, 'state'), { recursive: true })
