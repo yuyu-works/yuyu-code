@@ -2489,7 +2489,7 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
-    let chatId = 'main';
+    let chatId: string | undefined;
     if (bot !== undefined) {
       if (botRef.requestId !== undefined && botRef.requestId.length > 0) {
         const req = this.store.requestsForBot(homeHostId, bot.id)
@@ -2500,11 +2500,9 @@ export struct SessionDetailPage {
           if (matched !== undefined && !matched.archived) chatId = matched.id;
         }
       }
-      if (chatId === 'main') {
-        chatId = defaultBotChat(bot)?.id ?? 'main';
-      }
+      if (chatId === undefined) chatId = defaultBotChat(bot)?.id;
     }
-    this.onOpenBotChat(homeHostId, botRef.botId, chatId);
+    this.onOpenBotChat(homeHostId, botRef.botId, chatId ?? 'main');
   }
 
   private pendingDockRequests(): OpenRequest[] {
@@ -4049,6 +4047,11 @@ export struct SessionDetailPage {
           },
           onDelete: (): void => this.confirmDeleteSession(),
           onOpenBotChat: (botId: string): void => {
+            if (IOS_PARITY_UI) {
+              if (this.store.activeSummary?.id === this.sessionId &&
+                this.store.activeSummary?.bot?.botId === botId) this.openBotWorkFallbackChat();
+              return;
+            }
             const homeHostId = this.activeBotHomeHostId();
             if (this.store.hasPairedHost(homeHostId)) {
               this.onOpenBot(homeHostId, botId);
