@@ -512,11 +512,13 @@ export class ComposerDrafts {
 
   /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
   firstDraftKey(id: string, owner: string): string {
+    if (this.unread.has(id)) this.retryRead(id);
     const draft = this.load(id);
     if (draft.firstOwner === owner) return id;
     const scoped = `${id}/${owner}`;
     if (draft.firstOwner !== undefined) return scoped;
     // The original draft may have been sent while this account was away.
+    if (this.unread.has(scoped)) this.retryRead(scoped);
     const other = this.load(scoped);
     if (this.isUnread(scoped) || draftHasContent(other) || other.pending !== undefined) return scoped;
     this.replace(id, withSessionChanges(draft, { firstOwner: owner }));
@@ -660,6 +662,7 @@ export class ComposerDrafts {
   /** The session whose draft the shared composer state now shows. */
   open(id: string): SessionDraft {
     this.openId = id;
+    if (this.unread.has(id)) this.retryRead(id);
     return this.load(id);
   }
 

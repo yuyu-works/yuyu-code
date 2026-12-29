@@ -12,7 +12,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import satisfies from 'semver/functions/satisfies'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
 
 const execFileAsync = promisify(execFile)
 const SCRIPT = fileURLToPath(new URL('../../../tools/install/remote-desktop.mjs', import.meta.url))
@@ -39,15 +41,20 @@ describe('tools/install/remote-desktop.mjs', () => {
     rmSync(outDir, { recursive: true, force: true })
   })
 
-  it('pins release 1.1.5 with URL-encoded tag, sha256 checksums, and THIRD_PARTY_NOTICES.md', () => {
+  it('pins release 1.1.6 with URL-encoded tag, sha256 checksums, and THIRD_PARTY_NOTICES.md', () => {
     const script = readFileSync(SCRIPT, 'utf8')
-    expect(script).toContain("const VERSION = '1.1.5'")
+    expect(script).toContain("const VERSION = '1.1.6'")
     expect(script).toContain('remote-desktop-v${encodeURIComponent(VERSION)}')
-    expect(script).toContain('7d04f087b0b701bee9793e6287893a01dccf45caffc6196b3e77a3b188237be7')
-    expect(script).toContain('ad6e65d68770077945e7c74ac1e1b552c8b05ddc21b7796d55ef463656581e01')
+    expect(script).toContain('e559085ef9791e4a79b3abc202c5f7a30c159316480f267ed17bc553200576a8')
+    expect(script).toContain('f7de37238559d0b86b3ba5b1625666e8321e15b1483ced87f14ef8c67c1640a3')
     expect(script).toContain('7a1281228c6605ff47c419265609004a9c20d55529c4b6baeb1933cf5193a94c')
     expect(script).toMatch(/url:\s*`[^`]*\/THIRD_PARTY_NOTICES\.md`/)
     expect(script).toMatch(/file:\s*'THIRD_PARTY_NOTICES\.txt'/)
+  })
+
+  it.runIf(PRIVACY_SCREEN)('requires capture program 1.1.6 or newer for the privacy screen', () => {
+    const version = readFileSync(SCRIPT, 'utf8').match(/^const VERSION = '([^']+)'$/m)?.[1]
+    expect(satisfies(version ?? '', '>=1.1.6'), version).toBe(true)
   })
 
   it('ships no Windows arm64 binary and clears stale output for win32-arm64', async () => {
@@ -72,7 +79,7 @@ describe('tools/install/remote-desktop.mjs', () => {
     const macDir = join(outDir, 'rd-mac')
     mkdirSync(macDir, { recursive: true })
     writeFileSync(join(macDir, 'yuyu-remote-desktop'), 'stub')
-    writeFileSync(join(macDir, 'version'), '1.1.5 darwin-arm64\n')
+    writeFileSync(join(macDir, 'version'), '1.1.6 darwin-arm64\n')
     const mac = await runInstallScript([
       '--platform',
       'darwin',
@@ -82,12 +89,12 @@ describe('tools/install/remote-desktop.mjs', () => {
       macDir,
     ])
     expect(mac.code).toBe(0)
-    expect(mac.stdout).toContain("Remote Desktop's program 1.1.5 for darwin-arm64 is already in")
+    expect(mac.stdout).toContain("Remote Desktop's program 1.1.6 for darwin-arm64 is already in")
 
     const winDir = join(outDir, 'rd-win')
     mkdirSync(winDir, { recursive: true })
     writeFileSync(join(winDir, 'yuyu-remote-desktop.exe'), 'stub')
-    writeFileSync(join(winDir, 'version'), '1.1.5 win32-x64\n')
+    writeFileSync(join(winDir, 'version'), '1.1.6 win32-x64\n')
     const win = await runInstallScript([
       '--platform',
       'win32',
@@ -97,7 +104,7 @@ describe('tools/install/remote-desktop.mjs', () => {
       winDir,
     ])
     expect(win.code).toBe(0)
-    expect(win.stdout).toContain("Remote Desktop's program 1.1.5 for win32-x64 is already in")
+    expect(win.stdout).toContain("Remote Desktop's program 1.1.6 for win32-x64 is already in")
   })
 
   it('still fails closed when VERSION or checksums are cleared unless --allow-unconfigured is set', async () => {
@@ -106,7 +113,7 @@ describe('tools/install/remote-desktop.mjs', () => {
     copyFileSync(DOWNLOAD, join(scriptDir, 'download.mjs'))
     const unconfiguredScript = join(scriptDir, 'remote-desktop.mjs')
     const patched = readFileSync(SCRIPT, 'utf8').replace(
-      "const VERSION = '1.1.5'",
+      "const VERSION = '1.1.6'",
       "const VERSION = ''",
     )
     writeFileSync(unconfiguredScript, patched)

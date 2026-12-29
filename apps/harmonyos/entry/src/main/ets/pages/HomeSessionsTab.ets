@@ -1105,6 +1105,22 @@ export struct HomeSessionsTab {
     }
   }
 
+  private projectEditSubmitGuard(hostId: string, project: Project): () => boolean {
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const pairing = this.store.hostPairingKey(hostId);
+    const path = project.path;
+    return (): boolean => {
+      if (!this.store.isHostConnected(hostId) || securityLock.snapshot().locked) return false;
+      if (this.store.workflowOwner() !== owner || accountSession.sessionGeneration !== account ||
+        this.store.hostPairingKey(hostId) !== pairing) {
+        return false;
+      }
+      const live = this.store.projectFor(hostId, path);
+      return live !== undefined && live.archivedAt === undefined;
+    };
+  }
+
   private removalScope(hostId: string, project: Project): string {
     return JSON.stringify([this.store.workflowOwner(), accountSession.sessionGeneration, securityLock.lockCount,
       this.store.hostPairingKey(hostId), this.store.hostConnectionGeneration(hostId),
@@ -1627,7 +1643,11 @@ export struct HomeSessionsTab {
         if (item.project !== undefined) {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
             .onClick((): void => {
-              this.editTarget = { hostId: item.hostId, project: item.project! };
+              this.editTarget = {
+                hostId: item.hostId,
+                project: item.project!,
+                canSubmit: this.projectEditSubmitGuard(item.hostId, item.project!),
+              };
             });
 
           MenuItem({ content: projectStrings(this.lang()).worktreeSettingsEllipsis })
@@ -3148,7 +3168,11 @@ export struct HomeSessionsTab {
         }
       } else if (project) {
         if (action === 'editProject') {
-          this.editTarget = { hostId: id, project, canSubmit: this.store.projectEditGuard(id, project.path) };
+          this.editTarget = {
+            hostId: id,
+            project,
+            canSubmit: this.projectEditSubmitGuard(id, project),
+          };
         } else if (action === 'worktree') this.openWorktreeSettingsFor(id, project.path, project.name);
         else if (action === 'import') {
           this.importTarget = { hostId: id, projectPath: project.path, projectName: project.name };

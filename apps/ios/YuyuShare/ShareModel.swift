@@ -89,16 +89,14 @@ final class ShareModel {
     self.choices = choices.online
     offline = choices.offlineHosts
     bots = self.choices.orderedBots
-    places = self.choices.hosts
-      .flatMap { host in host.projects.map { Place(host: host, project: $0) } }
-      .sorted { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    places = self.choices.orderedProjects().map { Place(host: $0.host, project: $0.project) }
     faces = AppGroup.container.flatMap { AppGroupFile.faces(in: $0).read() } ?? BotFaces()
     target =
       bots.first(where: \.isPersonal).map(Target.bot) ?? bots.first.map(Target.bot) ?? places.first?.target
       ?? self.choices.sessions.first.map(Target.session)
   }
 
-  /// Every project on the computers, the latest opened first.
+  /// Every project on the computers, pinned first then the latest opened.
   let places: [Place]
   let faces: BotFaces
   var selectedBot: ShareChoices.Bot? {

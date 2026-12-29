@@ -296,6 +296,9 @@ public final class SessionImportState {
           // Only a whole-request refusal proves that nothing was written.
           outcome = nil
         } catch {
+          if let hostError = error as? HostRequestError, hostError.unsentLocally {
+            settleCopies(forks, attempt: attempt, outcome: nil)
+          }
           guard visit == epoch else { return }
           lostReply()
           sending = false

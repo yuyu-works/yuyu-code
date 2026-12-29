@@ -63,7 +63,7 @@ import type { VoiceDraft } from '../state/VoiceInputController';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
   CarriedDocument, CarriedWork, chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole,
-  SessionRoleDraft, withManualOption,
+  SessionRoleDraft, sessionRoleRef, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
@@ -1700,7 +1700,7 @@ export struct NewSessionPage {
         }
         return;
       }
-      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole?.role.ref : undefined;
+      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? sessionRoleRef(this.selectedRole.role) : undefined;
       // When the role goes away the host adopts the prepared session as-is, ignoring create options.
       const effort = this.draftEffortId;
       const picked = this.picks.get(effort);
