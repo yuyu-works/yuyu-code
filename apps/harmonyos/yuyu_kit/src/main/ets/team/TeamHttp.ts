@@ -74,6 +74,7 @@ export interface TeamPersonRow {
   role: string;
   status: string;
   isDisabled: boolean;
+  isActive: boolean;
 }
 
 export interface TeamProjectGrant {
@@ -99,6 +100,9 @@ export interface TeamLeaveScope {
 
 export interface TeamDeviceRow {
   deviceId: string;
+  accountId: string;
+  kind: number;
+  isRevoked: boolean;
   /** Only for the caller's own devices, and for all of them as a manager. */
   name: string;
   model: string;
@@ -605,6 +609,7 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/members`), 'members', (row: TeamJson): TeamPersonRow => ({
       accountId: id(row, 'accountId'), name: cleanTeamName(optionalText(row, 'displayName')), role: text(row, 'role'),
       status: text(row, 'status'), isDisabled: row['accountStatus'] === 'disabled',
+      isActive: row['accountStatus'] === 'active',
     }));
   }
 
@@ -677,6 +682,8 @@ export class TeamApi {
     return readList(await this.get(`${teamPath(teamId)}/devices`), 'devices', (row: TeamJson): TeamDeviceRow => ({
       deviceId: id(row, 'deviceId'), name: cleanTeamName(optionalText(row, 'deviceName')),
       model: cleanTeamName(optionalText(row, 'deviceModel')),
+      accountId: optionalText(row, 'accountId'), kind: typeof row['kind'] === 'number' ? row['kind'] as number : 0,
+      isRevoked: row['revokedSeq'] !== null || row['revokedAt'] !== null,
     }));
   }
 
@@ -789,7 +796,11 @@ export class TeamApi {
   /** Hands keys that a device of this account has over to others that may have them. */
   async handOver(teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[]): Promise<void> {
     const sent: TeamJson = { senderDeviceId: senderId, envelopes: keysJson(keys) };
-    await this.post(`${teamPath(teamId, projectId)}/envelopes`, sent);
+    const answer = await this.post(`${teamPath(teamId, projectId)}/envelopes`, sent);
+    // A replay after a lost receipt can store zero. A missing or impossible count proves nothing.
+    if (count(answer, 'stored') > keys.length) {
+      throw notTheServer();
+    }
   }
 
   /** Adds what opens published objects with the newest key. */

@@ -1431,7 +1431,10 @@ export class TeamSync {
     if (current() && end !== null && entry !== undefined &&
       entry.work.saved.keys.device !== null && this.isHere(entry)) {
       const { accountId } = this.place;
-      await new TeamUpkeep({ api, accountId, work: entry.work, now: this.now(), end }).run();
+      await new TeamUpkeep({
+        api, accountId, work: entry.work, now: this.now(), end,
+        rest: (): Promise<void> => this.wait(REST_MS),
+      }).run();
       await this.save(entry);
       if (current()) {
         this.renewLater(teamId, current);

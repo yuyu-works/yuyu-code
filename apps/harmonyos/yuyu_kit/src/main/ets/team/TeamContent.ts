@@ -192,6 +192,22 @@ export interface TeamOwedKeys {
   until: number;
   /** The scopes whose keys it was given. */
   done: string[];
+  /** Keep partial receipts separate from keys another phone may have to supply. */
+  projects?: TeamProjectBackfill[];
+}
+
+/** A run of epochs a project peer may still need. The device ID is hex, as in the verified record. */
+export interface TeamMissingKeys {
+  device: string;
+  first: number;
+  last: number;
+}
+
+/** Only a hint for finding work. Eligibility comes from both current records on each attempt. */
+export interface TeamProjectBackfill {
+  projectId: string;
+  nextCommit: number;
+  pending: TeamMissingKeys[];
 }
 
 /** What is saved of a team for people to read, and for the next pass to go on from. */
@@ -207,6 +223,7 @@ export interface TeamSavedContent {
   /** The requests that are not for this device to answer any more. */
   aside: string[];
   owed: TeamOwedKeys[];
+  backfill?: TeamProjectBackfill[];
   /** The scopes whose published objects somebody new cannot open yet, because this device let them in. */
   toWrap: string[];
 }

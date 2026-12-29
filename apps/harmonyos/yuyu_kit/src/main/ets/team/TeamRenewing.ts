@@ -11,7 +11,7 @@ import type { TeamAnchor, TeamOperation } from '../crypto/TeamCommit';
 import { draftTeamCommit } from '../crypto/TeamWriter';
 import type { TeamCommitPlan, TeamDraft } from '../crypto/TeamWriter';
 import { teamHex } from './TeamContent';
-import type { TeamProject, TeamSavedContent } from './TeamContent';
+import type { TeamMissingKeys, TeamProject, TeamProjectBackfill, TeamSavedContent } from './TeamContent';
 import { pauseTeamScope, teamFaultOf } from './TeamFault';
 import { askTwiceIfBusy, asTeamRequestError, TeamRequestError } from './TeamHttp';
 import type { TeamAnchorRow, TeamApi, TeamProjectRow, TeamRekeyRow } from './TeamHttp';
@@ -358,15 +358,25 @@ export class TeamRenewer {
   private owesNothing({ state: team }: TeamRecord, out: TeamDevice[]): void {
     const { content, work } = this;
     const scopes = ['', ...content.view.projects.map(({ id }: TeamProject): string => id)];
-    for (const { deviceId, done } of content.owed) {
+    for (const { deviceId, done, projects } of content.owed) {
       const device = team.devices.get(teamHex(deviceId));
       if (device === undefined || device.revoked || out.includes(device)) {
         continue;
       }
       const isOwed = (scope: string): boolean => {
         const state = work.records.get(scope)?.state;
-        return !done.includes(scope) && state !== undefined && isActiveTeamMember(state, team, device.account) &&
-          work.saved.keys.scopes.get(scope)?.keys.has(state.epoch) === true;
+        const keys = work.saved.keys.scopes.get(scope)?.keys;
+        if (done.includes(scope) || state === undefined || !isActiveTeamMember(state, team, device.account) ||
+          keys === undefined || !keys.has(state.epoch)) return false;
+        // A gap the approving phone cannot fill must not prevent it from leaving.
+        const progress = projects?.find((p: TeamProjectBackfill): boolean => p.projectId === scope);
+        if (progress === undefined) return true;
+        return progress.pending.some((part: TeamMissingKeys): boolean => {
+          for (let epoch = part.first; epoch <= part.last; epoch++) {
+            if (keys.has(epoch)) return true;
+          }
+          return false;
+        });
       };
       const scope = scopes.find(isOwed);
       if (scope !== undefined) {

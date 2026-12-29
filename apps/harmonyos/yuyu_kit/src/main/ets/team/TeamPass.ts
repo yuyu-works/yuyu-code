@@ -19,7 +19,7 @@ import {
   teamProjectPeople, teamWaitingDevices,
 } from './TeamContent';
 import type {
-  TeamContent, TeamHandledDevice, TeamKeyState, TeamLists, TeamProject, TeamResource, TeamSavedContent,
+  TeamContent, TeamHandledDevice, TeamKeyState, TeamLists, TeamProject, TeamProjectBackfill, TeamResource, TeamSavedContent,
   TeamWaitingDevice,
 } from './TeamContent';
 import { pauseTeamScope, reportTeamFault, TEAM_BEHIND, TEAM_DEVICE_MISSING, TEAM_MISSING } from './TeamFault';
@@ -67,6 +67,8 @@ export interface TeamPassEnd {
   isTeamRead: boolean;
   /** The scopes whose record came whole, also those of projects that nobody has set up yet. */
   records: Set<string>;
+  /** Listed projects with current records and no pending change that blocks writes. */
+  writable: Set<string>;
 }
 
 export interface TeamPassOptions {
@@ -144,6 +146,8 @@ export class TeamPass {
   private readonly troubles: TeamRequestError[] = [];
   /** Where something that should be there did not come. */
   private readonly unread = new Set<string>();
+  /** The only missing reads were deferred locally, after the record was verified. */
+  private readonly deferred = new Set<string>();
   /** Where something that was published could not be shown, for want of an answer or of a key. */
   private readonly partial = new Set<string>();
   /** What this pass found wrong, by scope. */
@@ -154,6 +158,7 @@ export class TeamPass {
   /** The records that were read anew in this pass. */
   private readonly renewed = new Set<string>();
   private readonly whole = new Set<string>();
+  private readonly writable = new Set<string>();
   /** The projects that are here and were left out of the list, and those of them that the account is out of. */
   private readonly unlisted = new Set<string>();
   private readonly left = new Set<string>();
@@ -330,6 +335,7 @@ export class TeamPass {
         notices: teamNoticesOf(team, accountId, dismissed),
       },
       lists: this.lists, gone, opened: this.opened, dismissed, aside, owed: content?.owed ?? [],
+      backfill: content?.backfill?.filter((p: TeamProjectBackfill): boolean => !this.left.has(p.projectId)),
       toWrap: content?.toWrap ?? [],
     };
   }
@@ -349,7 +355,7 @@ export class TeamPass {
     return {
       connection: has('signed-out') ? 'signed-out' : has('offline') ? 'offline' : 'online', leaves, content,
       isBehind: this.behind.size > 0, isTeamRead: !this.unread.has('') && !this.unread.has(this.options.projectId),
-      records: this.whole,
+      records: this.whole, writable: this.writable,
     };
   }
 
@@ -401,6 +407,11 @@ export class TeamPass {
 
   private miss(scope: string, error: TeamRequestError): void {
     this.troubles.push(error);
+    if (error.trouble !== 'later') {
+      this.deferred.delete(scope);
+    } else if (!this.unread.has(scope)) {
+      this.deferred.add(scope);
+    }
     this.unread.add(scope);
   }
 
@@ -1063,6 +1074,10 @@ export class TeamPass {
       return asBefore();
     }
     const about = info === null ? undefined : newest(info)?.info;
+    if (this.options.listing !== null && !this.isRestoring && !this.unlisted.has(row.id) &&
+      (!this.unread.has(row.id) || this.deferred.has(row.id)) && !effective.pauseWrites) {
+      this.writable.add(row.id);
+    }
     return {
       project: {
         ...known, people, keyState,

@@ -57,6 +57,24 @@ test('a key that enough others gave counts as given, and does not hold back the 
   assert.deepEqual([world.seen.filter(isPost('envelopes')).length, settlement.state.members.has(hexOf(chen.id))], [0, true]);
 });
 
+test('the approving phone defers project keys while a device is being removed', async () => {
+  const team = await ownersPhone();
+  const { world, phone, lin, settlement } = team;
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  world.answer = async (request, who) => {
+    if (!request.path.endsWith('/devices')) return null;
+    const data = JSON.parse(world.route(request, who).body);
+    data.devices.find((device) => device.deviceId === row.deviceId).revokedAt = new Date(world.time).toISOString();
+    return reply(200, data);
+  };
+  await phone.sync.refresh();
+  assert.equal(gifts(world, settlement), 0);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2]);
+});
+
 test('a key that is not here yet goes along once it is', async () => {
   const team = await ownersPhone();
   const { world, phone, lin, own, settlement, checkout } = team;
@@ -72,6 +90,24 @@ test('a key that is not here yet goes along once it is', async () => {
   settlement.envelopes.push(key);
   await phone.sync.refresh();
   assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3]);
+});
+
+test('a previous approval still gets a missing older key once the approving phone has it', async () => {
+  const team = await ownersPhone();
+  const { world, phone, lin, own, settlement } = team;
+  await world.refresh(settlement);
+  await world.refresh(settlement);
+  const older = settlement.envelopes.find((row) => row.deviceId === own.id && row.epoch === 3);
+  assert.ok(older);
+  settlement.envelopes = settlement.envelopes.filter((row) => row !== older);
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 4]);
+  settlement.envelopes.push(older);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3, 4]);
 });
 
 test('nothing goes out for a project that is paused', async () => {
