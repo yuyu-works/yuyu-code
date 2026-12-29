@@ -781,25 +781,17 @@ const BUILTIN_SKILL_NAME_RE =
   /(?:\b(?:skill|sk|info|item)\??\.name\b|\$0\.name\b|\bbuiltIn(?:\[[^\]]+\])?\??\.name\b|\\\.name\b)/g
 const RAW_NAME_QUICK =
   /\.(?:toolTitle|waitingTitle|toolName|serverName|requestText|missingTools)\b|\b(?:tool|entry|call|activity|snapshot|ask|permission|request|step)\??\.title\b|\bgrant\??\.(?:server|tool)\b|\belicitation\??\.server\b|\bentry\??\.(?:request|target)\b|\btools\??\.(?:mcp|skills)\b|skills\??\.builtIn|builtInSkills|builtinSkills|BuiltInSkill|BuiltInRowModel|ParsedBuiltinSkillInfo/
-const CODE_SKIP_SWIFT =
-  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^(\n]|[^"\\\n])*"/g
-const CODE_SKIP_SWIFT_TRIPLE =
-  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"""[\s\S]*?"""|"(?:\\[^(\n]|[^"\\\n])*"/g
-const CODE_SKIP_OTHER =
-  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g
-const CODE_SKIP_OTHER_TRIPLE =
-  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"""[\s\S]*?"""|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g
+// Strip comments and single-line plain (non-interpolated) string literals only.
+// Deliberately leaves template literals (`${tool.title}`), Kotlin `"$..."`, and Swift `"\(...)"`
+// intact so interpolated raw-name reads are counted and regex literals like `/[`]/` never desync.
+const CODE_SKIP_SWIFT_KT =
+  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^(\n]|[^"$\\\n])*"/g
+const CODE_SKIP_TS =
+  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^\n]|[^"\\\n])*"|(?<!\w)'(?:\\[^\n]|[^'\\\n])*'/g
 
-/** Replace comments and non-interpolated string literals using native regexes so scans stay fast. */
-function stripCommentsAndStrings(text, isSwift) {
-  const hasTriple = text.includes('"""')
-  const re = isSwift
-    ? hasTriple
-      ? CODE_SKIP_SWIFT_TRIPLE
-      : CODE_SKIP_SWIFT
-    : hasTriple
-      ? CODE_SKIP_OTHER_TRIPLE
-      : CODE_SKIP_OTHER
+/** Replace comments and plain single-line string literals using native regexes so scans stay fast. */
+function stripCommentsAndStrings(text, file) {
+  const re = file.endsWith('.swift') || file.endsWith('.kt') ? CODE_SKIP_SWIFT_KT : CODE_SKIP_TS
   return text.replace(re, ' ')
 }
 
@@ -868,7 +860,7 @@ export function scanRawNameReads(file, text) {
   if (!isRawNameReadTarget(file) || !RAW_NAME_FAST_GATE.test(text) || !RAW_NAME_QUICK.test(text)) {
     return {}
   }
-  const stripped = stripPreviewBlocks(stripCommentsAndStrings(text, file.endsWith('.swift')), file)
+  const stripped = stripPreviewBlocks(stripCommentsAndStrings(text, file), file)
   const counts = {}
   for (const match of stripped.matchAll(RAW_NAME_COMBINED)) {
     const key = rawFieldKey(match[0])

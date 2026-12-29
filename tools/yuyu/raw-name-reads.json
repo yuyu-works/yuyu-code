@@ -26,7 +26,7 @@
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotMemoryView.kt": {
       "reads": {
-        "entry.title": 1
+        "entry.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -297,7 +297,7 @@
     },
     "apps/harmonyos/entry/src/main/ets/components/AccessRequestCards.ets": {
       "reads": {
-        "entry.target": 2
+        "entry.target": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -315,13 +315,13 @@
     },
     "apps/harmonyos/entry/src/main/ets/components/BotApprovalViews.ets": {
       "reads": {
-        "request.title": 3
+        "request.title": 4
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
     "apps/harmonyos/entry/src/main/ets/components/BotMemoryView.ets": {
       "reads": {
-        "entry.title": 4
+        "entry.title": 5
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -406,7 +406,7 @@
     },
     "apps/harmonyos/entry/src/main/ets/components/PlanStrip.ets": {
       "reads": {
-        "step.title": 1
+        "step.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -500,6 +500,12 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/harmonyos/entry/src/main/ets/state/SubagentReads.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
     "apps/harmonyos/entry/src/main/ets/state/SwarmProtocol.ts": {
       "reads": {
         ".toolTitle": 2,
@@ -548,8 +554,8 @@
     "apps/harmonyos/yuyu_kit/src/main/ets/model/BotModelsV2.ts": {
       "reads": {
         ".toolTitle": 4,
-        "grant.server": 2,
-        "grant.tool": 1
+        "grant.server": 3,
+        "grant.tool": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -562,6 +568,12 @@
     "apps/harmonyos/yuyu_kit/src/main/ets/model/BotWorkApproval.ts": {
       "reads": {
         ".waitingTitle": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/MarketplaceRedesign.ts": {
+      "reads": {
+        "builtIn.name": 6
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -582,6 +594,12 @@
         ".waitingTitle": 2,
         "entry.title": 1,
         "request.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/SwarmModels.ts": {
+      "reads": {
+        "snapshot.title": 1
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1085,7 +1103,7 @@
     },
     "src/renderer/src/features/bots/bot-memory-doc.tsx": {
       "reads": {
-        "entry.title": 5
+        "entry.title": 6
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1095,17 +1113,23 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/features/bots/bot-panel-views.tsx": {
+      "reads": {
+        "entry.title": 3
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
     "src/renderer/src/features/bots/bot-panel.tsx": {
       "reads": {
-        "request.title": 1,
+        "request.title": 14,
         "step.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
     "src/renderer/src/features/bots/bot-settings.tsx": {
       "reads": {
-        "grant.server": 1,
-        "grant.tool": 1
+        "grant.server": 3,
+        "grant.tool": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1150,7 +1174,7 @@
     },
     "src/renderer/src/features/bots/personal-deliverables.ts": {
       "reads": {
-        "entry.title": 1
+        "entry.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1180,7 +1204,7 @@
     },
     "src/renderer/src/features/marketplace/kind-model.ts": {
       "reads": {
-        "entry.title": 1
+        "entry.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1262,6 +1286,15 @@
       "reads": {
         ".toolTitle": 1,
         "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/overview/inbox-model.ts": {
+      "reads": {
+        ".toolTitle": 3,
+        "elicitation.server": 2,
+        "entry.target": 1,
+        "entry.title": 9
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1359,8 +1392,8 @@
     },
     "src/renderer/src/features/session/entries/bot-change-entry.tsx": {
       "reads": {
-        "grant.server": 2,
-        "grant.tool": 2
+        "grant.server": 4,
+        "grant.tool": 4
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1439,7 +1472,7 @@
     },
     "src/renderer/src/features/session/entries/problem-report-entry.tsx": {
       "reads": {
-        "entry.title": 1
+        "entry.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1581,6 +1614,12 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/features/settings/archived-model.ts": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "Reviewed across all four platforms in #2227."
+    },
     "src/renderer/src/features/settings/archived-rows.tsx": {
       "reads": {
         "entry.title": 6
@@ -1589,8 +1628,8 @@
     },
     "src/renderer/src/features/settings/bot-mcp-tools.tsx": {
       "reads": {
-        "grant.server": 1,
-        "grant.tool": 1
+        "grant.server": 2,
+        "grant.tool": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1602,7 +1641,7 @@
     },
     "src/renderer/src/features/settings/discovery-request.tsx": {
       "reads": {
-        "entry.request": 6
+        "entry.request": 7
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1620,7 +1659,7 @@
     },
     "src/renderer/src/features/settings/memory-section.tsx": {
       "reads": {
-        "entry.title": 1
+        "entry.title": 4
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1712,7 +1751,7 @@
     },
     "src/renderer/src/features/tray/views.ts": {
       "reads": {
-        "entry.title": 2
+        "entry.title": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
     },

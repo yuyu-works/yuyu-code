@@ -138,7 +138,12 @@ describe('check-leaks own catalogs, mobile literals, and raw-name reads (#2227)'
       'export const a = (tool: any) => [tool.title, tool?.title]',
     )
     const zeroReads = scanRawNameReads(file, 'export const a = (item: any) => item.title')
+    const afterBacktickRegex = scanRawNameReads(
+      file,
+      "export const f = (s: string, entry: any) => s.replace(/[`]/g, '') + `${entry.title}`",
+    )
     expect(oneRead).toEqual({ 'tool.title': 1 })
+    expect(afterBacktickRegex).toEqual({ 'entry.title': 1 })
     expect(twoReads).toEqual({ 'tool.title': 2 })
     expect(zeroReads).toEqual({})
 
