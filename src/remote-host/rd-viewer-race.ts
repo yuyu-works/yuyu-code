@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { PortRequestError } from '@shared/port-rpc'
 import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
+import { RdRelayPending } from './rd-relay'
 import type { ViewerLane } from './rd-viewer-lane'
 
 /** `relay` is the user's own or an official one, `node` a sponsor's marked for Remote Desktop. */
@@ -62,6 +63,7 @@ export class Attempt {
   error: unknown = null
   /** Its line broke, before it was through or since. */
   broke = false
+  readyAgain = false
   /** When it got through or failed. */
   settledAt: number | null = null
   readonly steps: string[] = []
@@ -130,6 +132,7 @@ export class WayRace {
   asking = false
   /** Resolves once the picture is to go through a relay, if one is there. */
   readonly relaysTurn: Promise<void>
+  private readonly listening = new AbortController()
   private callRelays!: () => void
   private readonly wakeups = new Set<() => void>()
   /** The host's own addresses get a head start, unless there is little hope that they answer. */
@@ -157,6 +160,7 @@ export class WayRace {
 
   /** Ends the ways that are no better than the one in use, and names the punch if it goes on. */
   settleOn(used: Attempt): Attempt | null {
+    this.listening.abort()
     const punch = this.attempts.get('p2p')
     const goesOn =
       punch && (used.way === 'relay' || used.way === 'node') && (punch.trying || punch.path)
@@ -171,7 +175,32 @@ export class WayRace {
     const tried = this.attempts.get(way)?.tries ?? 0
     const attempt = new Attempt(way, connect, signal, fresh || tried > 0, tried + 1)
     this.attempts.set(way, attempt)
-    void attempt.settled.then(() => this.wake())
+    void attempt.settled.then(() => {
+      if (attempt.error instanceof RdRelayPending && attempt.error.whenRenewed) {
+        attempt.error.whenRenewed(
+          () => {
+            attempt.readyAgain = true
+            this.wake()
+          },
+          AbortSignal.any([signal, this.listening.signal]),
+        )
+      }
+      this.wake()
+    })
+  }
+
+  /** Only retries ways that needed the missing session. */
+  online(): void {
+    const node = this.attempts.get('node')
+    if (node?.error instanceof RdRelayPending && !node.error.whenRenewed) node.readyAgain = true
+    const punch = this.attempts.get('p2p')
+    if (
+      punch?.error instanceof PortRequestError &&
+      (punch.error.data as { p2pReason?: string } | undefined)?.p2pReason === 'closed'
+    ) {
+      punch.readyAgain = true
+    }
+    this.wake()
   }
 
   private startDue(): number {
@@ -203,6 +232,12 @@ export class WayRace {
   private dueAgain(one: Attempt): number | null {
     if (!one.over) return null
     const rested = performance.now() - one.settledAt!
+    if (one.readyAgain && one.tries <= 5) {
+      const delay = one.tries === 1 ? 0 : NODE_AGAIN_MS * 2 ** (one.tries - 2)
+      const due = Math.max(0, delay - rested)
+      const elapsed = performance.now() - this.attempts.get('direct')!.startedAt
+      if (elapsed + due < NODE_AGAIN_UNTIL_MS) return due
+    }
     if (one.way === 'p2p' && this.asking) return PUNCH_AGAIN_MS - rested
     const passed = one.settledAt! - this.attempts.get('direct')!.startedAt
     if (one.way === 'node' && one.broke && passed < NODE_AGAIN_UNTIL_MS) {
