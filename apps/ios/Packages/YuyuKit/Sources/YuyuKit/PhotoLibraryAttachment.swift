@@ -343,55 +343,229 @@ public enum PhotoLibraryAttachment {
     }
   }
 
-  /// Re-encodes `data` into a fresh PNG (when the source is PNG or has an alpha channel) or JPEG
-  /// with orientation baked into the pixel buffer and all EXIF, GPS, TIFF, IPTC, MakerApple, and
-  /// XMP metadata stripped. Returns `nil` when the input cannot be decoded cleanly (fail-closed).
+  public enum ReportImageFailure: Error, Equatable, Sendable {
+    case unreadable, tooLarge, animationTooLarge
+  }
+
+  /// Only reports distinguish oversized animations. Inspect the temporary file while it is still available.
+  public struct ReportImageTransfer: Transferable, Sendable {
+    public let outcome: PhotoLibraryImageOutcome
+    public let oversizedAnimation: Bool
+
+    init(from url: URL) {
+      outcome = PhotoLibraryAttachment.readTransferredImage(from: url)
+      if case .tooLarge = outcome {
+        oversizedAnimation = Self.animationHeader(PhotoLibraryAttachment.peekHeaderBytes(at: url, limit: 64 * 1024))
+      } else {
+        oversizedAnimation = false
+      }
+    }
+
+    public static var transferRepresentation: some TransferRepresentation {
+      FileRepresentation(importedContentType: .image) { received in
+        ReportImageTransfer(from: received.file)
+      }
+    }
+
+    // A bounded prefix may not contain a complete frame. Accept only positive animation hints.
+    static func animationHeader(_ header: Data) -> Bool {
+      guard let source = CGImageSourceCreateWithData(header as CFData, nil) else { return false }
+      switch CGImageSourceGetType(source) as String? {
+      case "public.heics":
+        return true
+      case UTType.png.identifier:
+        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let png = properties?[kCGImagePropertyPNGDictionary] as? [CFString: Any]
+        return png?[kCGImagePropertyAPNGLoopCount] != nil || CGImageSourceGetCount(source) > 1
+      case UTType.gif.identifier:
+        let application = Data([0x21, 0xff, 0x0b])
+        return ["NETSCAPE2.0", "ANIMEXTS1.0"].contains { header.range(of: application + Data($0.utf8)) != nil }
+          || CGImageSourceGetCount(source) > 1
+      default:
+        return false
+      }
+    }
+  }
+
+  /// Re-encode report images from oriented pixels, carrying only playback timing for animations.
   public static func stripImageMetadata(
     from data: Data,
     maxPixelSize: Int = 4096,
-    jpegQuality: Double = 0.88
-  ) -> SanitizedImage? {
-    let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
-      CGImageSourceGetCount(source) > 0
-    else { return nil }
+    jpegQuality: Double = 0.88,
+    maxBytes: Int = ByteStreams.maxUpload
+  ) throws -> SanitizedImage {
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithData(data as CFData, options),
+      CGImageSourceGetCount(source) > 0, CGImageSourceGetStatus(source) == .statusComplete
+    else { throw ReportImageFailure.unreadable }
 
-    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-    let pixelWidth = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
-    let pixelHeight = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
-    let longest = max(pixelWidth, pixelHeight)
-    let clampedSide = max(1, min(longest > 0 ? longest : maxPixelSize, maxPixelSize))
+    let count = CGImageSourceGetCount(source)
+    let limit = min(maxPixelSize, 4096)
+    if count > 1 {
+      // ImageIO builds the full frame info array when copying container properties.
+      guard count <= 200 else { throw ReportImageFailure.animationTooLarge }
+      let type = CGImageSourceGetType(source) as String?
+      let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+      if let animation = AnimationFormat(type: type, properties: properties) {
+        return try encodeAnimation(
+          source, count: count, format: animation, metadata: properties?[animation.key] as? [CFString: Any],
+          maxPixelSize: limit, maxBytes: maxBytes)
+      }
+      // A HEIF photo can contain other still images without being an animation.
+      guard type == UTType.heic.identifier || type == UTType.heif.identifier else {
+        throw ReportImageFailure.unreadable
+      }
+    }
 
-    let thumbOptions: [CFString: Any] = [
+    let index = CGImageSourceGetPrimaryImageIndex(source)
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+    let longest = max(
+      properties?[kCGImagePropertyPixelWidth] as? Int ?? limit,
+      properties?[kCGImagePropertyPixelHeight] as? Int ?? limit)
+    var side = min(longest, limit)
+    while side > 0 {
+      let result: SanitizedImage? = try autoreleasepool {
+        let image = try orientedFrame(source, index: index, side: side)
+        // yuyu: An opaque HEIC often decodes into an RGBA buffer.
+        let transparent = AttachmentImage.hasTransparency(image)
+        let type: UTType = transparent ? .png : .jpeg
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, type.identifier as CFString, 1, nil) else {
+          throw ReportImageFailure.unreadable
+        }
+        let quality = [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
+        CGImageDestinationAddImage(destination, image, transparent ? nil : quality)
+        guard CGImageDestinationFinalize(destination), bytes.length > 0 else {
+          throw ReportImageFailure.unreadable
+        }
+        guard bytes.length <= maxBytes else { return nil }
+        return SanitizedImage(data: bytes as Data, fileExtension: transparent ? "png" : "jpg")
+      }
+      if let result { return result }
+      side = side * 3 / 4
+    }
+    throw ReportImageFailure.tooLarge
+  }
+
+  private static func orientedFrame(_ source: CGImageSource, index: Int, side: Int) throws -> CGImage {
+    let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: clampedSide,
+      kCGImageSourceThumbnailMaxPixelSize: side,
       kCGImageSourceShouldCacheImmediately: true,
     ]
     // yuyu: Do not bypass the size limit or orientation transform on a decoding failure.
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
-      return nil
-    }
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary),
+      CGImageSourceGetStatusAtIndex(source, index) == .statusComplete
+    else { throw ReportImageFailure.unreadable }
+    return image
+  }
 
-    let sourceTypeId = CGImageSourceGetType(source) as String?
-    let hasAlphaChannel: Bool =
-      switch cgImage.alphaInfo {
-      case .none, .noneSkipFirst, .noneSkipLast: false
-      default: true
+  private enum AnimationFormat {
+    case gif, png, heics
+
+    init?(type: String?, properties: [CFString: Any]?) {
+      if type == UTType.gif.identifier {
+        self = .gif
+      } else if type == UTType.png.identifier {
+        self = .png
+      } else if type == "public.heics" || properties?[kCGImagePropertyHEICSDictionary] != nil {
+        self = .heics
+      } else {
+        return nil
       }
-    let encodeAsPNG = sourceTypeId == UTType.png.identifier || hasAlphaChannel
-    let destType: UTType = encodeAsPNG ? .png : .jpeg
-    let fileExtension = encodeAsPNG ? "png" : "jpg"
-
-    let out = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(out, destType.identifier as CFString, 1, nil) else {
-      return nil
     }
-    let destOptions: CFDictionary? =
-      encodeAsPNG ? nil : [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
-    CGImageDestinationAddImage(destination, cgImage, destOptions)
-    guard CGImageDestinationFinalize(destination), out.length > 0 else { return nil }
-    return SanitizedImage(data: out as Data, fileExtension: fileExtension)
+
+    var key: CFString {
+      switch self {
+      case .gif: kCGImagePropertyGIFDictionary
+      case .png: kCGImagePropertyPNGDictionary
+      case .heics: kCGImagePropertyHEICSDictionary
+      }
+    }
+
+    var loop: CFString {
+      switch self {
+      case .gif: kCGImagePropertyGIFLoopCount
+      case .png: kCGImagePropertyAPNGLoopCount
+      case .heics: kCGImagePropertyHEICSLoopCount
+      }
+    }
+
+    var canvas: (width: CFString, height: CFString) {
+      switch self {
+      case .gif: (kCGImagePropertyGIFCanvasPixelWidth, kCGImagePropertyGIFCanvasPixelHeight)
+      case .png: (kCGImagePropertyAPNGCanvasPixelWidth, kCGImagePropertyAPNGCanvasPixelHeight)
+      case .heics: (kCGImagePropertyHEICSCanvasPixelWidth, kCGImagePropertyHEICSCanvasPixelHeight)
+      }
+    }
+
+    var delay: CFString {
+      switch self {
+      case .gif: kCGImagePropertyGIFDelayTime
+      case .png: kCGImagePropertyAPNGDelayTime
+      case .heics: kCGImagePropertyHEICSDelayTime
+      }
+    }
+
+    var unclamped: CFString {
+      switch self {
+      case .gif: kCGImagePropertyGIFUnclampedDelayTime
+      case .png: kCGImagePropertyAPNGUnclampedDelayTime
+      case .heics: kCGImagePropertyHEICSUnclampedDelayTime
+      }
+    }
+  }
+
+  private static func encodeAnimation(
+    _ source: CGImageSource, count: Int, format: AnimationFormat, metadata: [CFString: Any]?,
+    maxPixelSize: Int, maxBytes: Int
+  ) throws -> SanitizedImage {
+    var remainingPixels = 64_000_000
+    // A small update rectangle can still require a full composited canvas for every frame.
+    if let width = metadata?[format.canvas.width] as? Int,
+      let height = metadata?[format.canvas.height] as? Int
+    {
+      guard width > 0, height > 0 else { throw ReportImageFailure.unreadable }
+      guard max(width, height) <= maxPixelSize, width <= remainingPixels / count / height else {
+        throw ReportImageFailure.animationTooLarge
+      }
+    }
+    // ImageIO's HEICS encoder changes frame delays and loop counts. APNG carries both.
+    let output: AnimationFormat = format == .gif ? .gif : .png
+    let type: UTType = output == .gif ? .gif : .png
+    let bytes = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(bytes, type.identifier as CFString, count, nil) else {
+      throw ReportImageFailure.unreadable
+    }
+    if let loops = metadata?[format.loop] as? Int {
+      CGImageDestinationSetProperties(destination, [output.key: [output.loop: loops]] as CFDictionary)
+    }
+    for index in 0..<count {
+      try autoreleasepool {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0,
+          let frame = properties[format.key] as? [CFString: Any],
+          let seconds = (frame[format.unclamped] ?? frame[format.delay]) as? Double,
+          seconds.isFinite, seconds >= 0
+        else { throw ReportImageFailure.unreadable }
+        guard max(width, height) <= maxPixelSize, width <= remainingPixels / height else {
+          throw ReportImageFailure.animationTooLarge
+        }
+        remainingPixels -= width * height
+        let image = try orientedFrame(source, index: index, side: max(width, height))
+        let timing = [output.key: [output.delay: seconds]] as CFDictionary
+        CGImageDestinationAddImage(destination, image, timing)
+        guard bytes.length <= maxBytes else { throw ReportImageFailure.animationTooLarge }
+      }
+    }
+    guard CGImageDestinationFinalize(destination), bytes.length > 0 else { throw ReportImageFailure.unreadable }
+    guard bytes.length <= maxBytes else { throw ReportImageFailure.animationTooLarge }
+    guard let check = CGImageSourceCreateWithData(bytes as CFData, nil), CGImageSourceGetCount(check) == count else {
+      throw ReportImageFailure.unreadable
+    }
+    return SanitizedImage(data: bytes as Data, fileExtension: output == .gif ? "gif" : "png")
   }
 
   /// Sniffs common video container signatures from the first 12 bytes of a file.
@@ -414,10 +588,10 @@ public enum PhotoLibraryAttachment {
     return nil
   }
 
-  private static func peekHeaderBytes(at url: URL) -> Data {
+  private static func peekHeaderBytes(at url: URL, limit: Int = 12) -> Data {
     guard let handle = try? FileHandle(forReadingFrom: url) else { return Data() }
     defer { try? handle.close() }
-    return (try? handle.read(upToCount: 12)) ?? Data()
+    return (try? handle.read(upToCount: limit)) ?? Data()
   }
 
   private static func isPlainExtension(_ ext: String) -> Bool {

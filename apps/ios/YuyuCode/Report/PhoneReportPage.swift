@@ -318,7 +318,7 @@ struct PhoneReportPage: View {
                   if current, event == draftID { pickedItems = items }
                 }),
               maxSelectionCount: Self.maxScreenshots - screenshots.count,
-              matching: .images
+              matching: .images, preferredItemEncoding: .current
             ) {
               VStack(spacing: 4) {
                 Image(icon: .plus).font(Typography.icon(20, .medium)).foregroundStyle(Palette.primaryInk)
@@ -616,7 +616,7 @@ struct PhoneReportPage: View {
     guard remaining > 0 else { return }
     for item in items.prefix(remaining) {
       do {
-        let transferred = try await item.loadTransferable(type: PickedImageTransfer.self)
+        let transferred = try await item.loadTransferable(type: PhotoLibraryAttachment.ReportImageTransfer.self)
         guard !Task.isCancelled, current, event == draftID else { return }
         guard let transferred else {
           failure = String(localized: "This picture can't be read.")
@@ -627,8 +627,8 @@ struct PhoneReportPage: View {
         case .data(let bytes):
           rawBytes = bytes
         case .tooLarge:
-          failure = RemoteChannel.tooLarge
-          continue
+          if transferred.oversizedAnimation { throw PhotoLibraryAttachment.ReportImageFailure.animationTooLarge }
+          throw PhotoLibraryAttachment.ReportImageFailure.tooLarge
         case .unreadable:
           failure = String(localized: "This picture can't be read.")
           continue
@@ -636,11 +636,9 @@ struct PhoneReportPage: View {
           failure = message
           continue
         }
-        let prepared =
-          await Task.detached(priority: .userInitiated) { () -> (SanitizedImage, UIImage?)? in
-            guard let sanitized = PhotoLibraryAttachment.stripImageMetadata(from: rawBytes) else {
-              return nil
-            }
+        let (sanitized, thumb) =
+          try await Task.detached(priority: .userInitiated) { () throws -> (SanitizedImage, UIImage?) in
+            let sanitized = try PhotoLibraryAttachment.stripImageMetadata(from: rawBytes)
             let thumb: UIImage?
             if let source = CGImageSourceCreateWithData(sanitized.data as CFData, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(
@@ -658,18 +656,19 @@ struct PhoneReportPage: View {
             return (sanitized, thumb)
           }.value
         guard !Task.isCancelled, current, event == draftID else { return }
-        guard let (sanitized, thumb) = prepared else {
-          failure = String(localized: "This picture can't be read.")
-          continue
-        }
-        guard sanitized.data.count <= ByteStreams.maxUpload else {
-          failure = RemoteChannel.tooLarge
-          continue
-        }
         screenshots.append(ScreenshotItem(image: sanitized, thumb: thumb))
       } catch {
         guard !Task.isCancelled, current, event == draftID else { return }
-        failure = error.localizedDescription
+        switch error {
+        case PhotoLibraryAttachment.ReportImageFailure.animationTooLarge:
+          failure = String(localized: "This animated image is too large to attach.")
+        case PhotoLibraryAttachment.ReportImageFailure.tooLarge:
+          failure = RemoteChannel.tooLarge
+        case PhotoLibraryAttachment.ReportImageFailure.unreadable:
+          failure = String(localized: "This picture can't be read.")
+        default:
+          failure = error.localizedDescription
+        }
       }
     }
   }

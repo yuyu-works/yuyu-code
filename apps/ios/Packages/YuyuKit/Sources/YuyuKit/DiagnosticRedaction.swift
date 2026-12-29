@@ -6,6 +6,7 @@ public enum DiagnosticRedaction {
   private static let redactedIP = "<redacted-ip>"
   private static let redactedHost = "<redacted-host>"
   private static let redactedURL = "<redacted-url>"
+  private static let redactedPath = "<redacted-path>"
   private static let redactedToken = "<redacted-token>"
   private static let redactedEmail = "<redacted-email>"
 
@@ -41,7 +42,7 @@ public enum DiagnosticRedaction {
     }
   }
 
-  /// Scrubs sensitive network identifiers, custom URLs, tokens, emails, and user home paths from
+  /// Scrubs sensitive network identifiers, custom URLs, tokens, emails, and local file paths from
   /// exported diagnostic log text while preserving timestamps, categories, and diagnostic codes.
   public static func scrubLog(_ text: String) -> String {
     guard !text.isEmpty else { return text }
@@ -51,7 +52,7 @@ public enum DiagnosticRedaction {
     // yuyu: Treat all origins alike, including bracketed IPv6 hosts.
     result = replaceMatches(in: result, regex: urlRegex) { _, _ in redactedURL }
     result = scrubTokens(result)
-    result = scrubHomePaths(result)
+    result = replaceMatches(in: result, regex: filePathRegex) { _, _ in redactedPath }
     result = scrubEmails(result)
     result = scrubLocalHostnames(result)
     result = scrubIPv6Addresses(result)
@@ -108,7 +109,7 @@ public enum DiagnosticRedaction {
   }
 
   private static let directPathKeyRegex = try! NSRegularExpression(
-    pattern: #"(?i)\bdirect\s+([^\s,;)\]"'<>]+)\s+(\d{1,5})\b"#
+    pattern: #"(?i)\bdirect\h+(?!attempt\h+\d+\h+(?:succeeded|failed)\b)[^\s,;=)\]"'<>]+\h+(\d{1,5})\b(?!\.\d)"#
   )
   private static let urlRegex = try! NSRegularExpression(
     pattern: #"(?i)\b(?:https?|wss?)://[^\s"'<>)]+"#
@@ -120,11 +121,24 @@ public enum DiagnosticRedaction {
     pattern:
       #"\b(?:kr1\.[A-Za-z0-9._-]{8,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b"#
   )
-  private static let unixHomePathRegex = try! NSRegularExpression(
-    pattern: #"(/Users/|/home/)([^/\s"'<>:;)\]]+)"#
-  )
-  private static let windowsHomePathRegex = try! NSRegularExpression(
-    pattern: #"([A-Za-z]:\\Users\\)([^\\\s"'<>:;)\]]+)"#
+  // yuyu: A folder can contain spaces and even version numbers. Keep a suffix only
+  // when the rest of the line consists entirely of known diagnostic fields.
+  private static let filePathRegex = try! NSRegularExpression(
+    pattern: #"""
+      (?ix)
+      (?:file:/+|/(?:Users|home|Volumes)/|[a-z]:[\\/]+Users[\\/]+)
+      [^\r\n]*?
+      (?=
+        [\r\n]|\z
+        | (?: ["']?[,;:]?\h+ (?:
+            (?:code|errno|status|version|route|category)[=:][a-z0-9_.+-]+
+            | (?:App|iOS|version)\h+\d+(?:\.\d+)+
+            | (?:direct|relay)(?::|\h+<redacted-(?:host|url)>)
+            | (?:HostRequestError|URLError|DecodingError)\([\w.-]+\)
+            | (?:source=)?(?:YuyuKit|YuyuCode)/(?:[\w-]+/)*[\w-]+\.swift(?::\d+)?
+          ) )+ \h* (?:[\r\n]|\z)
+      )
+      """#
   )
   private static let emailRegex = try! NSRegularExpression(
     pattern: #"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#
@@ -143,17 +157,11 @@ public enum DiagnosticRedaction {
     pattern: #"(?<![0-9.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?(?![0-9.])"#
   )
 
-  /// Replaces `HostReach.pathKey`-shaped `"direct <host> <port>"` strings when `<host>` looks like
-  /// a hostname, IP address, or `localhost`.
+  /// A direct path key can include a single-label host. Keep the separate attempt counter.
   private static func scrubDirectPathKeys(_ input: String) -> String {
     replaceMatches(in: input, regex: directPathKeyRegex) { ns, match in
-      let host = ns.substring(with: match.range(at: 1))
-      let portStr = ns.substring(with: match.range(at: 2))
+      let portStr = ns.substring(with: match.range(at: 1))
       guard let port = Int(portStr), (1...65535).contains(port) else { return nil }
-      let lowered = host.lowercased()
-      let looksLikeHost =
-        lowered == "localhost" || host.contains(".") || host.contains(":")
-      guard looksLikeHost else { return nil }
       return "direct \(redactedHost)"
     }
   }
@@ -163,20 +171,6 @@ public enum DiagnosticRedaction {
       ns.substring(with: match.range(at: 1)) + redactedToken
     }
     result = replaceMatches(in: result, regex: secretTokenRegex) { _, _ in redactedToken }
-    return result
-  }
-
-  private static func scrubHomePaths(_ input: String) -> String {
-    var result = replaceMatches(in: input, regex: unixHomePathRegex) { ns, match in
-      let user = ns.substring(with: match.range(at: 2))
-      if user == "<redacted>" || user == "Shared" { return nil }
-      return ns.substring(with: match.range(at: 1)) + "<redacted>"
-    }
-    result = replaceMatches(in: result, regex: windowsHomePathRegex) { ns, match in
-      let user = ns.substring(with: match.range(at: 2))
-      if user == "<redacted>" || user.lowercased() == "public" { return nil }
-      return ns.substring(with: match.range(at: 1)) + "<redacted>"
-    }
     return result
   }
 

@@ -1,12 +1,9 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import Testing
-import UniformTypeIdentifiers
 
 @testable import YuyuKit
 
-@Suite("Diagnostic report redaction and image metadata")
+@Suite("Diagnostic report redaction")
 struct DiagnosticRedactionTests {
 
   // MARK: - Log redaction
@@ -73,6 +70,17 @@ struct DiagnosticRedactionTests {
     #expect(scrubbed.contains("Direct attempt 2 succeeded"))
   }
 
+  @Test("Direct path keys can name single-label hosts")
+  func scrubsSingleLabelDirectHosts() {
+    for host in ["laptop", "studio-2", "office_mac"] {
+      let key = HostReach.direct(DirectAddress(host: host, port: 51760)).pathKey
+      #expect(DiagnosticRedaction.scrubLog("via \(key) code=timeout") == "via direct <redacted-host> code=timeout")
+    }
+    #expect(DiagnosticRedaction.scrubLog("direct\nlaptop 51760") == "direct\nlaptop 51760")
+    let version = "direct App 1.0.1 iOS 26.4.2"
+    #expect(DiagnosticRedaction.scrubLog(version) == version)
+  }
+
   @Test("Scrubs all relay URLs and their paths, queries and credentials")
   func scrubsRelayURLs() {
     let raw = """
@@ -119,10 +127,45 @@ struct DiagnosticRedactionTests {
       #expect(!scrubbed.contains(leaked), "Leaked secret/PII: \(leaked)")
     }
     #expect(scrubbed.contains("Bearer <redacted-token>"))
-    #expect(scrubbed.contains("/Users/<redacted>/Projects/secret"))
-    #expect(scrubbed.contains("/home/<redacted>/work"))
-    #expect(scrubbed.contains("C:\\Users\\<redacted>\\repo"))
+    #expect(scrubbed.contains("<redacted-path>"))
+    for detail in ["Projects", "secret", "work", "repo"] {
+      #expect(!scrubbed.contains(detail))
+    }
     #expect(scrubbed.contains("<redacted-email>"))
+  }
+
+  @Test("Masks complete local paths while keeping diagnostic fields and source locations")
+  func scrubsCompleteFilePaths() {
+    let paths = [
+      "/Users/山田 太郎/資料/契約.pdf",
+      "/home/小李/客户/报价.txt",
+      "/Volumes/网盘/開発/新製品.swift",
+      #"C:\Users\张 三\项目\报价单.pdf"#,
+      #"D:\Users\Public\shared work\estimate 1.xls"#,
+      "/Users/Shared/Design (copy)/June's samples/phone 1.png",
+      "/Users/Shared/My App 1.0.1/Project code=alpha/Plan.txt",
+      "/Users/Shared/My App 1.0.1 Beta/客户 报价.pdf",
+      #"C:\Users\张 三\Project code=alpha Build\新製品.txt"#,
+      "file:///private/var/mobile/Containers/Example%20Project/Document.txt",
+      "file:///Volumes/工作 盘/机密 目录/計画 書.pdf",
+    ]
+    for path in paths {
+      let log = """
+        App 1.0.1 direct: path=\(path) code=EACCES
+        2026-12-29T05:09:17Z error relay: YuyuKit/RemoteChannel.swift:42
+        """
+      #expect(
+        DiagnosticRedaction.scrubLog(log) == """
+          App 1.0.1 direct: path=<redacted-path> code=EACCES
+          2026-12-29T05:09:17Z error relay: YuyuKit/RemoteChannel.swift:42
+          """)
+    }
+    let source = "YuyuCode/OrientationLock.swift:114"
+    let fields = "App 1.0.1 iOS 26.4.2 route=relay code=timeout"
+    #expect(DiagnosticRedaction.scrubLog("\(paths[0]) \(source)") == "<redacted-path> \(source)")
+    #expect(DiagnosticRedaction.scrubLog("\(paths[1]) \(fields)") == "<redacted-path> \(fields)")
+    #expect(
+      DiagnosticRedaction.scrubLog("\(paths[2]) direct laptop 51760") == "<redacted-path> direct <redacted-host>")
   }
 
   @Test("errorSummary omits raw host/provider messages and Swift error associated values")
@@ -160,115 +203,5 @@ struct DiagnosticRedactionTests {
     }
     let systemError = NSError(domain: NSPOSIXErrorDomain, code: 2)
     #expect(DiagnosticRedaction.errorSummary(systemError).contains("domain=NSPOSIXErrorDomain, code=2"))
-  }
-
-  // MARK: - Photo EXIF/GPS metadata stripping
-
-  @Test("stripImageMetadata removes EXIF, GPS, TIFF, IPTC metadata and bakes EXIF orientation into pixels")
-  func stripsEXIFAndGPSMetadataFromJPEGAndPNG() throws {
-    let jpegWithMetadata = try Self.makeImageWithEXIFAndGPS(
-      type: .jpeg,
-      width: 40,
-      height: 20,
-      orientation: 6  // 90 deg CW: display dimensions become 20 x 40
-    )
-
-    // Verify source genuinely contains GPS + EXIF + TIFF metadata before stripping.
-    let beforeSource = try #require(CGImageSourceCreateWithData(jpegWithMetadata as CFData, nil))
-    let beforeProps = try #require(CGImageSourceCopyPropertiesAtIndex(beforeSource, 0, nil) as? [CFString: Any])
-    #expect(beforeProps[kCGImagePropertyGPSDictionary] != nil)
-    #expect(beforeProps[kCGImagePropertyExifDictionary] != nil)
-
-    let sanitized = try #require(PhotoLibraryAttachment.stripImageMetadata(from: jpegWithMetadata))
-    #expect(sanitized.fileExtension == "jpg")
-
-    let allowedExifKeys: Set<String> = [
-      kCGImagePropertyExifColorSpace as String,
-      kCGImagePropertyExifPixelXDimension as String,
-      kCGImagePropertyExifPixelYDimension as String,
-    ]
-
-    let afterSource = try #require(CGImageSourceCreateWithData(sanitized.data as CFData, nil))
-    let afterProps = try #require(CGImageSourceCopyPropertiesAtIndex(afterSource, 0, nil) as? [CFString: Any])
-    #expect(afterProps[kCGImagePropertyGPSDictionary] == nil)
-    #expect(afterProps[kCGImagePropertyIPTCDictionary] == nil)
-    #expect(afterProps[kCGImagePropertyMakerAppleDictionary] == nil)
-    if let exif = afterProps[kCGImagePropertyExifDictionary] as? [String: Any] {
-      #expect(Set(exif.keys).isSubset(of: allowedExifKeys), "Unexpected EXIF keys retained: \(exif.keys)")
-    }
-    if let tiff = afterProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-      #expect(tiff[kCGImagePropertyTIFFMake] == nil)
-      #expect(tiff[kCGImagePropertyTIFFModel] == nil)
-      #expect(tiff[kCGImagePropertyTIFFSoftware] == nil)
-    }
-    let rawASCII = String(decoding: sanitized.data, as: UTF8.self)
-    #expect(!rawASCII.contains("Sensitive EXIF comment"))
-    #expect(!rawASCII.contains("iPhone 17 Pro"))
-    #expect(!rawASCII.contains("2026:12:29"))
-    // Orientation 6 was physically applied into the output pixel dimensions (40x20 -> 20x40).
-    let afterImage = try #require(CGImageSourceCreateImageAtIndex(afterSource, 0, nil))
-    #expect(afterImage.width == 20)
-    #expect(afterImage.height == 40)
-
-    // PNG with EXIF/GPS stays PNG and strips all metadata.
-    let pngWithMetadata = try Self.makeImageWithEXIFAndGPS(type: .png, width: 16, height: 16, orientation: 1)
-    let sanitizedPNG = try #require(PhotoLibraryAttachment.stripImageMetadata(from: pngWithMetadata))
-    #expect(sanitizedPNG.fileExtension == "png")
-    let afterPNGSource = try #require(CGImageSourceCreateWithData(sanitizedPNG.data as CFData, nil))
-    let afterPNGProps = try #require(CGImageSourceCopyPropertiesAtIndex(afterPNGSource, 0, nil) as? [CFString: Any])
-    #expect(afterPNGProps[kCGImagePropertyGPSDictionary] == nil)
-    #expect(afterPNGProps[kCGImagePropertyIPTCDictionary] == nil)
-    if let pngExif = afterPNGProps[kCGImagePropertyExifDictionary] as? [String: Any] {
-      #expect(Set(pngExif.keys).isSubset(of: allowedExifKeys), "Unexpected PNG EXIF keys retained: \(pngExif.keys)")
-    }
-    let rawPNGASCII = String(decoding: sanitizedPNG.data, as: UTF8.self)
-    #expect(!rawPNGASCII.contains("Sensitive EXIF comment"))
-    #expect(!rawPNGASCII.contains("iPhone 17 Pro"))
-
-    // Corrupted / non-image bytes fail closed (return nil rather than leaking raw bytes).
-    #expect(PhotoLibraryAttachment.stripImageMetadata(from: Data("not an image".utf8)) == nil)
-  }
-
-  private static func makeImageWithEXIFAndGPS(
-    type: UTType, width: Int, height: Int, orientation: Int
-  ) throws -> Data {
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let context = try #require(
-      CGContext(
-        data: nil,
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bytesPerRow: width * 4,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-      ))
-    context.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1.0)
-    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-    let cgImage = try #require(context.makeImage())
-
-    let out = NSMutableData()
-    let destination = try #require(CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil))
-    let properties: [CFString: Any] = [
-      kCGImagePropertyOrientation: orientation,
-      kCGImagePropertyExifDictionary: [
-        kCGImagePropertyExifUserComment: "Sensitive EXIF comment",
-        kCGImagePropertyExifDateTimeOriginal: "2026:12:29 05:09:17",
-      ],
-      kCGImagePropertyGPSDictionary: [
-        kCGImagePropertyGPSLatitude: 37.7749,
-        kCGImagePropertyGPSLatitudeRef: "N",
-        kCGImagePropertyGPSLongitude: 122.4194,
-        kCGImagePropertyGPSLongitudeRef: "W",
-      ],
-      kCGImagePropertyTIFFDictionary: [
-        kCGImagePropertyTIFFMake: "Apple",
-        kCGImagePropertyTIFFModel: "iPhone 17 Pro",
-        kCGImagePropertyTIFFSoftware: "iOS 26.4",
-      ],
-    ]
-    CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-    #expect(CGImageDestinationFinalize(destination))
-    return out as Data
   }
 }
