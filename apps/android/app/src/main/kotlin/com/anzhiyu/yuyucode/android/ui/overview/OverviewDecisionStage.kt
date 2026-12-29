@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -88,7 +89,6 @@ import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.entersByItself
-import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
@@ -102,9 +102,14 @@ import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
-import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
+import com.anzhiyu.yuyucode.kit.model.AgentInboxApprovalAction
+import com.anzhiyu.yuyucode.kit.model.AgentInboxApprovalSubmission
+import com.anzhiyu.yuyucode.kit.model.AgentInboxHandOffSubmission
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
+import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxFact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
@@ -195,6 +200,9 @@ internal fun OverviewDecisionStage(
     onStep: (delta: Int) -> Unit,
     onNavigate: (AppRoute) -> Unit,
     onShowToast: OverviewStageToast,
+    thread: InboxSenderThread?,
+    onSelectMessage: (String) -> Unit,
+    tracker: InboxDetailReadTracker,
     onShowNoteFailure: OverviewStageToast? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -211,13 +219,10 @@ internal fun OverviewDecisionStage(
         BackHandler(onBack = onBack)
     }
 
-    // Mark unread non-blocking inbox messages as read once opened in the stage.
+    // The visible sender page owns read state, including explicit Mark unread.
     val itemOnline = (item as? OverviewReviewItem.Blocking)
         ?.let { allHostStates[it.host.id]?.linkVisual == HostLinkVisual.Online }
     LaunchedEffect(item.key, itemOnline) {
-        if (item is OverviewReviewItem.InboxMessage && item.item.unread) {
-            app.agentInbox.markRead(item.host, item.item.id, unread = false)
-        }
         if (item is OverviewReviewItem.Blocking && item.entry.request is ThreadRequest.Permission) {
             val sid = item.entry.sessionId
             if (sid != null) {
@@ -530,7 +535,12 @@ internal fun OverviewDecisionStage(
                     item = item,
                 )
                 is OverviewReviewItem.InboxMessage -> AgentInboxStageBody(
-                    item = item.item,
+                    item = item.item.copy(
+                        facts = null,
+                        link = item.item.link?.takeUnless { isSafeAgentInboxUrl(it.url) },
+                        options = item.item.options.takeIf { item.item.status == AgentInboxStatus.OPEN },
+                        suggestions = item.item.suggestions.takeIf { item.item.status == AgentInboxStatus.OPEN },
+                    ),
                     selectedOptionId = selectedOptionId,
                     onPickOption = { id ->
                         app.agentInbox.editDraft(item.host.id, item.item.id) { it.copy(selectedOptionId = id) }
@@ -541,6 +551,13 @@ internal fun OverviewDecisionStage(
                         }
                     },
                     onOpenLink = ::openLink,
+                )
+            }
+
+            if (item is OverviewReviewItem.InboxMessage && thread != null) {
+                InboxDetailPage(
+                    app, item, thread, tracker, onSelectMessage, ::openLink,
+                    openSourceLabelAndAction.second, onShowToast, nowMs,
                 )
             }
 
@@ -657,6 +674,9 @@ internal fun OverviewDecisionStage(
                         },
                     )
                     is ThreadRequest.PlanApproval -> PlanApprovalStickyDock(
+                        openInstead = if (requiresSessionReview(req.permission, req.tool.toolKind)) {
+                            openSourceLabelAndAction.second
+                        } else null,
                         connected = connected,
                         busy = busy,
                         note = draft.text,
@@ -846,7 +866,9 @@ internal fun OverviewDecisionStage(
                     }
                 },
             )
-            is OverviewReviewItem.InboxMessage -> AgentInboxStickyDock(
+            is OverviewReviewItem.InboxMessage -> if (item.item.status == AgentInboxStatus.DONE) {
+                InboxReplyFooter(app, item, draft, connected, onShowToast)
+            } else AgentInboxStickyDock(
                 item = item.item,
                 selectedOptionId = selectedOptionId,
                 draftText = draft.reply,
@@ -860,7 +882,7 @@ internal fun OverviewDecisionStage(
                     busy = true
                     inlineError = null
                     scope.launch {
-                        val res = item.host.answers.givenHere(item.key) { app.agentInbox.later(item.host, item.item.id) }
+                        val res = item.host.answers.givenHere(item.key) { app.agentInbox.later(item.host, item.item.id, reviewed = item.item) }
                         busy = false
                         res.onSuccess {
                             onShowToast(YuyuStrings.t("Moved to the end of the list"), null, null)
@@ -880,7 +902,7 @@ internal fun OverviewDecisionStage(
                     val targetActive = itemActive
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
-                        perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId) } },
+                        perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId, item.item) } },
                         reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
                         successMessage = YuyuStrings.t("Archived"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
@@ -903,8 +925,9 @@ internal fun OverviewDecisionStage(
                         launchAction = app::launchPersistentAction,
                         perform = {
                             targetHost.answers.givenHere(targetKey) {
+                                val submission = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.DECLINE, draft.text)
                                 app.agentInbox.answer(
-                                    targetHost, targetItemId, AgentInboxAnswer.Decline, reviewed = item.item, snapshot = draft,
+                                    targetHost, targetItemId, submission.answer, submission.label, reviewed = item.item, snapshot = draft,
                                 )
                             }
                         },
@@ -920,8 +943,14 @@ internal fun OverviewDecisionStage(
                 },
                 onPrimary = {
                     val resolution = resolveAgentInboxPrimary(item.item, selectedOptionId, draft.reply)
-                    val answer = resolution.answer
-                    if (!resolution.ready || answer == null) {
+                    val approval = if (agentInboxViewModeOf(item.item) == AgentInboxViewMode.APPROVAL) {
+                        AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, draft.reply)
+                    } else null
+                    val handOff = if (item.item.kind == AgentInboxKind.HAND_OFF && draft.reply.isBlank()) {
+                        AgentInboxHandOffSubmission.resolve(item.item, item.item.options?.firstOrNull { it.id == selectedOptionId })
+                    } else null
+                    val answer = approval?.answer ?: handOff?.answer ?: resolution.answer
+                    if (answer == null) {
                         val nudgeMsg = when (resolution.nudge) {
                             AgentInboxPrimaryNudge.WRITE_ANSWER -> YuyuStrings.t("Write an answer first")
                             AgentInboxPrimaryNudge.PICK_OPTION, null -> YuyuStrings.t("Pick an option first")
@@ -948,9 +977,12 @@ internal fun OverviewDecisionStage(
                         perform = {
                             targetHost.answers.givenHere(targetKey) {
                                 if (answer is AgentInboxAnswer.Archive) {
-                                    app.agentInbox.archive(targetHost, targetItem.id)
+                                    app.agentInbox.archive(targetHost, targetItem.id, targetItem)
                                 } else {
-                                    app.agentInbox.answer(targetHost, targetItem.id, answer, reviewed = targetItem, snapshot = draft)
+                                    app.agentInbox.answer(
+                                        targetHost, targetItem.id, answer, approval?.label ?: handOff?.label,
+                                        reviewed = targetItem, snapshot = draft,
+                                    )
                                 }
                             }
                         },
@@ -1012,13 +1044,12 @@ private fun StageTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.app)
-            .then(if (!embeddedInSplit) Modifier.topSafeInsetPadding() else Modifier),
+            .background(colors.app),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .heightIn(min = 50.dp)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1066,7 +1097,7 @@ private fun StageTopBar(
                     text = openSourceLabel,
                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
             }
@@ -1495,21 +1526,8 @@ private fun BlockingStageBody(
                                             style = YuyuButtonStyle.Primary,
                                             enabled = connected && !busy,
                                             onClick = {
-                                                onBusyChange(true)
-                                                onError(null)
-                                                scope.launch {
-                                                    item.host.answers.verifiedGivenHere(entry.id, allows = true) {
-                                                        runCatching {
-                                                            checkCurrentNeed()
-                                                            item.host.client.reviewRound(kind.task.id, need.roundId, approve = true, note = null)
-                                                        }
-                                                    }?.onSuccess {
-                                                        item.host.scheduleRefresh()
-                                                        onResolved(YuyuStrings.t("Approved"), false, null)
-                                                    }?.onFailure {
-                                                        onError(it.message)
-                                                    }
-                                                    onBusyChange(false)
+                                                if (view != null) {
+                                                    scheduleOverviewAnswer(app, item.host, view, need, entry.id, approve = true)
                                                 }
                                             },
                                             modifier = Modifier.mainAnswer().weight(1f),
@@ -1909,7 +1927,7 @@ private fun StageFactsTable(facts: List<AgentInboxFact>) {
 // ============================================================================
 
 @Composable
-private fun StageNoteInput(
+internal fun StageNoteInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -1963,7 +1981,7 @@ private fun PermissionStickyDock(
     val folded = folds?.any == true
     val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val step = allowStep(presentation, inOwnSession = false, folded = folded)
-    val opens = step == AllowStep.OPEN
+    val opens = step == AllowStep.OPEN || requiresSessionReview(request.permission, request.tool.toolKind)
     val showingAll = step == AllowStep.SHOW
     val allowAlwaysOpt = options
         .firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS && it != allowOnceOpt }
@@ -2054,8 +2072,14 @@ private fun PermissionStickyDock(
     }
 }
 
+/** The compact page never grants elevated or incomplete requests directly. */
+internal fun requiresSessionReview(permission: PendingPermission, kind: com.anzhiyu.yuyucode.kit.model.ToolEntry.Kind): Boolean =
+    permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty() ||
+        resolvePermissionRisk(permission, kind) != PermissionRisk.SAFE
+
 @Composable
 private fun PlanApprovalStickyDock(
+    openInstead: (() -> Unit)?,
     connected: Boolean,
     busy: Boolean,
     note: String,
@@ -2099,11 +2123,11 @@ private fun PlanApprovalStickyDock(
                     onClick = onRequestChanges,
                 )
                 YuyuButton(
-                    text = YuyuStrings.t("Approve plan"),
+                    text = if (openInstead != null) YuyuStrings.t("Open session") else YuyuStrings.t("Approve plan"),
                     style = YuyuButtonStyle.Primary,
                     compact = true,
                     enabled = connected && !busy,
-                    onClick = onApprove,
+                    onClick = openInstead ?: onApprove,
                 )
             }
         }
@@ -2206,7 +2230,9 @@ private fun AgentInboxStickyDock(
         AgentInboxPrimaryAction.ARCHIVE -> YuyuStrings.t("Archive")
         AgentInboxPrimaryAction.APPROVE -> YuyuStrings.t("Approve")
         AgentInboxPrimaryAction.KEEP_DEFAULT -> YuyuStrings.t("Keep default")
-        AgentInboxPrimaryAction.SEND -> YuyuStrings.t("Send")
+        AgentInboxPrimaryAction.SEND -> if (item.kind == AgentInboxKind.HAND_OFF && draftText.isBlank() && selectedOptionId == null) {
+            YuyuStrings.t("Done")
+        } else YuyuStrings.t("Send")
     }
     val placeholder = if (mode == AgentInboxViewMode.QUESTION) {
         YuyuStrings.t("Write your answer…")

@@ -169,7 +169,7 @@ internal suspend fun undoOverviewInboxDecision(
 ): Result<AgentInboxItem> {
     val result = reopen()
     result.onSuccess {
-        onShowFeedback(YuyuStrings.t("Reopened in Needs review"))
+        onShowFeedback(YuyuStrings.t("Reopened in inbox"))
     }.onFailure { err ->
         onShowFeedback(err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Undo failed"))
     }

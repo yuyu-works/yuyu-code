@@ -287,7 +287,7 @@ class OverviewDecisionUndoTest {
             assertEquals(1, reopenCalls.size)
             assertEquals("inb-1", reopenCalls.single().params?.jsonObject?.get("id")?.jsonPrimitive?.content)
             assertEquals(AgentInboxStatus.OPEN, store.state.value.itemFor(host.id, "inb-1")?.status)
-            assertEquals("Reopened in Needs review", snackbarHostState.currentSnackbarData?.visuals?.message)
+            assertEquals("Reopened in inbox", snackbarHostState.currentSnackbarData?.visuals?.message)
             assertNull(snackbarHostState.currentSnackbarData?.visuals?.actionLabel)
         } finally {
             stageScope.cancel()
@@ -885,7 +885,7 @@ class OverviewDecisionUndoTest {
 
             assertEquals(1, channel.recorded.count { it.method == "agentInbox.reopen" })
             assertEquals(AgentInboxStatus.OPEN, store.state.value.itemFor(host.id, "inb-1")?.status)
-            assertEquals("Reopened in Needs review", snackbarHostState.currentSnackbarData?.visuals?.message)
+            assertEquals("Reopened in inbox", snackbarHostState.currentSnackbarData?.visuals?.message)
         } finally {
             stageScope.cancel()
             overviewUiScope.cancel()

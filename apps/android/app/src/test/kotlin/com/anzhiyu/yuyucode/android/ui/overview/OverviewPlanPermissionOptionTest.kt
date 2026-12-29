@@ -1,13 +1,27 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.permissionOptionId
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 
 class OverviewPlanPermissionOptionTest {
+
+    @Test
+    fun elevatedAndTruncatedRequestsNeedAnIndividualSessionReview() {
+        val request = PendingPermission("approval", risk = PermissionRisk.SAFE)
+        assertFalse(requiresSessionReview(request, ToolEntry.Kind.READ))
+        assertTrue(requiresSessionReview(request.copy(mustAsk = true), ToolEntry.Kind.READ))
+        assertTrue(requiresSessionReview(request.copy(clippedDetails = listOf("rawInput")), ToolEntry.Kind.READ))
+        assertTrue(requiresSessionReview(request.copy(risk = PermissionRisk.RISKY), ToolEntry.Kind.READ))
+        assertTrue(requiresSessionReview(request.copy(risk = PermissionRisk.DESTRUCTIVE), ToolEntry.Kind.READ))
+        assertTrue(requiresSessionReview(request.copy(risk = null, risky = true), ToolEntry.Kind.READ))
+    }
 
     private fun planOptions(preferredId: String?) = listOf(
         PendingPermission.Option(
