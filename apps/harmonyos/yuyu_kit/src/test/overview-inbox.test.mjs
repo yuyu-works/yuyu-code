@@ -23,6 +23,16 @@ test('groupsBySenderAcrossComputersNewestFirstWithEarlierHistory', () => {
   assert.equal(threads[1].hasUnread, false);
 });
 
+test('Later moves an open sender behind other senders until the deferral expires or a new report arrives', () => {
+  const other = scoped('h2', { id: 'other', createdAt: 50 });
+  const later = scoped('h1', { laterAt: Date.now() + 60000 });
+  const order = rows => kit.inboxSenderThreads(rows).map(row => row.hostId);
+  assert.deepEqual(order([later, other]), ['h2', 'h1']);
+  assert.deepEqual(order([later, other, report]), ['h1', 'h2']);
+  later.item.laterAt = Date.now() - 1;
+  assert.deepEqual(order([later, other]), ['h1', 'h2']);
+});
+
 test('tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders', () => {
   const list = [handed, scoped('h2', { kind: 'failed' })];
   const muted = new Map([['h1', [sender]]]);

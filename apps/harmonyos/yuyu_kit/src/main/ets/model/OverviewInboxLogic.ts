@@ -1,4 +1,4 @@
-import { isSafeAgentInboxUrl, isUnsupportedAgentInboxRpcError } from './AgentInboxModels';
+import { isAgentInboxDeferred, isSafeAgentInboxUrl, isUnsupportedAgentInboxRpcError } from './AgentInboxModels';
 import type {
   AgentInboxArtifact, AgentInboxItem, AgentInboxSender, AgentInboxSenderKind,
   ScopedAgentInboxItem,
@@ -106,8 +106,13 @@ export function inboxSenderThreads(
       sortTimestamp: Math.max(latest.createdAt, latest.done?.at ?? 0),
     });
   });
+  const now = Date.now();
+  const deferredUntil = (thread: InboxSenderThread): number => {
+    const item = thread.waitingHandOff ?? thread.latest;
+    return item.status === 'open' && isAgentInboxDeferred(item, now) ? item.laterAt ?? 0 : 0;
+  };
   return threads.sort((a: InboxSenderThread, b: InboxSenderThread): number =>
-    b.sortTimestamp - a.sortTimestamp || a.id.localeCompare(b.id));
+    deferredUntil(a) - deferredUntil(b) || b.sortTimestamp - a.sortTimestamp || a.id.localeCompare(b.id));
 }
 
 export type InboxTabDot = 'none' | 'waiting' | 'unread';
