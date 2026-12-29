@@ -53,7 +53,7 @@ export function workflowYamlParallelLimit(raw: string): { present: boolean; valu
   }
 }
 
-/** Minimum Kettu version required by raw workflow YAML (`0.1.109` when `limits.parallel` is set), or null. */
+/** Minimum Yuyu Code version required by raw workflow YAML (`0.2.18` when `limits.parallel` is set), or null. */
 export function workflowYamlMinKettuVersion(raw: string): string | null {
   return workflowYamlParallelLimit(raw).present ? WORKFLOW_PARALLEL_SINCE : null
 }

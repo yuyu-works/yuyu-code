@@ -2705,6 +2705,7 @@ export class AgentHost {
     this.marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
       appVersion: options.appVersion,
+      kettuVersion: KETTU_VERSION, // yuyu: plugin.json extensions["sh.kettu"].kettu names Kettu's versions
       log,
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
