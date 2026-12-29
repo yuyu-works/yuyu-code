@@ -1412,6 +1412,17 @@ class TeamDirectoryTest {
         assertFalse(viewOf(project).lacksTexts)
         assertNull(viewOf(project).stop)
         assertTrue(world.alarms.isEmpty())
+
+        val odd = team.ask(Gear(tang))
+        team.requests.getValue(odd).record.signature[0]++
+        phone.app.refresh()
+        assertEquals(2, view.rejected)
+        world.instead = { if (it.endsWith("/devices/requests")) TeamWorld.tooMany(90) else null }
+        repeat(2) {
+            phone.app.refresh()
+            // Retain the rejected request, count the project text only once per reading.
+            assertEquals(2, view.rejected)
+        }
     }
 
     @Test

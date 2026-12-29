@@ -145,6 +145,8 @@ internal data class SavedTeam(
     val nextProject: String? = null,
     /** While the resource lists are incomplete, the projects whose lists have already come in. */
     val readResourceLists: Set<String> = emptySet(),
+    /** The inbox part of the total, retained while only project content is refreshed. */
+    val rejectedRequests: Int = 0,
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 

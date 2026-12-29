@@ -434,12 +434,14 @@ internal class TeamSync(
             notices = notices(ledger, state),
         )
         try {
-            rejected += TeamWaiting(account, session, api).read(rows)
+            val inbox = TeamWaiting(account, session, api).read(rows)
+            saved = saved.copy(rejectedRequests = inbox)
         } catch (e: TeamCallException.Refused) {
             // A throttled approval inbox has no bearing on the verified members or their devices.
             if (!e.isTooOften) throw e
-            rejected = view.rejected
         }
+        // Project texts are checked afresh. The previous total already included them.
+        rejected += saved.rejectedRequests
         return DeliveryRoster(people, listed)
     }
 
