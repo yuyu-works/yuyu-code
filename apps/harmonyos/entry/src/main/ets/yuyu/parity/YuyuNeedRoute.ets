@@ -494,9 +494,9 @@ export struct YuyuNeedRoute {
         store: this.store, palette: this.palette, lang: this.language, isDark: this.isDark, embedded: this.isWide,
         topInset: this.topInset, bottomInset: this.bottomInset, hostScope: this.selected.hostId,
         hostId: this.selected.hostId, rowId: this.selected.key, pageVisible: this.pageVisible,
-        visitCurrent: (): boolean => !!this.stop && this.pageVisible && !this.security.locked &&
+        visitCurrent: (readOnly?: boolean): boolean => !!this.stop && this.pageVisible && !this.security.locked &&
           !securityLock.snapshot().locked && this.foreground && this.store.inForeground !== false &&
-          this.store.isHostConnected(this.selected.hostId) && version === this.detailVersion(),
+          (readOnly || this.store.isHostConnected(this.selected.hostId)) && version === this.detailVersion(),
         onBack: (): void => this.onSelectTarget('', ''),
         onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
         onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),

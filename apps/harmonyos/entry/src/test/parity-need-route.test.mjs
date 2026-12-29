@@ -131,6 +131,35 @@ function mount(t, data = {}, props = {}) {
 }
 
 
+test('a cached sender can open links and older messages offline but cannot answer or mark read', t => {
+  const opened = [];
+  const old = { ...report('Earlier report'), id: 'old' };
+  const url = 'https://example.invalid/report';
+  const latest = { ...report('Current report'), createdAt: 3, link: { url, label: 'Report link' } };
+  const { page, store } = mount(t, {
+    hosts: [{ ...host('a'), online: false }],
+    agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [old, latest]),
+    markInboxThread: () => assert.fail('must not mark read offline'),
+  }, {
+    targetHostId: 'a', targetId: 'msg:a/m',
+    onOpenLink: link => opened.push(link), onSelectTarget: (host, id) => opened.push([host, id]),
+  });
+  const card = mountedComponent(page, YuyuInboxDetailPage);
+  assert.equal(card.visitCurrent(), false);
+  card.answersWait = false;
+  const buttons = controls(page);
+  const link = buttons.find(c => c.label.includes('Report link'));
+  const earlier = buttons.find(c => c.label === old.title);
+  assert.ok(link && earlier, JSON.stringify(buttons.map(c => c.label)));
+  link.press();
+  earlier.press();
+  assert.deepEqual(opened, [url, ['a', 'msg:a/old']]);
+  store.hostPairingKey = () => 'replaced';
+  link.press();
+  earlier.press();
+  assert.equal(opened.length, 2);
+});
+
 test('phone and split layouts open a single exact request, ignore the second tap and reject stale rows', t => {
   for (const isWide of [false, true]) {
     const rows = [request('a'), request('b')];

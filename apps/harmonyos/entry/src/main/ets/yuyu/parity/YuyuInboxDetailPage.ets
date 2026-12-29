@@ -189,7 +189,7 @@ export struct YuyuInboxDetailPage {
   /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
   @Prop @Watch('onQueueChanged') hostScope: string | null = null;
   @Prop @Watch('onForegroundChanged') pageVisible: boolean = true;
-  visitCurrent: () => boolean = () => true;
+  visitCurrent: (readOnly?: boolean) => boolean = () => true;
   @BuilderParam taskCard?: (row: NeedItem, view: TaskViewSummary) => void;
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   /** Key of the review item to open (`need.id`, `bot-delivery:...`, or `msg:...`); see `view` for the one shown. */
@@ -2437,7 +2437,7 @@ export struct YuyuInboxDetailPage {
   }
 
   private openAttachment(item: UnifiedReviewItem, attachment: ResolvedInboxAttachment): void {
-    if (this.closed || !this.pageVisible || !this.visitCurrent() || !this.store.isCurrentOverviewResolution(item)) return;
+    if (this.closed || !this.pageVisible || !this.visitCurrent(true) || !this.store.isCurrentOverviewResolution(item)) return;
     if (attachment.url) this.handleItemUrl(attachment.url, item.hostId);
     else if (attachment.artifact) {
       const art = attachment.artifact;
@@ -2532,7 +2532,7 @@ export struct YuyuInboxDetailPage {
         ForEach(this.queueItems().filter(row => row.key !== item.key), (row: UnifiedReviewItem) => {
           Text(row.inboxItem?.title ?? '').width('100%').padding(10).borderRadius(10)
             .backgroundColor(this.approvalPalette().subtle).fontColor(this.approvalPalette().ink)
-            .onClick((): void => { if (!this.submitting && this.visitCurrent()) this.onSelectKey?.(row.key); });
+            .onClick((): void => { if (!this.submitting && this.visitCurrent(true)) this.onSelectKey?.(row.key); });
         }, (row: UnifiedReviewItem): string => reviewItemRevision(row, this.lang));
       }
 
