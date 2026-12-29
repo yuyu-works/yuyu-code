@@ -17,6 +17,7 @@ import {
 } from '@shared/remote-desktop'
 import type { LogFn } from '../agent-host/storage'
 import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-service'
+import { PictureWrites } from './rd-picture-writes'
 import { MediaHost } from './rd-media/host'
 import { MEDIA_CHANNEL, type MediaConnection } from './rd-media/line'
 import { mediaRoute } from './rd-media-route'
@@ -422,18 +423,36 @@ export function bridgeRemoteDesktopDataLane(
       let ended = false
       const closeMedia = (): void => {
         ended = true
+        pictures?.close()
         if (!media) return
         media.close()
         if (key && videos.get(key)?.host === media) videos.delete(key)
       }
       if (dedicated && key && channel === REMOTE_DESKTOP_VIDEO_CHANNEL)
         leaving.signal.addEventListener('abort', closeMedia, { once: true })
+      const pictures =
+        channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+          ? new PictureWrites(
+              () => request.bufferedBytes?.() ?? 0,
+              (bufferedBytes, stalled) => {
+                if (!ended && !media?.onMedia && !leaving.signal.aborted)
+                  port.send({ type: 'lane.backpressure', bufferedBytes, stalled })
+              },
+            )
+          : undefined
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
-        const picture = dedicated && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
-        void to
-          .write(data, picture ? { signal: leaving.signal } : undefined)
-          .then(() => reportBackpressure())
-          .catch(() => {})
+        if (!pictures) {
+          void to
+            .write(data)
+            .then(reportBackpressure)
+            .catch(() => {})
+          return
+        }
+        pictures.push(data, (part, start) =>
+          to
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
+            .then(reportBackpressure),
+        )
       }
       const endHere = (error?: PortError): void => {
         closeMedia()
@@ -525,7 +544,8 @@ export function bridgeRemoteDesktopDataLane(
             port.send({ type: 'lane.data', data: chunk })
           })
           stream.onEnd(() => {
-            closeMedia()
+            // The peer only closed its sending half. Main can still have replies in transit.
+            if (media) closeMedia()
             port.send({ type: 'lane.end' })
             dedicated?.release('device')
           })
