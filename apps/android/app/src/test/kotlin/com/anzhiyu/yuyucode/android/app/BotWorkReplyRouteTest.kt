@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PendingElicitation
@@ -148,6 +149,20 @@ class BotWorkReplyRouteTest {
         val jobs = listOf(job, otherBot, other)
         assertEquals(job, findBotWorkRequest(jobs, "work-session", workHostId = "work", botId = "bot"))
         assertNull(findBotWorkRequest(jobs, "work-session", other.id, workHostId = "work", botId = "bot"))
+    }
+
+    @Test
+    fun `a webhook link stays in the work session even when its Bot is online`() {
+        val webhook = job.copy(
+            source = job.source.copy(kind = BotRequestSourceKind.Webhook),
+            escalatedEntryId = permission.requestId,
+            escalatedSessionId = null,
+        )
+        val target = resolveBotWorkApprovalRoute(
+            isBotWorkSession = true, request = request, workHostId = "work", workSessionId = "work-session",
+            workRequest = webhook, botHomeHostId = "home", botHomeHostOnline = true, botMainSessionId = "chat",
+        )
+        assertEquals(BotWorkApprovalRoute.Direct("work", "work-session", "home", "chat"), target)
     }
 
     @Test
