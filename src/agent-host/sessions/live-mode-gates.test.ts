@@ -298,27 +298,40 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     expect(sessions.starterRank(child.id)).toBe(4)
   })
 
-  it.each(['auto', 'yolo'])('starts the selected Kimi %s only under a matching grant', async (mode) => {
-    const { sessions } = await setup(['default', 'auto', 'yolo'])
-    const parent = await sessions.create({ agentId: 'kimi', projectPath: repo })
-    await sessions.open(parent.id)
-    const start = () => sessions.create({
-      agentId: 'kimi',
-      projectPath: repo,
-      startedBy: parent.id,
-      options: { mode },
-    })
-    await expect(start()).rejects.toMatchObject({ code: 'restricted' })
-    await sessions.setConfigOption(parent.id, 'mode', mode === 'auto' ? 'yolo' : 'auto')
-    const child = await start()
-    expect(await sessions.toolMode(child.id)).toMatchObject({ id: mode })
-  })
+  it.each(['auto', 'yolo'])(
+    'starts the selected Kimi %s only under a matching grant',
+    async (mode) => {
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      const parent = await sessions.create({ agentId: 'kimi', projectPath: repo })
+      await sessions.open(parent.id)
+      const start = () =>
+        sessions.create({
+          agentId: 'kimi',
+          projectPath: repo,
+          startedBy: parent.id,
+          options: { mode },
+        })
+      await expect(start()).rejects.toMatchObject({ code: 'restricted' })
+      await sessions.setConfigOption(parent.id, 'mode', mode === 'auto' ? 'yolo' : 'auto')
+      const child = await start()
+      expect(await sessions.toolMode(child.id)).toMatchObject({ id: mode })
+    },
+  )
 
-  it.each(['auto', 'yolo'])('accepts the old client selection %s without a capability flag', async (mode) => {
-    const { sessions } = await setup(['default', 'auto', 'yolo'])
-    const { id } = await sessions.create({ agentId: 'kimi', projectPath: repo, options: { mode } })
-    expect((await sessions.open(id)).session.config.find(o => o.category === 'mode')?.value).toBe(mode)
-  })
+  it.each(['auto', 'yolo'])(
+    'accepts the old client selection %s without a capability flag',
+    async (mode) => {
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      const { id } = await sessions.create({
+        agentId: 'kimi',
+        projectPath: repo,
+        options: { mode },
+      })
+      expect(
+        (await sessions.open(id)).session.config.find((o) => o.category === 'mode')?.value,
+      ).toBe(mode)
+    },
+  )
 
   it.each(['mode', '__mode'])('restores native Kimi %s without cached options', async (key) => {
     const store = sessionsFile(dir, () => {})

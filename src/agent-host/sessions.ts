@@ -147,7 +147,6 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import {
-  applyStepDefaultPermissionFallback,
   botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -159,7 +158,6 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
   stripReservedPermissionOptions,
   modeOptionIdFor,
-  needsStepDefaultPermissionFallback,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
@@ -481,6 +479,7 @@ import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tool
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
 import { isInBotWorkspace, isInBotsRoot, resolveBotWorkspaceRoots } from './bots/own-workspace'
 import { workRequestContent, workRequestInput } from './bots/work-permissions'
+import { assertWorkMode, bindWorkMode } from './bots/work-mode'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -726,7 +725,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
-import { setStepStartMode } from './sessions/step-permission'
+import { setStepStartMode, verifyStepStartMode } from './sessions/step-permission'
 import { HomeGrant } from './sessions/home-grant'
 import {
   botWorkHoldsFullAccess,
@@ -7613,8 +7612,7 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const requestedMode = params.mode ?? null
-    this.configureBotLevel(live, params.agentId, level, requestedMode)
+    this.configureBotLevel(live, params.agentId, level, params.mode ?? null)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const fromBot = params.from ?? this.botWorkFromSession(params.bot, level)
     live.first = {
@@ -7639,18 +7637,7 @@ export class SessionManager {
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       if (record.provider) live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
-      const mergedOptions = built.values
-      if (live.routineScope !== null || live.routineMode !== null) {
-        live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
-      } else {
-        live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
-        // Carry over an explicit non-ranked mode (e.g. OpenCode plan/build) when allowed.
-        const harness = harnessOf(params.agentId)
-        if (!isRanked(harness) && requestedMode !== null) {
-          const modeOptId = Object.keys(extraOptions).find((k) => extraOptions[k] === requestedMode)
-          if (modeOptId) live.startValues[modeOptId] = requestedMode
-        }
-      }
+      live.startValues = this.scopedStartValues(params.agentId, built.values)
       if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
       await this.startNew(live)
     } catch (error) {
@@ -16600,11 +16587,6 @@ export class SessionManager {
         } else {
           live.startValues = this.scopedStartValues(params.agentId, base)
         }
-        const harness = harnessOf(params.agentId)
-        if (!isRanked(harness) && rawRequestedMode !== null && ownerBotTier !== null) {
-          const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
-          if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
-        }
       } else if (
         params.startedBy !== undefined ||
         params.remoteStartedBy !== undefined ||
@@ -16626,6 +16608,12 @@ export class SessionManager {
             for (const id of modeIds) {
               const raw = live.startValues[id]
               if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
+                if (harness === 'kimi' && params.startedBy && options[id] === raw) {
+                  throw new HostError(
+                    'restricted',
+                    t('session.startedModeFailed', { agent: agents.name(params.agentId) }),
+                  )
+                }
                 delete live.startValues[id]
               }
             }
@@ -16770,42 +16758,16 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const harness = harnessOf(params.agentId)
-    const allowFullAccess = this.allowsAgentFullAccess(params.agentId)
-    const givenPermission = params.permission ?? null
-    const givenResolved = givenPermission
-      ? resolveWorkflowStepPermission({
-          policy: givenPermission,
-          targetAgentId: params.agentId,
-          allowFullAccess,
-        })
-      : { mode: null, fullAccess: false }
-    // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
-    // carries no policy or an unranked policy from another harness that cannot map to this step,
-    // then apply any step-declared ceiling/readOnly strictly as a narrowing cap.
-    const rawFallback =
-      givenResolved.mode === null &&
-      needsStepDefaultPermissionFallback(givenPermission, params.agentId)
-        ? this.workflowDefaultPermission(params.agentId)
-        : null
-    const fallbackPermission =
-      rawFallback !== null ? applyStepDefaultPermissionFallback(givenPermission, rawFallback) : null
-    const effectivePermission = fallbackPermission ?? givenPermission
-    const resolved =
-      fallbackPermission !== null
-        ? resolveWorkflowStepPermission({
-            policy: fallbackPermission,
-            targetAgentId: params.agentId,
-            allowFullAccess,
-          })
-        : givenResolved
-    live.taskPermission = effectivePermission ? { ...effectivePermission } : null
+    setStepStartMode(
+      live,
+      params.permission ?? null,
+      this.allowsAgentFullAccess(params.agentId),
+      () => this.workflowDefaultPermission(params.agentId),
+    )
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
-    if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
-    if (effectivePermission?.readOnly === true && BOT_GATED_HARNESSES.has(harness)) {
+    if (live.taskPermission?.readOnly && BOT_GATED_HARNESSES.has(harnessOf(params.agentId))) {
       live.routineScope = scopeOfLevel('read')
     }
-    setStepStartMode(live, harness, effectivePermission, resolved)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     // The step's prompt is Kettu's, written from the workflow, not the user's.
     const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
@@ -18931,6 +18893,7 @@ export class SessionManager {
         throw failed
       }
     }
+    const botMode = bindWorkMode(live, setup.config)
     if (live.startedMode) this.holdStartedMode(live, setup.config)
     if (gone() || aborted()) {
       attach.providerLaunch?.bridgeLease?.release()
@@ -19052,9 +19015,10 @@ export class SessionManager {
         await this.letGo(live).catch(() => {})
         throw routineStartCancelled()
       }
-      for (const id of live.inheritedModeKeys) {
-        if (id in exact) live.startValues[id] = exact[id]!
-        else delete live.startValues[id]
+      for (const id of live.inheritedModeKeys) delete live.startValues[id]
+      for (const [id, value] of Object.entries(exact)) {
+        live.startValues[id] = value
+        live.skipRememberKeys?.add(id)
       }
     }
     // Apply unranked same-harness workflow step permission modes against live `session/new` choices.
@@ -19067,7 +19031,7 @@ export class SessionManager {
         policy: live.taskPermission,
         targetAgentId: agentId,
         targetConfig: own,
-        allowFullAccess: this.allowsAgentFullAccess(agentId),
+        allowFullAccess: this.allowsAgentFullAccess(agentId, own),
       })
       if (resolved.mode !== null) {
         const harness = harnessOf(agentId)
@@ -19173,6 +19137,7 @@ export class SessionManager {
       }
     }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
+    assertWorkMode(live, botMode)
     assertHeldToRead(live, this.deps.agents)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
@@ -19183,6 +19148,8 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     const finalConfig = live.thread.session.config
+    const stepNotice = verifyStepStartMode(live, own)
+    if (stepNotice) this.emitNotice(live, { kind: 'notice', ...stepNotice })
     finishFirstStart(live, finalConfig, live.startValues)
     // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
     // policy-resolved task step's initial mode is settled so later resumes preserve the effective mode directly.
@@ -22065,7 +22032,7 @@ export class SessionManager {
       parentConfig,
       targetAgentId,
       targetConfig,
-      allowFullAccess: this.allowsAgentFullAccess(targetAgentId),
+      allowFullAccess: this.allowsAgentFullAccess(targetAgentId, targetConfig ?? parentConfig),
     })
     return resolved ? { [resolved.optionId]: resolved.value } : {}
   }
@@ -22127,7 +22094,16 @@ export class SessionManager {
     return config.filter((option) => option.category !== 'model')
   }
 
-  private allowsAgentFullAccess(agentId: AgentId): boolean {
+  private allowsAgentFullAccess(agentId: AgentId, config?: readonly ConfigOption[]): boolean {
+    // yuyu: Kimi publishes native choices, not a ranked Full access capability.
+    if (harnessOf(agentId) === 'kimi' && config) {
+      return config.some(
+        (option) =>
+          option.category === 'mode' &&
+          option.type === 'select' &&
+          option.choices?.some((choice) => isFullAccessMode(choice.value, agentId)),
+      )
+    }
     if (typeof this.deps.agents.offersFullAccess === 'function') {
       return this.deps.agents.offersFullAccess(agentId)
     }
@@ -26185,7 +26161,7 @@ export class SessionManager {
       settings: () => this.deps.settings(),
       botChatCeiling: this.deps.botChatCeiling,
       isRankedTarget: (harness) => this.isRankedTarget(harness),
-      allowsAgentFullAccess: (agentId) => this.allowsAgentFullAccess(agentId),
+      allowsAgentFullAccess: (agentId, config) => this.allowsAgentFullAccess(agentId, config),
       modeOptionIdsOf: (agentId, config) => this.modeOptionIdsOf(agentId, config),
       knownOptionsOf: (agentId) => this.knownOptionsOf(agentId),
       onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
@@ -43474,20 +43450,11 @@ export class SessionManager {
     const saved = record.config
     const piNative = harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
     if (!saved) return { hasMode: false, rank: isRanked(harness) && !piNative ? 1 : null }
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    const rawMode =
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    const rawMode = this.storedModeOf(record)
     const planning =
       rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
     const hasMode = rawMode !== undefined || planning
     if (piNative && rawMode === undefined) return { hasMode, rank: null }
-    if (!isRanked(harness)) return { hasMode, rank: planning ? 1 : null }
     return { hasMode, rank: starterRank(harness, rawMode, planning) }
   }
 
@@ -43504,10 +43471,6 @@ export class SessionManager {
     const effective = effectiveModeOf(agentId, config)
     if (harness === 'pi' && effective === null && !piPermissionModesEnabled(this.deps.settings())) {
       return null
-    }
-    if (!isRanked(harness)) {
-      // Unranked agents in an explicit plan mode (e.g. OpenCode/Cline `plan`) stay capped to rank 1.
-      return effective?.planning ? 1 : null
     }
     return starterRank(harness, effective?.value, effective?.planning === true)
   }
@@ -43546,18 +43509,7 @@ export class SessionManager {
 
   /** The permission mode a session's stored options hold, for a session with no live mode yet. */
   private storedModeOf(record: SessionRecord): string | undefined {
-    const saved = record.config
-    if (!saved) return undefined
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    return (
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
-    )
+    return savedConfigMode(record, [], this.deps.options)
   }
 
   private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {

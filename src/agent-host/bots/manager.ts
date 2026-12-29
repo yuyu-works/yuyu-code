@@ -545,6 +545,7 @@ import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
+import { grantedWorkMode } from './work-mode'
 import { OnceGrants } from './once-grants'
 import {
   outsideReason,
@@ -14229,10 +14230,12 @@ export class BotManager {
     // project's setting was turned off since, so what it answers is what gets recorded.
     const currentBranch = useWorktree && request.currentBranch === true
     request.worktree = useWorktree && !currentBranch
-    const launchRequestedMode =
-      botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
-        ? (request.requestedMode ?? null)
-        : null
+    const launchRequestedMode = grantedWorkMode(
+      request.agentId,
+      botRef.sourceKind,
+      level,
+      request.requestedMode,
+    )
     const { inboundId } = request.source
     const workFrom: FromSession = {
       ...this.buildWorkFrom(bot, request, level),

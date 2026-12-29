@@ -33,7 +33,7 @@ export interface HandoffModeDeps {
   settings: () => HostSettings
   botChatCeiling?: (botId: string, sessionId: string) => 'read' | 'write' | 'commands' | 'full'
   isRankedTarget: (harness: ReturnType<typeof harnessOf>) => boolean
-  allowsAgentFullAccess: (agentId: AgentId) => boolean
+  allowsAgentFullAccess: (agentId: AgentId, config?: readonly ConfigOption[]) => boolean
   modeOptionIdsOf: (agentId: AgentId, config?: readonly ConfigOption[]) => Set<string>
   knownOptionsOf: (agentId: AgentId) => ConfigOption[]
   onWarn: (message: string) => void
@@ -102,7 +102,7 @@ export function sameHarnessTakeoverFallback(
     }
     if (prevModeVal !== undefined) {
       const allowFull =
-        !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId)
+        !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId, prevConfig)
       const allowChannel =
         live.record.origin !== 'bot_main' ||
         live.record.bot?.sourceKind !== 'channel' ||
@@ -456,7 +456,7 @@ export function prepareTakeoverModeGuard(params: {
   }
   if (wantedMode !== undefined) {
     const fullBlocked =
-      isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId)
+      isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId, config)
     const supported = modeOpt !== undefined && isValueOf(modeOpt, wantedMode) && !fullBlocked
     if (!supported) {
       unsatisfied.push(wantedModeOptionForNotice(deps.options, agentId, modeOpt, wantedMode, own))

@@ -183,7 +183,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
         setConfigCalls.push({ optionId: 'mode', value: mode })
         if (options?.refuseMode) {
           target?.apply({
-            patches: [{ op: 'session.update', changes: { config: structuredClone(currentConfig) } }],
+            patches: [
+              { op: 'session.update', changes: { config: structuredClone(currentConfig) } },
+            ],
             effects: [],
           })
         }

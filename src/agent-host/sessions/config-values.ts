@@ -234,8 +234,9 @@ export async function setSyntheticMode(
   const before = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
   await connection.setMode(live.record.acpSessionId, value)
   const current = live.thread.session.config.find((o) => o.id === SYNTHETIC_MODE_ID)
+  const harness = harnessOf(live.record.agentId)
   const reported =
-    isQoder(harnessOf(live.record.agentId)) && current !== before ? current : undefined
+    (isQoder(harness) || harness === 'kimi') && current !== before ? current : undefined
   return (config ?? live.thread.session.config).map((o) =>
     o.id === SYNTHETIC_MODE_ID ? (reported ?? { ...o, value }) : o,
   )
@@ -401,6 +402,13 @@ export function savedConfigMode(
   if (record.pendingFirstStart && typeof saved.mode === 'string') return saved.mode
   const cached = options?.get(record.agentId)?.config ?? []
   const cachedMode = cached.find((option) => option.category === 'mode')
+  if (
+    harnessOf(record.agentId) === 'kimi' &&
+    !cachedMode &&
+    typeof saved.mode === 'string' &&
+    !cached.some((option) => option.id === 'mode')
+  )
+    return saved.mode
   const cachedValue = cachedMode ? saved[cachedMode.id] : undefined
   return typeof cachedValue === 'string' ? cachedValue : undefined
 }
