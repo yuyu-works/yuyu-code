@@ -410,6 +410,7 @@ export function messageStream(transport: AgentTransport): { stream: RpcStream; c
 export class RpcPeer {
   private readonly relaySecrets = new Set<string>()
   private readonly configReads = new Set<RequestId>()
+  private readonly abandonedReads = new Set<RequestId>()
   private readonly pending = new Map<RequestId, Pending>()
   private readonly served = new Map<RequestId, AbortController>()
   private readonly channel: RpcChannel
@@ -482,6 +483,7 @@ export class RpcPeer {
     params?: unknown,
     onId?: (id: RequestId) => void,
     signal?: AbortSignal,
+    lateReply?: 'activity',
   ): Promise<T> {
     if (this.ended) return Promise.reject(new RpcClosed())
     if (signal?.aborted) return Promise.reject(abortError(signal))
@@ -500,6 +502,14 @@ export class RpcPeer {
           const entry = this.pending.get(id)
           if (!entry) return
           this.pending.delete(id)
+          // Keep only recent IDs, never their handlers or payloads. A late account response
+          // still proves the server is alive. Expired probes do not count.
+          if (lateReply === 'activity') {
+            if (this.abandonedReads.size >= 64) {
+              this.abandonedReads.delete(this.abandonedReads.values().next().value!)
+            }
+            this.abandonedReads.add(id)
+          }
           cleanup()
           reject(abortError(signal))
         }
@@ -604,6 +614,10 @@ export class RpcPeer {
         }
       }
     }
+    if (this.abandonedReads.delete(id)) {
+      this.received++
+      return
+    }
     const pending = this.pending.get(id)
     if (!pending) return
     this.received++
@@ -654,6 +668,7 @@ export class RpcPeer {
     }
     this.pending.clear()
     this.configReads.clear()
+    this.abandonedReads.clear()
     this.relaySecrets.clear()
     for (const served of this.served.values()) served.abort(new RpcClosed())
     this.served.clear()

@@ -22,6 +22,7 @@ export async function readSignIn(
       { refreshToken: false },
       undefined,
       abort.signal,
+      'activity',
     )
     const result = await Promise.race([reading, warning.promise])
     if (typeof result !== 'boolean') return result
@@ -35,12 +36,12 @@ export async function readSignIn(
 
 /** Each part of /status gets its own deadline. A cancelled command skips the remaining parts. */
 export function statusRead<T>(
-  timers: Timers,
   command: AbortSignal,
   read: (signal: AbortSignal) => Promise<T>,
 ): Promise<T | null> {
   if (command.aborted) return Promise.resolve(null)
-  return withRpcTimeout(timers, 10_000, async (deadline) => {
+  // A local account lookup can outlive the RPC connection and its stall timers.
+  return withRpcTimeout(null, 10_000, async (deadline) => {
     const signal = AbortSignal.any([command, deadline])
     // Account metadata may still be loading from disk after its RPC has returned.
     const stopped = Promise.withResolvers<null>()
@@ -56,14 +57,14 @@ export function statusRead<T>(
 
 /** Give up only this request. RpcPeer drops its pending entry and ignores a late reply. */
 async function withRpcTimeout<T>(
-  timers: Timers,
+  timers: Timers | null,
   timeoutMs: number,
   request: (signal: AbortSignal) => Promise<T>,
 ): Promise<T | null> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), timeoutMs)
   timer.unref?.()
-  timers.add(timer)
+  timers?.add(timer)
   try {
     return await request(abort.signal)
   } catch (error) {
@@ -71,7 +72,7 @@ async function withRpcTimeout<T>(
     throw error
   } finally {
     clearTimeout(timer)
-    timers.delete(timer)
+    timers?.delete(timer)
   }
 }
 
