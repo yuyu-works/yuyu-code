@@ -325,6 +325,7 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let companyAccount: String?
+    let cancellation: OSAllocatedUnfairLock<Bool>
     let pending: Pending
     let shareGate: ShareRequestGate?
     let notificationAnswer: NotificationAnswerScope.Pending?
@@ -337,8 +338,8 @@ public actor RemoteChannel: HostChannel {
     var posted = false
     /// Its request's id on the session, once it went out.
     var wire: Int?
-    /// The task that made it gave it up; its result's streams go once they come.
-    var cancelled = false
+    // A welcome can run on the actor before the cancellation handler's cleanup task.
+    var cancelled: Bool { cancellation.withLock { $0 } }
     /// Its uploads, given up when it ends before its request goes out.
     var uploads: [UInt32] = []
     /// Its result while the streams it names come in, and what has come in.
@@ -797,14 +798,17 @@ public actor RemoteChannel: HostChannel {
     defer { deadline?.cancel() }
     let answer = NotificationAnswerScope.forRequest(method)
     let owner = companyAccount
+    let cancellation = OSAllocatedUnfairLock(initialState: false)
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { pending in
+      try Task.checkCancellation()
+      return try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
-          method: method, params: params, companyAccount: owner, pending: pending,
+          method: method, params: params, companyAccount: owner, cancellation: cancellation, pending: pending,
           shareGate: ShareRequestGate.forRequest(method), notificationAnswer: answer, mark: mark)
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
+      cancellation.withLock { $0 = true }
       answer?.scope.cancel()
       Task { await self.cancel(id) }
     }
@@ -819,11 +823,13 @@ public actor RemoteChannel: HostChannel {
     let first = nextCall
     nextCall += list.count
     let owner = companyAccount
+    let cancellation = OSAllocatedUnfairLock(initialState: false)
     return await withTaskGroup(of: (Int, Result<JSONValue, any Error>).self) { group in
       for (offset, call) in list.enumerated() {
         group.addTask {
           do {
-            let result = try await self.held(first + offset, call, owner: owner, batch: first, of: list.count)
+            let result = try await self.held(
+              first + offset, call, owner: owner, cancellation: cancellation, batch: first, of: list.count)
             return (offset, .success(result))
           } catch {
             return (offset, .failure(error))
@@ -838,19 +844,20 @@ public actor RemoteChannel: HostChannel {
 
   /// One call of `requests(_:)`. Its task may come after a later one's, so each waits until the
   /// whole batch has its calls, and the last to come sends them all in order.
-  private func held(_ id: Int, _ call: (method: String, params: JSONValue), owner: String?, batch: Int, of count: Int)
-    async throws
-    -> JSONValue
-  {
+  private func held(
+    _ id: Int, _ call: (method: String, params: JSONValue), owner: String?, cancellation: OSAllocatedUnfairLock<Bool>,
+    batch: Int, of count: Int
+  ) async throws -> JSONValue {
     let deadline = sessionDeadline(call.method, id: id)
     defer { deadline?.cancel() }
     let answer = NotificationAnswerScope.forRequest(call.method)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
-          method: call.method, params: call.params, companyAccount: owner, pending: pending,
+          method: call.method, params: call.params, companyAccount: owner, cancellation: cancellation, pending: pending,
           shareGate: ShareRequestGate.forRequest(call.method), notificationAnswer: answer)
         holding[batch, default: 0] += 1
+        if cancellation.withLock({ $0 }) { finish(id, .failure(CancellationError())) }
         guard holding[batch] == count else { return }
         holding[batch] = nil
         for each in batch..<(batch + count) where calls[each] != nil {
@@ -858,6 +865,7 @@ public actor RemoteChannel: HostChannel {
         }
       }
     } onCancel: {
+      cancellation.withLock { $0 = true }
       answer?.scope.cancel()
       Task { await self.cancel(id) }
     }
@@ -4193,7 +4201,7 @@ public actor RemoteChannel: HostChannel {
   /// Check only before writing. A request the host already read still waits for its receipt.
   private func maySend(_ id: Int, _ call: Call) -> Bool {
     // A welcome can arrive before the account change notification.
-    guard call.companyAccount == companyAccount else {
+    guard !call.cancelled, call.companyAccount == companyAccount else {
       finish(id, .failure(CancellationError()))
       return false
     }
@@ -4356,18 +4364,16 @@ public actor RemoteChannel: HostChannel {
     let request: JSONValue = ["type": "request", "id": .int(wire), "method": .string(call.method), "params": params]
     let frames: [Data]
     do {
-      if let answer = call.notificationAnswer {
-        // Framing can cross the deadline before the timeout's parent runs cancelAll.
-        // Only advance the live channel when these frames will actually be sent.
-        var channel = session!.channel
-        frames = try channel.seal(.json(request))
-        guard !answer.scope.isCancelled, timing.now() < answer.deadline else {
-          return finish(id, .failure(CancellationError()))
-        }
-        session!.channel = channel
-      } else {
-        frames = try session!.channel.seal(.json(request))
+      // Framing can outlast the caller or its deadline. Advance the live channel only on dispatch.
+      var channel = session!.channel
+      frames = try channel.seal(.json(request))
+      guard !call.cancelled, call.companyAccount == companyAccount else {
+        return finish(id, .failure(CancellationError()))
       }
+      if let answer = call.notificationAnswer, answer.scope.isCancelled || timing.now() >= answer.deadline {
+        return finish(id, .failure(CancellationError()))
+      }
+      session!.channel = channel
     } catch NoiseChannel.Failure.tooLong {
       return finish(
         id, .failure(HostRequestError(code: "invalid_params", message: Self.text("The request is too long."))))
@@ -4504,19 +4510,12 @@ public actor RemoteChannel: HostChannel {
     finish(download.call, .failure(Self.hostError(error)))
   }
 
-  /// The task that made the request gave it up, and its streams go with it: its uploads before its
-  /// request goes out, its result's as they come in or once they would. What else it asked for is
-  /// answered as before, since the host does it either way.
+  /// Unsent work ends here. A posted request may already have been read, so keep its receipt.
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
-    if call.method == "account.attach" || sessionLimit(call.method) != nil
-      || (!call.posted
-        && (call.shareGate != nil || call.notificationAnswer != nil || !Self.binaryValues(in: call.params).isEmpty))
-      || !call.waiting.isEmpty
-    {
+    if !call.posted || call.method == "account.attach" || sessionLimit(call.method) != nil || !call.waiting.isEmpty {
       return finish(id, .failure(CancellationError()))
     }
-    calls[id]?.cancelled = true
   }
 
   /// Settles a call once. The streams it leaves behind are given up: its result's still coming

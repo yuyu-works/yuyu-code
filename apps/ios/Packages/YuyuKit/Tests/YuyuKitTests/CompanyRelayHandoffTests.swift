@@ -34,7 +34,11 @@ extension CompanyRelayDialTests {
     try await checkHandoff(standby: true, slowWelcome: true, action: signOut ? .signOut : .switchAccount)
   }
 
-  private enum Action { case keep, signOut, switchAccount }
+  @Test func cancellingTheQueuedBatchJustBeforeWelcomePreventsItsFirstWrite() async throws {
+    try await checkHandoff(standby: true, slowWelcome: true, action: .cancel)
+  }
+
+  private enum Action { case keep, signOut, switchAccount, cancel }
 
   private func checkHandoff(standby: Bool, slowWelcome: Bool, action: Action = .keep) async throws {
     let host = TestHost()
@@ -96,6 +100,7 @@ extension CompanyRelayDialTests {
       #expect(await host.requests.isEmpty)
       switch action {
       case .keep: break
+      case .cancel: calls.cancel()
       case .signOut:
         owner.withLock { $0 = nil }
         await channel.accountChanged()
