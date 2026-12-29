@@ -28,7 +28,8 @@ export async function inspectSession(
   const pendingMode =
     record.remoteStartedBy &&
     current?.thread.session.config.find((o) => o.category === 'mode')?.pending?.value
-  const lastActivityAt = current?.turn && !current.turn.ended ? current.turn.lastActivityAt : undefined
+  const lastActivityAt =
+    current?.turn && !current.turn.ended ? current.turn.lastActivityAt : undefined
   return {
     summary,
     lastReply,

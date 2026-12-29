@@ -40,7 +40,10 @@ export function beginLaunch(
 
 export function isRemoteLaunch(value: unknown): value is RemoteLaunch {
   if (typeof value !== 'object' || value === null) return false
-  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent } = value as Record<string, unknown>
+  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent } = value as Record<
+    string,
+    unknown
+  >
   return (
     (unsent === undefined || unsent === 'retry' || unsent === 'replace') &&
     typeof requestId === 'string' &&
@@ -54,10 +57,13 @@ export function isRemoteLaunch(value: unknown): value is RemoteLaunch {
 
 // A closed connection or a timeout can follow a successful send. Only the local
 // preflight knows for sure that a call did not leave this host.
-export function launchUnanswered(answer: Extract<HostBridgeAnswer, {ok:false}>): boolean {
-  return answer.remoteCode === 'timeout' || answer.remoteCode === 'host_restarted' ||
+export function launchUnanswered(answer: Extract<HostBridgeAnswer, { ok: false }>): boolean {
+  return (
+    answer.remoteCode === 'timeout' ||
+    answer.remoteCode === 'host_restarted' ||
     answer.remoteCode === 'unavailable' ||
     (answer.code === 'offline' && answer.remoteCode !== 'host_offline')
+  )
 }
 
 /** Whether a repeated start already runs or is over, which no event tells any more. */

@@ -107,11 +107,19 @@ export class StepPermissions {
       const before = stepPermissionOf(task, stepId, null, previous)
       const old = remoteStepSettings(by, before, null).permissionMode
       // Older records have no creation grant. Also cover a limit raised and then lowered.
-      if (old && (!round.remoteGrant || workflowPermissionRank(round.remoteGrant) < workflowPermissionRank(old))) {
+      if (
+        old &&
+        (!round.remoteGrant ||
+          workflowPermissionRank(round.remoteGrant) < workflowPermissionRank(old))
+      ) {
         round.remoteGrant = old
       }
-      if (sessionId && (state === 'starting' || state === 'working' || state === 'picking') &&
-          this.ceiling(task, round)) remote.push(round)
+      if (
+        sessionId &&
+        (state === 'starting' || state === 'working' || state === 'picking') &&
+        this.ceiling(task, round)
+      )
+        remote.push(round)
     }
     return { local, remote }
   }
@@ -129,9 +137,19 @@ export class StepPermissions {
         inspected = answer.data as RemoteSessionInspect
       }
       const ceiling = this.ceiling(task, round)
-      if (!ceiling || round.sessionId !== sessionId || !inspected.stepCeiling ||
-          inspected.summary.agentId !== ceiling.agentId ||
-          !verifyRemoteStopOwnership(task, {sessionId}, this.deps.remote?.selfHostId() ?? '', inspected)) return
+      if (
+        !ceiling ||
+        round.sessionId !== sessionId ||
+        !inspected.stepCeiling ||
+        inspected.summary.agentId !== ceiling.agentId ||
+        !verifyRemoteStopOwnership(
+          task,
+          { sessionId },
+          this.deps.remote?.selfHostId() ?? '',
+          inspected,
+        )
+      )
+        return
       await this.call({ kind: 'lower_step_mode', hostId, sessionId, ...ceiling })
     })().finally(() => {
       if (this.lowering.get(round) === change) this.lowering.delete(round)

@@ -4878,7 +4878,10 @@ export class AcpConnection implements AgentConnection {
       for (;;) {
         let attempt: ChainAnswer
         try {
-          if (options?.step && !options.step.start(false, this.agy ? this.agyMode(sessionId) : undefined)) {
+          if (
+            options?.step &&
+            !options.step.start(false, this.agy ? this.agyMode(sessionId) : undefined)
+          ) {
             throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
           }
           const sent = this.sendPrompt(sessionId, nextPrompt)

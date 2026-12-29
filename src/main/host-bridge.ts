@@ -442,7 +442,9 @@ export async function handleHostBridgeCall(params: {
         ok: false,
         code: 'offline',
         message: `Host "${label}" is offline.`,
-        ...((call.kind === 'create_session' || call.kind === 'send_session') && {remoteCode:'host_offline' as const}),
+        ...((call.kind === 'create_session' || call.kind === 'send_session') && {
+          remoteCode: 'host_offline' as const,
+        }),
         ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
       }
     }

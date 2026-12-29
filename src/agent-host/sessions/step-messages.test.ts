@@ -38,7 +38,12 @@ function fakeAgent() {
     newSession: async () => ({ sessionId: `acp-${(opened += 1)}`, config: [] }),
     resumeSession: async (sessionId: string) => ({ sessionId, config: [] }),
     checksStepMode: true,
-    prompt: (_id: string, blocks: readonly PromptBlock[], _sent: unknown, options?: PromptOptions) =>
+    prompt: (
+      _id: string,
+      blocks: readonly PromptBlock[],
+      _sent: unknown,
+      options?: PromptOptions,
+    ) =>
       new Promise((resolve, reject) => {
         if (options?.step && !options.step.start()) return reject(new Error('Step rejected'))
         prompts.push({

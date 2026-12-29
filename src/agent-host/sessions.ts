@@ -33643,7 +33643,8 @@ export class SessionManager {
         const step = turn.step?.prepare(
           live,
           connection,
-          () => this.changing(live) !== null || this.workOrigins.knownCallersRun(live) || isTurnStale(),
+          () =>
+            this.changing(live) !== null || this.workOrigins.knownCallersRun(live) || isTurnStale(),
         )
         if (step === false) {
           keepAhead()
@@ -34870,7 +34871,12 @@ export class SessionManager {
    * Takes back a turn before the agent gets it. Its message waits for the user or a mode retry.
    * Whoever sent it hears of its end once it has run.
    */
-  private retractTurn(live: Live, turn: Turn, item: QueuedPrompt | undefined, retryBot: boolean): void {
+  private retractTurn(
+    live: Live,
+    turn: Turn,
+    item: QueuedPrompt | undefined,
+    retryBot: boolean,
+  ): void {
     turn.suppressReport = true
     this.finishTurn(live, turn, null)
     if (turn.entryId !== null) this.retract(live, [turn.entryId])
@@ -43964,7 +43970,10 @@ export class SessionManager {
 
   /** `toolMode` for a message between two sessions, from memory alone so that nothing is awaited. */
   messageMode(sessionId: string): MessageMode {
-    return messageMode(this.recordOf(sessionId), this.live.get(sessionId)?.thread.session.config ?? [])
+    return messageMode(
+      this.recordOf(sessionId),
+      this.live.get(sessionId)?.thread.session.config ?? [],
+    )
   }
 
   /** The latest agent reply of a session's latest turn, from memory or the stored thread. */

@@ -47,7 +47,7 @@ interface Started {
 
 /** A lost reply is not a refusal. Resolve the original request before considering replacement. */
 export async function startRemoteStep(input: Start): Promise<Started | 'wait' | null> {
-  const {task,round,hostId,where,options,permissions,messages,stops,active,call} = input
+  const { task, round, hostId, where, options, permissions, messages, stops, active, call } = input
   const again = round.launch
   const sessionId = again ? again.sessionId : round.sessionId
   let replace = again?.unsent === 'replace'
@@ -56,15 +56,15 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     if (!active()) return null
     if (receipt.status === 'unknown') return 'wait'
     if (receipt.status === 'accepted') {
-      const checked = await call({kind:'inspect_session',hostId,sessionId:receipt.sessionId})
+      const checked = await call({ kind: 'inspect_session', hostId, sessionId: receipt.sessionId })
       if (!checked.ok || !checked.data) return 'wait'
-      const {summary} = checked.data as RemoteSessionInspect
+      const { summary } = checked.data as RemoteSessionInspect
       if (summary.id !== receipt.sessionId) return 'wait'
       return {
         sessionId: summary.id,
         baseLastTurnAt: again.baseLastTurnAt,
         sawActive: ACTIVE_DISPATCH_STATUSES.has(summary.status),
-        ...(sessionId ? {resumed:summary} : {createdSummary:summary}),
+        ...(sessionId ? { resumed: summary } : { createdSummary: summary }),
         again,
       }
     }
@@ -72,42 +72,60 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     again.unsent = replace ? 'replace' : 'retry'
   }
 
-  const step = stepOf(task.workflow,round.stepId)!
+  const step = stepOf(task.workflow, round.stepId)!
   if (sessionId && !replace) {
-    const inspect = await call({kind:'inspect_session',hostId,sessionId})
+    const inspect = await call({ kind: 'inspect_session', hostId, sessionId })
     if (!active()) return null
     if (inspect.ok && inspect.data) {
       const data = inspect.data as RemoteSessionInspect
       const baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
       const record = !round.pathsRecorded && !!step.allowedPaths?.length
       if (record) {
-        const recorded = await call({kind:'record_step_paths',hostId,sessionId})
+        const recorded = await call({ kind: 'record_step_paths', hostId, sessionId })
         if (!recorded.ok && recorded.code === 'offline') return 'wait'
         if (!recorded.ok && recorded.code !== 'not_found') throw new Error(recorded.message)
       }
       const send = await input.locked(() => {
         if (!active()) return null
         if (record) round.pathsRecorded = true
-        const {requestId} = beginLaunch(round,sessionId,baseLastTurnAt)
-        if (sessionId) stops.clear(task,hostId,sessionId)
-        noteRemoteTurn(round,data.summary,{resetTurn:true})
-        const own = !task.rounds.some(r => r !== round && r.hostId === hostId && r.sessionId === sessionId)
-        const text = (own ? remoteStepPrompt : remoteAgainPrompt)(task,round,where,options)
-        return {requestId,text,saved:input.save()}
+        const { requestId } = beginLaunch(round, sessionId, baseLastTurnAt)
+        if (sessionId) stops.clear(task, hostId, sessionId)
+        noteRemoteTurn(round, data.summary, { resetTurn: true })
+        const own = !task.rounds.some(
+          (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
+        )
+        const text = (own ? remoteStepPrompt : remoteAgainPrompt)(task, round, where, options)
+        return { requestId, text, saved: input.save() }
       })
       if (!send) return null
       await send.saved
       if (!active()) return null
-      const result = await messages.send(task,round,{
-        kind:'send_session', hostId,sessionId,text:send.text,from:input.from(),requestId:send.requestId,
-      },data,true)
+      const result = await messages.send(
+        task,
+        round,
+        {
+          kind: 'send_session',
+          hostId,
+          sessionId,
+          text: send.text,
+          from: input.from(),
+          requestId: send.requestId,
+        },
+        data,
+        true,
+      )
       if (result === 'wait') return 'wait'
       if (result === 'busy' || (typeof result !== 'string' && result.ok)) {
         if (result === 'busy') {
-          const held = round.remoteMessages ??= []
-          held.unshift({text:send.text,start:true})
+          const held = (round.remoteMessages ??= [])
+          held.unshift({ text: send.text, start: true })
         }
-        return {sessionId,baseLastTurnAt,sawActive:false,reusedMissingTools:data.summary.missingBotTools}
+        return {
+          sessionId,
+          baseLastTurnAt,
+          sawActive: false,
+          reusedMissingTools: data.summary.missingBotTools,
+        }
       }
       if (result === 'replace') {
         round.launch!.unsent = 'replace'
@@ -131,30 +149,35 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
   if (replace) {
     await input.save()
     if (!active()) return null
-    if (!await stops.stopForReplacement(task,round)) return 'wait'
+    if (!(await stops.stopForReplacement(task, round))) return 'wait'
   }
   if (!active()) return null
-  const catalogAns = await call({kind:'list_agents',hostId,agentId:round.by!.agentId})
-  const catalog = catalogAns.ok ? catalogAns.data as RemoteAgentCatalog | null : null
+  const catalogAns = await call({ kind: 'list_agents', hostId, agentId: round.by!.agentId })
+  const catalog = catalogAns.ok ? (catalogAns.data as RemoteAgentCatalog | null) : null
   const start = await input.locked(() => {
     if (!active()) return null
     round.sessionId = null
     delete round.pathsRecorded
     // The replacement prompt already includes every task note.
     delete round.remoteMessages
-    return beginLaunch(round,null,null)
+    return beginLaunch(round, null, null)
   })
   if (!start) return null
 
-  const make = () => buildRemoteCreateParams({
-    step, pick:round.by!, projectPath:round.projectPath ?? null,
-    permission:permissions.remote(task,round.stepId), catalog,
-    promptText:remoteStepPrompt(task,round,where,options),
-    title:input.title() ?? `${task.title} · ${step.name}`,
-    selfHostId:input.selfHostId, coordinatorName:where.coordinatorName,
-    originSessionId:task.from?.sessionId ?? task.id,
-    ...(task.outside ? {from:input.from()} : {}),
-  })
+  const make = () =>
+    buildRemoteCreateParams({
+      step,
+      pick: round.by!,
+      projectPath: round.projectPath ?? null,
+      permission: permissions.remote(task, round.stepId),
+      catalog,
+      promptText: remoteStepPrompt(task, round, where, options),
+      title: input.title() ?? `${task.title} · ${step.name}`,
+      selfHostId: input.selfHostId,
+      coordinatorName: where.coordinatorName,
+      originSessionId: task.from?.sessionId ?? task.id,
+      ...(task.outside ? { from: input.from() } : {}),
+    })
   let params = make()
   do {
     round.remoteGrant = params.permissionMode ?? undefined
@@ -162,7 +185,7 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     if (!active()) return null
     params = make()
   } while ((params.permissionMode ?? undefined) !== round.remoteGrant)
-  const answer = await call({kind:'create_session',hostId,params,requestId:start.requestId})
+  const answer = await call({ kind: 'create_session', hostId, params, requestId: start.requestId })
   if (!answer.ok) {
     if (launchUnanswered(answer)) return 'wait'
     delete round.launch
@@ -172,7 +195,9 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
   const createdSummary = answer.data as RemoteSessionSummary
   const sawActive = ACTIVE_DISPATCH_STATUSES.has(createdSummary.status)
   return {
-    sessionId:createdSummary.id, createdSummary, sawActive,
+    sessionId: createdSummary.id,
+    createdSummary,
+    sawActive,
     baseLastTurnAt: sawActive ? (createdSummary.lastTurn?.endedAt ?? null) : null,
   }
 }

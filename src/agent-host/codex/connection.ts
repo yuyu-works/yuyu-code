@@ -4846,7 +4846,9 @@ export class CodexConnection implements AgentConnection {
             // sandbox even on threads that normally follow the user's Codex configuration.
             if (prompting.step) {
               const limit = modeOf(prompting.step.mode)
-              const child = this.descendantsOf(record.id).some((id) => this.threads.get(id)?.running)
+              const child = this.descendantsOf(record.id).some(
+                (id) => this.threads.get(id)?.running,
+              )
               if (!limit || !prompting.step.start(record.running !== null || child)) {
                 throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
               }

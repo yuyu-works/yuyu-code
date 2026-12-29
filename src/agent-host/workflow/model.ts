@@ -122,11 +122,13 @@ export interface RemoteStepMessage {
 function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
   if (!value || typeof value !== 'object') return false
   const m = value as Partial<RemoteStepMessage>
-  return typeof m.text === 'string' &&
+  return (
+    typeof m.text === 'string' &&
     (m.note === undefined || m.note === true) &&
     (m.start === undefined || m.start === true) &&
     (m.requestId === undefined || typeof m.requestId === 'string') &&
     (m.rejected === undefined || m.rejected === true)
+  )
 }
 
 export interface RoundRecord extends ReviewReason {
@@ -544,7 +546,8 @@ function isRound(value: unknown): value is RoundRecord {
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
     (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
-    (value.remoteMessages === undefined || (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
+    (value.remoteMessages === undefined ||
+      (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     typeof value.reminded === 'boolean' &&

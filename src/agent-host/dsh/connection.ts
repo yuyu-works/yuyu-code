@@ -1705,7 +1705,13 @@ export class DshConnection implements AgentConnection {
   }
 
   private async command(session: Session, text: string, proc: Proc): Promise<boolean> {
-    if (!this.querySupported || this.done || session.closed || session.proc !== proc || proc.stopping) {
+    if (
+      !this.querySupported ||
+      this.done ||
+      session.closed ||
+      session.proc !== proc ||
+      proc.stopping
+    ) {
       return false
     }
     try {

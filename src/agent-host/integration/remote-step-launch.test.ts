@@ -130,8 +130,9 @@ async function setup(options?: {
     if (beforeAnswer) await beforeAnswer
     if (!fate) return answer
     open.clear()
-    if (fate === 'closed') return {ok:false,code:'offline',message:'Connection closed'}
-    if (fate === 'late') return {ok:false,code:'failed',remoteCode:'timeout',message:'Timed out.'}
+    if (fate === 'closed') return { ok: false, code: 'offline', message: 'Connection closed' }
+    if (fate === 'late')
+      return { ok: false, code: 'failed', remoteCode: 'timeout', message: 'Timed out.' }
     if (fate === 'hangs') return new Promise(() => {})
     return { ok: false, code: 'offline', message: 'Timed out.', remoteCode: 'timeout' }
   }
@@ -180,7 +181,8 @@ async function setup(options?: {
     bridge,
     requests,
     beforeReplacement,
-    receipts: () => requests.filter((r) => r.method === 'sessions.stepReceipt').map((r) => r.params),
+    receipts: () =>
+      requests.filter((r) => r.method === 'sessions.stepReceipt').map((r) => r.params),
     workflowId: entry.id,
     beforeSend: (run: () => Promise<void>) => {
       beforeSend = run
@@ -497,7 +499,14 @@ describe('remote step ceilings', () => {
       const inspected = await h.bridge({ kind: 'inspect_session', hostId, sessionId })
       expect(inspected.ok).toBe(true)
       expect((inspected.data as RemoteSessionInspect).stepCeiling).toBe(oldPeer ? undefined : true)
-      const sent = await h.bridge({ kind: 'send_session', hostId, sessionId, text, from, requestId })
+      const sent = await h.bridge({
+        kind: 'send_session',
+        hostId,
+        sessionId,
+        text,
+        from,
+        requestId,
+      })
       expect(sent.ok).toBe(true)
       await h.idleThere()
       expect(h.requests.slice(before)).toEqual([
@@ -588,21 +597,30 @@ describe('a step on a paired computer whose start got no answer (#10431)', () =>
     },
   )
 
-  it.each(['closed','late','lost'] as const)('keeps the original receipt when repinned after a %s response', async (fate) => {
-    const h = await setup({})
-    const taskId = await h.start()
-    const roundId = await h.asks(taskId)
-    h.fates.push(fate)
-    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
-    await h.waits(taskId)
-    await h.idleThere()
-    const requestId = h.launches[1]!.requestId
-    await h.request().request('tasks.pin', {taskId,stepId:'build',pick:{agentId:'claude-code',model:null,effort:null,permissionMode:'ask'}})
-    h.online()
-    await h.asks(taskId,2)
-    expect(h.receipts()).toContainEqual({sessionId:(await h.sessions())[0]!.id,requestId})
-    expect(await h.prompts()).toHaveLength(2)
-  })
+  it.each(['closed', 'late', 'lost'] as const)(
+    'keeps the original receipt when repinned after a %s response',
+    async (fate) => {
+      const h = await setup({})
+      const taskId = await h.start()
+      const roundId = await h.asks(taskId)
+      h.fates.push(fate)
+      await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+      await h.waits(taskId)
+      await h.idleThere()
+      const requestId = h.launches[1]!.requestId
+      await h
+        .request()
+        .request('tasks.pin', {
+          taskId,
+          stepId: 'build',
+          pick: { agentId: 'claude-code', model: null, effort: null, permissionMode: 'ask' },
+        })
+      h.online()
+      await h.asks(taskId, 2)
+      expect(h.receipts()).toContainEqual({ sessionId: (await h.sessions())[0]!.id, requestId })
+      expect(await h.prompts()).toHaveLength(2)
+    },
+  )
 
   it('keeps waiting when the other computer has no record of the request', async () => {
     const h = await setup()

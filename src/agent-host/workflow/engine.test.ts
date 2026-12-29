@@ -11956,7 +11956,7 @@ steps:
         status: peer.running ? 'running' : 'ready',
         permissionCount: 0,
         projectPath: '/remote/repo',
-        lastTurn: peer.running ? null : { reason: 'completed', endedAt: 2_000 },
+        lastTurn: peer.running ? null : { reason: 'completed', endedAt: peer.endedAt },
       }) as unknown as SessionSummary
     const native = (level: WorkflowPermissionMode) =>
       resolveWorkflowStepPermission({
@@ -11965,13 +11965,17 @@ steps:
       }).mode?.value
     const peer = {
       agentId,
+      endedAt: 2_000,
       supportsCeiling: true,
       owns: true,
       busy: false,
       stopped: false,
       beforeSend: () => {},
       afterSend: async () => {},
-      stop: async () => { peer.running = false; peer.stopped = true },
+      stop: async () => {
+        peer.running = false
+        peer.stopped = true
+      },
       running: true,
       online: true,
       mode: native(options.start ?? 'full-access'),
@@ -11995,8 +11999,11 @@ steps:
             if (peer.busy) return { ok: true, data: { delivered: 'step_busy' } }
             if (peer.mode !== 'unknown-native-mode' && peer.mode !== 'read-only') {
               const answer = await peer.lower(call.stepCeiling.level)
-              if (!answer.ok || !(answer.data as { mode?: string } | null)?.mode ||
-                  peer.mode !== native(call.stepCeiling.level))
+              if (
+                !answer.ok ||
+                !(answer.data as { mode?: string } | null)?.mode ||
+                peer.mode !== native(call.stepCeiling.level)
+              )
                 return { ok: true, data: { delivered: 'step_rejected' } }
             }
           }
@@ -12038,7 +12045,11 @@ steps:
     const deps = { workflows: { workflow }, remote, lowerStepMode, storePut: options.storePut }
     let h = await harness(deps)
     const pin = { agentId, model: 'gpt', effort: null }
-    if (options.fixed) await h.library.setPin(h.workflowIds.workflow!, 'inspect', { ...pin, permissionMode: 'full-access' })
+    if (options.fixed)
+      await h.library.setPin(h.workflowIds.workflow!, 'inspect', {
+        ...pin,
+        permissionMode: 'full-access',
+      })
     const { id } = await h.engine.start({
       projectPath: '/repo',
       workflowId: h.workflowIds.workflow!,
@@ -12058,13 +12069,18 @@ steps:
       follow: () => h.library.setPin(h.workflowIds.workflow!, 'inspect', pin),
       idle: () => {
         peer.running = false
-        h.engine.onRemoteEvent({ kind: 'session_update', hostId: 'host-mini', summary: summary(sessionId) })
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: summary(sessionId),
+        })
       },
       calls,
       sentModes,
       sessionId,
       finish: async (index = 0) => {
         peer.running = false
+        peer.endedAt += 1_000
         h.engine.onRemoteEvent({
           kind: 'session_update',
           hostId: 'host-mini',
@@ -12106,11 +12122,11 @@ steps:
       await h.finish()
       await h.update('ask')
       expect(await h.again()).toBe(h.sessionId)
-      expect(h.calls.map((c) => c.kind)).toEqual([
-        'inspect_session',
-        'send_session',
-      ])
-      expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, stepCeiling: { agentId, level: 'ask', starterId: h.id } })
+      expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
+      expect(h.calls[1]).toMatchObject({
+        sessionId: h.sessionId,
+        stepCeiling: { agentId, level: 'ask', starterId: h.id },
+      })
       expect(h.sentModes).toEqual([h.peer.mode])
       h.close()
     },
@@ -12214,10 +12230,7 @@ steps:
     h.peer.mode = 'default'
     await h.update('ask')
     await h.again()
-    expect(h.calls.map((c) => c.kind)).toEqual([
-      'inspect_session',
-      'send_session',
-    ])
+    expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
     h.close()
   })
 
@@ -12281,7 +12294,6 @@ steps:
     expect(h.sentModes).toEqual(['read-only'])
     h.close()
   })
-
 
   describe('remote step ceilings', () => {
     it('guards the send after a stale inspection during launch persistence', async () => {
@@ -12378,7 +12390,7 @@ steps:
     })
 
     it('uses the grant from creation after a workflow pin is removed', async () => {
-      const h = await remoteReview({fixed: true})
+      const h = await remoteReview({ fixed: true })
       await h.finish()
       await h.update('ask')
       await h.follow()
@@ -12391,31 +12403,36 @@ steps:
       const h = await remoteReview()
       const gate = Promise.withResolvers<void>()
       h.peer.supportsCeiling = false
-      h.peer.lower = async () => ({ok:true,data:null})
-      h.peer.stop = async () => { await gate.promise; h.peer.running = false }
+      h.peer.lower = async () => ({ ok: true, data: null })
+      h.peer.stop = async () => {
+        await gate.promise
+        h.peer.running = false
+      }
       await h.update('ask')
       await h.reopen()
       await settle()
-      expect(h.calls.map(c=>c.kind)).toContain('stop_session')
-      expect(h.calls.map(c=>c.kind)).not.toContain('create_session')
+      expect(h.calls.map((c) => c.kind)).toContain('stop_session')
+      expect(h.calls.map((c) => c.kind)).not.toContain('create_session')
       gate.resolve()
       await settle()
-      expect(h.calls.find(c=>c.kind==='create_session')?.params.permissionMode).toBe('ask')
+      expect(h.calls.find((c) => c.kind === 'create_session')?.params.permissionMode).toBe('ask')
       expect(h.sentModes).toEqual([])
       h.close()
     })
 
     it('hands over a single note on a legacy peer with an invisible pending upgrade', async () => {
-      const h = await remoteReview({ agentId: 'antigravity', start:'auto' })
+      const h = await remoteReview({ agentId: 'antigravity', start: 'auto' })
       h.peer.supportsCeiling = false
       h.peer.mode = 'default'
-      h.peer.beforeSend = () => { h.peer.mode = 'dangerously-skip-permissions' }
+      h.peer.beforeSend = () => {
+        h.peer.mode = 'dangerously-skip-permissions'
+      }
       await h.update('ask')
       await h.note()
       await settle()
       expect(h.sentModes).toEqual([])
       expect(h.peer.stopped).toBe(true)
-      const launch = h.calls.find(c=>c.kind==='create_session')
+      const launch = h.calls.find((c) => c.kind === 'create_session')
       expect(JSON.stringify(launch?.params.prompt)).toContain('Check undo')
       expect(launch?.params.permissionMode).toBe('ask')
       h.close()
@@ -12440,25 +12457,29 @@ steps:
       await h.reopen()
       await settle()
       expect(h.sentModes).toEqual([])
-      expect(h.calls.map(c=>c.kind)).not.toContain('stop_session')
-      expect(h.calls.map(c=>c.kind)).not.toContain('create_session')
+      expect(h.calls.map((c) => c.kind)).not.toContain('stop_session')
+      expect(h.calls.map((c) => c.kind)).not.toContain('create_session')
       h.close()
     })
 
     it('persists a note over a restart when a stop could not be confirmed', async () => {
       const h = await remoteReview()
       h.peer.supportsCeiling = false
-      h.peer.stop = async () => { h.peer.online = false }
+      h.peer.stop = async () => {
+        h.peer.online = false
+      }
       await h.update('ask')
       await h.note()
       await settle()
-      expect(h.calls.map(c => c.kind)).not.toContain('create_session')
+      expect(h.calls.map((c) => c.kind)).not.toContain('create_session')
       expect(h.sentModes).toEqual([])
       await h.restart()
-      h.peer.stop = async () => { h.peer.running = false }
+      h.peer.stop = async () => {
+        h.peer.running = false
+      }
       h.online()
       await settle()
-      const launches = h.calls.filter(c => c.kind === 'create_session')
+      const launches = h.calls.filter((c) => c.kind === 'create_session')
       expect(launches).toHaveLength(1)
       expect(JSON.stringify(launches[0]?.params.prompt)).toContain('Check undo')
       h.close()
@@ -12468,10 +12489,17 @@ steps:
       const h = await remoteReview()
       await h.note()
       await settle()
-      expect(h.calls).toEqual([{kind:'send_session',sessionId:h.sessionId,hostId:'host-mini',text:expect.stringContaining('Check undo')}])
+      expect(h.calls).toEqual([
+        {
+          kind: 'send_session',
+          sessionId: h.sessionId,
+          hostId: 'host-mini',
+          text: expect.stringContaining('Check undo'),
+        },
+      ])
       await h.finish()
       expect(await h.again()).toBe(h.sessionId)
-      expect(h.calls.map(c => c.kind)).toEqual(['inspect_session','send_session'])
+      expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
       expect(h.calls[1]).not.toHaveProperty('stepCeiling')
       h.close()
     })
@@ -12487,7 +12515,7 @@ steps:
       h.idle()
       await settle()
       expect(h.sentModes).toEqual(['read-only'])
-      expect(h.calls.filter(c=>c.kind==='create_session')).toHaveLength(0)
+      expect(h.calls.filter((c) => c.kind === 'create_session')).toHaveLength(0)
       h.close()
     })
   })
