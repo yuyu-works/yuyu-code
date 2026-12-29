@@ -1,6 +1,6 @@
 import { isAtLimitMode, type AtLimitMode } from '@shared/at-limit'
 import { isPortableAgent } from '@shared/config-sync-bridge'
-import { canonicalJson } from './merge'
+import { canonicalJson, compareLwwClock, type MergeScalarFieldsResult } from './merge'
 import { PLUGIN_PARTS } from './plugin-parts'
 import type { SettingFields, SettingRecord } from './settings-merge'
 
@@ -70,8 +70,11 @@ function choice(parent: string, later: readonly string[]): SplitSetting {
   }
 }
 
+const SEND = 'general.runningSend'
+const SEND_CHOICE = 'general.runningSend.choice'
+
 export const SPLIT_SETTINGS = {
-  'general.runningSend.choice': choice('general.runningSend', ['quickReply']),
+  [SEND_CHOICE]: choice(SEND, ['quickReply']),
   'idleSessions.compact': field('idleSessions', 'compact'),
   'idleSessions.compactMinPercent': field('idleSessions', 'compactMinPercent'),
   'idleSessions.compactLeadMinutes': field('idleSessions', 'compactLeadMinutes'),
@@ -79,6 +82,39 @@ export const SPLIT_SETTINGS = {
   'usage.indicators.cacheHit': entry('usage.indicators', 'cacheHit'),
   ...PLUGIN_PARTS,
 } as const satisfies Record<string, SplitSetting>
+
+/**
+ * Older clients only change the parent. Compare local edits against the winning choice on both
+ * keys, without rewriting either cloud record just because the other one won.
+ */
+export function runningSendFields(fields: SettingFields | undefined): SettingFields {
+  const parent = fields?.[SEND]
+  const part = fields?.[SEND_CHOICE]
+  if (!parent || !part || parent.deleted || part.deleted) return {}
+  if (parent.value !== 'queue' && parent.value !== 'steer') return {}
+  if (part.value !== 'queue' && part.value !== 'steer' && part.value !== 'quickReply') return {}
+  const latest = compareLwwClock(parent, part) > 0 ? parent : part
+  return { [SEND]: latest, [SEND_CHOICE]: latest }
+}
+
+// A newer clock alone can switch which value wins, even if neither scalar changed its value.
+export function noteSendChange(local: SettingFields, result: MergeScalarFieldsResult): void {
+  const before = runningSendFields(local)[SEND]
+  const after = runningSendFields(result.merged)[SEND]
+  if (!before || !after || before.value === after.value) return
+  const key = after === result.merged[SEND] ? SEND : SEND_CHOICE
+  if (!result.changedKeys.includes(key)) result.changedKeys.push(key)
+}
+
+/** Discard a stale part even when both keys arrived together or only the loser changed. */
+export function takeLatestSend(
+  fields: SettingFields | undefined,
+  incoming: Record<string, unknown>,
+): void {
+  for (const [key, record] of Object.entries(runningSendFields(fields))) {
+    if (record !== fields?.[key]) delete incoming[key]
+  }
+}
 
 const SPLIT: ReadonlyMap<string, SplitSetting> = new Map(Object.entries(SPLIT_SETTINGS))
 

@@ -129,6 +129,10 @@ if (wIdx >= 0 && mode === 'burst') {
 const strict = optValue('StrictHostKeyChecking=')
 const prefAuth = optValue('PreferredAuthentications=')
 if (strict === 'accept-new' && prefAuth === 'none') {
+  if (mode === 'host_ca_revoked') {
+    process.stderr.write('WARNING: REVOKED HOST KEY DETECTED!\nHost key verification failed.\n')
+    process.exit(255)
+  }
   const khRaw = optValue('UserKnownHostsFile=')
   const firstFile = khRaw.startsWith('"') ? khRaw.slice(1, khRaw.indexOf('"', 1)) : khRaw.split(' ')[0]
   if (firstFile && pubkeyB64) {
@@ -139,6 +143,12 @@ if (strict === 'accept-new' && prefAuth === 'none') {
   process.exit(255)
 }
 
+if (mode.startsWith('host_ca') && strict === 'yes' && optValue('LogLevel=') === 'DEBUG1') {
+  const diagnostic = process.env.FAKE_SSH_CA_DIAGNOSTIC || ''
+  const logIndex = args.indexOf('-E')
+  if (logIndex >= 0 && mode !== 'host_ca_stderr') fs.appendFileSync(args[logIndex + 1], diagnostic)
+  else process.stderr.write(diagnostic)
+}
 if (mode === 'host_unknown') {
   process.stderr.write('No ED25519 host key is known for 10.0.1.11 and you have requested strict checking.\nHost key verification failed.\n')
   process.exit(255)
@@ -1765,6 +1775,43 @@ describe('SystemSshTransport and SSH problem classification', () => {
       fingerprint: FAKE_PUBKEY_FP,
       hostPattern: '[10.0.1.11]:2222',
     })
+  })
+
+  it('reports a strict CA-only probe without treating the CA as a pinned host key', async () => {
+    const userKh = path.join(dir, 'cert_authorities')
+    const ca = `@cert-authority 10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`
+    const evidence =
+      "debug1: Host '10.0.1.11' is known and matches the ED25519-CERT host certificate.\r\n" +
+      `debug1: Found CA key in ${userKh}:1\r\n`
+    const server = makeServer()
+    const probe = async (diagnostic: string, entries = ca, mode = 'host_ca') => {
+      await writeFile(userKh, entries)
+      const transport = new SystemSshTransport({
+        dataPath: dir,
+        program: fakeProgram(mode, '', { FAKE_SSH_CA_DIAGNOSTIC: diagnostic }),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'linux',
+      })
+      const result = await transport.probe(server)
+      expect(await transport.isHostKeyTrusted(server)).toBe(false)
+      expect(result.fingerprint).toBeUndefined()
+      expect(result.publicKeyBase64).toBeUndefined()
+      return result
+    }
+    expect(await probe(evidence)).toMatchObject({ status: 'verified', remoteOs: 'linux' })
+    const strict = (await readLoggedCalls())[0]!
+    expect(strict).toContain('-E')
+    await expect(access(strict[strict.indexOf('-E') + 1]!)).rejects.toThrow()
+    expect((await probe('')).status).toBe('new_fingerprint')
+    expect((await probe(evidence, ca, 'host_ca_stderr')).status).toBe('new_fingerprint')
+    expect((await probe(evidence, ca, 'host_ca_revoked')).status).toBe('new_fingerprint')
+    expect((await probe(evidence.replace(':1', ':2'))).status).toBe('new_fingerprint')
+    expect((await probe(evidence, '')).status).toBe('new_fingerprint')
+    expect((await probe(evidence.replace('10.0.1.11', 'other'))).status).toBe('new_fingerprint')
+    const revoked = `${ca}@revoked 10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`
+    expect((await probe(evidence, revoked)).status).not.toBe('verified')
+    expect((await probe(evidence, ca, 'host_unknown')).status).not.toBe('verified')
   })
 
   it('probes Windows cmd.exe servers via fallback shell check for key and interactive flows without retrying known SSH errors (#12200)', async () => {

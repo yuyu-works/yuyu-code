@@ -3249,6 +3249,51 @@ describe('the relay a host uses', () => {
 })
 
 describe('sending while a turn is running', () => {
+  it.each(['normal', 'merged'])('keeps %s writes readable across an older editor', async (mode) => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 13 } })
+    await store.flush()
+    if (mode === 'merged') {
+      const external = JSON.parse(await readFile(path, 'utf8'))
+      external.appearance.textSize = 16
+      await save(external)
+    }
+    store.update({ general: { runningSend: 'quickReply' } })
+    await store.flush()
+    const file = JSON.parse(await readFile(path, 'utf8'))
+    expect(file.appearance.textSize).toBe(mode === 'merged' ? 16 : 13)
+    expect(file.version).toBe(1)
+    expect(file.general.runningSend).toBe('queue')
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('quickReply')
+
+    // 0.2.17 accepts only queue and steer. Its full rewrite drops unknown keys.
+    const general = Object.fromEntries(
+      Object.entries(file.general).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS.general, key)),
+    )
+    const legacy = parseSettingsFile({ ...file, general })
+    expect(legacy.problems).toEqual([])
+    expect(legacy.settings.general.runningSend).toBe('queue')
+    const older = mergeSettings(legacy.settings, { appearance: { textSize: 17 } })
+    // A file restored from a backup predates our choice and must stand on its own.
+    await save({ ...older, savedAt: file.savedAt - 1 })
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('queue')
+    await save({ ...older, savedAt: file.savedAt + 1 })
+    const reopened = await SettingsStore.load(dir)
+    expect(reopened.get().appearance.textSize).toBe(17)
+    expect(reopened.get().general.runningSend).toBe('quickReply')
+    await reopened.flush()
+
+    const changed = mergeSettings(older, { general: { runningSend: 'steer' } })
+    await save({ ...changed, savedAt: file.savedAt + 2 })
+    const latest = await SettingsStore.load(dir)
+    expect(latest.get().general.runningSend).toBe('steer')
+    latest.update({ general: { runningSend: 'quickReply' } })
+    await latest.flush()
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('quickReply')
+    expect((await readdir(dir)).filter((name) => name.startsWith('settings.corrupt-'))).toEqual([])
+  })
+
   it('queues by default and keeps a valid choice on load', async () => {
     expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('queue')
     for (const choice of ['queue', 'steer', 'quickReply'] as const) {

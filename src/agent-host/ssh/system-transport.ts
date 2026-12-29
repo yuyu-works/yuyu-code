@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, rm, rmdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rm, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { Duplex } from 'node:stream'
@@ -109,6 +109,7 @@ const READ_FILE_SIZE_PREFIX = '__KETTU_SIZE__='
 const READ_FILE_ERR_PREFIX = '__KETTU_ERR__:'
 const WINDOWS_SHELL_MARK = '__KETTU_SHELL__='
 const WINDOWS_SHELL_PROBE_COMMAND = `echo ${WINDOWS_SHELL_MARK}%OS%`
+const CERT_HOST_MATCH = /^debug1: Host '([^']+)' is known and matches the \S+ host certificate\.$/
 
 interface PendingControlEntry {
   key: string
@@ -1214,25 +1215,54 @@ export class SystemSshTransport implements SshTransport {
         maxStdoutBytes: 32 * 1024,
         maxStderrBytes: 32 * 1024,
       }
+      const caSources = kh.caSources
+      let certificateProbe: RawRunResult | undefined
+      const runStrict = async (
+        command: string,
+        controlPath: string | null = null,
+      ): Promise<RawRunResult> => {
+        const args = buildProbeArgs(command, controlPath)
+        if (!caSources || controlPath) return this.spawnBuffered(args, limits)
+        // Keep OpenSSH's own diagnostics separate from the remote command's stderr.
+        const log = path.join(runtimeDir, `ca-${randomBytes(12).toString('hex')}`)
+        try {
+          await writeFileAtomic(log, '', 0o600)
+          args.splice(this.program.args.length, 0, '-E', log, '-o', 'LogLevel=DEBUG1')
+          const result = await this.spawnBuffered(args, limits)
+          const lines = (await readFile(log, 'utf8')).split(/\r?\n/)
+          const match = lines.some((line, i) => {
+            const host = CERT_HOST_MATCH.exec(line)
+            return (
+              host?.[1] === info.hostPattern &&
+              caSources.some((source) => lines[i + 1] === `debug1: Found CA key in ${source}`)
+            )
+          })
+          if (
+            result.code === 0 &&
+            match &&
+            !lines.some((line) => /revoked|certificate invalid/i.test(line))
+          ) {
+            certificateProbe = result
+          }
+          result.stderr += lines.filter((line) => !/^debug\d:/.test(line)).join('\n')
+          return result
+        } finally {
+          await rm(log, { force: true }).catch(() => {})
+        }
+      }
       const runWindowsFallback = async (
         first: RawRunResult,
         controlPath: string | null = null,
       ): Promise<RawRunResult> => {
         if (!shouldRunWindowsShellProbe(first) || options?.signal?.aborted) return first
-        const fallback = await this.spawnBuffered(
-          buildProbeArgs(WINDOWS_SHELL_PROBE_COMMAND, controlPath),
-          limits,
-        )
+        const fallback = await runStrict(WINDOWS_SHELL_PROBE_COMMAND, controlPath)
         return isWindowsShellProbeSuccess(fallback) ? fallback : first
       }
       const runProbe = async (controlPath: string | null = null): Promise<RawRunResult> => {
-        const first = await this.spawnBuffered(
-          buildProbeArgs(REMOTE_OS_PROBE_COMMAND, controlPath),
-          limits,
-        )
+        const first = await runStrict(REMOTE_OS_PROBE_COMMAND, controlPath)
         return runWindowsFallback(first, controlPath)
       }
-      let run = await this.spawnBuffered(buildProbeArgs(REMOTE_OS_PROBE_COMMAND), limits)
+      let run = await runStrict(REMOTE_OS_PROBE_COMMAND)
       let latencyMs = Date.now() - startedAt
       const signInTo = signInTarget(server, info, kh)
       if (options?.signIn && (await this.signIns.needsUser(run, signInTo))) {
@@ -1291,9 +1321,29 @@ export class SystemSshTransport implements SshTransport {
         const osInfo = isWindowsShellProbeOutput(stdoutText)
           ? { osFamily: 'windows' as const, osLabel: 'Windows' }
           : parseRemoteOsOutput(stdoutText, run.stderr)
+        const verified = {
+          ...base,
+          status: 'verified' as const,
+          latencyMs,
+          ...(osInfo
+            ? {
+                remoteOs: osInfo.osFamily,
+                ...(osInfo.osLabel ? { remoteOsLabel: osInfo.osLabel } : {}),
+              }
+            : {}),
+        }
         const khDecision = await this.evaluateAliasTrust(info)
         if (khDecision.status !== 'trusted') {
-          const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
+          const capture = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
+          const fetched = capture.key
+          // A certificate verifies this test connection without providing a host key to pin.
+          if (
+            capture.acceptedWithoutCapture &&
+            khDecision.status === 'unknown' &&
+            run === certificateProbe
+          ) {
+            return verified
+          }
           return {
             ...base,
             status: 'new_fingerprint',
@@ -1313,15 +1363,7 @@ export class SystemSshTransport implements SshTransport {
           }
         }
         return {
-          ...base,
-          status: 'verified',
-          latencyMs,
-          ...(osInfo
-            ? {
-                remoteOs: osInfo.osFamily,
-                ...(osInfo.osLabel ? { remoteOsLabel: osInfo.osLabel } : {}),
-              }
-            : {}),
+          ...verified,
           algorithm: khDecision.algorithm,
           fingerprint: khDecision.fingerprint,
           publicKeyBase64: khDecision.publicKeyBase64,
@@ -1334,7 +1376,7 @@ export class SystemSshTransport implements SshTransport {
       // Exit code 255: OpenSSH transport, host-key, or authentication error.
       const problem = sshProblem(run.stderr)
       if (problem === 'host_unknown') {
-        const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)
+        const fetched = (await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, false)).key
         const rawErr = sanitizeSshRawError(lastLines(run.stderr, 4))
         return {
           ...base,
@@ -1355,7 +1397,7 @@ export class SystemSshTransport implements SshTransport {
 
       if (problem === 'host_changed') {
         const existing = await this.evaluateAliasTrust(info)
-        const fetched = await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, true)
+        const fetched = (await this.fetchHostKeyViaSsh(server.alias, info, runtimeDir, true)).key
         const receivedFp = fetched?.fingerprint ?? extractStderrFingerprint(run.stderr)
         return {
           ...base,
@@ -1462,11 +1504,14 @@ export class SystemSshTransport implements SshTransport {
     runtimeDir: string,
     excludeExistingForTarget: boolean,
   ): Promise<{
-    hostPattern: string
-    algorithm: string
-    publicKeyBase64: string
-    fingerprint: string
-  } | null> {
+    acceptedWithoutCapture?: boolean
+    key?: {
+      hostPattern: string
+      algorithm: string
+      publicKeyBase64: string
+      fingerprint: string
+    }
+  }> {
     await mkdir(runtimeDir, { recursive: true, mode: 0o700 })
     const tmpCapture = path.join(runtimeDir, `cap-${randomBytes(6).toString('hex')}`)
     let extraFilteredFile: string | null = null
@@ -1534,7 +1579,7 @@ export class SystemSshTransport implements SshTransport {
         'true',
       ]
 
-      await this.spawnBuffered(args, {
+      const capture = await this.spawnBuffered(args, {
         entry: null,
         timeoutMs: PROBE_TIMEOUT_MS,
         maxStdoutBytes: 4096,
@@ -1545,12 +1590,23 @@ export class SystemSshTransport implements SshTransport {
       const target = parseKnownHostsText(captured, tmpCapture).findLast(
         (entry) => !entry.marker && matchKnownHostsPattern(entry.hostPatterns, info.hostPattern),
       )
-      if (!target) return null
+      if (!target) {
+        // With authentication disabled, a denied sign-in still completes the host key check.
+        return {
+          acceptedWithoutCapture:
+            !captured.trim() &&
+            !capture.timedOut &&
+            !/revoked|certificate invalid/i.test(capture.stderr) &&
+            (capture.code === 0 || (capture.code === 255 && sshProblem(capture.stderr) === 'auth')),
+        }
+      }
       return {
-        hostPattern: info.hostPattern,
-        algorithm: target.algorithm,
-        publicKeyBase64: target.publicKeyBase64,
-        fingerprint: target.fingerprint,
+        key: {
+          hostPattern: info.hostPattern,
+          algorithm: target.algorithm,
+          publicKeyBase64: target.publicKeyBase64,
+          fingerprint: target.fingerprint,
+        },
       }
     } finally {
       await rm(tmpCapture, { force: true }).catch(() => {})

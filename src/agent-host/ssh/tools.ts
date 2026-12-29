@@ -61,7 +61,7 @@ import {
 import { gateFor, type AccessTier } from '../permission-gates'
 import { runHandleForwardPort } from './forward-gate'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
-import { ambiguousSshTargets } from './targets'
+import { ambiguousSshTargets, trustedListTargets } from './targets'
 import {
   parseRemoteListeningPortsOutput,
   REMOTE_PORT_PROBE_COMMAND,
@@ -1075,33 +1075,29 @@ export class SshTools {
       return true
     })
     const generation = this.disconnects
-    const items = await Promise.all(
-      filtered.map(async (s) => {
-        const granted = bot?.servers.find((g) => g.serverId === s.id)
-        const lease = granted
-          ? { id: 'bot-grant', level: granted.level, expiresAt: null }
-          : this.leases.leaseFor(caller.sessionId, s.id)
-        return {
-          alias: s.alias,
-          name: sshServerDisplayName(s),
-          groups: s.groups,
-          tier: s.tier,
-          note: s.note,
-          username: s.username,
-          port: s.port,
-          fingerprintVerified:
-            s.lastCheck?.errorCode !== 'known_hosts_unreadable' &&
-            (await this.pool.isServerHostTrusted(s).catch((error: unknown) => {
-              if (error instanceof SshUnverifiedHostError) return false
-              throw error
-            })),
-          activeLease: lease
-            ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
-            : null,
-        }
-      }),
+    const trusted = await trustedListTargets(filtered, (s) =>
+      generation === this.disconnects ? this.pool.isServerHostTrusted(s) : Promise.resolve(false),
     )
     if (generation !== this.disconnects) return turnedOff()
+    const items = filtered.map((s) => {
+      const granted = bot?.servers.find((g) => g.serverId === s.id)
+      const lease = granted
+        ? { id: 'bot-grant', level: granted.level, expiresAt: null }
+        : this.leases.leaseFor(caller.sessionId, s.id)
+      return {
+        alias: s.alias,
+        name: sshServerDisplayName(s),
+        groups: s.groups,
+        tier: s.tier,
+        note: s.note,
+        username: s.username,
+        port: s.port,
+        fingerprintVerified: trusted.has(s),
+        activeLease: lease
+          ? { leaseId: lease.id, level: lease.level, expiresAt: lease.expiresAt }
+          : null,
+      }
+    })
     const summary =
       items.length === 0
         ? 'No managed SSH servers matched.'

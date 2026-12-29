@@ -99,6 +99,7 @@ import {
   type PendingApply,
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
+import type { GateEvaluationOptions } from './gate'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -191,7 +192,7 @@ import {
   trackSettingConflicts,
   type PersistedSettingsGroupState,
 } from './settings-groups'
-import { portableAtLimit } from './split-settings'
+import { portableAtLimit, runningSendFields, takeLatestSend } from './split-settings'
 import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
   openConflicts,
@@ -2196,7 +2197,7 @@ export class ConfigSyncManager {
     itemId: string,
     value: unknown,
     source: string | null,
-    options?: { reconsiderRejected: boolean },
+    options?: GateEvaluationOptions,
   ) {
     if (!this.requireExecutableGate || source === this.options.deviceId) return null
     const candidate = inspectExecutableCandidate(domain, itemId, value, source)
@@ -2938,6 +2939,7 @@ export class ConfigSyncManager {
       const incoming = await this.pullChanges(round, first, list.items)
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
       this.takeUnsetSettings(round.state, first, incoming.batch)
+      takeLatestSend(round.state.settingsGroups.general?.fields, incoming.batch.settings)
       this.holdConflictedPreferences(round, incoming)
       const settings = Object.keys(incoming.batch.settings)
       const latest = await this.applyIncoming(round, first, incoming).catch(
@@ -4010,7 +4012,10 @@ export class ConfigSyncManager {
       existing?.pendingApply !== undefined ||
       checksumOf(localValue) !== merged.record.checksum
     if (contentChanged) {
-      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
+      const prior = existing?.pendingApply || existing?.gated ? undefined : existing?.record.value
+      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId, {
+        change: { previous: prior, local: localValue, incoming: value },
+      })
       if (decision && !decision.allowed) {
         // Not approved here yet: held back unwritten, and marked so it does not look deleted.
         state.items[key] = {
@@ -5417,12 +5422,13 @@ export class ConfigSyncManager {
       }
       // The pull may settle what conflicts, and then needs to know what the user changed here.
       const heldPrefs = includeUnknown ? this.conflictedPreferences(state) : undefined
+      const send = runningSendFields(state.settingsGroups.general?.fields)
       for (const fieldKey of Object.keys(local.exported.settings)) {
         if (heldPrefs?.has(fieldKey)) continue
         const value = this.ownSetting(state, local, fieldKey)
         if (value === undefined) continue
         const groupId = settingsGroupOf(fieldKey)
-        const existing = state.settingsGroups[groupId]?.fields[fieldKey]
+        const existing = send[fieldKey] ?? state.settingsGroups[groupId]?.fields[fieldKey]
         if (!existing && !includeUnknown) continue
         // Never set as far as sync knows, so nothing was cleared.
         if ((!existing || existing.deleted) && isClearedSetting(fieldKey, value)) continue

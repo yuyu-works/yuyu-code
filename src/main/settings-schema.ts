@@ -3621,6 +3621,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       if (problem) problems.push(problem)
       else target[key] = value[key]
     }
+    if (section === 'general' && value.runningSendChoice === 'quickReply') {
+      if (value.runningSend === 'queue') target.runningSend = 'quickReply'
+    }
     if (section === 'appearance') {
       const hasAnyToolbar =
         'toolbarLeft' in value || 'toolbarRight' in value || 'toolbarHidden' in value

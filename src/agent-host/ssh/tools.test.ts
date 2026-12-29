@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSshRevokeLeaseParams,
+  MAX_SSH_BATCH_CONCURRENCY,
   type ManagedSshServer,
   type SshAccessLease,
   type SshAuditRecord,
@@ -1193,6 +1194,97 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.tools.disconnectAll()
   })
 
+  it.each([
+    ['ask', STANDARD_SERVER],
+    ['auto', PROD_SERVER],
+  ] as const)('reuses only the live forward approved in %s mode', async (mode, server) => {
+    const info: Info = { ...ASK, mode }
+    const askExec = vi.fn<SshToolsDeps['askExec']>().mockReturnValue({
+      entryId: 'other',
+      answer: Promise.resolve<SshExecAnswer>({ decision: 'deny' }),
+    })
+    askExec.mockReturnValueOnce({
+      entryId: 'approved',
+      answer: Promise.resolve<SshExecAnswer>({ decision: 'run', canary: false }),
+    })
+    const { tools } = createHarness({
+      waitMs: 5_000,
+      deps: { sessionMode: () => info, askExec },
+    })
+    const trusted = vi.spyOn(tools.pool, 'isServerHostTrusted').mockResolvedValue(true)
+    const isClosed = vi.fn(() => false)
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId: 's-prod',
+      serverId: server.id,
+      openForwardStream: vi.fn(),
+      isClosed,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const grant = () =>
+      tools.leases.grant({
+        sessionId: 's-prod',
+        agentName: 'agy',
+        servers: [server],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Mac',
+      })
+    const open = (changes: Record<string, unknown> = {}) =>
+      tools.call(SSH_FORWARD_PORT, { server: server.alias, remotePort: 6379, ...changes }, caller)
+    try {
+      const lease = grant()
+      expect((await open()).structuredContent).toMatchObject({ reused: false })
+      const forward = tools.portForwards.list('s-prod')[0]!
+      expect((await open()).structuredContent).toMatchObject({ id: forward.id, reused: true })
+      expect(askExec).toHaveBeenCalledTimes(1)
+      askExec.mockClear()
+      trusted.mockResolvedValueOnce(false)
+      expect((await open()).isError).toBe(true)
+      info.mode = 'plan'
+      expect((await open()).isError).toBe(true)
+      info.mode = mode
+      expect(askExec).not.toHaveBeenCalled()
+      expect((await open({ remotePort: 6380 })).isError).toBe(true)
+      expect((await open({ remoteHost: '::1' })).isError).toBe(true)
+      const localPort = forward.localPort === 8080 ? 8081 : 8080
+      expect((await open({ localPort })).isError).toBe(true)
+      info.outside = true
+      expect((await open()).isError).toBe(true)
+      info.outside = false
+      isClosed.mockReturnValueOnce(true)
+      expect((await open()).isError).toBe(true)
+      expect(askExec).toHaveBeenCalledTimes(5)
+      askExec.mockClear()
+      if (mode === 'ask') {
+        trusted.mockImplementationOnce(async () => {
+          tools.portForwards.stop(forward.id)
+          return true
+        })
+        expect((await open()).isError).toBe(true)
+        expect(askExec).toHaveBeenCalledTimes(1)
+        askExec.mockClear()
+      }
+      tools.leases.revoke(lease.id)
+      expect(tools.portForwards.list()).toEqual([])
+      expect((await open()).isError).toBe(true)
+      expect(askExec).not.toHaveBeenCalled()
+      grant()
+      expect((await open()).isError).toBe(true)
+      expect(askExec).toHaveBeenCalledTimes(1)
+      expect(acquire).toHaveBeenCalledTimes(1)
+      if (mode === 'ask') {
+        info.mode = 'auto'
+        expect((await open()).structuredContent).toMatchObject({ reused: false })
+        info.mode = mode
+        expect((await open()).isError).toBe(true)
+        expect(askExec).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
   it('requires an exec lease and exec confirmation gate for ssh_forward_port (#13510)', async () => {
     // 1. In Ask mode or strict Auto, a read-only lease cannot open a writable port forward.
     const askInfo: Info = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' }
@@ -1709,6 +1801,47 @@ describe('SshTools server names', () => {
     expect((await run()).isError).toBeUndefined()
     expect(h.execSpy.mock.calls.map(([call]) => call.server.id)).toEqual([NAMED.id])
     h.tools.disconnectAll()
+  })
+
+  it('bounds list trust checks and keeps late, failed and stalled aliases unverified', async () => {
+    vi.useFakeTimers()
+    const aliases = ['ok', 'stalled', 'late', 'error', 'a', 'b', 'c', 'd', 'e']
+    const servers = aliases.map((alias) => ({
+      ...STANDARD_SERVER,
+      id: alias,
+      alias,
+      signIn: 'ssh_config' as const,
+    }))
+    const { tools } = createHarness({ deps: { vault: () => ({ ...VAULT, servers }) } })
+    let active = 0
+    let peak = 0
+    vi.spyOn(tools.pool, 'isServerHostTrusted').mockImplementation(async ({ alias }) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (alias === 'error') throw new Error('offline mount')
+        if (alias === 'stalled') await new Promise(() => {})
+        await new Promise((resolve) => setTimeout(resolve, alias === 'late' ? 5000 : 10))
+        return true
+      } finally {
+        active--
+      }
+    })
+    try {
+      const listing = tools.call(SSH_LIST_SERVERS, {}, caller).catch(() => null)
+      await vi.advanceTimersByTimeAsync(2000)
+      const result = await Promise.race([listing, Promise.resolve(null)])
+      const expected = aliases.map((alias) => ({
+        alias,
+        fingerprintVerified: !['stalled', 'late', 'error'].includes(alias),
+      }))
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+      expect(peak).toBeLessThanOrEqual(MAX_SSH_BATCH_CONCURRENCY)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+    } finally {
+      tools.disconnectAll()
+      vi.useRealTimers()
+    }
   })
 
   it('unifies ssh_list_servers fingerprintVerified with ssh_exec trust for non-22 ssh_config servers (#12919)', async () => {
