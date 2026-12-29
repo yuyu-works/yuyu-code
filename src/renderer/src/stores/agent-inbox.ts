@@ -204,9 +204,9 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       (sessionArchived(useSessionsStore.getState().byId, prev.sessionId) ||
         prev.sessionArchived === true),
     )
+    let optimistic: AgentInboxItem | undefined
     if (prev) {
       const at = Date.now()
-      let optimistic: AgentInboxItem
       if (typeof answer === 'object' && answer.items && answer.items.length > 0 && prev.items) {
         const answersById = new Map(answer.items.map((entry) => [entry.itemId, entry]))
         const nextItems = prev.items.map((sub) => {
@@ -268,6 +268,9 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       }
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
+    // A host event normally beats the receipt. Neither that event nor a new
+    // connection's copy of the same item belongs to this optimistic write.
+    const current = () => get().byId[id] === optimistic && (get().hosts[id] ?? null) === hostId
     const callAnswer = () =>
       hostAt(hostId, 'agentInbox.answer', {
         id,
@@ -289,7 +292,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           prev !== undefined &&
           code === 'unavailable' &&
           /no longer available/i.test(msg)
-        if (!legacyArchivedRefusal) throw firstErr
+        if (!legacyArchivedRefusal || !current()) throw firstErr
         // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
         // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
         try {
@@ -299,11 +302,16 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         }
         ;({ item } = await callAnswer())
       }
-      learnAgentInboxHost(item.id, hostId)
-      set((state) => applyAgentInboxEvent(state, hostId, { item }))
+      if (current()) {
+        learnAgentInboxHost(item.id, hostId)
+        set((state) => applyAgentInboxEvent(state, hostId, { item }))
+      }
       return item
     } catch (caught) {
-      if (prev) {
+      if (current() && errorCode(caught) === 'conflict') {
+        await get().load(hostId)
+      }
+      if (prev && current()) {
         set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
       }
       throw caught
@@ -314,13 +322,16 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
     const prev = get().byId[id]
     if (!prev || prev.unread === unread) return
     const hostId = get().hosts[id] ?? null
-    set((state) => applyAgentInboxEvent(state, hostId, { item: { ...prev, unread } }))
+    const optimistic = { ...prev, unread }
+    set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
+    const current = () => get().byId[id] === optimistic && get().hosts[id] === hostId
     try {
       const { item } = await hostAt(hostId, 'agentInbox.markRead', { id, unread })
+      if (!current()) return
       learnAgentInboxHost(item.id, hostId)
       set((state) => applyAgentInboxEvent(state, hostId, { item }))
     } catch {
-      set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
+      if (current()) set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
     }
   },
 

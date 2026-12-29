@@ -860,7 +860,11 @@ export function fromHost(
     if (Array.isArray(record.items)) {
       for (const item of record.items) qualifyAgentInboxItem(hostId, item)
     }
-    if (record.item !== undefined) qualifyAgentInboxItem(hostId, record.item)
+    // The store learns an answer or read receipt only if its item is still current.
+    if (record.item !== undefined) {
+      const learn = method !== 'agentInbox.answer' && method !== 'agentInbox.markRead'
+      qualifyAgentInboxItem(hostId, record.item, learn)
+    }
     return result
   }
   qualify(hostId, result, 0)
@@ -1813,7 +1817,7 @@ export async function dispatchManualCrossHostDelegation(
   return { delegationId: result.delegationId, summary: qualifiedSummary }
 }
 
-function qualifyAgentInboxItem(hostId: string, value: unknown): void {
+function qualifyAgentInboxItem(hostId: string, value: unknown, learn = true): void {
   if (typeof value !== 'object' || value === null) return
   const record = value as {
     id?: unknown
@@ -1824,7 +1828,7 @@ function qualifyAgentInboxItem(hostId: string, value: unknown): void {
     done?: { artifacts?: unknown } | null
     options?: unknown
   }
-  if (typeof record.id === 'string') agentInboxHosts.set(record.id, hostId)
+  if (learn && typeof record.id === 'string') agentInboxHosts.set(record.id, hostId)
   if (typeof record.sessionId === 'string' && record.sessionId.length > 0) {
     hintRemoteSessionHosts(hostId, [rawSessionId(record.sessionId)])
     const scoped = scopeRemoteSessionId(hostId, record.sessionId)
