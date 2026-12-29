@@ -421,7 +421,13 @@ internal class TeamSync(
             devices = devices.filterNot { it.id in gone },
             notices = notices(ledger, state),
         )
-        rejected += TeamWaiting(account, session, api).read(rows)
+        try {
+            rejected += TeamWaiting(account, session, api).read(rows)
+        } catch (e: TeamCallException.Refused) {
+            // A throttled approval inbox has no bearing on the verified members or their devices.
+            if (!e.isTooOften) throw e
+            rejected = view.rejected
+        }
         return DeliveryRoster(people, listed)
     }
 

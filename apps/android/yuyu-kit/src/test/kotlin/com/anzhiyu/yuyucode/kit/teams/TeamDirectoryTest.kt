@@ -228,8 +228,13 @@ class TeamDirectoryTest {
             val mark = world.asked.size
             phone.app.refresh()
             assertTrue(wasAsked(), part)
-            // It is left alone until the next time.
-            assertTrue(part in world.asked.last(), part)
+            // Only the request list is independent of the rest of the reading.
+            if (part == "/devices/requests") {
+                assertEquals(1, world.asked.drop(mark).count { part in it })
+                assertTrue(world.asked.drop(mark).any { it.endsWith("/projects/${project.id}/resources") })
+            } else {
+                assertTrue(part in world.asked.last(), part)
+            }
             assertTrue(world.asked.size > mark, part)
             assertEquals(TeamReach.ANSWERED, state.reach, part)
             assertEquals(read, view, part)
