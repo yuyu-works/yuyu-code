@@ -347,6 +347,30 @@ const ALL = ['deny', 'allow_once', 'allow_always']
 const run = (rawInput: string) => card({ rawInput })
 
 describe('a request on the island', () => {
+  it('shows the exact persistent prefix and binds it to the answer', () => {
+    const ask = (command: string) =>
+      pendingRequest(
+        mappedCommand('Codex', {
+          command: 'touch a',
+          availableDecisions: [
+            'accept',
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: command.split(' ') } },
+            'decline',
+          ],
+        }),
+      )!
+    const request = ask('touch')
+    const { card, sent } = build(request, true)
+    expect(card.lines).toEqual(['touch a', 'Always allow `touch`'])
+    const always = card.options.find((o) => o.style === 'allow_always')!.id
+    expect(mayStillAnswer(sent, always, request, card.whole)).toBe(true)
+    expect(mayStillAnswer(sent, always, ask('touch a'), card.whole)).toBe(false)
+    expect(build(request).card.lines).toEqual(card.lines)
+    const long = ask('touch ' + 'a'.repeat(300))
+    expect(build(long).card.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+    expect(build(long, true).card.lines.join(' ')).toContain('a'.repeat(300))
+  })
+
   it('keeps its answers where the card shows the whole command', () => {
     expect(run('pnpm test')).toEqual({ title: 'Wants to run', lines: ['pnpm test'], answers: ALL })
     expect(run('cd app\n\nrm -r out\n  ls  -l').lines).toEqual(['cd app', 'rm -r out', '  ls  -l'])

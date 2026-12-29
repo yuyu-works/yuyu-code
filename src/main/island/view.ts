@@ -48,7 +48,7 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { templateText, unbrandedTemplateText } from '@shared/template-text'
+import { ruleText, templateText, unbrandedTemplateText } from '@shared/template-text'
 import {
   builtinToolName,
   displayNamedTools,
@@ -795,9 +795,11 @@ function buildRequest(
       // Bind the new one-time shortcuts to the full request without sending file bodies.
       const bindOnce =
         !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
+      const lasting = choices.find((option) => option.kind === 'allow_always')
+      const rule = !permission.plan && lasting ? ruleText(lasting.ruleMeta, locale()) : null
       const options = choices.map((option, i) => {
         const optionScope =
-          bindOnce && option.kind === 'allow_once'
+          (bindOnce && option.kind === 'allow_once') || (rule && option === lasting)
             ? createHash('sha256')
                 .update(approvalFacts(pending))
                 .update(JSON.stringify(tool.content ?? []))
@@ -868,6 +870,22 @@ function buildRequest(
           title = islandT('request.tool.other')
           lines = shortLines(text)
           titleIssue = null
+        }
+        if (rule && text !== null) {
+          const full = text + '\n' + rule
+          const combined = [...lines, ...rule.split('\n')]
+          if (
+            howShown(full, true) === 'whole' &&
+            (full.length <= room ||
+              (combined.length <= MAX_REQUEST_LINES && fitsCard(combined, code)))
+          ) {
+            text = full
+            lines = combined
+          } else {
+            // A long rule must not displace a one-time answer to a short command.
+            const index = options.findIndex((option) => option.style === 'allow_always')
+            if (index >= 0) answers.delete(options.splice(index, 1)[0]!.id)
+          }
         }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
         if (
