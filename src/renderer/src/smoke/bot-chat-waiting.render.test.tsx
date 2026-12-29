@@ -24,7 +24,12 @@ import type {
 } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
-import { resetInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
+import type { InboxRequestItem } from '@renderer/features/overview/inbox-model'
+import {
+  observeInboxSessionSummary,
+  resetInboxRequestsStore,
+  useInboxRequests,
+} from '@renderer/features/overview/use-inbox-requests'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -769,5 +774,113 @@ describe('ChatWaitingRow', () => {
       'Choose deploy region',
     )
     expect(rollingView.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+  })
+
+  it('refetches when 1 -> 0 -> 1 summaries arrive in the same frame without a local replica', async () => {
+    const firstCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const secondCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_rollout')
+    let call = 0
+    const requestsSpy = installRequestsMock(async () => {
+      call++
+      return {
+        entries: [call === 1 ? firstCard : secondCard],
+        askedAt: { 'ssh-1': call === 1 ? 1_000 : 2_000 },
+        suggestions: [],
+      }
+    })
+
+    const summary1 = makeSummary({ permissionCount: 1, updatedAt: 2_000, turnStartedAt: 1_500 })
+    useSessionsStore.getState().setAll([summary1])
+    await settle()
+    observeInboxSessionSummary(summary1)
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(1)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_exec' },
+    })
+
+    // Same-frame 1 -> 0 -> 1: observeInboxSessionSummary sees both updates before frame-batch
+    // commits a single coalesced summary with permissionCount: 1.
+    const summary0 = makeSummary({
+      status: 'running',
+      attention: null,
+      permissionCount: 0,
+      updatedAt: 2_100,
+      turnStartedAt: 1_500,
+    })
+    const summary2 = makeSummary({ permissionCount: 1, updatedAt: 2_200, turnStartedAt: 1_500 })
+    act(() => {
+      observeInboxSessionSummary(summary0)
+      observeInboxSessionSummary(summary2)
+      useSessionsStore.getState().upsert(summary2)
+    })
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(2)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_rollout' },
+    })
+  })
+
+  it('fetches only once on a normal 0 -> 1 transition', async () => {
+    const firstCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const requestsSpy = installRequestsMock(async () => ({
+      entries: [firstCard],
+      askedAt: { 'ssh-1': 1_000 },
+      suggestions: [],
+    }))
+
+    const summary0 = makeSummary({
+      status: 'running',
+      attention: null,
+      permissionCount: 0,
+      updatedAt: 1_000,
+      turnStartedAt: 1_500,
+    })
+    useSessionsStore.getState().setAll([summary0])
+    await settle()
+    observeInboxSessionSummary(summary0)
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+    expect(requestsSpy).toHaveBeenCalledTimes(0)
+
+    const summary1 = makeSummary({ permissionCount: 1, updatedAt: 2_000, turnStartedAt: 1_500 })
+    act(() => {
+      observeInboxSessionSummary(summary1)
+    })
+    await settle()
+    expect(requestsSpy).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      useSessionsStore.getState().upsert(summary1)
+    })
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(1)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_exec' },
+    })
   })
 })

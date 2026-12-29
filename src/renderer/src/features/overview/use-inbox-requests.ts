@@ -222,8 +222,9 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
-    // 只清空旧 bucket 与在途请求而不提前递增 version：避免在帧合批尚未把 permissionCount 刷成 0
-    // 之前触发多余 RPC；后续若再回到 1，空 bucket 本身即可保证必定重新拉取。
+    // Clear the cached bucket and in-flight request without bumping version so a pending
+    // frame-batched transition to 0 does not trigger a spurious refetch; returning to >0
+    // bumps the version below.
     if (summary.id in store.bySession || inFlight.has(summary.id)) {
       store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
     }
@@ -233,10 +234,11 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (!prev) return
   const newTurn = turnStartedAt !== null && prev.turnStartedAt !== turnStartedAt
   const becameWaiting = prev.permissionCount <= 0 || prev.archived
-  if (newTurn) {
+  if (newTurn || becameWaiting) {
+    // Bump version so same-frame 1 -> 0 -> 1 transitions (coalesced before React renders)
+    // change fetchPlan's signature and refetch; ordinary 0 -> 1 still fetches once because
+    // the session is not in waitingSessions until the summary commits.
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
-  } else if (becameWaiting) {
-    store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
   } else if (prev.permissionCount !== permissionCount) {
     // 计数变化本身会改变 fetchPlan 签名，此处仅丢弃旧在途请求即可。
     inFlight.delete(summary.id)
