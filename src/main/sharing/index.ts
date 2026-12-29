@@ -257,6 +257,7 @@ export class Sharing {
   private storage: Storage | null = null
   /** The Kettu account the status was last made for, to notice another one signing in. */
   private kettuSeen: string | null = null
+  private publishingBlockedSeen: boolean
   /** Incremented whenever the signed-in Kettu account changes, invalidating in-flight listings. */
   private kettuEpoch = 0
   /** Monotonic sequence for Kettu listings so older snapshots never overwrite newer ones. */
@@ -310,6 +311,7 @@ export class Sharing {
     private readonly store: SharingStore,
   ) {
     this.kettuSeen = deps.kettu.account()?.id ?? null
+    this.publishingBlockedSeen = deps.allowPublishing?.() === false
     for (const sent of store.unanswered()) this.lostAt.set(sent.publishId, this.now())
     this.autoState()
   }
@@ -373,6 +375,7 @@ export class Sharing {
       createdAt: page.createdAt,
     }))
     return {
+      ...(this.deps.allowPublishing?.() === false && { publishingBlocked: true as const }),
       kettu: {
         account: kettu ? { email: kettu.email } : null,
         storage: storage ? { used: storage.used, limit: storage.limit } : null,
@@ -425,7 +428,14 @@ export class Sharing {
    */
   kettuChanged(): void {
     const id = this.deps.kettu.account()?.id ?? null
-    if (id === this.kettuSeen) return
+    const blocked = this.deps.allowPublishing?.() === false
+    const policyChanged = blocked !== this.publishingBlockedSeen
+    this.publishingBlockedSeen = blocked
+    if (id === this.kettuSeen) {
+      // Keep paired devices up to date even when only a Cloudflare account is in use.
+      if (policyChanged) this.deps.changed?.(this.status())
+      return
+    }
     this.kettuSeen = id
     this.kettuEpoch++
     this.kettuListAppliedSeq = ++this.kettuListSeq

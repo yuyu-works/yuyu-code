@@ -656,6 +656,7 @@ async function start(): Promise<void> {
   })
   // Load instance policy before network clients so internal servers send no official requests.
   let accountRef: Account | null = null
+  let sharingRef: Sharing | null = null
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
   let teams: TeamManager | null = null
@@ -703,6 +704,8 @@ async function start(): Promise<void> {
       }),
     changed: (snapshot) => {
       broadcast('instances:changed', snapshot)
+      // A company sign-in or sign-out can change publishing without a space switch.
+      if (TEAM_INSTANCES) sharingRef?.kettuChanged()
       teams?.accountsChanged()
     },
     invalidateTeamInstance: (key) => teams?.invalidateInstance(key),
@@ -1700,7 +1703,6 @@ async function start(): Promise<void> {
     message: 'Remote host sessions are still starting.',
   })
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
-  let sharingRef: Sharing | null = null
   const ownRelayCaps = new OwnRelayCapabilities()
   let ownRelayKeysRef: () => Readonly<Record<string, string>> = () => ({})
   let accountSignedInRef: () => boolean = () => false
@@ -2100,8 +2102,7 @@ async function start(): Promise<void> {
       }),
   })
   hostRef.current = agentHost
-  // Set once the sharing and artifacts services exist, which follow the signed-in account.
-  let sharingKettuChanged: (() => void) | null = null
+  // Set once the artifacts service exists and can follow the signed-in account.
   let artifactsAccountChanged: (() => void) | null = null
   let recentInboxItems: InboxRecentItem[] = []
   const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
@@ -2180,7 +2181,7 @@ async function start(): Promise<void> {
       agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
-      sharingKettuChanged?.()
+      sharingRef?.kettuChanged()
       accountChanged()
       sessionPagesAccountChanged()
       agentHost.pushMarketAccount(marketAccount())
@@ -3226,7 +3227,6 @@ async function start(): Promise<void> {
   })
   sharingRef = sharing
   reconcileSharing = () => void sharing.reconcile()
-  sharingKettuChanged = () => sharing.kettuChanged()
   sharingArtifactsChanged = () => sharing.artifactsChanged()
   let quit: QuitFlow | null = null
   const updater = new Updater({

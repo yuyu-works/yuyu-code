@@ -210,6 +210,8 @@ export interface AutoPublish {
 
 /** What `sharing:status` and `sharing:changed` carry; the token never leaves main. */
 export interface SharingStatus {
+  /** Present only while the publishing host's company policy blocks publishing. */
+  publishingBlocked?: true
   kettu: YuyuSharing
   cloudflare: CloudflareAccount | null
   published: PublishedArtifact[]

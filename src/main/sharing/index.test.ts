@@ -11,7 +11,7 @@ import {
   parseAccessCode,
 } from '@shared/sharing'
 import { forgetUnread, retryUnread } from '../unread-files'
-import { Sharing } from './index'
+import { Sharing, type SharingDeps } from './index'
 import { samePublishedPage, SharingStore, type PublishedPage } from './store'
 
 const flags = vi.hoisted(() => ({ cloudSharing: true }))
@@ -1196,6 +1196,7 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
   async function setupConcurrent(options: {
     handler: (call: RecordedCall) => Promise<Answer> | Answer
     allowPublishing?: () => boolean
+    changed?: SharingDeps['changed']
     briefs?: () => ArtifactBrief[]
     randomBytes?: number[]
   }) {
@@ -1209,6 +1210,7 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
       userDataPath: dir,
       contentDir,
       allowPublishing: options.allowPublishing,
+      changed: options.changed,
       host: {
         content: async (_id, version) => ({
           kind: 'found',
@@ -1261,10 +1263,40 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
     return JSON.parse(await readFile(join(dir, 'published-artifacts.json'), 'utf8'))
   }
 
+  it('reports publishing policy changes to paired computers without a personal account change', async () => {
+    await seedState({ cloudflare: true })
+    let allowed = true
+    const changed = vi.fn()
+    const { sharing, calls } = await setupConcurrent({
+      allowPublishing: () => allowed,
+      changed,
+      handler: () => ({}),
+    })
+    const previous = sharing.remoteStatus()
+    expect(previous).not.toHaveProperty('publishingBlocked')
+    sharing.kettuChanged()
+    expect(changed).not.toHaveBeenCalled()
+    allowed = false
+    sharing.kettuChanged()
+    const blocked = { ...previous, publishingBlocked: true }
+    expect(sharing.remoteStatus()).toEqual(blocked)
+    expect(changed.mock.calls[0]?.[0]).toEqual(blocked)
+    sharing.kettuChanged()
+    expect(changed).toHaveBeenCalledTimes(1)
+    allowed = true
+    sharing.kettuChanged()
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(changed.mock.calls[1]?.[0]).toEqual(previous)
+    expect(sharing.remoteStatus()).toEqual(previous)
+    expect(calls).toEqual([])
+    await sharing.flush()
+  })
+
   it('checks publishing policy for both targets and paired devices, including automatic work', async () => {
     await seedState({ autoEnabled: true, cloudflare: true })
     const allowPublishing = vi.fn(() => false)
     const { sharing, calls } = await setupConcurrent({ allowPublishing, handler: () => ({}) })
+    allowPublishing.mockClear()
     await lookAgain(sharing)
     expect(allowPublishing).toHaveBeenCalled()
     for (const target of ['kettu', 'cloudflare'] as const) {

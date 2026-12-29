@@ -708,13 +708,7 @@ async function load(other: OtherScope): Promise<void> {
     admin('host.info').then(async (info) => {
       other.info.setState({ info })
       const extra: Promise<unknown>[] = []
-      if (info.sharing) {
-        extra.push(
-          admin('sharing.status').then((status) => {
-            scope.sharing.setStatus(status)
-          }),
-        )
-      }
+      if (info.sharing) extra.push(scope.sharing.loadStatus())
       if (info.diagnostics) {
         extra.push(
           admin('diagnostics.status').then((status) => {
