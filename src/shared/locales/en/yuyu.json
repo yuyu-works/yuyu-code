@@ -994,7 +994,8 @@
       "removeKeysOwner": "The team keys on this computer are deleted too. You own {{teams}}, so make sure you have the team recovery code or another approved device first. Without either, you can’t get back in.",
       "removeKeysUnknown": "The team keys on this computer are deleted too. If you own a team, make sure you have its recovery code or another approved device first.",
       "removeConfirm": "Remove",
-      "removeFailed": "Couldn’t remove the server"
+      "removeFailed": "Couldn’t remove the server",
+      "cleanupPending": "Some server data is still on this computer. We’ll try again at startup or before you add the server again."
     },
     "invite": {
       "title": "Team invite",
@@ -2299,7 +2300,7 @@
       "trashFailed_other": "Couldn’t move {{count}} worktrees to the Trash.",
       "changed": "A task or worktree has changed. Review the list again before continuing.",
       "finishedTeam": "The team was removed from this computer.",
-      "finishedServer": "The server was removed from this computer.",
+      "finishedServer": "The server was removed from the list.",
       "finishedMembership": "You’ve left the team or project.",
       "unconfirmed": "The removal couldn’t be confirmed. Your worktrees were kept.",
       "interrupted": "The last removal result is incomplete. Check your team and local worktrees. Deletion won’t be retried automatically.",

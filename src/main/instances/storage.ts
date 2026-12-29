@@ -50,6 +50,8 @@ export interface InstanceRegistryFile {
   version: 1
   activeInstanceId: string
   instances: SavedInstanceRecord[]
+  /** Directory keys removed from the list but not yet confirmed gone from disk. */
+  pendingRemovals?: string[]
 }
 
 export interface StoredInstanceAccountMeta {
@@ -278,7 +280,21 @@ export async function readInstanceRegistry(
       if (instances.length < saved.length) {
         warn(`Dropped ${saved.length - instances.length} saved instances beyond the limit`)
       }
-      return { version: REGISTRY_VERSION, activeInstanceId, instances }
+      // Never replay a cleanup against a listed server, even one this client cannot load.
+      const listed = new Set(rawInstances.map((item) => (isRecord(item) ? item.storageKey : null)))
+      const pending = read.value.pendingRemovals
+      const pendingRemovals = Array.isArray(pending)
+        ? pending.filter(
+            (key): key is string =>
+              typeof key === 'string' && /^[0-9a-f]{32}$/.test(key) && !listed.has(key),
+          )
+        : []
+      return {
+        version: REGISTRY_VERSION,
+        activeInstanceId,
+        instances,
+        ...(pendingRemovals.length && { pendingRemovals }),
+      }
     }
   }
   warn(`Invalid instance registry at ${path}; quarantining file`)

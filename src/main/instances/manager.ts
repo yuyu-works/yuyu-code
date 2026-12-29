@@ -50,6 +50,7 @@ import { describeError, type Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
 import { forgetUnread, noteUnread } from '../unread-files'
+import { ServerCleanup } from './cleanup'
 import { newSessionSeed, sessionPublicKey } from './session-proof'
 import {
   errorOf,
@@ -69,7 +70,6 @@ import {
   readInstanceRegistry,
   registryFilePath,
   removeInstanceAccountMeta,
-  removeInstanceStorage,
   writeInstanceAccountMeta,
   writeInstanceRegistry,
   type InstanceRegistryFile,
@@ -245,6 +245,7 @@ export class InstanceManager {
   private registryUnread = false
   private stopped = false
   private readonly store: SessionStore
+  private readonly cleanup: ServerCleanup
   private readonly renewal: SessionRenewal
   /** Sign-ins that a new one took the place of, until their servers hear of it. */
   private readonly replaced = new Map<
@@ -270,6 +271,12 @@ export class InstanceManager {
       cipher: options.cipher ?? null,
       log: options.log,
     })
+    this.cleanup = new ServerCleanup(
+      options.userDataPath,
+      this.store,
+      () => this.persistRegistry(),
+      options.log,
+    )
     this.renewal = new SessionRenewal({
       clientVersion: options.clientVersion,
       store: this.store,
@@ -356,8 +363,11 @@ export class InstanceManager {
           throw retryError
         }
         if (this.stopped) return true
-        this.registryUnread = false
-        await this.applyLoadedRegistry(retried)
+        // A retry can run after the window opens. Finish resuming cleanup before any new add.
+        await this.store.exclusive('registry', async () => {
+          this.registryUnread = false
+          await this.applyLoadedRegistry(retried)
+        })
         this.emit()
         this.options.onPolicyOrInstanceChanged?.()
         void this.renewal.wake()
@@ -372,6 +382,7 @@ export class InstanceManager {
     this.instances = registry.instances
     this.activeInstanceId = registry.activeInstanceId
     this.accounts.clear()
+    await this.cleanup.resume(registry.pendingRemovals ?? [])
 
     // Ensure managed locked instance is marked locked and check managed certificate lock at startup.
     const managedLockedInstances = new Set<string>()
@@ -581,6 +592,7 @@ export class InstanceManager {
       activeInstanceId: this.activeInstanceId,
       instances: this.instances.map((item) => ({ ...item })),
       accounts: accountsRecord,
+      ...(this.cleanup.failed.size && { pendingServerCleanups: this.cleanup.failed.size }),
       effectivePolicy: this.effectivePolicy(),
       managedPolicyActive: this.managedPolicy !== null || this.managedPolicyError !== null,
       managedPolicyError: this.managedPolicyError,
@@ -603,6 +615,7 @@ export class InstanceManager {
       version: 1,
       activeInstanceId: this.activeInstanceId,
       instances: this.instances,
+      ...(this.cleanup.pending.size && { pendingRemovals: [...this.cleanup.pending] }),
     })
   }
 
@@ -880,7 +893,12 @@ export class InstanceManager {
    * Refuses untrusted/changed certificates unless the user supplied the exact matching fingerprint
    * and explicitly confirmed any certificate replacement.
    */
-  async trustAndAddServer(input: TrustServerInput): Promise<TrustServerResult> {
+  trustAndAddServer(input: TrustServerInput): Promise<TrustServerResult> {
+    // Serialize registry changes so a new sign-in cannot race removal of the same directory.
+    return this.store.exclusive('registry', () => this.addServer(input))
+  }
+
+  private async addServer(input: TrustServerInput): Promise<TrustServerResult> {
     const normalizedOrigin = normalizeInstanceOrigin(input.origin, this.options.originOptions)
     if (!normalizedOrigin) return { ok: false, code: 'not-probed' }
 
@@ -978,6 +996,7 @@ export class InstanceManager {
     }
 
     const storageKey = instanceStorageKey(normalizedOrigin, probe.discovery.instanceId)
+    if (!(await this.cleanup.finish(storageKey))) return { ok: false, code: 'cleanup-pending' }
     const now = this.now()
     const record: SavedInstanceRecord = {
       id: probe.discovery.instanceId,
@@ -1074,7 +1093,11 @@ export class InstanceManager {
    * outgoing instance's bearer token on its server and transitions its local session to
    * `'expired'` so stale credentials never linger across instances.
    */
-  async switchInstance(targetId: string): Promise<SwitchInstanceResult> {
+  switchInstance(targetId: string): Promise<SwitchInstanceResult> {
+    return this.store.exclusive('registry', () => this.switchSpace(targetId))
+  }
+
+  private async switchSpace(targetId: string): Promise<SwitchInstanceResult> {
     const policy = this.effectivePolicy()
     if (targetId === OFFICIAL_INSTANCE_ID) {
       if (!policy.allowPersonalSpace || this.managedPolicy?.disallowPersonalSpace === true) {
@@ -1129,12 +1152,18 @@ export class InstanceManager {
    * Removes a saved company instance, then signs out of it and wipes its isolated account and cache
    * directory. Changes nothing when the removal cannot be saved.
    */
-  async removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }> {
+  removeInstance(instanceId: string) {
+    // The same id can be added back while a second removal is waiting its turn.
     const target = this.instances.find((item) => item.id === instanceId)
-    if (!target || target.managedLocked) {
+    return this.store.exclusive('registry', () => this.removeServer(target))
+  }
+
+  private async removeServer(target: SavedInstanceRecord | undefined) {
+    if (!target || target.managedLocked || !this.instances.includes(target)) {
       return { ok: false, snapshot: this.snapshot() }
     }
 
+    const instanceId = target.id
     const index = this.instances.indexOf(target)
     this.instances = this.instances.filter((item) => item !== target)
     const wasActive = this.activeInstanceId === instanceId
@@ -1145,9 +1174,12 @@ export class InstanceManager {
         : (this.instances[0]?.id ?? OFFICIAL_INSTANCE_ID)
     }
     const nextActiveId = this.activeInstanceId
+    // Commit the cleanup request and the list change in the same atomic write.
+    this.cleanup.pending.add(target.storageKey)
     try {
       await this.persistRegistry()
     } catch (error) {
+      this.cleanup.pending.delete(target.storageKey)
       this.instances = this.instances.toSpliced(index, 0, target)
       if (wasActive && this.activeInstanceId === nextActiveId) this.activeInstanceId = instanceId
       throw error
@@ -1157,11 +1189,7 @@ export class InstanceManager {
     const token = this.letGo(instanceId)
     // Before the request, which can take seconds the user may quit in.
     await this.store.remove(target.storageKey)
-    await this.store
-      .exclusive(target.storageKey, () =>
-        removeInstanceStorage(this.options.userDataPath, target.storageKey),
-      )
-      .catch(() => undefined)
+    await this.cleanup.finish(target.storageKey)
     if (token) await this.revokeTokenBestEffort(target, token)
     this.accounts.delete(instanceId)
     this.options.onPolicyOrInstanceChanged?.()

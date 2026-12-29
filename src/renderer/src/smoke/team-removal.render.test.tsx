@@ -134,7 +134,7 @@ it('shows the saved result in a new window without submitting the removal again'
   })
   await showRemovalResults()
   expect(toast).toHaveBeenCalledExactlyOnceWith(
-    'The server was removed from this computer.',
+    'The server was removed from the list.',
     undefined,
     {
       tone: 'warning',

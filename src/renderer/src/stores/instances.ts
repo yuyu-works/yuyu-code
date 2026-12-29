@@ -55,6 +55,11 @@ export const useInstancesStore = create<InstancesStore>()(() => ({
 let initialized = false
 
 export function applyInstancesSnapshot(snapshot: InstancesSnapshot): void {
+  // Both direct removal and removal with a choice of task copies publish this snapshot.
+  const before = useInstancesStore.getState().snapshot?.pendingServerCleanups ?? 0
+  if ((snapshot.pendingServerCleanups ?? 0) > before) {
+    showFailure('teamInstances.info.cleanupPending')
+  }
   useInstancesStore.setState((prev) => ({
     snapshot,
     loaded: true,

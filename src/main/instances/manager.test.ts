@@ -24,6 +24,7 @@ import { readRelayFeatures } from '../relay-token'
 import type { TeamReceiptKeys } from '../teams/manager'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager, type InstanceManagerOptions } from './manager'
+import * as storage from './storage'
 import {
   instanceAccountFilePath,
   instancesRootDir,
@@ -278,7 +279,7 @@ const silentLog = {
 }
 
 /** A manager for the servers `s<n>.corp.example`, whose certificates this computer trusts. */
-async function loadWithTrustedServers() {
+async function loadWithTrustedServers(userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-'))) {
   const originOf = (n: number) => `https://s${n}.corp.example`
   const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
   const inspectCertificate = vi.fn(async (origin: string) => ({
@@ -296,7 +297,6 @@ async function loadWithTrustedServers() {
     notYetValid: false,
     selfSigned: false,
   }))
-  const userDataPath = mkdtempSync(join(rootTmp, 'ud-trusted-'))
   const manager = await InstanceManager.load({
     userDataPath,
     clientVersion: '0.2.5',
@@ -1199,6 +1199,77 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       await expect(trust(1)).rejects.toThrow()
       expect(manager.snapshot().instances).toEqual(before)
     } finally {
+      manager.stop()
+    }
+  })
+
+  it.each(['restart', 'add'])('retries unfinished company cleanup before %s', async (when) => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    const remove = vi.spyOn(storage, 'removeInstanceStorage')
+    let next: InstanceManager | undefined
+    try {
+      await probe(1)
+      await trust(1)
+      const { storageKey } = manager.snapshot().instances[0]!
+      await writeInstanceCache(userDataPath, storageKey, 'old', 'private')
+      const worktree = join(userDataPath, 'team-isolation', 'runs', 'kept', 'workspace')
+      mkdirSync(worktree, { recursive: true })
+      const kept = join(worktree, 'file')
+      writeFileSync(kept, 'local work')
+      remove.mockRejectedValue(new Error('busy'))
+      const result = await manager.removeInstance(idOf(1))
+      expect(result.snapshot).toMatchObject({ instances: [], pendingServerCleanups: 1 })
+      await probe(1)
+      expect(await trust(1)).toMatchObject({ ok: false, code: 'cleanup-pending' })
+      expect((await readInstanceRegistry(userDataPath)).instances).toEqual([])
+      await probe(2)
+      expect(await trust(2)).toMatchObject({ ok: true })
+      remove.mockRestore()
+      if (when === 'restart') {
+        manager.stop()
+        next = (await loadWithTrustedServers(userDataPath)).manager
+        expect(next.snapshot().instances.map((item) => item.id)).toEqual([idOf(2)])
+      } else {
+        expect(await trust(1)).toMatchObject({ ok: true })
+      }
+      expect(await readInstanceCache(userDataPath, storageKey, 'old')).toBeNull()
+      expect(readFileSync(kept, 'utf8')).toBe('local work')
+      expect((await readInstanceRegistry(userDataPath)).pendingRemovals).toBeUndefined()
+    } finally {
+      remove.mockRestore()
+      next?.stop()
+      manager.stop()
+    }
+  })
+
+  it('serializes removal and adding the same server and never cleans a listed directory', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    let next: InstanceManager | undefined
+    try {
+      await probe(1)
+      await trust(1)
+      const { storageKey } = manager.snapshot().instances[0]!
+      await writeInstanceCache(userDataPath, storageKey, 'cache', 'old')
+      await probe(1)
+      const [, added, repeated] = await Promise.all([
+        manager.removeInstance(idOf(1)),
+        trust(1),
+        manager.removeInstance(idOf(1)),
+      ])
+      expect(added.ok).toBe(true)
+      expect(repeated.ok).toBe(false)
+      expect(await readInstanceCache(userDataPath, storageKey, 'cache')).toBeNull()
+      await writeInstanceCache(userDataPath, storageKey, 'cache', 'new')
+      manager.stop()
+      await storage.writeInstanceRegistry(userDataPath, {
+        ...(await readInstanceRegistry(userDataPath)),
+        pendingRemovals: [storageKey, '..', 'official'],
+      })
+      next = (await loadWithTrustedServers(userDataPath)).manager
+      expect(await readInstanceCache(userDataPath, storageKey, 'cache')).toBe('new')
+      expect(next.snapshot().pendingServerCleanups).toBeUndefined()
+    } finally {
+      next?.stop()
       manager.stop()
     }
   })
