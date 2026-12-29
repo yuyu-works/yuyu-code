@@ -114,6 +114,7 @@ import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
+import type { PendingActivity } from '../remote-host/activity'
 import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
 import { deriveDeviceId, OutboundDevice, type DeviceKeyResult } from './remote-device-key'
 import { isRemoteHostStatus } from './remote-host-status'
@@ -414,6 +415,7 @@ export class RemoteHost {
   private nextRequest = 1
   /** The device files while the remote host does not serve devices, which leaves them alone. */
   private stored: StoredDevices | null = null
+  private pendingActivity: PendingActivity = []
   /** The paired devices as last read, from the remote host's reports or the files. */
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
@@ -610,6 +612,7 @@ export class RemoteHost {
         try {
           await this.end('stopping')
         } finally {
+          if (this.pendingActivity.length) await this.takeDevices()
           await this.releaseDevices()
         }
       })
@@ -1851,9 +1854,11 @@ export class RemoteHost {
 
   /** Reads the device files, which the remote host leaves alone while it does not serve. */
   private async takeDevices(): Promise<void> {
-    if (this.stored || this.quitting) return
+    if (this.stored || (this.quitting && !this.pendingActivity.length)) return
     try {
       this.stored = await this.deps.devices()
+      this.stored.activityLog?.resume(this.pendingActivity)
+      this.pendingActivity = []
     } catch (error) {
       log.error('Could not read the paired devices', error)
       return
@@ -1865,10 +1870,12 @@ export class RemoteHost {
   /** Hands the device files back to the remote host, with what main still had to write. */
   private async releaseDevices(): Promise<void> {
     const stored = this.stored
+    if (!stored) return
     this.stored = null
-    await stored?.flush().catch((error: unknown) => {
+    await stored.flush({ release: true }).catch((error: unknown) => {
       log.error('Could not write the paired devices', error)
     })
+    this.pendingActivity = stored.activityLog?.pending ?? []
   }
 
   recoverDeviceKey(
@@ -2154,6 +2161,7 @@ export class RemoteHost {
     this.unmeasuredRelayNodes = undefined
     if (reason === 'stopping') this.relayNodesState = undefined
     this.lost()
+    if (this.stored) await this.releaseDevices()
     await host.stop(undefined, { type: 'remote-host:shutdown', reason })
   }
 
