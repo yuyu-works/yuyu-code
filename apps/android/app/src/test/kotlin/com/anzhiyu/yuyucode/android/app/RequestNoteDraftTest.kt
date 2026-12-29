@@ -1,7 +1,14 @@
 package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.ui.requests.RequestNote
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.OpenRequests
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -29,6 +36,39 @@ class RequestNoteDraftTest {
         assertEquals("try again", note.text)
         inbox.consumeBlockingNote("host", key, inbox.draft("host", key, blocking = true))
         assertEquals("", reopened.text)
+    }
+
+    @Test
+    fun aBotRequestUsesTheSessionDraftBeforeItsSummaryArrives() = runTest {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Test", publicKey = ByteArray(32) { 1 }),
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val item = NeedItem(
+                host = host,
+                hostState = host.state.value,
+                node = null,
+                kind = NeedItem.Kind.BotMain(BotView(id = "bot", name = "Test"), "chat", null),
+                parentTitle = null,
+                askedAt = 1.0,
+            )
+            val tool = Json.parseToJsonElement(
+                """{"kind":"tool","id":"tool","title":"Check","permission":{"requestId":"ask","options":[]}}""",
+            ).jsonObject
+            val snapshot = RequestStore.Snapshot(
+                asksByKey = mapOf("${host.id}/chat" to OpenRequests(entries = listOf(tool))),
+            )
+            val entry = expandWaitingRequestEntries(listOf(item), emptyMap(), snapshot).single()
+            val inbox = AgentInboxStore(this)
+            val note = RequestNote(inbox, host.id, "chat", requireNotNull(entry.request).answerKey)
+            note.text = "keep this note"
+            assertEquals(note.text, inbox.draft(host.id, "blocking:${entry.id}", blocking = true).text)
+        } finally {
+            host.stop()
+        }
     }
 
     @Test

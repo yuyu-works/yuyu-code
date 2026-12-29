@@ -3888,9 +3888,7 @@ class SessionModel(
     ) {
         val inbox = host.app?.agentInbox
         val draftKey = blockingRequestDraftKey(host.id, ref.sessionId, request.answerKey)
-        val submitted = if (request is ThreadRequest.Permission || request is ThreadRequest.Decision ||
-            request is ThreadRequest.BotWorkRequest
-        ) {
+        val submitted = if (request.hasSharedNote) {
             inbox?.draft(host.id, draftKey, blocking = true)?.takeIf {
                 it.text.isNotBlank() && it.text.trim() == payload["note"]
             }

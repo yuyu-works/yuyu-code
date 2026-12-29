@@ -302,6 +302,16 @@ internal fun unpassedBotWorkRequests(
     passedOn: Set<String>,
 ): List<ThreadRequest> = requests.filterNot { passedOnBotWorkToken(hostId, sessionId, it) in passedOn }
 
+/** The same request can appear under a Bot or routine before its session summary loads. */
+internal val ThreadRequest.hasSharedNote: Boolean
+    get() = this is ThreadRequest.Permission || this is ThreadRequest.Decision || this is ThreadRequest.BotWorkRequest
+
+private fun sessionRequestId(hostId: String, sessionId: String, answerKey: String): String =
+    "$hostId/$sessionId::req::$answerKey"
+
+internal fun blockingRequestDraftKey(hostId: String, sessionId: String, answerKey: String): String =
+    "blocking:${sessionRequestId(hostId, sessionId, answerKey)}"
+
 /**
  * Expands session/task/run [NeedItem]s into one [WaitingRequestEntry] per individual waiting
  * request using the `sessions.requests` snapshot and local optimistic answers.
@@ -377,7 +387,11 @@ internal fun expandWaitingRequestEntries(
 
         var addedAny = false
         for (req in waiting) {
-            val id = "${item.id}::req::${req.answerKey}"
+            val id = if (req.hasSharedNote) {
+                sessionRequestId(item.host.id, sid, req.answerKey)
+            } else {
+                "${item.id}::req::${req.answerKey}"
+            }
             if (seenIds.add(id)) {
                 val ts = open.askedAt?.get(req.id)
                     ?: open.askedAt?.get(req.answerKey)

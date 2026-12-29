@@ -385,7 +385,3 @@ class AgentInboxStore(
         const val MAX_DONE_BLOCKING_RECORDS = 50
     }
 }
-
-/** Matches the blocking item built from a session's waiting request in Overview. */
-internal fun blockingRequestDraftKey(hostId: String, sessionId: String, answerKey: String): String =
-    "blocking:$hostId/$sessionId::req::$answerKey"
