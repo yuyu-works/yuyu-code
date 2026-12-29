@@ -434,9 +434,9 @@ export function bridgeRemoteDesktopDataLane(
         channel === REMOTE_DESKTOP_VIDEO_CHANNEL
           ? new PictureWrites(
               () => request.bufferedBytes?.() ?? 0,
-              (bufferedBytes, stalled) => {
+              (bufferedBytes, stalled, startedSeq) => {
                 if (!ended && !media?.onMedia && !leaving.signal.aborted)
-                  port.send({ type: 'lane.backpressure', bufferedBytes, stalled })
+                  port.send({ type: 'lane.backpressure', bufferedBytes, stalled, startedSeq })
               },
             )
           : undefined

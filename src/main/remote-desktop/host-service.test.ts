@@ -8026,7 +8026,7 @@ describe('media controls on the video port', () => {
       handle.emitVideo(picture('key', 1))
       send({ type: 'video.ack', seq: 1 })
       handle.emitVideo(picture('delta', 2))
-      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(1600)
       handle.emitVideo(picture('delta', 3))
       handle.emitVideo(picture('key', 4))
       const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))

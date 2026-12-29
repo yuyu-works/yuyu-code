@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import {
+  encodeRemoteDesktopVideoFrame,
+  REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
+} from '@shared/remote-desktop'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import { VideoDelivery } from './video-delivery'
 
@@ -81,9 +84,9 @@ async function simulate(
         })
   const writes = new PictureWrites(
     () => 0,
-    (_, stalled) => {
+    (_, stalled, startedSeq) => {
       if (stalled) stalls++
-      if (receiver) receiver.pressure(stalled)
+      if (receiver) receiver.pressure(stalled, startedSeq)
       else if (!stalled) restart()
     },
   )
@@ -144,12 +147,15 @@ it.each([
   [400000, 16000, 300, 15, 1000],
   [1500000, 16000, 1200, 60, 1000],
   [1500000, 8000, 300, 30, 1000],
+  [120000, 8000, 150, 15, 1000],
 ])(
   'drains a %i byte key followed by %i byte deltas at %i B/ms and %i fps (RTT %s)',
   async (k, d, line, fps, rtt) => {
-    const result = await simulate(k, d, line, fps, rtt)
-    expect(result).toMatchObject({ sent: result.offered, keys: 0, stalls: 0, changes: 0 })
-    expect(result.age).toBeLessThan(2000)
+    for (const delay of rtt === undefined ? [undefined, 400] : [rtt]) {
+      const result = await simulate(k, d, line, fps, delay)
+      expect(result).toMatchObject({ sent: result.offered, keys: 0, stalls: 0, changes: 0 })
+      expect(result.age).toBeLessThan(2000)
+    }
   },
 )
 
@@ -166,6 +172,33 @@ it('backs off retries on a half-speed link', async () => {
   expect(result.keys).toBeGreaterThan(0)
   expect(result.changes).toBeGreaterThan(0)
   expect(result.changes).toBeLessThanOrEqual(3)
-  expect(result.peak).toBeLessThan(1572864)
+  expect(result.peak).toBeLessThan(REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES)
   expect(result.age).toBeLessThan(2000)
+})
+
+it('bounds outstanding writes when the encoder ignores rate requests', async () => {
+  const result = await simulate(120000, 8000, 120, 30, 230)
+  expect(result.sent).toBeGreaterThan(0)
+  expect(result.sent).toBeLessThan(result.offered)
+  expect(result.keys).toBeGreaterThan(0)
+  expect(result.peak).toBeLessThan(REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES)
+  expect(result.age).toBeLessThan(2000)
+})
+
+it('waits for the last started picture even after local writes drain', () => {
+  const key = vi.fn()
+  const receiver = new VideoDelivery(key)
+  receiver.accept(1, 41667, false, true)
+  receiver.accept(2, 41667, false)
+  receiver.accept(3, 41667, false)
+  receiver.pressure(true, 2)
+  receiver.pressure(false)
+  receiver.ack(1)
+  expect(key).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(3000)
+  receiver.ack(2)
+  expect(key).toHaveBeenCalledTimes(1)
+  expect(receiver.accept(4, 41667, false, true)).toBe(true)
+  expect(receiver.accept(5, 41667, false)).toBe(false)
+  receiver.close()
 })

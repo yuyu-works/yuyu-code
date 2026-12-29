@@ -184,8 +184,11 @@ describe('reliable picture backlog', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(Buffer.concat(received)).toEqual(Buffer.from(first.subarray(0, 1024)))
       send(Buffer.concat([first.subarray(1500), frame('delta', 2)]))
-      if (limit === 'age') await vi.advanceTimersByTimeAsync(350)
-      else for (let i = 3; i < 100; i++) send(frame('delta', i, 41_667))
+      if (limit === 'age') await vi.advanceTimersByTimeAsync(1600)
+      else {
+        send(frame('delta', 3, 1_572_864))
+        for (let i = 4; i < 100; i++) send(frame('delta', i, 41_667))
+      }
       send(frame('key', 100))
       const cursor = Uint8Array.of(7)
       control.port.send({ type: 'lane.data', data: cursor })

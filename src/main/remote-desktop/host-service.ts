@@ -1868,7 +1868,7 @@ export class RemoteDesktopHostService {
       channel === REMOTE_DESKTOP_VIDEO_CHANNEL
         ? new PictureWrites(
             () => request.bufferedBytes?.() ?? 0,
-            (_, stalled) => sink.delivery?.pressure(stalled),
+            (_, stalled, startedSeq) => sink.delivery?.pressure(stalled, startedSeq),
           )
         : undefined
     const closeWrites = (): void => {

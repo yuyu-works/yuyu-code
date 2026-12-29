@@ -8,7 +8,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
   | { type: 'lane.side'; data: Uint8Array }
-  | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean }
+  | { type: 'lane.backpressure'; bufferedBytes: number; stalled?: boolean; startedSeq?: number }
   | { type: 'lane.limits'; bitrateBps: number; fps: number }
   | { type: 'lane.rate'; bitrateBps?: number; fps?: number }
   | { type: 'lane.keyframe' }
@@ -172,7 +172,7 @@ export function connectLanePort(
       msg.bufferedBytes >= 0
     ) {
       reportedBufferedBytes = msg.bufferedBytes
-      if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled)
+      if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled, msg.startedSeq)
     } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
       notifyClosed()
     }

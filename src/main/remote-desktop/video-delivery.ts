@@ -1,23 +1,25 @@
-import {
-  REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
-  type RemoteDesktopHostToPluginControl,
-} from '@shared/remote-desktop'
+import type { RemoteDesktopHostToPluginControl } from '@shared/remote-desktop'
+import { PictureBudget } from '../../remote-host/rd-picture-writes'
 
 type Rate = Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>
-const ACK_BUDGET_MS = 350
-// After a slowdown, let a reduced-rate encoder pipeline small deltas while a
-// fixed-rate encoder must wait for the previous large picture to arrive.
-const RECOVERY_WINDOW = 16 * 1024
+const REDUCED_BITRATE = 250_000
+const HEALTHY_MS = 2000
 
 // A write can finish well before the peer sees it. A reliable stream can absorb an
 // entire credit window without reporting any socket pressure. Keep only metadata.
 export class VideoDelivery {
   private flight: { seq: number; at: number; bytes: number }[] = []
   private bytes = 0
+  private readonly budget = new PictureBudget()
+  private fastest = Infinity
+  private sampleStart = 0
+  private restoredAt = -Infinity
+  private retryAfter = HEALTHY_MS
   private blocked = false
   private draining = false
   private media = false
   private slow = false
+  private probing = false
   private healthySince?: number
   private timeout?: ReturnType<typeof setTimeout>
 
@@ -40,6 +42,7 @@ export class VideoDelivery {
 
   private clear(): void {
     clearTimeout(this.timeout)
+    this.budget.reset()
     this.flight = []
     this.bytes = 0
     this.healthySince = undefined
@@ -52,11 +55,18 @@ export class VideoDelivery {
   }
 
   private hold(): void {
+    this.probing = this.slow || this.fastest >= 1500
     this.draining = true
     this.healthySince = undefined
     if (!this.slow) {
+      // An encoder that immediately saturates the link again needs a
+      // longer low-rate interval before we try restoring full quality.
+      this.retryAfter =
+        performance.now() - this.restoredAt < 15000
+          ? Math.min(240000, Math.max(60000, this.retryAfter * 2))
+          : HEALTHY_MS
       this.slow = true
-      this.rate?.({ type: 'video.rate', bitrateBps: 250_000, fps: 10 })
+      this.rate?.({ type: 'video.rate', bitrateBps: REDUCED_BITRATE, fps: 10 })
     }
   }
 
@@ -67,36 +77,54 @@ export class VideoDelivery {
     this.requestKey()
   }
 
-  pressure(stalled: boolean): void {
+  pressure(stalled: boolean, startedSeq?: number): void {
     if (this.media || this.blocked === stalled) return
     this.blocked = stalled
     if (stalled) {
-      // The writer discarded unsent pictures. No acknowledgement can arrive for them.
+      // Only unstarted pictures were discarded. The last started one can
+      // still be behind seconds of retransmissions after local drain.
+      const last = this.flight.find((frame) => frame.seq === startedSeq)
       this.clear()
+      if (last) {
+        this.flight.push(last)
+        this.bytes = last.bytes
+      }
       this.hold()
-    } else this.resume()
+    } else this.awaitDrain()
   }
 
-  accept(seq: number, bytes: number, config: boolean): boolean {
+  private awaitDrain(): void {
+    if (!this.flight.length) return this.resume()
+    // A decoder can discard a picture without acknowledging it.
+    this.timeout = setTimeout(() => {
+      this.clear()
+      this.resume()
+    }, 8000)
+    this.timeout.unref?.()
+  }
+
+  accept(seq: number, bytes: number, config: boolean, key = false): boolean {
     if (this.media) return true
     if (this.draining) return false
     const now = performance.now()
     const first = this.flight[0]
+    if (!config) this.budget.offer(now, first?.at, this.bytes, bytes, key, true)
+    const rtt = Math.min(this.fastest, 1000)
+    const window = Math.max(16 * 1024, ((rtt + 500) * REDUCED_BITRATE) / 8000)
     if (
       first &&
-      (now - first.at >= ACK_BUDGET_MS ||
-        this.bytes + bytes > REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES ||
-        this.flight.length >= 64 ||
-        (this.slow && this.healthySince === undefined && this.bytes + bytes > RECOVERY_WINDOW))
+      (now - first.at >= this.budget.wait ||
+        this.bytes + bytes > this.budget.limit ||
+        this.flight.length >= 1024 ||
+        // Give a restart one round trip to prove it is healthy. A large
+        // key alone can exceed the entire reduced-rate window.
+        (this.slow &&
+          this.healthySince === undefined &&
+          (this.probing || now - first.at >= rtt + 500) &&
+          this.bytes + bytes > window))
     ) {
       this.hold()
-      // A decoder can discard a picture without acknowledging it. Allow a fresh
-      // key to probe again even when there will be no more encoder output.
-      this.timeout = setTimeout(() => {
-        this.clear()
-        this.resume()
-      }, 8000)
-      this.timeout.unref?.()
+      this.awaitDrain()
       return false
     }
     if (!config) {
@@ -114,13 +142,20 @@ export class VideoDelivery {
       this.bytes -= last.bytes
     }
     if (!last) return
-    if (this.slow && now - last.at < ACK_BUDGET_MS) {
+    const elapsed = now - last.at
+    if (now - this.sampleStart >= 10000) {
+      this.sampleStart = now
+      this.fastest = Infinity
+    }
+    this.fastest = Math.min(this.fastest, elapsed)
+    if (this.slow && elapsed < Math.min(1500, this.fastest + 250)) {
       this.healthySince ??= now
-      if (now - this.healthySince >= 2000) {
+      if (now - this.healthySince >= this.retryAfter) {
+        this.restoredAt = now
         this.slow = false
         this.rate?.({ type: 'video.rate' })
       }
-    }
+    } else this.healthySince = undefined
     this.resume()
   }
 }
