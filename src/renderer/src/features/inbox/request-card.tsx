@@ -4,6 +4,7 @@
 // reuse of existing thread answering helpers.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lastAgentMessageBefore, messagePreview } from './request-preview'
 import { createPortal } from 'react-dom'
 import {
   Alert02Icon,
@@ -23,10 +24,10 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
-import { approvalInputOf, commandFields } from '@shared/command-input'
+import { approvalInputOf, commandFields, showsCommandDirectory } from '@shared/command-input'
 import { botChatOfSession, isExternalBotSource } from '@shared/bots'
 import { hidesText, markHidden } from '@shared/hidden-text'
-import { isMcpToolDisplay } from '@shared/mcp-call'
+import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
   isSessionGrantOption,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -34,6 +35,7 @@ import {
 } from '@shared/permission-modes'
 import {
   askedAccessOf,
+  type ToolContent,
   type PermissionOption,
   type ToolKind,
   type ToolEntry,
@@ -54,10 +56,12 @@ import {
 } from '@renderer/features/session/entries/approval-text'
 import { answeredBy, respondToQuestions } from '@renderer/features/session/entries/helpers'
 import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
+import { WorkChangesNotice } from '@renderer/features/session/entries/work-changes-notice'
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
 import { entryKey, isOwnAnswer, pendingAnswer, requestKey } from '@renderer/lib/own-answers'
 import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
+import { setAnswerSubmitting, useAnswerSubmissions } from '@renderer/lib/use-answer-submissions'
 import {
   descriptionWords,
   isGenericRejectAlwaysOption,
@@ -74,6 +78,7 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -92,6 +97,7 @@ import {
   markRequestAnsweredOptimistic,
   openRequestSession,
   isCurrentRequest,
+  isDismissed,
   requestWasReplaced,
   requestInstance,
   useInboxRequestsStore,
@@ -113,7 +119,6 @@ export type { RequestUndoRecord }
 
 type UndoRecord = RequestUndoRecord
 
-const pendingAnswers = new Set<string>()
 function isTypingTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -295,8 +300,9 @@ export function RequestCard({
     const { entry, entryId, sessionId } = prior
     if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission) return
     const id = entry.permission.requestId
-    if (pendingAnswers.has(requestInstance(prior)) || isOwnAnswer(requestKey(id))) return
-    if (useInboxRequestsStore.getState().bySession[sessionId]?.dismissed?.has(id)) return
+    if (useAnswerSubmissions.getState().has(requestInstance(prior)) || isOwnAnswer(requestKey(id)))
+      return
+    if (isDismissed(entry, useInboxRequestsStore.getState().bySession[sessionId]?.dismissed)) return
     const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
     if (live && !isEntryWaiting(live)) {
       toast(hasAnswer(live) ? t('inbox.requests.answered') : t('inbox.requests.expired'))
@@ -708,19 +714,90 @@ function SessionLink({
 
 type Tool = ToolEntry | BotWorkRequestEntry
 
-// Use plain, marked text. Diffs, references and access lists require the full session renderer.
-function permissionDetails(entry: Tool, includeTitle = false) {
+// Keep both sides of every change in the protected text. Anything we cannot show
+// completely (including non-text attachments) still requires the session.
+function approvalPart(part: ToolContent, inPopover: boolean): string | null {
+  if (part.type === 'markdown') return part.permissionLines?.length ? null : part.markdown
+  if (inPopover) return null
+  if (part.type === 'ref') {
+    const ref = part.ref
+    return ref.kind === 'link' && ![ref.name, ref.uri].some(isHostClippedText)
+      ? `${markHidden(ref.name)} <${markHidden(ref.uri)}>`
+      : null
+  }
+  if (
+    part.type !== 'diff' ||
+    part.beforeUnknown ||
+    !part.path ||
+    isHostClippedText(part.path) ||
+    (part.hunks && (!part.hunks.length || part.oldText !== '' || part.newText !== ''))
+  )
+    return null
+  const path = markHidden(part.path)
+  const lines = [`--- ${part.oldText === null ? '/dev/null' : path}`, `+++ ${path}`]
+  for (const hunk of part.hunks ?? [part]) {
+    if (isHostClippedText(hunk.oldText) || isHostClippedText(hunk.newText)) return null
+    if (hunk.oldStart !== undefined && hunk.newStart !== undefined)
+      lines.push(`@@ -${hunk.oldStart} +${hunk.newStart} @@`)
+    if (hunk.oldText !== null) lines.push('-' + hunk.oldText.replaceAll('\n', '\n-'))
+    lines.push('+' + hunk.newText.replaceAll('\n', '\n+'))
+  }
+  return lines.join('\n')
+}
+
+// Omit only an exact duplicate. A flag, alternate destination or changed body
+// must be visible even when the agent supplied a diff.
+function repeatsFileDetails(entry: Tool): boolean {
+  if (entry.commandInput || !entry.rawInput) return false
+  const diff = entry.content?.[0]
+  if (
+    entry.toolKind === 'edit' &&
+    entry.content?.length === 1 &&
+    diff?.type === 'diff' &&
+    !diff.hunks
+  )
+    return (
+      entry.rawInput ===
+      JSON.stringify({
+        file_path: diff.path,
+        old_string: diff.oldText,
+        new_string: diff.newText,
+      })
+    )
+  if (entry.toolKind !== 'delete' || !entry.locations.length) return false
+  const fields = parseJsonToolInput(entry.rawInput)
+  if (!fields) return false
+  const nonNull = Object.entries(fields).filter(([, value]) => value !== null)
+  return (
+    nonNull.length === 1 &&
+    nonNull.every(
+      ([key, value]) =>
+        (key === 'path' || key === 'file_path') &&
+        entry.locations.some(({ path }) => path === value),
+    ) &&
+    JSON.stringify(fields) === entry.rawInput
+  )
+}
+
+function permissionDetails(entry: Tool, folder: string, inPopover = false, includeTitle = false) {
   const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
   const reason = entry.kind === 'tool' ? entry.description : entry.reason
   const input = approvalInputOf(entry)
+  const namedCall = mcpCallOf(title) !== null
   const content = entry.content ?? []
+  const parts = content.map((part) => approvalPart(part, inPopover))
+  const cwd =
+    !inPopover && !namedCall && entry.toolKind === 'execute' && !showsCommandDirectory(input)
+      ? hostPath(folder)
+      : ''
+  const redundant = !inPopover && !parts.includes(null) && repeatsFileDetails(entry)
   const lines = [
-    input,
-    entry.rawInput,
+    ...(redundant ? [] : [input, entry.rawInput]),
+    cwd && `cwd: ${markHidden(cwd)}`,
     ...entry.locations.map(({ path, line }) =>
       line === undefined ? markHidden(path) : `${markHidden(path)}:${line}`,
     ),
-    ...content.map((part) => (part.type === 'markdown' ? part.markdown : null)),
+    ...parts,
     entry.permission?.reason,
     reason,
   ].filter((v): v is string => Boolean(v))
@@ -733,7 +810,7 @@ function permissionDetails(entry: Tool, includeTitle = false) {
       command.length > 0 &&
       command.every((arg) => typeof arg === 'string'))
   const incomplete =
-    (entry.toolKind === 'execute' && !hasCommand) ||
+    (entry.toolKind === 'execute' && !hasCommand && !namedCall) ||
     (entry.toolKind === 'delete' && !input && !entry.locations.length) ||
     entry.permission?.commandPreview !== undefined ||
     (entry.kind === 'tool'
@@ -741,20 +818,31 @@ function permissionDetails(entry: Tool, includeTitle = false) {
       : Boolean(entry.permission?.clippedDetails?.length)) ||
     hasOmittedWorkChanges(entry) ||
     entry.locations.some((loc) => isHostClippedText(loc.path)) ||
-    content.some((part) => part.type !== 'markdown') ||
-    [title, ...lines].some(isHostClippedText)
+    parts.includes(null) ||
+    [title, cwd, input, entry.rawInput, ...lines].some(isHostClippedText)
   const full = [title, ...new Set(lines)].join('\n')
-  const tooLong = full.length > 64 * 1024
+  // The host preserves the entire command and directory even when extras are clipped.
+  const tooLong =
+    full.length > 64 * 1024 &&
+    (inPopover || namedCall || entry.toolKind !== 'execute' || !hasCommand)
   const hidden =
-    !tooLong && (hasMarkedHiddenLines(full) || entry.locations.some(({ path }) => hidesText(path)))
+    !tooLong &&
+    (hasMarkedHiddenLines(full) ||
+      hidesText(cwd) ||
+      entry.locations.some(({ path }) => hidesText(path)))
   // The inbox heading names the tool kind, but only the original title may name the target.
-  if (includeTitle) lines.unshift(title)
+  if (includeTitle || namedCall) lines.unshift(title)
   return {
     title,
     body: tooLong ? '' : markHiddenLines([...new Set(lines)].join('\n')),
     incomplete: incomplete || tooLong || title.length > 512,
     hidden,
-    needsReview: hidden || full.length > 240 || full.split('\n').length > 5,
+    needsReview:
+      hidden ||
+      namedCall ||
+      content.some((part) => part.type !== 'markdown') ||
+      full.length > 240 ||
+      full.split('\n').length > 5,
   }
 }
 
@@ -809,6 +897,7 @@ export function EntryRequestBody(props: EntryRequestProps) {
 
 function WorkTarget({ item, entry }: { item: InboxEntryItem; entry: BotWorkRequestEntry }) {
   const { t } = useTranslation('overview')
+  const work = item.workSummary
   const hostName = useHostName()
   const computer = item.workSummary
     ? hostName(item.hostId)
@@ -821,9 +910,14 @@ function WorkTarget({ item, entry }: { item: InboxEntryItem; entry: BotWorkReque
       : t('inbox.requests.unknownWorkProject')
   const label = t('inbox.requests.workTarget', { computer: markHidden(computer), project })
   return (
-    <p className="k-ib-note mb-2 wrap-anywhere" dir="auto" title={label}>
-      {label}
-    </p>
+    <>
+      <p className="k-ib-note mb-2 wrap-anywhere" dir="auto" title={label}>
+        {label}
+      </p>
+      {work && hasOmittedWorkChanges(entry) && (
+        <WorkChangesNotice onOpen={() => openSession(work.id, work.projectPath)} />
+      )}
+    </>
   )
 }
 
@@ -870,6 +964,20 @@ function RequestContent(props: EntryRequestProps) {
     return <SessionLink title={item.title} open={open} />
   const permission = entry.permission
   const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
+  // Older agents can send a directly named MCP call as an execute request.
+  // Only its full, unambiguous argument object can be reviewed outside the session.
+  const call = mcpCallOf(title)
+  const namedCall =
+    !props.inPopover &&
+    item.requestKind === 'permission' &&
+    entry.kind === 'tool' &&
+    entry.toolKind === 'execute' &&
+    call?.direct &&
+    call.server.toLowerCase() !== KETTU_SERVER &&
+    /^[\w.-]+$/.test(call.server) &&
+    /^[\w.-]+$/.test(call.tool) &&
+    !entry.commandInput &&
+    parseJsonToolInput(entry.rawInput) !== null
   if (
     permission.mustAsk ||
     permission.autoReview?.decision === 'escalated' ||
@@ -878,7 +986,7 @@ function RequestContent(props: EntryRequestProps) {
     permission.mcpTool ||
     permission.displayMcpTool ||
     permission.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID) ||
-    isMcpToolDisplay({ title, rawInput: entry.rawInput }) ||
+    (isMcpToolDisplay({ title, rawInput: entry.rawInput }) && !namedCall) ||
     askedAccessOf(entry) !== null ||
     (item.requestKind !== 'permission' && item.requestKind !== 'question')
   ) {
@@ -887,8 +995,32 @@ function RequestContent(props: EntryRequestProps) {
   return <AnswerBody key={requestInstance(item)} {...props} onClose={open} tool={entry} />
 }
 
+function RequestContext({ item }: { item: InboxEntryItem }) {
+  const { t } = useTranslation('overview')
+  const previous = useThreadsStore(
+    (s) =>
+      lastAgentMessageBefore(s.replicas[item.sessionId]?.state, item.entryId) ??
+      (item.workSummary &&
+        lastAgentMessageBefore(s.replicas[item.workSummary.id]?.state, item.entryId)),
+  )
+  const text = useMemo(
+    () => previous && messagePreview(previous, t('inbox.codeBlock')),
+    [previous, t],
+  )
+  if (!text) return null
+  return (
+    <blockquote className="k-ib-note">
+      <span>{t('inbox.itJustSaid')}</span>
+      <p className="line-clamp-3 wrap-anywhere" dir="auto">
+        {markHiddenLines(text)}
+      </p>
+    </blockquote>
+  )
+}
+
 function AnswerBody({
   item,
+  inPopover,
   ts,
   tool,
   omitQuestionHeading,
@@ -919,11 +1051,13 @@ function AnswerBody({
   const [ime] = useState(createImeCompositionGuard)
   const ownInputRef = useRef<HTMLInputElement>(null)
   const [allowPause] = useState(() => new AnswerPause())
-  const [reviewed, setReviewed] = useState<Tool | null>(null)
+  const [reviewed, setReviewed] = useState<ReturnType<typeof permissionDetails> | null>(null)
   useEffect(() => () => allowPause.end(), [allowPause])
+  const target = item.workSummary ?? item.summary
+  const folder = target.scratch && !target.worktree ? '' : sessionFolder(target)
   const details = useMemo(
-    () => tool && permissionDetails(tool, preferToolNameHeading),
-    [tool, preferToolNameHeading],
+    () => tool && permissionDetails(tool, folder, inPopover, preferToolNameHeading),
+    [tool, folder, inPopover, preferToolNameHeading],
   )
   const q = permission?.questions?.length === 1 ? permission.questions[0] : null
   const single =
@@ -954,14 +1088,21 @@ function AnswerBody({
     !once.description &&
     !once.descriptionTemplate
   const deny =
-    options.find((o) => o.kind === 'reject_once' && unique(o)) ??
-    options.find((o) => o.kind === 'reject_always' && unique(o))
-  const needsReview = (details?.needsReview || risk !== 'safe') && reviewed !== tool
+    options.find((o) => o.kind === 'reject_once' && unique(o) && !isSessionGrantOption(o.id)) ??
+    options.find((o) => o.kind === 'reject_always' && unique(o) && !isSessionGrantOption(o.id))
+  const needsReview = (details?.needsReview || risk !== 'safe') && reviewed !== details
   const canAllow = plain && details && !details.incomplete && !needsReview && plainOnce && once
 
   const instance = requestInstance(item)
+  const pendingElsewhere = useAnswerSubmissions((s) => s.has(instance)) && !busy
   const submit = async (send: () => Promise<unknown>, label: string, optionId?: string) => {
-    if (busy || settled || pendingAnswers.has(instance) || pageIsKept(item.sessionId)) return
+    if (
+      busy ||
+      settled ||
+      useAnswerSubmissions.getState().has(instance) ||
+      pageIsKept(item.sessionId)
+    )
+      return
     if (
       decisionEntry &&
       pendingAnswer(entryKey(item.sessionId, item.entryId), decisionEntry.version)
@@ -972,7 +1113,7 @@ function AnswerBody({
       refreshSessionRequests(item.sessionId)
       return
     }
-    pendingAnswers.add(instance)
+    setAnswerSubmitting(instance, true)
     const edit = useInboxUiStore.getState().draftEdits[draftKey]
     onSending?.(true, instance)
     setBusy(true)
@@ -1001,7 +1142,8 @@ function AnswerBody({
         decision: decided,
         hostIds: [hostOfSession(item.summary), item.hostId],
       })
-      if (permission) dismissStaleRequest(item.sessionId, item.entryId, permission.requestId)
+      if (permission)
+        dismissStaleRequest(item.sessionId, item.entryId, permission.requestId, permission.version)
       else {
         markRequestAnsweredOptimistic(
           item.sessionId,
@@ -1021,10 +1163,15 @@ function AnswerBody({
             : t('inbox.requests.expired')
         setSettled(message)
         toast(message)
-        dismissStaleRequest(item.sessionId, item.entryId, permission?.requestId)
+        dismissStaleRequest(
+          item.sessionId,
+          item.entryId,
+          permission?.requestId,
+          permission?.version,
+        )
       } else toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
-      pendingAnswers.delete(instance)
+      setAnswerSubmitting(instance, false)
       onSending?.(false, instance)
       setBusy(false)
     }
@@ -1035,7 +1182,7 @@ function AnswerBody({
     permission &&
     submit(
       () =>
-        respondToQuestions(item.sessionId, permission.requestId, [
+        respondToQuestions(item.sessionId, permission, [
           index === null
             ? { question: 0, choices: [], text: label }
             : { question: 0, choices: [index] },
@@ -1077,6 +1224,7 @@ function AnswerBody({
         event.shiftKey ||
         ime.isComposingKeyDown(event) ||
         busy ||
+        pendingElsewhere ||
         settled
       )
         return
@@ -1123,8 +1271,16 @@ function AnswerBody({
     return () => window.removeEventListener('keydown', keydown)
   })
   if (settled) return <p role="status">{settled}</p>
+  if (pendingElsewhere && !(single && ownText)) {
+    return (
+      <div aria-busy="true">
+        <Skeleton className="h-4 w-48" />
+      </div>
+    )
+  }
   if (single) {
     const allowsText = q.allowsText || q.options.length === 0
+    const options = pendingElsewhere ? [] : q.options
     return (
       <div ref={cardRef} tabIndex={-1}>
         {!omitQuestionHeading && (
@@ -1133,7 +1289,7 @@ function AnswerBody({
           </p>
         )}
         <div ref={OPTS_GLIDE} className="k-ib-opts">
-          {q.options.map((opt, idx) => {
+          {options.map((opt, idx) => {
             const parsed = splitRecommendedOption(opt.label)
             return (
               <button
@@ -1327,7 +1483,7 @@ function AnswerBody({
           {details.hidden && <p className="k-ib-note">{t('inbox.requests.hidden')}</p>}
           {details.body && (
             <code className="k-ib-ask__code" data-selectable="">
-              {needsReview ? details.body.slice(0, 180) : details.body}
+              {needsReview && !details.incomplete ? details.body.slice(0, 180) : details.body}
             </code>
           )}
           {details.incomplete && (
@@ -1342,7 +1498,7 @@ function AnswerBody({
               className="k-ib-btn"
               onClick={() => {
                 allowPause.start(null)
-                setReviewed(tool)
+                setReviewed(details)
                 const root = cardRef.current
                 const card =
                   root?.closest<HTMLElement>('[data-kettu-region="request-card"]') ?? root
@@ -1352,6 +1508,7 @@ function AnswerBody({
               {t('inbox.requests.reveal')}
             </button>
           )}
+          {!inPopover && <RequestContext item={item} />}
           {!details.incomplete &&
             !destructive &&
             inSession.map((o) => (

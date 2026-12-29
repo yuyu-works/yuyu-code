@@ -1558,6 +1558,21 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
       expect(texts(await openWindow())).toEqual(['three', 'two'])
     })
 
+    it('does not clear drafts added in another window before the storage event arrives', async () => {
+      const a = await openWindow()
+      a.stashPrompt(input('one', 'first'), 1_000)
+      a.stashPrompt(input('one', 'second'), 2_000)
+      const undo = await import('./stash-undo')
+      const b = await openWindow()
+      b.stashPrompt(input('one', 'new'), 3_000)
+      expect(texts(a)).toEqual(['second', 'first'])
+
+      undo.clearStashedPromptEntriesForScope('one')
+      expect(texts(await openWindow())).toEqual(['new'])
+      undo.undoStashRemoval('one')
+      expect(texts(await openWindow())).toEqual(['new', 'second', 'first'])
+    })
+
     it("merges another window's stash with changes storage refused here", async () => {
       const a = await openWindow()
       const taken = a.stashPrompt(input('one', 'taken'), 1_000)

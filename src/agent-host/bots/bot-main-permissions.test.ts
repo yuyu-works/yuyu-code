@@ -3218,6 +3218,57 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(hClosed.sessions.starterRank(mainId)).toBe(4)
   })
 
+  it.each(['accept-edits', 'auto'] as const)(
+    'keeps remote routine work within %s when the agent has no native tiers (#13479)',
+    async (permissionMode) => {
+      const agentId = 'opencode'
+      const first = createHarness({ agentId })
+      await first.sessions.load()
+      const { id } = await first.sessions.create({
+        agentId,
+        projectPath: projectDir,
+        prompt: [{ type: 'text', text: 'Update the weekly report' }],
+        title: 'Remote routine',
+        scope: { level: 'commands', web: false },
+        permissionMode,
+        bot: {
+          botId: 'bot-routine',
+          role: 'work',
+          requestId: 'req-remote-report',
+          homeHostId: 'home-mac',
+          botName: 'Routine Bot',
+          botHandle: 'routine-bot',
+          sourceKind: 'routine',
+        },
+      })
+      await vi.waitFor(() => expect(first.sessions.summary(id).status).toBe('ready'))
+      const answer = async (h: typeof first, request: PermissionRequest) => {
+        const abort = new AbortController()
+        const pending = h.getTarget()!.requestPermission(request, abort.signal)
+        if (!h.sessions.summary(id).permissionCount) return pending
+        abort.abort(new Error('test cleanup'))
+        await pending.catch(() => {})
+        return 'waits'
+      }
+      const inside = path.join(projectDir, 'report.md')
+      const outside = path.join(workspaceDir, 'other.md')
+      const once = { optionId: 'allow-once' }
+      expect(await answer(first, makeToolPermissionRequest('edit', 'edit', [inside]))).toEqual(once)
+      const run = makeToolPermissionRequest('run', 'execute', [], 'python3 export.py')
+      expect(await answer(first, run)).toEqual(permissionMode === 'auto' ? once : 'waits')
+      const other = makeToolPermissionRequest('other', 'edit', [outside])
+      expect(await answer(first, other)).toBe('waits')
+      first.sessions.shutdown()
+      await first.sessions.flush()
+
+      const next = createHarness({ agentId })
+      await next.sessions.load()
+      await next.sessions.open(id)
+      const again = makeToolPermissionRequest('again', 'edit', [inside])
+      expect(await answer(next, again)).toEqual(once)
+    },
+  )
+
   it('launches trusted routine bot_work in native full/auto/accept-edits modes locally and remotely while keeping outside-held routines scoped (#13479)', async () => {
     const claudeMode: ConfigOption = {
       id: 'mode',

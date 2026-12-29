@@ -60,6 +60,7 @@ import {
 } from '@renderer/features/inbox/request-actions'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
+import { stopOverviewItem, useStopping } from './overview-round'
 import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
 import { formatInboxDuration, formatInboxTime } from '@renderer/features/inbox/time-format'
 import { quickArchiveSession } from '@renderer/features/sidebar/archive-with-undo'
@@ -346,10 +347,11 @@ export function OverviewDetailPane({
     openSession(sessionSummary.id, sessionSummary.projectPath)
   }
 
+  const stopping = useStopping(item.key)
   const handleStopSession = async () => {
     if (!sessionSummary) return
     try {
-      await host('sessions.cancel', { sessionId: sessionSummary.id })
+      await stopOverviewItem(item)
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     }
@@ -940,7 +942,7 @@ export function OverviewDetailPane({
             task={taskSummary}
             view={taskView}
             selectedStepId={activeStepId ?? ''}
-            canStop={item.canStop}
+            canStop={item.canStop && !stopping}
             onRequestStop={() => onRequestStop(item)}
           />
         )}
@@ -972,6 +974,7 @@ export function OverviewDetailPane({
               <button
                 type="button"
                 className="k-ov-stop-btn"
+                disabled={stopping}
                 onClick={() => void handleStopSession()}
               >
                 {t('overview.actions.stop')}

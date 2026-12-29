@@ -116,7 +116,12 @@ import {
   waitsForNewChat,
 } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
-import { botWorkTrees, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
+import {
+  botWorkTrees,
+  sessionTitle,
+  useSessionsStore,
+  type SessionNode,
+} from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
@@ -1756,12 +1761,17 @@ function BotSubChats({
   ) => {
     const summary = chat.sessionId ? chatSummaries[chat.sessionId] : undefined
     const isDefault = defaultChat?.id === chat.id
-    // The main chat keeps its role label unless the user explicitly renamed it.
-    const title = isDefault
-      ? chat.titleManuallySet && chat.title
-        ? chat.title
-        : t('chats.main')
-      : titleOf(chat)
+    // Older hosts sometimes copied a dispatched task's title onto its originating chat.
+    const taskTitle =
+      isDefault &&
+      !chat.titleManuallySet &&
+      work.some(
+        ({ request, summary }) =>
+          request?.source.kind === 'main' &&
+          request.source.sessionId === chat.sessionId &&
+          sessionTitle(summary) === chat.title,
+      )
+    const title = isDefault && (!chat.title || taskTitle) ? t('chats.main') : titleOf(chat)
     const selected = viewing && activeChatId === chat.id
     const isWaiting =
       (summary?.permissionCount ?? 0) > 0 ||

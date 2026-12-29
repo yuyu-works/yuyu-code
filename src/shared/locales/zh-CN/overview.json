@@ -157,6 +157,7 @@
     },
     "stopDialog": {
       "singleFlowTitle": "停止工作流「{{title}}」？",
+      "singleFlowNoBranch": "正在做的步骤会停下，工作流无法继续。各步骤的会话都会保留。",
       "singleFlowBody": "正在做的步骤会停下，停下后不能恢复；各步骤的会话、工作树和分支都留着。",
       "singleSessionTitle": "停止「{{title}}」？",
       "manyTitle_other": "停止这 {{count}} 件？",
@@ -166,6 +167,18 @@
       "keepGoing": "继续做"
     },
     "toast": {
+      "refresh": "刷新总览",
+      "archiveNotices": "归档通知",
+      "refreshed": "总览已刷新",
+      "refreshPartial": "部分内容已刷新，未能刷新「{{hosts}}」。",
+      "refreshFailed": "未能刷新「{{hosts}}」。",
+      "archiveDone": "已归档 {{count}} 条通知。",
+      "archivePartial": "已归档 {{count}} 条，「{{hosts}}」上的通知归档失败。",
+      "archiveFailed": "「{{hosts}}」上的通知归档失败。",
+      "undoPartial": "已恢复 {{done}} 项，共 {{total}} 项。",
+      "undoFailed": "未能恢复已归档的项目。",
+      "restored": "所选项目已全部恢复。",
+      "stopped": "已停止「{{title}}」。",
       "roundChanged": "「{{names}}」的轮次已变，已跳过。请核对后再操作。",
       "sent": "已发送",
       "partialStopFailed": "停下了 {{done}}/{{total}} 件，未成功：{{names}}",
@@ -173,6 +186,8 @@
     }
   },
   "inbox": {
+    "itJustSaid": "它刚才说",
+    "codeBlock": "一段代码",
     "title": "收件箱",
     "groups": {
       "waiting": "等你",

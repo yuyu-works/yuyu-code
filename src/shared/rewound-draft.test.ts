@@ -138,6 +138,28 @@ describe('rewound draft metadata round-trip', () => {
     })
   })
 
+  it('round-trips full metadata (quotes, model mentions, session mentions, delegate target) and delegate-only empty text', () => {
+    // Older v1 drafts have no host mentions, even when the delegate is remote.
+    const text = `[[quote:${QUOTE_1.id}]] ask [[model:${MODEL_1.id}]] about [[session:${SESSION_1.id}]]`
+    const metadata = {
+      quotes: [QUOTE_1],
+      modelMentions: [MODEL_1],
+      sessionMentions: [SESSION_1],
+      delegateTarget: DELEGATE_1,
+    }
+    const payload = JSON.stringify({ v: 1, ...metadata })
+    const legacy = `<kettu-rewound-draft>${payload}</kettu-rewound-draft>`
+    const expected = { text, ...metadata, hostMentions: [] }
+    expect(splitRewoundDraftMetadata(`${text}\n\n${legacy}`)).toEqual(expected)
+    const encoded = formatRewoundDraftMetadata(text, metadata)
+    expect(encoded).not.toContain('"hostMentions"')
+    expect(splitRewoundDraftMetadata(encoded)).toEqual(expected)
+
+    const delegateOnly = formatRewoundDraftMetadata('', { delegateTarget: DELEGATE_1 })
+    expect(delegateOnly).not.toContain('"hostMentions"')
+    expect(splitRewoundDraftMetadata(delegateOnly)?.text).toBe('')
+  })
+
   it('round-trips full metadata (quotes, model mentions, host mentions, session mentions, delegate target) and delegate-only empty text', () => {
     const text = `[[quote:${QUOTE_1.id}]] ask [[model:${MODEL_1.id}]] on [[host:${HOST_1.id}]] about [[session:${SESSION_1.id}]]`
     const encoded = formatRewoundDraftMetadata(text, {

@@ -60,6 +60,7 @@ import {
 import type { WorkspaceWhere } from '@shared/worktree-workspace'
 import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
+import { setAnswerSubmitting, useAnswerSubmissions } from '@renderer/lib/use-answer-submissions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { namedModelLine } from '@renderer/features/agents/model-origins'
 import { useModelLine } from '@renderer/features/agents/model-line'
@@ -471,6 +472,8 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
   const overviewAnswer = useOverviewAnswerObserver()
   const scope = useHostScope()
   const paneId = usePane()?.paneId ?? null
+  const submission = JSON.stringify(['suggestion', scope.hostId, card.sessionId, card.id])
+  const submitting = useAnswerSubmissions((s) => s.has(submission))
   const summary = useSessionsStore((s) => s.byId[card.sessionId])
   const archived = useSessionsStore((s) => sessionArchived(s.byId, card.sessionId))
   const kept = useKeptPage(card.sessionId)
@@ -615,7 +618,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
   const answerWith = async (
     kind: 'start' | 'decline' | 'another' | 'save' | 'not_save' | 'revoke',
   ) => {
-    if (pageIsKept(card.sessionId)) return
+    if (pageIsKept(card.sessionId) || useAnswerSubmissions.getState().has(submission)) return
     setError(null)
     const stepModel: TaskStepModelPolicy | undefined =
       kind !== 'start'
@@ -646,6 +649,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
           )
         : undefined
     if (kind === 'revoke') setRevoking(true)
+    setAnswerSubmitting(submission, true)
     try {
       const language = kind === 'start' ? i18n.language || undefined : undefined
       const sendBreaker = kind === 'start' && breakerState.touched
@@ -688,6 +692,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
       setError(errorMessage(caught))
       throw caught
     } finally {
+      setAnswerSubmitting(submission, false)
       if (kind === 'revoke') setRevoking(false)
     }
   }
@@ -795,7 +800,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
               noWorktreeRepos ||
               (stepModelState.mode === 'locked' && !lockedPick))
           }
-          hideActions={starting}
+          hideActions={starting || submitting}
           onApprove={() => answerWith(save ? 'save' : 'start')}
           onDeny={() => void answerWith(save ? 'not_save' : 'decline').catch(() => undefined)}
           preview={

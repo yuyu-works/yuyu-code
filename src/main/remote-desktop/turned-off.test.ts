@@ -215,6 +215,32 @@ describe('permissions while Remote Desktop is off', () => {
     }
   })
 
+  it('reuses the helper for consecutive checks and prompts while a window is connected', async () => {
+    const h = await setUp()
+    const close = vi.fn()
+    h.service.connectComputerLiveGate({
+      close,
+      onClose: vi.fn(),
+      onMessage: vi.fn(),
+      send: vi.fn(),
+    })
+    expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({
+      enabled: true,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+    expect(await h.service.handleRequest(LOCAL, REQUEST, permission)).toMatchObject({
+      permissions: { screenRecording: false, accessibility: true },
+    })
+    expect(h.spawnProcess).toHaveBeenCalledTimes(1)
+    expect(h.received).toEqual(['kettu.handshake', 'rd.probe', 'rd.requestPermission'])
+    expect(close).not.toHaveBeenCalled()
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(h.received.at(-1)).toBe('quit')
+  })
+
   it('checks and asks as before while it is on, exiting when idle after each probe', async () => {
     const h = await setUp()
     expect(await h.service.handleRequest(LOCAL, PROBE, {})).toMatchObject({

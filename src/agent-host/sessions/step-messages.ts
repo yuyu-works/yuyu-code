@@ -163,7 +163,8 @@ export class StepMessages {
     })
   }
 
-  private putBack(live: Live, turn: Turn, items: HeldItem[]): void {
+  /** Restore the original channel and sender, including after a late confirmed withdrawal. */
+  putBack(live: Live, turn: Turn, items: HeldItem[]): void {
     const entries = new Set(items.map(({ entryId }) => entryId))
     turn.reportEntryIds = turn.reportEntryIds?.filter((id) => !entries.has(id))
     const { order } = live.thread

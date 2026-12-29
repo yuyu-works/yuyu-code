@@ -579,9 +579,15 @@ export function clearStashedPromptsForScope(scopeKey: string): {
   removed: StashedPrompt[]
   persisted: boolean
 } {
+  // A second window can add drafts before its storage event reaches the menu.
+  // Remove only entries shown here that still belong to this scope after the reread.
+  const shown = new Set(stashedPromptsForScope(scopeKey).map((item) => item.id))
   const current = latestItems()
-  const { remaining, removed } = partitionClearStashedPromptsForScope(current, scopeKey)
+  const { removed: eligible } = partitionClearStashedPromptsForScope(current, scopeKey)
+  const removed = eligible.filter((item) => shown.has(item.id))
   if (removed.length === 0) return { removed: [], persisted: true }
+  const clearing = new Set(removed)
+  const remaining = current.filter((item) => !clearing.has(item))
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
   if (!persisted) return { removed: [], persisted: false }
   commitItems(kept, persisted)

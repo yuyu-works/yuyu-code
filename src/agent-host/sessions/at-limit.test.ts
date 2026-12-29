@@ -197,6 +197,7 @@ interface PlanLimitNoticeRecord {
 }
 
 async function createHarness(opts: {
+  signedInId?: () => string
   dir?: string
   initialNow?: number
   settings?: Partial<HostSettings>
@@ -289,6 +290,7 @@ async function createHarness(opts: {
     const conn: Partial<AgentConnection> = {
       isClosed: false,
       hiddenSessions: false,
+      cancel: async () => {},
       unregister: () => {},
       closeSession: async () => {},
       reopen: () => {},
@@ -362,6 +364,9 @@ async function createHarness(opts: {
       capabilities: { steering: false, context: false, rewind: false },
       version: '1.0.0',
       signIn: 'signed-in',
+      account: opts.signedInId
+        ? { kind: 'account', id: opts.signedInId(), email: null, label: 'Test plan' }
+        : undefined,
       limits: limitsByAgent.get(id) ?? [],
     }) as unknown as AgentStatus
 
@@ -388,8 +393,15 @@ async function createHarness(opts: {
   }
 
   const ensureReady = vi.fn(async (id: AgentId) => runtimes.get(id))
+  const addAlert = vi.fn()
   const sessions = new SessionManager({
     platform: 'darwin',
+    agentInbox: {
+      hasTurnItem: () => false,
+      blobHashesForSession: () => new Set(),
+      removeForSessions: () => {},
+      add: addAlert,
+    },
     limitAccount: opts.limitAccount ?? (() => null),
     agents: {
       has: (id: AgentId) => runtimes.has(id),
@@ -487,6 +499,8 @@ async function createHarness(opts: {
     dir,
     repoDir,
     sessions,
+    runtimes,
+    addAlert,
     prompts,
     planLimitNotices,
     errorAttentions,
@@ -962,6 +976,278 @@ describe('per-agent atLimit host behavior', () => {
     h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
     await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
     expect(h.prompts).toHaveLength(2)
+  })
+
+  const quotaError = () => new AgentRequestError('agent_error', "You've hit your usage limit.")
+
+  const configs = { [CLAUDE_ALT]: claudeConfig({ model: 'claude-sonnet-4-6' }) }
+
+  async function waitingForRetry(signedInId?: () => string) {
+    vi.useFakeTimers()
+    const h = await createHarness({
+      configs,
+      signedInId,
+      settings: { atLimit: { [CLAUDE_ALT]: { mode: 'wait' } } },
+    })
+    const { id } = await h.sessions.create({ agentId: CLAUDE_ALT, projectPath: h.repoDir })
+    h.failNext(CLAUDE_ALT, quotaError())
+    await h.sessions.prompt(id, [{ type: 'text', text: 'Start work' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + 30 * MIN)
+    expect(h.planLimitNotices).toHaveLength(1)
+    return { h, id }
+  }
+
+  it.each(['stop', 'archive', 'message', 'disable'] as const)(
+    'cancels the provisional timer on %s before it can wake the session',
+    async (action) => {
+      const { h, id } = await waitingForRetry()
+      const wake = vi.spyOn(h.sessions, 'continueSession')
+      if (action === 'stop') await h.sessions.cancelContinue(id)
+      if (action === 'archive') await h.sessions.archive(id)
+      if (action === 'disable') {
+        const previous = h.updateSettings({ atLimit: { [CLAUDE_ALT]: { mode: 'stop' } } })
+        h.sessions.atLimitSettingChanged(previous)
+      }
+      if (action === 'message') {
+        await h.sessions.queue(id, [{ type: 'text', text: 'New instruction' }])
+        await vi.advanceTimersByTimeAsync(0)
+        expect(h.sessions.summary(id).lastTurn?.reason).toBe('end_turn')
+        expect(h.prompts[1]?.text).toContain('New instruction')
+      } else {
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+      }
+      h.advanceClock(HOUR)
+      await vi.advanceTimersByTimeAsync(HOUR)
+      expect(wake).not.toHaveBeenCalled()
+      expect(h.prompts).toHaveLength(action === 'message' ? 2 : 1)
+    },
+  )
+
+  it.each(['sign-in', 'model'] as const)(
+    'does not use a changed %s for a scheduled retry',
+    async (change) => {
+      let account = 'first'
+      const { h, id } = await waitingForRetry(() => account)
+      if (change === 'sign-in') account = 'second'
+      else await h.sessions.setConfigOption(id, 'model', 'claude-opus-4-6')
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      expect(h.prompts).toHaveLength(1)
+      expect(h.sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+    },
+  )
+
+  it('does not resume a saved wait under another login after restarting', async () => {
+    const { h, id } = await waitingForRetry(() => 'first')
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    const second = await createHarness({
+      configs,
+      dir: h.dir,
+      storedThreads: h.storedThreads,
+      signedInId: () => 'second',
+      initialNow: BASE_NOW + 5 * MIN,
+    })
+    second.advanceClock(25 * MIN)
+    await vi.advanceTimersByTimeAsync(25 * MIN)
+    await vi.waitFor(() => expect(second.sessions.summary(id).lastTurn?.continuesAt).toBeNull())
+    expect(second.prompts).toEqual([])
+  })
+
+  it.each(['waiting', 'cancelled'] as const)(
+    'allows an explicit retry under the new login while the timer is %s',
+    async (state) => {
+      let account = 'first'
+      const { h, id } = await waitingForRetry(() => account)
+      account = 'second'
+      if (state === 'cancelled') {
+        h.advanceClock(30 * MIN)
+        await vi.advanceTimersByTimeAsync(30 * MIN)
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+      }
+      await h.sessions.retry(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.prompts).toHaveLength(2)
+      expect(h.sessions.summary(id).lastTurn?.reason).toBe('end_turn')
+      h.advanceClock(HOUR)
+      await vi.advanceTimersByTimeAsync(HOUR)
+      expect(h.prompts).toHaveLength(2)
+    },
+  )
+
+  it('rechecks the login when the agent reconnects for a scheduled attempt', async () => {
+    let account = 'first'
+    const { h, id } = await waitingForRetry(() => account)
+    await h.sessions.close(id)
+    h.ensureReady.mockImplementationOnce(async (agentId) => {
+      account = 'second'
+      return h.runtimes.get(agentId)
+    })
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() => expect(account).toBe('second'))
+    await vi.waitFor(() => expect(h.sessions.summary(id).lastTurn?.reason).toBe('cancelled'))
+    expect(h.prompts).toHaveLength(1)
+  })
+
+  it('does not issue another routine alert on the same failed retry', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({})
+    h.failNext(CLAUDE_ID, quotaError(), quotaError())
+    const { id } = await h.sessions.createRun({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      prompt: 'Refresh the report',
+      routine: { routineId: 'reports', runId: 'run', trigger: 'schedule', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.addAlert).toHaveBeenCalledTimes(1)
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(h.now() + 30 * MIN)
+    expect(h.addAlert).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps one alert and one notice across a failed reconnect and the next attempt', async () => {
+    const { h, id } = await waitingForRetry()
+    await h.sessions.close(id)
+    h.ensureReady.mockRejectedValueOnce(quotaError())
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() =>
+      expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + HOUR),
+    )
+    expect(h.prompts).toHaveLength(1)
+    h.failNext(CLAUDE_ALT, quotaError())
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(h.errorAttentions).toEqual([])
+    expect(h.planLimitNotices).toHaveLength(1)
+    const entries = await h.entriesOf(id)
+    expect(entries.filter((e) => e.kind === 'notice' && e.cause === 'turn_failed')).toHaveLength(1)
+    expect(entries.filter((e) => e.kind === 'user')).toHaveLength(1)
+  })
+
+  it.each(['connected', 'reopened'] as const)(
+    'keeps an undelivered user prompt during quota retries (%s)',
+    async (state) => {
+      vi.useFakeTimers()
+      const h = await createHarness({ configs })
+      const { id } = await h.sessions.create({ agentId: CLAUDE_ALT, projectPath: h.repoDir })
+      await h.sessions.prompt(id, [{ type: 'text', text: 'First turn' }])
+      await vi.advanceTimersByTimeAsync(0)
+      await h.sessions.close(id)
+      h.ensureReady.mockRejectedValueOnce(quotaError()).mockRejectedValueOnce(quotaError())
+      await h.sessions.prompt(id, [{ type: 'text', text: 'New work after reconnect' }])
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + 30 * MIN),
+      )
+      const ordinary = h.errorAttentions.length
+      if (state === 'reopened') await h.sessions.close(id)
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + HOUR),
+      )
+      expect(h.errorAttentions).toHaveLength(ordinary)
+      expect(h.planLimitNotices).toHaveLength(1)
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+      expect(h.prompts[1]?.text).toContain('New work after reconnect')
+      expect((await h.entriesOf(id)).filter((e) => e.kind === 'user')).toHaveLength(2)
+    },
+  )
+
+  it('does not rearm a stopped retry when a late quota error arrives', async () => {
+    const { h, id } = await waitingForRetry()
+    const pending = Promise.withResolvers<PromptResult>()
+    const prompt = vi
+      .spyOn(h.runtimes.get(CLAUDE_ALT)!.connection, 'prompt')
+      .mockReturnValueOnce(pending.promise)
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    expect(prompt).toHaveBeenCalledTimes(1)
+    const stopping = h.sessions.cancel(id)
+    pending.reject(quotaError())
+    await stopping
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(id).lastTurn?.reason).toBe('cancelled')
+    h.advanceClock(HOUR)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(prompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces a provisional timer when a retry supplies a time without notifying twice', async () => {
+    const { h, id } = await waitingForRetry()
+    h.failNext(
+      CLAUDE_ALT,
+      new AgentRequestError('agent_error', "You've hit your usage limit. Try again in 45 minutes."),
+    )
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(h.now() + 45 * MIN)
+    expect(h.planLimitNotices).toHaveLength(1)
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    expect(h.prompts).toHaveLength(2)
+  })
+
+  it('keeps the original retry deadline and notification across a restart', async () => {
+    const { h: first, id } = await waitingForRetry()
+    first.sessions.shutdown()
+    await first.sessions.flush()
+    const second = await createHarness({
+      configs,
+      dir: first.dir,
+      storedThreads: first.storedThreads,
+      initialNow: BASE_NOW + 5 * MIN,
+    })
+    second.failNext(CLAUDE_ALT, quotaError())
+    const wake = vi.spyOn(second.sessions, 'continueSession')
+    second.advanceClock(25 * MIN - 1)
+    await vi.advanceTimersByTimeAsync(25 * MIN - 1)
+    expect(wake).not.toHaveBeenCalled()
+    expect(second.prompts).toHaveLength(0)
+    second.advanceClock(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wake).toHaveBeenCalledExactlyOnceWith(id)
+    await vi.waitFor(() => {
+      expect(second.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + HOUR)
+    })
+    expect(second.prompts).toHaveLength(1)
+    expect(second.planLimitNotices).toEqual([])
+    expect(second.errorAttentions).toEqual([])
+  })
+
+  it('retries on the same account and model without stacking errors or resume messages', async () => {
+    const { h, id } = await waitingForRetry()
+    const errors = async () =>
+      (await h.entriesOf(id)).filter((e) => e.kind === 'notice' && e.severity === 'error')
+    const initial = await errors()
+    expect(initial).toHaveLength(1)
+    h.failNext(CLAUDE_ALT, quotaError(), quotaError())
+    for (const count of [2, 3]) {
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(h.now() + 30 * MIN)
+      expect(h.prompts).toHaveLength(count)
+      expect(h.prompts[count - 1]).toMatchObject({
+        agentId: CLAUDE_ALT,
+        options: { model: 'claude-sonnet-4-6' },
+      })
+      expect(h.planLimitNotices).toHaveLength(1)
+      expect(h.errorAttentions).toEqual([])
+      expect((await errors()).map((e) => e.id)).toEqual([initial[0]!.id])
+    }
+    const resumes = (await h.entriesOf(id)).filter((e) => e.kind === 'user' && e.kettu)
+    expect(resumes.length).toBeLessThanOrEqual(1)
   })
 
   it('keeps trying while no reset is known, and says so once', async () => {

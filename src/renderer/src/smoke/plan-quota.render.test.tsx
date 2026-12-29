@@ -2,6 +2,8 @@ import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { useUsageTooltipText } from '@renderer/features/sidebar/usage-tooltip'
 import { SubscriptionControls } from '@renderer/features/usage/subscription-controls'
 import { usePlanQuota } from '@renderer/features/usage/use-plan-quota'
 import { SubscriptionEdits } from '@renderer/features/usage/use-subscription-edit'
@@ -9,6 +11,7 @@ import { monthDay } from '@renderer/lib/format'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { setUsageHostFilter, type UsageViewMode } from '@renderer/stores/usage'
 import { seedStores, settle } from './fixtures'
 
@@ -354,6 +357,42 @@ it('names a disconnected computer without sending it a request', async () => {
   await settle()
   expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'build'])
   expect(row()).not.toContain('没存到')
+})
+
+it('shows the tightest quota only when enabled in the sidebar and Activity bar', async () => {
+  seedStores()
+  await applyLanguage('en')
+  useAgentsStore.getState().setAll([
+    {
+      ...useAgentsStore.getState().byId.codex!,
+      account: { kind: 'account', id: 'quota', label: 'Pro', email: null },
+      limits: [windowAt(93, Date.now())],
+    },
+  ])
+  const { settings } = useSettingsStore.getState()
+  const setMode = (sidebar: 'limit' | 'off') =>
+    useSettingsStore.setState({
+      settings: { ...settings, usage: { ...settings.usage, sidebar, limits: 'used' } },
+    })
+  function UsageSignal() {
+    const { nav } = useSidebarNav()
+    const tooltip = useUsageTooltipText()
+    return <div data-hint={tooltip}>{nav?.find((entry) => entry.id === 'usage')?.end}</div>
+  }
+  setMode('limit')
+  const view = render(<UsageSignal />)
+  try {
+    await settle()
+    const row = view.container.firstElementChild!
+    expect(row.textContent).toContain('93%')
+    expect(row.getAttribute('data-hint')).toContain('93%')
+    act(() => setMode('off'))
+    expect(row.textContent).toBe('')
+    expect(row.hasAttribute('data-hint')).toBe(false)
+  } finally {
+    view.unmount()
+    useSettingsStore.setState({ settings })
+  }
 })
 
 it('keeps the sidebar clear when subscription notices are off', async () => {

@@ -821,7 +821,7 @@ describe('the team edition while its flag is off', () => {
       }
     }
     for (const [method, channel] of Object.entries(TEAM_TASK_CHANNELS)) {
-      const args = method === 'inbox' || method === 'runs' ? [] : [{}]
+      const args = ['inbox', 'runs', 'removalResults'].includes(method) ? [] : [{}]
       const call = ipcHandlers.get(channel)!(eventFrom(contents), ...args)
       expect(await call, channel).toEqual({ ok: false, code: 'unsupported' })
     }

@@ -257,7 +257,7 @@ export function PlanCard({
     if (!id || pageIsKept(targetSessionId) || away || answering !== null) return false
     const focused = containsActiveElement(root.current)
     const sent = await send(id, () =>
-      respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
+      respondToPermission(sessionId, permission, id, text || undefined, targetSessionId),
     )
     if (sent) {
       submittedRef.current = true

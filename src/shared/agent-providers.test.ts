@@ -866,6 +866,26 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
     expect(customReasoning?.id).toBe('effort')
     expect(customReasoning?.value).toBe('high')
     expect(customReasoning?.choices.map((c) => c.value)).toEqual(['off', 'low', 'high', 'max'])
+
+    // yuyu: Keep the four levels of an older provider when it lists them explicitly.
+    // Neither the new defaults nor a cached official model should erase its medium choice.
+    const configured = resolveProviderEffortOption({
+      harnessId: 'deepseek',
+      providerView: { providerId: 'p-custom', protocol: 'chat', model: 'deepseek-v4-pro' },
+      providerRecord: {
+        models: [
+          {
+            ...collidingProvider.models[1]!,
+            reasoningLevels: ['low', 'medium', 'high', 'max'],
+          },
+        ],
+      },
+      knownLevels: officialCached,
+      fallbackOption: undefined,
+      pickedValue: 'medium',
+    })
+    expect(configured?.value).toBe('medium')
+    expect(configured?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
   })
 })
 

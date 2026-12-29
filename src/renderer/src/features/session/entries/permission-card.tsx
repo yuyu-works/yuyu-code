@@ -403,7 +403,7 @@ export function PermissionEntry({
     // after a denial the user says what to do instead in the composer.
     const focused = containsActiveElement(root.current)
     const sent = await send(option.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, option.id),
+      respondToPermission(sessionId, permission, option.id, undefined, targetSessionId),
     )
     if (sent && (focused || !isAllow(option))) emitAppEvent({ kind: 'focus-composer' })
   }

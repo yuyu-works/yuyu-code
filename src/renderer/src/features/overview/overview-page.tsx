@@ -50,6 +50,7 @@ import {
   type OverviewAwaySummaryItem,
   type OverviewWorkItem,
 } from './overview-model'
+import { OverviewNoticeActions } from './overview-notice-actions'
 import { OverviewRow } from './overview-row'
 import { OverviewStopDialog } from './overview-stop-dialog'
 import { useOverviewUiStore, type OverviewFilterKind, type OverviewTab } from './overview-store'
@@ -478,6 +479,7 @@ export default function OverviewPage() {
               </DropdownMenu>
             )}
 
+            {!pickMode && kind === 'all' && <OverviewNoticeActions hosts={model.shownHostIds} />}
             {(hasAnySelectable || pickMode) && (
               <button
                 type="button"

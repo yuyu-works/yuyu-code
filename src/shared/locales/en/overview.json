@@ -177,6 +177,7 @@
     },
     "stopDialog": {
       "singleFlowTitle": "Stop \"{{title}}\"?",
+      "singleFlowNoBranch": "Running steps will stop and this task cannot resume. Step sessions stay on disk.",
       "singleFlowBody": "Running steps will stop and this task cannot resume. Step sessions, worktrees, and branches stay on disk.",
       "singleSessionTitle": "Stop \"{{title}}\"?",
       "manyTitle_one": "Stop {{count}} item?",
@@ -187,6 +188,18 @@
       "keepGoing": "Keep running"
     },
     "toast": {
+      "refresh": "Refresh overview",
+      "archiveNotices": "Archive notices",
+      "refreshed": "Overview refreshed",
+      "refreshPartial": "Partially refreshed. Could not refresh {{hosts}}.",
+      "refreshFailed": "Could not refresh {{hosts}}.",
+      "archiveDone": "Archived {{count}} notices.",
+      "archivePartial": "Archived {{count}}. Could not archive notices on {{hosts}}.",
+      "archiveFailed": "Could not archive notices on {{hosts}}.",
+      "undoPartial": "Restored {{done}} of {{total}}.",
+      "undoFailed": "Could not restore the archived items.",
+      "restored": "Restored all selected items.",
+      "stopped": "Stopped “{{title}}”.",
       "roundChanged": "Skipped {{names}} because the round changed. Review the selection and try again.",
       "sent": "Sent",
       "partialStopFailed": "Stopped {{done}} of {{total}}. Failed: {{names}}",
@@ -194,6 +207,8 @@
     }
   },
   "inbox": {
+    "itJustSaid": "What it just said",
+    "codeBlock": "a block of code",
     "title": "Inbox",
     "groups": {
       "waiting": "Waiting",

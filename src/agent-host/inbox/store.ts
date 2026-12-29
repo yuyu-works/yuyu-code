@@ -138,6 +138,8 @@ export interface AgentInboxStoreOptions {
     readOnly?: boolean
   }
   onChanged?(event: AgentInboxChangedEvent, meta?: AgentInboxChangedMeta): void
+  /** Resolve the owner from the session, including for alerts saved by earlier versions. */
+  isBotWork?(sessionId: string): boolean
   now?: () => number
   random?: () => string
   maxDoneItems?: number
@@ -443,7 +445,7 @@ export class AgentInboxStore {
         const failuresByScope = new Map<string, AgentInboxItem[]>()
         for (const item of candidate.values()) {
           if (item.status !== 'open') continue
-          const scope = failureMergeScope(item)
+          const scope = failureMergeScope(item, this.options.isBotWork)
           if (scope === null) continue
           const bucket = failuresByScope.get(scope)
           if (bucket) bucket.push(item)
@@ -734,7 +736,7 @@ export class AgentInboxStore {
     const at = this.now()
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
     const sender = resolveAgentInboxSender(input)
-    const mergeScope = failureMergeScope({ ...input, sender })
+    const mergeScope = failureMergeScope({ ...input, sender }, this.options.isBotWork)
     const sameTurnSummary =
       input.turnId && isPlainReport({ ...input, renderKind })
         ? [...this.items.values()].find(
@@ -744,7 +746,12 @@ export class AgentInboxStore {
           )
         : undefined
     const match =
-      sameTurnSummary ?? findRepeatedItem(this.items.values(), { ...input, renderKind, sender })
+      sameTurnSummary ??
+      findRepeatedItem(
+        this.items.values(),
+        { ...input, renderKind, sender },
+        this.options.isBotWork,
+      )
     const repeated = match?.autoArchiveSummary && !sameTurnSummary ? null : match
     // Alerts also accept free text. Never move a cached reply target to another session.
     const sameRun = repeated && mergeScope !== null && sameFailureRun(repeated, input)
@@ -1533,7 +1540,7 @@ export class AgentInboxStore {
     if (targetScope === null) return []
     return this.resolveOpenWhere(
       (item) => {
-        if (failureMergeScope(item) !== targetScope) return false
+        if (failureMergeScope(item, this.options.isBotWork) !== targetScope) return false
         if (
           options.excludeSessionTurn &&
           item.sessionId === options.excludeSessionTurn.sessionId &&

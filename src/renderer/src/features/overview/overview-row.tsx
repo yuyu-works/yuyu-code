@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { resolveInlineRenameValue } from '@shared/inline-rename'
+import { canRunRoutineNow, type RoutineView } from '@shared/routines'
 import { sessionPinScope } from '@shared/session-pin'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import type { SessionSummary } from '@shared/agent-host'
@@ -42,6 +43,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { formatInboxTime } from '@renderer/features/inbox/time-format'
+import { useRoutineActions } from '@renderer/features/routines/use-routine-actions'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { quickArchiveSession } from '@renderer/features/sidebar/archive-with-undo'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
@@ -50,13 +52,14 @@ import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
 import { TaskTitleField } from '@renderer/features/tasks/task-menu'
-import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { errorMessage, taskHost } from '@renderer/lib/host'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { isMarkedUnread, resumeInterruptedSession, sessionTitle } from '@renderer/stores/sessions'
 import { openNewSubSession, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { OverviewFlowGraph, ProgressPie, SegmentedFlowRing } from './overview-flow-graph'
+import { stopOverviewItem, useStopping } from './overview-round'
 import { overviewRowStatusLine, type OverviewWorkItem } from './overview-model'
 
 const MINUTE_MS = 60_000
@@ -194,6 +197,28 @@ function RowLeadIcon({
   return null
 }
 
+function RoutineAction({ routine }: { routine: RoutineView }) {
+  const { t } = useTranslation('routines')
+  const actions = useRoutineActions(routine, (error) => {
+    if (error) toast(error, undefined, { tone: 'warning' })
+  })
+  const run = canRunRoutineNow(routine)
+  return (
+    <button
+      type="button"
+      className="k-ov-act"
+      disabled={run ? actions.starting : actions.stopping}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (run) actions.runNow()
+        else actions.stop()
+      }}
+    >
+      {run ? t('routine.runNow') : t('routine.stopRun')}
+    </button>
+  )
+}
+
 function RowMoreMenu({
   item,
   onOpenFull,
@@ -241,6 +266,7 @@ function RowMoreMenu({
           })
         : null
 
+  const stopping = useStopping(item.key)
   const handleStopDirect = async () => {
     if (item.kind === 'flow') {
       onRequestStop(item)
@@ -248,7 +274,7 @@ function RowMoreMenu({
     }
     if (!session) return
     try {
-      await host('sessions.cancel', { sessionId: session.id })
+      await stopOverviewItem(item)
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     }
@@ -355,7 +381,11 @@ function RowMoreMenu({
               </DropdownMenuItem>
             )}
             {item.canStop ? (
-              <DropdownMenuItem variant="destructive" onClick={() => void handleStopDirect()}>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={stopping}
+                onClick={() => void handleStopDirect()}
+              >
                 <Glyph icon={StopCircleIcon} size={15} />
                 {item.kind === 'flow' ? t('overview.menu.stopFlow') : t('overview.actions.stop')}
               </DropdownMenuItem>
@@ -467,6 +497,7 @@ export const OverviewRow = memo(function OverviewRow({
     onSelect(item)
   }
 
+  const stopping = useStopping(item.key)
   const handleQuickStop = async (e: React.MouseEvent) => {
     e.stopPropagation()
     if (item.kind === 'flow') {
@@ -474,7 +505,7 @@ export const OverviewRow = memo(function OverviewRow({
       return
     }
     try {
-      await host('sessions.cancel', { sessionId: item.id })
+      await stopOverviewItem(item)
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     }
@@ -605,8 +636,17 @@ export const OverviewRow = memo(function OverviewRow({
 
       {!pickMode && (
         <span className="k-ov-acts" data-on={menuOpen ? '' : undefined}>
+          {item.routine && <RoutineAction routine={item.routine} />}
           {showQuickStop && (
-            <button type="button" className="k-ov-act" onClick={(e) => void handleQuickStop(e)}>
+            <button
+              type="button"
+              className="k-ov-act"
+              disabled={stopping}
+              aria-label={
+                isFlow ? t('overview.stopDialog.singleFlowTitle', { title: item.title }) : undefined
+              }
+              onClick={(e) => void handleQuickStop(e)}
+            >
               {t('overview.actions.stop')}
             </button>
           )}

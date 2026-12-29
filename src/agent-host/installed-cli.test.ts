@@ -1510,24 +1510,26 @@ describe('DeepSeek Harness v0.2/v0.3 compatibility and Windows Desktop dsh.cmd',
       })
     }
 
-    const overrideDetected = await detectAgent(
-      DEEPSEEK,
-      winDetectContext(entries, {
-        env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
-        binaryOverride: dshCmd,
-        versions: { wanted: '0.4.0-rc.1', floor: true },
-        probeCli: makeProbe('0.4.0-rc.1'),
-      }),
-    )
-    expect(overrideDetected.state).toBe('available')
-    if (overrideDetected.state === 'available') {
-      expect(overrideDetected.spec).toMatchObject({
-        command: dshExe,
-        args: [dshCliJs],
-        shell: false,
-        env: { ELECTRON_RUN_AS_NODE: '1' },
-      })
-      expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version: '0.4.0-rc.1' })
+    for (const version of ['0.3.0-rc.3', '0.4.0-rc.1']) {
+      const overrideDetected = await detectAgent(
+        DEEPSEEK,
+        winDetectContext(entries, {
+          env: { PATH: '', PATHEXT: '.COM;.EXE;.BAT;.CMD', USERPROFILE: 'C:\\Users\\alice' },
+          binaryOverride: dshCmd,
+          versions: { wanted: '0.4.0-rc.1', floor: true },
+          probeCli: makeProbe(version),
+        }),
+      )
+      expect(overrideDetected.state).toBe('available')
+      if (overrideDetected.state === 'available') {
+        expect(overrideDetected.spec).toMatchObject({
+          command: dshExe,
+          args: [dshCliJs],
+          shell: false,
+          env: { ELECTRON_RUN_AS_NODE: '1' },
+        })
+        expect(overrideDetected.cli).toMatchObject({ path: dshCliJs, version })
+      }
     }
   })
 

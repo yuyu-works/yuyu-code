@@ -87,7 +87,7 @@ import type {
   SessionImportPreview,
 } from '@shared/session-import'
 import type { ImportedLookupMatch } from './session-import/discovery-service'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -1173,7 +1173,6 @@ import {
   activitySession,
   type ActivitySession,
   changesPlan,
-  limitWindowOf,
   lastTurnLimit,
   markPause,
   sameTurnLimitWindow,
@@ -1208,6 +1207,7 @@ import { patchFlushPolicy } from './sessions/patch-flush'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
   asWritten,
+  originalQueuedPrompt,
   PluginMessages,
   type HeldMessage,
   type Offered,
@@ -1241,6 +1241,7 @@ import {
   interSessionWireContent,
   opensWithSlash,
   steerRequeueContent,
+  returnedPrompts,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
   queueAnchor,
@@ -16611,10 +16612,18 @@ export class SessionManager {
     if (params.language !== undefined) live.titleLanguage = params.language
     const rawRequestedMode = trustedSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
+      // Without native tiers, apply the scope gate with the capped grant.
+      const scopedRoutine =
+        trustedSource === 'routine' &&
+        (ownerBotTier === 'accept-edits' || ownerBotTier === 'auto') &&
+        !isRanked(harnessOf(params.agentId))
+      const scope: PermissionScope = params.scope ?? { level: 'edit', web: false }
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
-        scope: params.scope ?? { level: 'edit', web: false },
-        permissionMode: ownerBotTier,
+        scope: scopedRoutine
+          ? { ...scope, level: ownerBotTier === 'auto' ? 'commands' : 'edit' }
+          : scope,
+        permissionMode: scopedRoutine ? null : ownerBotTier,
         requestedMode: rawRequestedMode,
       })
     } else if (explicitBotReadOnly) {
@@ -20505,7 +20514,7 @@ export class SessionManager {
   }
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
-  private failStart(live: Live, error: unknown, failure: Failure): HostError {
+  private failStart(live: Live, error: unknown, failure: Failure, quiet = false): HostError {
     if (error instanceof ReplayStopped) {
       this.update(live, { status: 'closed', error: null })
       this.touch(live.id)
@@ -20541,7 +20550,7 @@ export class SessionManager {
         error: { message: mapped.message, ...(canStartOver ? { canStartOver: true } : {}) },
       })
       // A session still being created is in front of the user, and create rejects instead.
-      if (live.saved)
+      if (live.saved && !quiet)
         this.deps.events.attention(live.id, 'error', this.titleOf(live), mapped.message)
     }
     this.pauseQueue(live)
@@ -23340,8 +23349,7 @@ export class SessionManager {
       }
       this.resumeBackgroundQueue(live)
       live.used = true
-      // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
-      delete live.record.cancelledLimit
+      this.atLimit.manualRetry(live.record)
       if (!failed || failedAfterTurnEnd(live.thread, failed)) {
         // A paged-out or already settled prompt is not resent. Keep its draft and attachments.
         this.sendPrompt(
@@ -23385,7 +23393,7 @@ export class SessionManager {
         return 'skipped'
       }
     }
-    delete live.record.cancelledLimit
+    this.atLimit.manualRetry(live.record)
     // Its sign-in expired mid-conversation: attached to that process, it would ask it again.
     if (
       status === 'auth_required' &&
@@ -23640,7 +23648,7 @@ export class SessionManager {
       }
 
       this.reportsSent.delete(sessionId)
-      delete live.record.cancelledLimit
+      this.atLimit.manualRetry(live.record)
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
         if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
@@ -28039,6 +28047,11 @@ export class SessionManager {
       }
     }
     const now = this.now()
+    // yuyu: An automatic quota check is a retry, not another message from the user.
+    if (kettu && source === 'resume' && isProvisionalLimitWait(live.record.lastTurn)) {
+      this.startTurn(live, [prompt], content, now, null, portId)
+      return
+    }
     const entryId = this.addPrompt(
       live,
       content,
@@ -30503,7 +30516,7 @@ export class SessionManager {
       }
       steerWire = this.withChannelBlocks(steerWire, item.channel)
       const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
-      const requeueContent = steerRequeueContent(resolved.shown)
+      const requeueContent = steerRequeueContent(resolved.shown, returns.wire)
       const steeredTurn = live.turn
       const outcome = await returns.during(
         live.connection.steer(
@@ -31146,7 +31159,7 @@ export class SessionManager {
         if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
         const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
-        const requeueContent = steerRequeueContent(resolved.shown)
+        const requeueContent = steerRequeueContent(resolved.shown, returns.wire)
         const wantQuickReply =
           options?.quickReply === true &&
           byUser &&
@@ -31157,11 +31170,10 @@ export class SessionManager {
           ref: null,
           read: null,
         }
-        const baseSteerOptions = steerOptions(
-          requeueContent,
-          isAutomatic(item) && !byUser,
-          item.commentBatch?.batchId,
-        )
+        const baseSteerOptions = {
+          ...steerOptions(requeueContent, isAutomatic(item) && !byUser, item.commentBatch?.batchId),
+          requeuePrompt: originalQueuedPrompt(item, resolved.shown, offered?.rewritten),
+        }
         const callSteerOptions: PromptOptions | undefined = wantQuickReply
           ? {
               ...baseSteerOptions,
@@ -31625,12 +31637,14 @@ export class SessionManager {
       retryNoticeId,
     )
     this.noticeMcp(live, null)
-    this.decisions.resolveInboxOnContinuation(live.id, {
-      excludeTurnId: turn.turnId,
-      outcome: 'Continued in session',
-      includeBotWork: !interSession && live.userTurn,
-      keepOpenFailures: true,
-    })
+    if (!turn.provisionalRetry) {
+      this.decisions.resolveInboxOnContinuation(live.id, {
+        excludeTurnId: turn.turnId,
+        outcome: 'Continued in session',
+        includeBotWork: !interSession && live.userTurn,
+        keepOpenFailures: true,
+      })
+    }
     if (live.record.origin === 'routine' && !live.routineTurnEnded) {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
@@ -31740,23 +31754,7 @@ export class SessionManager {
     live.errorSeen = true
     this.clearUnseenError(live.id, live.record, false)
     this.deps.events.seen(live.id)
-    // A running turn has no ending, so a list never shows the last one's on it.
-    delete live.record.lastTurn
-    if (!byAgent && live.userTurn) {
-      // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
-      delete live.record.cancelledLimit
-      delete live.record.manualContinue
-      this.atLimit.clearSession(live.id)
-    } else if (
-      byAgent &&
-      !live.record.cancelledLimit &&
-      previousTurn?.reason === 'limit' &&
-      previousTurn.continuesAt === null
-    ) {
-      // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
-      const legacyCancelled = limitWindowOf(previousTurn)
-      if (legacyCancelled) live.record.cancelledLimit = legacyCancelled
-    }
+    this.atLimit.startTurn(live, turn)
     const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     // What waits for the user does not hold up what comes while the turn runs.
     const { queue, queuePaused } = live.thread.session
@@ -33631,6 +33629,10 @@ export class SessionManager {
           return
         }
         this.sides.assertLevel(live)
+        if (!this.atLimit.canDispatch(live.record, turn)) {
+          this.endTurn(live, turn, 'cancelled', null)
+          return
+        }
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -35531,6 +35533,7 @@ export class SessionManager {
     if (record.lastTurn !== turn || record.agentId !== agentId || this.live.get(sessionId)?.handoff)
       return
     const agentStatus = this.deps.agents.status(agentId)
+    if (!this.atLimit.checkRetryTarget(record, agentStatus)) return
     const held = reachedLimit(agentStatus, model, this.now())
     if (held) {
       this.atLimit.stillHeld(record, lastTurnLimit(agentStatus, held))
@@ -35556,8 +35559,8 @@ export class SessionManager {
       return
     }
     const { status, queue } = live.thread.session
-    const unsent = status === 'failed' && live.failure?.action === 'prompt' ? live.failure : null
-    if (!canSend(status) && !unsent) {
+    const unsent = this.atLimit.unsentPrompt(live)
+    if ((!canSend(status) || live.record.limitUnsentEntryId) && !unsent) {
       this.atLimit.dropContinue(sessionId)
       return
     }
@@ -36677,6 +36680,10 @@ export class SessionManager {
             : {}),
         }
       : rawLastTurn
+    if (turn.cancelRequested && !turn.stoppedForMessage && isQuotaLimitLastTurn(nextLastTurn)) {
+      this.endTurn(live, turn, 'cancelled', null)
+      return
+    }
     // yuyu: Keep manual account choice; omit upstream automatic backup account switching.
     const compactionError =
       harnessOf(live.record.agentId) === 'codex' &&
@@ -37221,12 +37228,22 @@ export class SessionManager {
     })
     this.pauseQueue(live)
     cancelInterSessionTimer(live)
-    const failure = this.failStart(live, error, {
-      action: 'prompt',
-      content: turn.content,
-      entryId: turn.entryId,
-      ...(turn.interSession ? { interSession: turn.interSession } : {}),
-    })
+    const quiet =
+      turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(nextConnectLastTurn)
+    const failure = this.failStart(
+      live,
+      error,
+      {
+        action: 'prompt',
+        content: turn.content,
+        entryId: turn.entryId,
+        ...(turn.interSession ? { interSession: turn.interSession } : {}),
+      },
+      quiet,
+    )
+    if (turn.entryId && !turn.promptDispatched && isQuotaLimitLastTurn(nextConnectLastTurn)) {
+      live.record.limitUnsentEntryId = turn.entryId
+    }
     this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
@@ -41115,29 +41132,7 @@ export class SessionManager {
     if (this.live.get(live.id) !== live || items.length === 0) return
     const unsent = commentBatches.forRequeue(items, this.deps.commentBatches)
     if (unsent.length === 0) return
-    const at = this.now()
-    let addedBlob = false
-    const queued: QueuedPrompt[] = unsent.map((entry) => {
-      if (typeof entry === 'string') {
-        return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
-      }
-      if (entry.content && entry.content.length > 0) {
-        return { id: randomUUID(), content: [...entry.content], at }
-      }
-      const content: UserContent[] = []
-      if (entry.text !== '') content.push({ type: 'text', text: entry.text })
-      for (const image of entry.images ?? []) {
-        const bytes = Buffer.from(image.data, 'base64')
-        const hash = createHash('sha256').update(bytes).digest('hex')
-        if (!live.blobs.has(hash)) {
-          live.blobs.set(hash, { hash, mime: image.mimeType, data: new Uint8Array(bytes) })
-          addedBlob = true
-        }
-        content.push({ type: 'ref', ref: { kind: 'image', mimeType: image.mimeType, blob: hash } })
-      }
-      if (content.length === 0) content.push({ type: 'text', text: '' })
-      return { id: randomUUID(), content, at }
-    })
+    const { queued, addedBlob } = returnedPrompts(unsent, live.blobs, this.now())
     if (addedBlob) this.scheduleCheckpoint(live)
     this.update(live, { queue: [...queued, ...live.thread.session.queue], queuePaused: true })
     this.persist(live)
@@ -45498,8 +45493,13 @@ export class SessionManager {
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
     const turn = live.turn
+    const stopEpoch = this.reportStopEpoch.get(live.id)
     let read: Promise<boolean> | null = null
     const urgent = Boolean(now || batch[0]!.now)
+    const withdrawn =
+      urgent && harnessOf(live.record.agentId) === 'claude-code'
+        ? Promise.withResolvers<void>()
+        : null
     const usesBehindCalls =
       !urgent &&
       !fromWaiting &&
@@ -45529,6 +45529,7 @@ export class SessionManager {
         live.connection.steer(live.record.acpSessionId, steerWire, {
           interSession: true,
           interSessionKind,
+          ...(withdrawn ? { onSteerWithdrawn: withdrawn.resolve } : {}),
           ...(requeueContent ? { requeueContent } : {}),
           // An agent that only waits on background work runs no call to wait for.
           ...(usesBehindCalls
@@ -45547,7 +45548,25 @@ export class SessionManager {
     }
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     if (outcome === 'injected') {
-      this.interSessionInjected(live, batch, resolved, fromWaiting, turn, urgent, read)
+      const taken = this.interSessionInjected(
+        live,
+        batch,
+        resolved,
+        fromWaiting,
+        turn,
+        urgent,
+        read,
+      )
+      if (withdrawn) {
+        // A confirmed late withdrawal belongs to the sending session, never the user's queue.
+        void withdrawn.promise.then(() => {
+          if (!this.isLiveCurrent(live.id, live) || turn.suppressReport) return
+          if (this.reportStopEpoch.get(live.id) !== stopEpoch) return
+          if (botContext) this.dirtyBotContextSessions.add(live.id)
+          this.stepMessages.putBack(live, turn, taken)
+          this.syncRunningSnapshot()
+        })
+      }
     }
     return outcome
   }
@@ -45561,7 +45580,7 @@ export class SessionManager {
     turn: Turn,
     urgent: boolean,
     read: Promise<boolean> | null,
-  ): void {
+  ): HeldItem[] {
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
@@ -45637,6 +45656,7 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
+    return taken
   }
 
   /**

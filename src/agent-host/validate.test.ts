@@ -1784,12 +1784,23 @@ describe('createValidators', () => {
     expect(posix['decisions.undo'](undo)).toEqual(undo)
     expect(posix['decisions.answer'](pick)).toEqual(pick)
     expect(posix['decisions.undo'](card)).toEqual(card)
-    const allow = { sessionId: 's', requestId: 'r', optionId: 'once', version: 7 }
-    expect(posix['permissions.respond'](allow)).toEqual(allow)
-    rejects(() => posix['permissions.respond']({ ...allow, version: 0 }))
     rejects(() => posix['decisions.answer']({ ...pick, version: '3' }))
     rejects(() => posix['decisions.undo']({ ...undo, version: 1.5 }))
     rejects(() => posix['decisions.undo']({ ...undo, answeredAt: -1 }))
+  })
+
+  it('validates the optional displayed version for every permission response', () => {
+    const respond = posix['permissions.respond']
+    for (const answer of [
+      { optionId: 'once' },
+      { answers: [{ question: 0, choices: [1] }] },
+      { values: { team: 'eng' } },
+    ]) {
+      const reply = { sessionId: 's', requestId: 'r', ...answer }
+      expect(respond(reply)).toEqual(reply)
+      expect(respond({ ...reply, version: 7 })).toEqual({ ...reply, version: 7 })
+      rejects(() => respond({ ...reply, version: 0 }))
+    }
   })
 
   it('takes one answer to a request: an option with a note, answers or form values', () => {
