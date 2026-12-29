@@ -208,6 +208,29 @@ test('batch stops skip a replaced connection but still finish on the other compu
   assert.equal(toasts[0][0], 'Stopped (1)');
 });
 
+test('a queued stop cannot cancel a later workflow or routine run', async () => {
+  const { store, scope, targets } = fixture();
+  const task = { ...completedWorkflow(), status: 'running', running: true };
+  let routine = { id: 'r', createdAt: 1, updatedAt: 2, activeRun: { id: 'run', status: 'running' } };
+  store.tasks = [task];
+  store.taskWriteGuard = () => () => true;
+  store.routineFor = () => routine;
+  const sent = [];
+  const cancel = async (host, id, current) => {
+    await tick();
+    store.tasks = [{ ...task, updatedAt: 700 }];
+    routine = { ...routine, activeRun: { ...routine.activeRun, id: 'next' } };
+    if (current && !current()) throw new Error('stale');
+    sent.push([host, id]);
+  };
+  store.cancelTask = store.cancelRoutineRun = cancel;
+  const work = { hostId: 'a', online: true, canStop: true, children: [] };
+  const rows = targets([{ ...work, id: 'task', task }, { ...work, id: 'routine', routine }]);
+  const result = await scope.runOverviewBatch(store, rows, 'stop', 'en');
+  assert.deepEqual(sent, []);
+  assert.equal(result.failures.length, 2);
+});
+
 test('undo restores only acknowledged archives, once, on computers still paired to the original runs', async () => {
   const { store, scope, view, targets, toasts } = fixture();
   const quiet = { phase: 'idle', status: 'idle' };

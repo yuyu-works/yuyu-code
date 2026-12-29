@@ -5644,11 +5644,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await client.call(client.wire.markRoutineSeen(routineId));
   }
 
-  async cancelRoutineRun(hostId: string, runId: string): Promise<void> {
+  async cancelRoutineRun(hostId: string, runId: string, current?: () => boolean): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     try {
-      await client.call(client.wire.cancelRoutineRun(runId));
+      await client.call(client.wire.cancelRoutineRun(runId), undefined, current, current ? 'noReplay' : undefined);
     } catch (error) {
       if (error instanceof HostCallError && error.code === 'not_found') return;
       throw error instanceof Error ? error : new Error('Failed to cancel run');
@@ -5817,11 +5817,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     });
   }
 
-  async cancelTask(hostId: string, taskId: string): Promise<TaskViewSummary> {
+  async cancelTask(hostId: string, taskId: string, current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.cancelTask(taskId));
+    const res = await client.call(client.wire.cancelTask(taskId), undefined, current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      // HostSessions has already published the guarded response.
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;

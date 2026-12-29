@@ -172,11 +172,11 @@ export class OverviewSelection {
       return (await this.store.sessionActionResult(item.session.id, 'cancel', () => this.current())).ok;
     }
     if (item.task) {
-      await this.store.cancelTask(item.hostId, item.task.id);
+      await this.store.cancelTask(item.hostId, item.task.id, () => this.current());
       return true;
     }
     if (item.routine?.activeRun) {
-      await this.store.cancelRoutineRun(item.hostId, item.routine.activeRun.id);
+      await this.store.cancelRoutineRun(item.hostId, item.routine.activeRun.id, () => this.current());
       return true;
     }
     return false;
