@@ -295,6 +295,23 @@ class CommentDeliveryTest {
         assertTrue(marks.isEmpty())
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["missing", "negative", "fractional"])
+    fun `an invalid indexed draft cannot block other threads`(problem: String) = runTest {
+        val draft = thread(later).comments.single()
+        val invalid = when (problem) {
+            "missing" -> draft.copy(n = null)
+            "negative" -> draft.copy(n = -1)
+            else -> draft.copy(createdAt = 3.5)
+        }
+        val other = thread(old).copy(id = "u", comments = thread(old).comments + invalid)
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        val once = SendOnce(client, backgroundScope)
+        assertTrue(once.comments.send("doc", "Page", 1, listOf(live, other), "s"))
+        assertFalse(queues.single().text().contains("later"))
+        assertEquals(JsonPrimitive("t"), marks.single().getValue("threadIds").jsonArray.single())
+    }
+
     @Test
     fun `an unreadable neighbor cannot block an intact thread or erase its own receipt`() = runTest {
         val once = SendOnce(client, backgroundScope)

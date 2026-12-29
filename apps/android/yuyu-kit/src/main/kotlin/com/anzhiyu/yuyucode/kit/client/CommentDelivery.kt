@@ -71,7 +71,9 @@ class CommentDelivery internal constructor(
         val rows = client.call<JsonArray>("artifacts.comments", buildJsonObject { put("id", id) })
         val threads = rows.mapNotNull { row ->
             try {
-                ModelJson.decodeFromJsonElement<CommentThread>(row)
+                ModelJson.decodeFromJsonElement<CommentThread>(row).takeIf { thread ->
+                    !thread.indexed || thread.drafts.all { validCommentReference(it.n, it.createdAt) }
+                }
             } catch (_: IllegalArgumentException) {
                 null
             }
