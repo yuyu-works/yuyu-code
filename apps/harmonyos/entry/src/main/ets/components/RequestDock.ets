@@ -27,6 +27,7 @@ import {
   MCP_CHANGE_DOCK_LIMIT,
   permissionDiffHasHidden,
   permissionDiffs,
+  botChangeGrantLineKey,
   botGrantDisplayLabel,
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
@@ -40,6 +41,7 @@ import {
   classifyExtensionChangeError,
   createExtensionChangeAnswerState,
   decisionEntryOf,
+  displayYuyuServerName,
   dockAllowStep,
   describeFileAccessPath,
   extensionChangeAnswerStateFor,
@@ -65,6 +67,7 @@ import {
   textAllowStep,
   textShownWhole,
   permissionHeadline,
+  permissionTitle,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -855,7 +858,11 @@ export struct RequestDock {
         return steps > 0 ? `${s.planReady} · ${s.planSteps.replace('{n}', String(steps))}` : s.planReady;
       }
       case 'mcp_ask': {
-        const srv = req.entry?.permission?.elicitation?.server ?? req.entry?.permission?.title ?? 'MCP';
+        const perm = req.entry?.permission;
+        const rawServer = perm?.elicitation?.server ?? perm?.askedElicitation?.server;
+        const srv = rawServer !== undefined
+          ? displayYuyuServerName(rawServer, this.lang === 'zh-CN')
+          : (perm !== undefined ? permissionTitle(perm, this.lang) : 'MCP');
         return s.asksForInput.replace('{server}', srv);
       }
       case 'settings': {
@@ -2936,7 +2943,7 @@ export struct RequestDock {
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
-                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}:${gl.label}`);
+                    }, (gl: BotChangeGrantLine): string => botChangeGrantLineKey(gl, this.lang, 'dock-'));
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);

@@ -371,7 +371,7 @@ export const YUYU_STRINGS: Strings = {
     remoteDesktop: {
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
-      'viewer.permissionLostBanner': '宿主机上的录屏或控制电脑权限已被撤销。',
+      'viewer.permissionLostBanner': '那台电脑上的录屏或控制电脑权限已被撤销。',
       'viewer.errors.permissions_missing': `该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开${macScreenPermission('zh-CN')}和${macControlPermission('zh-CN')}。`,
       ...(!PRO_RELAY && {
         'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',

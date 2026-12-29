@@ -372,7 +372,7 @@ test('approval identity uses the grant first, then the display pair, then the ti
     [{ mcpTool: ops, displayMcpTool: terminal }, 'ops: terminal_run'],
     [{ mcpTool: terminal, displayMcpTool: ops }, 'Run in terminal'],
     [{ displayMcpTool: terminal }, 'Run in terminal'],
-    [{ displayMcpTool: { server: 'kettu', tool: 'terminal_read' } }, 'kettu: terminal_read'],
+    [{ displayMcpTool: { server: 'kettu', tool: 'terminal_read' } }, 'Yuyu Code: terminal_read'],
     [{ displayMcpTool: ops }, 'ops: terminal_run'],
   ]) {
     const perm = permissionOf({ title: terminalTitle, titleTemplate: terminalMessage, toolKind: 'other' }, identity);
@@ -425,12 +425,24 @@ test('ambiguous, conflicting and external tools never borrow a built-in approval
     'github: terminal_run', 'mcp__github__terminal_run', 'mcp_kettu_terminal_run', 'kettu_terminal_run',
     'mcp__kettu_terminal_run', 'kettu/terminal_run', 'kettu.terminal_run', 'kettu:\nterminal_run',
     'Run kettu: terminal_run', 'kettu: terminal_run --help', 'mcp__kettu__terminal_run/log',
-    'mcp__kettu__terminal_run.txt', 'kettu: third_party__terminal_run', 'kettu: unknown',
+    'mcp__kettu__terminal_run.txt',
   ]) {
     const perm = permissionOf({ title, toolKind: 'other' });
     assert.equal(permissionTitle(perm, 'en'), title);
     assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
     if (!title.startsWith('mcp__') && !title.includes('\n')) assert.equal(permissionSubject(perm, '', 'en'), title);
+  }
+  // Unregistered explicit kettu tools never borrow another built-in's label, and replace only the kettu server prefix.
+  for (const [title, en, zh] of [
+    ['kettu: third_party__terminal_run', 'Yuyu Code: third_party__terminal_run', '鱼鱼 Code：third_party__terminal_run'],
+    ['kettu: unknown', 'Yuyu Code: unknown', '鱼鱼 Code：unknown'],
+  ]) {
+    const perm = permissionOf({ title, toolKind: 'other' });
+    assert.equal(permissionTitle(perm, 'en'), en);
+    assert.equal(permissionTitle(perm, 'zh-CN'), zh);
+    assert.equal(permissionSubject(perm, '', 'en'), en);
+    assert.equal(permissionSubject(perm, '', 'zh-CN'), zh);
+    assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
   }
   const other = { server: 'external', tool: 'terminal_run' };
   const different = { server: 'kettu', tool: 'terminal_read' };
@@ -1363,4 +1375,89 @@ test('host path fields reveal unlisted paths and keep matching write and edit di
     assert.equal(permissionNotice(entry.permission, '', false).allowOnce, true);
     assert.equal(isBatchSafePermission(openRequestFromEntry(entry)), true);
   }
+});
+
+test('built-in display labels never widen one-line, dock, batch, or notice approval beyond dev', () => {
+  const widthUnits = (text) => {
+    let units = 0;
+    for (let i = 0; i < text.length; i++) units += text.charCodeAt(i) < 0x80 ? 1 : 2;
+    return units;
+  };
+  const rawInputForWidth = (title, targetWidth) => {
+    const overhead = widthUnits(title) + widthUnits(' · ') + widthUnits('{"id":""}');
+    return JSON.stringify({ id: 'a'.repeat(targetWidth - overhead) });
+  };
+  const assertFour = (entry, expected, label) => {
+    const perm = entry.permission;
+    const req = openRequestFromEntry(entry);
+    assert.equal(permissionFitsLine(perm), expected.fits, `${label}: permissionFitsLine`);
+    assert.equal(dockAllowStep(perm, 'line', false, false), expected.dock, `${label}: dockAllowStep`);
+    const batch = resolveBatchPermissionTarget('row', 's', req, true, 'allow_once');
+    assert.equal(batch !== undefined, expected.batch, `${label}: resolveBatchPermissionTarget`);
+    assert.equal(permissionNotice(perm, '', false).allowOnce, false, `${label}: permissionNotice(en).allowOnce`);
+    assert.equal(permissionNotice(perm, '', true).allowOnce, false, `${label}: permissionNotice(zh).allowOnce`);
+  };
+
+  // Reviewer examples reproduced verbatim (both refused one-line approval on dev).
+  assertFour(
+    entryOf({ toolKind: 'other', title: 'mcp__kettu__browser_select_target', rawInput: '{"target":"Chrome Default"}' }),
+    { fits: false, dock: 'open', batch: false },
+    'reviewer example 1 (unregistered other mcp__kettu__)',
+  );
+  assertFour(
+    entryOf({ toolKind: 'read', title: 'mcp__kettu__browser_click', rawInput: JSON.stringify({ id: 'a'.repeat(23) }) }),
+    { fits: false, dock: 'open', batch: false },
+    'reviewer example 2 (read mcp__kettu__browser_click)',
+  );
+
+  // Full 216-case matrix: 9 toolKinds x 2 hasMcpTool x 3 unambiguous spellings x 2 registered/unregistered x width 60/61.
+  // Baseline expectations measured directly on dev (128 fits=true, 88 fits=false); 36 cases are strictly tighter here
+  // because the branded display line ("Yuyu Code: " / "鱼鱼 Code：") is 4 width units wider than "kettu: " / "kettu：".
+  const kinds = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other'];
+  const tools = [
+    { name: 'browser_click', registered: true },
+    { name: 'browser_select_target', registered: false },
+  ];
+  const spellings = [
+    { id: 'mcp', make: (t) => `mcp__kettu__${t}` },
+    { id: 'colon', make: (t) => `kettu: ${t}` },
+    { id: 'fullcolon', make: (t) => `kettu：${t}` },
+  ];
+  let checked = 0;
+  let stricterCount = 0;
+  for (const kind of kinds) {
+    for (const hasRef of [false, true]) {
+      for (const sp of spellings) {
+        for (const tool of tools) {
+          const title = sp.make(tool.name);
+          for (const width of [60, 61]) {
+            const rawInput = rawInputForWidth(title, width);
+            const permExtra = hasRef ? { mcpTool: { server: 'kettu', tool: tool.name } } : {};
+            const entry = entryOf({ toolKind: kind, title, rawInput }, permExtra);
+            const label = `${kind}|${hasRef ? 'ref' : 'noref'}|${sp.id}|${tool.registered ? 'reg' : 'unreg'}|${width}`;
+
+            // Exact dev baseline (measured on origin/dev):
+            const devFits = width === 60
+              || (hasRef && sp.id === 'mcp')
+              || (!hasRef && sp.id === 'mcp' && tool.registered && (kind === 'other' || kind === 'execute'));
+            // Strictly tighter cases where the renamed display line exceeds 60 units:
+            const stricterHere = width === 60
+              && (sp.id === 'colon' || sp.id === 'fullcolon')
+              && (kind !== 'think' ? !tool.registered : hasRef);
+            const expectedFits = devFits && !stricterHere;
+            assert.ok(!(expectedFits && !devFits), `${label}: must never be looser than dev`);
+            if (stricterHere) stricterCount++;
+            assertFour(entry, {
+              fits: expectedFits,
+              dock: expectedFits ? 'now' : 'open',
+              batch: expectedFits && kind !== 'delete',
+            }, label);
+            checked++;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(checked, 216);
+  assert.equal(stricterCount, 36);
 });
