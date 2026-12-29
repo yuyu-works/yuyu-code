@@ -2854,6 +2854,8 @@ export interface BotRequest extends ErrorTemplate {
   pendingRoutineStop?: true
   /** The cancelled session's turn on the runner's clock, until the runner confirms the stop. */
   pendingRemoteStop?: { resumedAt: number; turnEndedAt: number | null }
+  /** Dispatch went out but the runner has not yet confirmed which session it created. */
+  remoteDispatchPending?: true
   /** True when the user allowed this target just this once from a card. */
   once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */

@@ -112,7 +112,10 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setupRemoteBot(remoteHandler: (call: BotRemoteCall) => Promise<BotRemoteAnswer>) {
+function setupRemoteBot(
+  remoteHandler: (call: BotRemoteCall) => Promise<BotRemoteAnswer>,
+  host?: { online: boolean; dispatch: () => Promise<BotRemoteAnswer> },
+) {
   let remoteSeq = 1
   const remoteCalls: BotRemoteCall[] = []
   const remote: NonNullable<BotManagerDeps['remote']> = async (call) => {
@@ -125,7 +128,7 @@ function setupRemoteBot(remoteHandler: (call: BotRemoteCall) => Promise<BotRemot
             hostId: 'remote-1',
             name: 'Remote PC',
             platform: 'win32',
-            online: true,
+            online: host?.online ?? true,
             self: false,
             projects: [{ path: 'C:\\repo', name: 'repo' }],
             agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
@@ -135,6 +138,7 @@ function setupRemoteBot(remoteHandler: (call: BotRemoteCall) => Promise<BotRemot
       }
     }
     if (call.kind === 'dispatch_session') {
+      if (host) return host.dispatch()
       const id = `remote-sess-${remoteSeq++}`
       return {
         ok: true,
@@ -162,7 +166,7 @@ function setupRemoteBot(remoteHandler: (call: BotRemoteCall) => Promise<BotRemot
   return { manager, remoteCalls }
 }
 
-async function createBotWithRunningRemoteWork(
+async function dispatchRemoteWork(
   manager: BotManager,
   maxConcurrent = 1,
 ): Promise<{ botId: string; request: BotRequest }> {
@@ -182,9 +186,14 @@ async function createBotWithRunningRemoteWork(
     title: 'Remote job 1',
     prompt: 'Do remote job 1',
   })
+  return { botId: bot.id, request }
+}
+
+async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent = 1) {
+  const { botId, request } = await dispatchRemoteWork(manager, maxConcurrent)
   expect(request.status).toBe('running')
   expect(request.sessionId).toBe('remote-sess-1')
-  return { botId: bot.id, request }
+  return { botId, request }
 }
 
 describe('remote missing work session reconciliation', () => {
@@ -664,4 +673,123 @@ describe('remote missing work session reconciliation', () => {
     )
     expect(entryUpdates.at(-1)).toEqual({ status: 'completed', summary: 'Fast result' })
   })
+})
+
+describe('cancelling remote work while the host reconnects', () => {
+  it.each(['late reply', 'summary', 'reconnect'])(
+    'recognizes a cancelled dispatch after timeout from a %s',
+    async (via) => {
+      const host = {
+        online: true,
+        dispatch: async (): Promise<BotRemoteAnswer> => ({
+          ok: false,
+          code: 'timeout',
+          message: 'Timed out.',
+        }),
+      }
+      const hostId = 'remote-1'
+      const sessionId = 'remote-delayed'
+      const state = {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      }
+      let visible = false
+      const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+        if (call.kind === 'find_request_session' && visible) {
+          return { ok: true, data: { sessionId, createdAt: clock, state } }
+        }
+        if (call.kind === 'session_state') return { ok: true, data: state }
+        return { ok: true, data: null }
+      }, host)
+      const { botId, request } = await dispatchRemoteWork(manager)
+      expect(request.status).toBe('waiting_host')
+      await manager.cancelRequest(request.id)
+      visible = true
+      if (via === 'late reply') {
+        await manager.onLateRemoteDispatchResult({
+          hostId,
+          botId,
+          requestId: request.id,
+          data: { sessionId },
+        })
+      } else if (via === 'summary') {
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId,
+          botId,
+          botRequestId: request.id,
+          sessionId,
+          ...state,
+        })
+      } else {
+        await manager.onRemoteEvent({ kind: 'host_online', hostId, hostName: 'Remote PC' })
+      }
+      expect((await manager.workOf(botId, request.id))[0]?.status).toBe('cancelled')
+      expect(remoteCalls.filter((call) => call.kind === 'stop_session')).toMatchObject([
+        { hostId, sessionId },
+      ])
+    },
+  )
+
+  it.each(['dispatch', 'lookup after timeout'])(
+    'stops the new session without reviving the request when %s returns late',
+    async (late) => {
+      const reply = Promise.withResolvers<void>()
+      const waiting = Promise.withResolvers<void>()
+      const session = { sessionId: 'remote-late', branch: 'bot/late', worktree: true }
+      const state = {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      }
+      let dispatched = false
+      const host = {
+        online: false,
+        dispatch: async (): Promise<BotRemoteAnswer> => {
+          dispatched = true
+          if (late !== 'dispatch') return { ok: false, code: 'timeout', message: 'Timed out.' }
+          waiting.resolve()
+          await reply.promise
+          return { ok: true, data: session }
+        },
+      }
+      const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+        if (call.kind === 'find_request_session' && dispatched) {
+          waiting.resolve()
+          await reply.promise
+          return { ok: true, data: { ...session, createdAt: clock, state } }
+        }
+        if (call.kind === 'session_state') return { ok: true, data: state }
+        return { ok: true, data: null }
+      }, host)
+      const { botId, request } = await dispatchRemoteWork(manager)
+      expect(request.status).toBe('waiting_host')
+      host.online = true
+      const reconnect = manager.onRemoteEvent({
+        kind: 'host_online',
+        hostId: 'remote-1',
+        hostName: 'Remote PC',
+      })
+      try {
+        await waiting.promise
+        expect(await manager.cancelRequest(request.id)).toMatchObject({
+          status: 'cancelled',
+          sessionId: null,
+        })
+      } finally {
+        reply.resolve()
+        await reconnect
+      }
+      expect((await manager.workOf(botId, request.id))[0]?.status).toBe('cancelled')
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+      expect(remoteCalls.filter((call) => call.kind === 'stop_session')).toMatchObject([
+        { hostId: 'remote-1', sessionId: session.sessionId },
+      ])
+    },
+  )
 })

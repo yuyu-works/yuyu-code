@@ -1365,6 +1365,7 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { reportCeiling: isBotGrantLevel(o.reportCeiling) ? o.reportCeiling : ('read' as const) }
       : {}),
     ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
+    ...(o.remoteDispatchPending === true ? { remoteDispatchPending: true as const } : {}),
     ...(o.status === 'cancelled' &&
     typeof o.targetHostId === 'string' &&
     isRecord(o.pendingRemoteStop) &&

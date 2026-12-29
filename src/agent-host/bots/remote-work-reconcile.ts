@@ -4,8 +4,10 @@ import { isRecordDamaged } from '@shared/agent-host'
 import {
   BOT_TERMINAL_STATUSES,
   isBotRequestWaitingLimit,
+  normalizeIgnoredRemoteSessionIds,
   type BotRemoteAnswer,
   type BotRemoteCall,
+  type BotRemoteRequestSessionMatch,
   type BotRequest,
   type BotWorkSessionState,
 } from '@shared/bots'
@@ -14,6 +16,7 @@ import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
 import { DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS } from '../workflow/remote-stops'
 import { completedAfterWait } from './request-times'
+import { parseRemoteRequestMatch } from './remote-request-match'
 import { setWorkErrorTemplate } from './manager-state'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
 import { cutByRestart, hasCard, plannedLimitContinueAt } from './work-state'
@@ -430,6 +433,69 @@ export class RemoteWorkReconciler {
     }
   }
 
+  async findExistingRemoteSession(
+    request: BotRequest,
+  ): Promise<
+    | { kind: 'found'; match: BotRemoteRequestSessionMatch }
+    | { kind: 'not_found' }
+    | { kind: 'offline'; message: string }
+    | { kind: 'failed'; message: string }
+  > {
+    if (request.targetHostId === null || !this.host.hasRemote()) return { kind: 'not_found' }
+    const ids = normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds)
+    const excluded = ids ? new Set(ids) : undefined
+    const res = await this.host.callRemote({
+      kind: 'find_request_session',
+      hostId: request.targetHostId,
+      botId: request.botId,
+      requestId: request.id,
+      ...(excluded && excluded.size > 0 ? { excludeSessionIds: [...excluded] } : {}),
+    })
+    if (!res.ok) {
+      if (res.code === 'not_found') return { kind: 'not_found' }
+      if (res.code === 'offline' || res.code === 'timeout') {
+        return { kind: 'offline', message: res.message }
+      }
+      return { kind: 'failed', message: res.message }
+    }
+    if (res.data === null || res.data === undefined) return { kind: 'not_found' }
+    if (typeof res.data !== 'object') {
+      return {
+        kind: 'failed',
+        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+      }
+    }
+    const rawSessionId = (res.data as { sessionId?: unknown }).sessionId
+    if (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0) {
+      return {
+        kind: 'failed',
+        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+      }
+    }
+    if (excluded?.has(rawSessionId) || excluded?.has(rawSessionId.trim())) {
+      return { kind: 'not_found' }
+    }
+    const match = parseRemoteRequestMatch(res.data, excluded)
+    return match
+      ? { kind: 'found', match }
+      : {
+          kind: 'failed',
+          message: `Invalid request session lookup response from ${request.targetHostName}.`,
+        }
+  }
+
+  /** A dispatch can report its session after cancellation, even after the bridge timed out. */
+  async stopCreated(request: BotRequest, sessionId?: string): Promise<void> {
+    if (!request.pendingRemoteStop || request.sessionId || this.host.disposed()) return
+    if (typeof sessionId === 'string' && sessionId.trim()) {
+      if (request.ignoredRemoteSessionIds?.includes(sessionId.trim())) return
+      request.sessionId = sessionId.trim()
+      delete request.remoteDispatchPending
+      await this.host.remoteStopResolved(request, false)
+    }
+    await this.stopOrMarkMissingRemote(request, 0)
+  }
+
   /** A reconnect can arrive before the first stop has even reported that the peer went away. */
   async flushStops(hostId?: string): Promise<void> {
     if (this.host.disposed() || !this.host.hasRemote()) return
@@ -441,10 +507,11 @@ export class RemoteWorkReconciler {
 
   /** Only an immediate cancellation can use the session without first inspecting its owner. */
   async stopOrMarkMissingRemote(request: BotRequest, retry?: number): Promise<void> {
-    const { pendingRemoteStop: entry, targetHostId: hostId, sessionId } = request
-    if (!entry || !hostId || !sessionId || this.host.disposed()) return
+    const { pendingRemoteStop: entry, targetHostId: hostId } = request
+    let { sessionId } = request
+    if (!entry || !hostId || this.host.disposed()) return
     if (this.stopping.has(request)) {
-      if (retry !== undefined) this.stopAgain.add(request)
+      this.stopAgain.add(request)
       return
     }
     this.stopping.add(request)
@@ -460,6 +527,7 @@ export class RemoteWorkReconciler {
       (request.remoteResumedAt ?? 0) === entry.resumedAt
     const settle = async (stopped: boolean) => {
       delete request.pendingRemoteStop
+      delete request.remoteDispatchPending
       if (retry !== undefined) await this.host.remoteStopResolved(request, stopped)
     }
     const later = () => {
@@ -475,6 +543,22 @@ export class RemoteWorkReconciler {
     }
     try {
       if (!current()) return
+      if (!sessionId) {
+        const found = await this.findExistingRemoteSession(request)
+        if (!current()) return
+        if (found.kind !== 'found') {
+          // The remote worktree can still be under construction after a dispatch timeout.
+          if (found.kind === 'not_found' && retry === DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS.length) {
+            return await settle(false)
+          }
+          if (found.kind !== 'offline') later()
+          return
+        }
+        sessionId = request.sessionId = found.match.sessionId
+        delete request.remoteDispatchPending
+        await this.host.remoteStopResolved(request, false)
+        if (!current()) return
+      }
       if (retry !== undefined) {
         const answer = await this.host.callRemote({
           kind: 'session_state',
@@ -533,7 +617,7 @@ export class RemoteWorkReconciler {
       if (stop.code !== 'offline') later()
     } finally {
       this.stopping.delete(request)
-      if (this.stopAgain.delete(request) && current()) {
+      if (this.stopAgain.delete(request) && request.pendingRemoteStop) {
         await this.stopOrMarkMissingRemote(request, 0)
       }
     }
