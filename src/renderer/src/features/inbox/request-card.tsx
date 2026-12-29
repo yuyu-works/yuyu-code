@@ -92,6 +92,7 @@ import {
   markRequestAnsweredOptimistic,
   openRequestSession,
   isCurrentRequest,
+  isDismissed,
   requestWasReplaced,
   requestInstance,
   useInboxRequestsStore,
@@ -296,7 +297,7 @@ export function RequestCard({
     if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission) return
     const id = entry.permission.requestId
     if (pendingAnswers.has(requestInstance(prior)) || isOwnAnswer(requestKey(id))) return
-    if (useInboxRequestsStore.getState().bySession[sessionId]?.dismissed?.has(id)) return
+    if (isDismissed(entry, useInboxRequestsStore.getState().bySession[sessionId]?.dismissed)) return
     const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
     if (live && !isEntryWaiting(live)) {
       toast(hasAnswer(live) ? t('inbox.requests.answered') : t('inbox.requests.expired'))
@@ -1001,7 +1002,7 @@ function AnswerBody({
         decision: decided,
         hostIds: [hostOfSession(item.summary), item.hostId],
       })
-      if (permission) dismissStaleRequest(item.sessionId, item.entryId, permission.requestId)
+      if (permission) dismissStaleRequest(item.sessionId, item.entryId, permission.requestId, permission.version)
       else {
         markRequestAnsweredOptimistic(
           item.sessionId,
@@ -1021,7 +1022,7 @@ function AnswerBody({
             : t('inbox.requests.expired')
         setSettled(message)
         toast(message)
-        dismissStaleRequest(item.sessionId, item.entryId, permission?.requestId)
+        dismissStaleRequest(item.sessionId, item.entryId, permission?.requestId, permission?.version)
       } else toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
       pendingAnswers.delete(instance)
@@ -1035,7 +1036,7 @@ function AnswerBody({
     permission &&
     submit(
       () =>
-        respondToQuestions(item.sessionId, permission.requestId, [
+        respondToQuestions(item.sessionId, permission, [
           index === null
             ? { question: 0, choices: [], text: label }
             : { question: 0, choices: [index] },

@@ -28,11 +28,12 @@ interface RespondParams {
   sessionId?: string
   requestId: string
   optionId: string
+  version?: number
 }
 
 const WAITING_BLOCK = '.ui-alc__block[data-status="waiting"]'
 
-let answers: { requestId: string; optionId: string }[]
+let answers: RespondParams[]
 let skipped = 0
 
 function makeTool(overrides: Partial<ToolEntry>): ToolEntry {
@@ -190,7 +191,7 @@ beforeEach(async () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
   const request = (method: string, params: RespondParams) => {
     if (method !== 'permissions.respond') return new Promise(() => {})
-    answers.push({ requestId: params.requestId, optionId: params.optionId })
+    answers.push({ requestId: params.requestId, optionId: params.optionId, version: params.version })
     return Promise.resolve(undefined)
   }
   Object.defineProperty(window, 'kettu', {
@@ -318,6 +319,7 @@ describe('SwarmPane approval popover hardening', () => {
       rawInput: 'git diff',
       permission: {
         requestId: 'req-beta',
+        version: 42,
         risk: 'safe',
         options: [
           { id: 'once', name: 'Allow', kind: 'allow_once' },
@@ -352,7 +354,7 @@ describe('SwarmPane approval popover hardening', () => {
     fireEvent.pointerDown(primary)
     fireEvent.click(primary, { detail: 1 })
     await settle()
-    expect(answers).toEqual([{ requestId: 'req-beta', optionId: 'once' }])
+    expect(answers).toEqual([{ requestId: 'req-beta', optionId: 'once', version: 42 }])
   })
 })
 

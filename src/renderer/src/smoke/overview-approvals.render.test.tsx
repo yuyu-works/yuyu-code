@@ -18,7 +18,15 @@ import { EntryRequestBody, RequestCardBody } from '@renderer/features/inbox/requ
 import { entryToInboxItem, type InboxEntryItem } from '@renderer/features/inbox/requests-model'
 import * as notes from '@renderer/features/inbox/send-note'
 import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
-import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import {
+  dismissStaleRequest,
+  isCurrentRequest,
+  requestWasReplaced,
+  resetInboxRequestsStore,
+  useClearedInboxSessions,
+  useInboxRequests,
+  useInboxRequestsStore,
+} from '@renderer/features/inbox/use-requests'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
@@ -1276,6 +1284,55 @@ describe('Bot work request omitted edit changes notice', () => {
     const target = entry.workHostId === null ? workSummary : undefined
     return entryToInboxItem(entry, mainSummary, Date.now(), target)!
   }
+
+  it.each([
+    { scenario: 'a new entry', nextId: 'retry', first: 1, next: 2 },
+    { scenario: 'a new version in place', nextId: 'original', first: 1, next: 2 },
+    { scenario: 'an older host', nextId: 'retry', first: undefined, next: undefined },
+  ])('keeps a reopened work approval after a late receipt on $scenario', ({
+    nextId,
+    first,
+    next,
+  }) => {
+    const requestId = 'reused'
+    const show = (id: string, version?: number) =>
+      seedWorkRequest({
+        id,
+        permission: { requestId, options: stdOptions, ...(version !== undefined && { version }) },
+      })
+    const original = show('original', first)
+    const retry = show(nextId, next)
+    expect(requestWasReplaced(original)).toBe(true)
+    const snapshot = {
+      signature: 'fixture',
+      entries: [retry.entry],
+      askedAt: {},
+      suggestions: [],
+      loaded: true,
+      error: null,
+    }
+    const store = useInboxRequestsStore.getState()
+    store.setBucket(SESSION, snapshot)
+    dismissStaleRequest(SESSION, original.entryId, requestId, first)
+    expect(isCurrentRequest(retry)).toBe(true)
+
+    const sessions = [retry.summary]
+    const { result } = renderHook(() => ({
+      keys: useInboxRequests('en', sessions).map((item) => item.key),
+      cleared: useClearedInboxSessions(useSessionsStore.getState().byId).has(SESSION),
+    }))
+    expect(result.current).toEqual({ keys: [retry.key], cleared: false })
+    // The cached list must still exclude only the original when the thread is no longer mounted.
+    act(() => {
+      useThreadsStore.setState({ replicas: {} })
+      store.setBucket(SESSION, {
+        ...snapshot,
+        entries: original.key === retry.key ? [retry.entry] : [original.entry, retry.entry],
+      })
+    })
+    expect(result.current).toEqual({ keys: [retry.key], cleared: false })
+    expect(isCurrentRequest(retry)).toBe(true)
+  })
 
   it('uses the work on B despite a local namesake and keeps approval in the session', async () => {
     const hostB = 'studio'
