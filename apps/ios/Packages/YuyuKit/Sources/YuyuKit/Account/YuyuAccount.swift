@@ -442,7 +442,10 @@ public actor YuyuAccount {
   /// without a failure. A company sign-in that is renewed can be replaced while it is good, as just before its
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
-  public func signIn(with web: WebSignIn) async -> AccountStatus {
+  public func signIn(
+    applyingDiscovery: (@MainActor @Sendable (InstanceDiscovery) throws -> Void)? = nil,
+    with web: WebSignIn
+  ) async -> AccountStatus {
     if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
@@ -474,6 +477,9 @@ public actor YuyuAccount {
           throw AccountServiceError(
             code: "instance_mismatch", message: "Another server is at \(service.instance.origin) now.", status: 200)
         }
+        // Reconnecting saved computers can begin as soon as the sign-in is published.
+        try await applyingDiscovery?(server)
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         // Without a safe place for it there is no key, and the server gives access for a few minutes only.
         if server.renewsSignIns, session?.canKeep() == true { key = SessionKey() }
       } catch {

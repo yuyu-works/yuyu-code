@@ -579,6 +579,15 @@ public actor AccountPairing {
     public init(_ failure: AccountPairingFailure) { self.failure = failure }
   }
 
+  /// A pending computer is not in the app's list of connected hosts yet.
+  struct JoinedRelay: Sendable {
+    let url: URL
+    let check: @Sendable (URL) throws -> Void
+    let transport: any Transport
+    var withdrawn = false
+    var permitted: Bool { !withdrawn && (try? check(url)) != nil }
+  }
+
   private let host: AccountHost
   private let group: PairGroup?
   private let device: PairingDevice
@@ -587,6 +596,8 @@ public actor AccountPairing {
   private let store: KnownHostStore?
   private let mainRelay: String
   private let connect: Connect
+  private let recheckOwnRelay: (@Sendable (URL) throws -> Void)?
+  private var joinedRelay: JoinedRelay?
   private let continuation: AsyncStream<Step>.Continuation
   private let stream: AsyncStream<Step>
   private var task: Task<Void, Never>?
@@ -608,6 +619,16 @@ public actor AccountPairing {
     deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
     mainRelay: String = Relay.main, connect: @escaping Connect
   ) {
+    self.init(
+      host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
+      mainRelay: mainRelay, recheckOwnRelay: nil, connect: connect)
+  }
+
+  private init(
+    host: AccountHost, group: PairGroup?, device: PairingDevice, client: ClientInfo,
+    deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
+    mainRelay: String, recheckOwnRelay: (@Sendable (URL) throws -> Void)?, connect: @escaping Connect
+  ) {
     self.host = host
     self.group = group
     self.device = device
@@ -615,6 +636,7 @@ public actor AccountPairing {
     self.deviceKey = deviceKey
     self.store = store
     self.mainRelay = mainRelay
+    self.recheckOwnRelay = recheckOwnRelay
     self.connect = connect
     (stream, continuation) = AsyncStream.makeStream()
   }
@@ -631,7 +653,7 @@ public actor AccountPairing {
     let id = host.relayId
     self.init(
       host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
-      mainRelay: access.main
+      mainRelay: access.main, recheckOwnRelay: access.recheckOwnRelay
     ) {
       let (result, _, hadToken) = try await access.dial(
         id: id, timeout: timeout, stagger: access.stagger, plan: { (endpoints, .auto) })
@@ -685,10 +707,13 @@ public actor AccountPairing {
       if let review {
         try await review.sendConfirmation(for: host.publicKey, send)
       } else {
+        guard joinedRelay?.permitted != false else { return fail(.unreachable) }
         try send()
       }
       guard !done else { return }
-      guard lastClosing == nil else { return fail(.void) }
+      // The reader may already be resolving a rejection on the main actor. Let it
+      // settle the review and report the computer's reason before ending the flow.
+      guard lastClosing == nil else { return }
       matched = true
       continuation.yield(.compare(code: code, matched: true))
       if let (welcome, origin) = pendingWelcome {
@@ -721,6 +746,14 @@ public actor AccountPairing {
     let (transport, origin) = opened
     guard !done else { return transport.close() }
     self.transport = transport
+    if let recheckOwnRelay, host.relayEndpoints.contains(where: { !$0.sendsToken && $0.origin == origin }) {
+      guard let url = URL(string: origin) else { return fail(.unreachable) }
+      let relay = JoinedRelay(url: url, check: recheckOwnRelay, transport: transport)
+      joinedRelay = relay
+      guard await review?.track(relay, for: host.publicKey) != false, !done, relay.permitted else {
+        return fail(.unreachable)
+      }
+    }
     do {
       var handshake = try NoiseHandshake(
         pattern: .ik, role: .initiator(remoteStaticKey: host.publicKey), staticKey: try deviceKey(),
@@ -734,6 +767,7 @@ public actor AccountPairing {
         return fail(.hostOffline)
       }
       _ = try handshake.readMessage(reply)
+      guard joinedRelay?.permitted != false else { return fail(.unreachable) }
       let hash = try handshake.handshakeHash
       var channel = NoiseChannel(ciphers: try handshake.split())
       let nonce = Discovery.nonce()
@@ -749,6 +783,7 @@ public actor AccountPairing {
         guard let nonce = Discovery.hostNonce(value) else { return fail(.void) }
         hostNonce = nonce
       }
+      guard joinedRelay?.permitted != false else { return fail(.unreachable) }
       for frame in try channel.seal(.json(Discovery.revealMessage(nonce))) { try transport.send(frame) }
       let transcript = DiscoveryTranscript(handshakeHash: hash, hostNonce: hostNonce!, deviceNonce: nonce)
       let code = transcript.code
@@ -801,6 +836,7 @@ public actor AccountPairing {
   private func added(_ welcome: Welcome, via origin: String) {
     guard !done else { return }
     guard matched, lastClosing == nil else { return fail(.void) }
+    guard joinedRelay?.permitted != false else { return fail(.unreachable) }
     let fallbackRelay: HostRelay
     if let own = host.relayEndpoints.first(where: { !$0.sendsToken && $0.origin == origin })
       ?? (host.isOwnRelayOnly ? host.relayEndpoints.first : nil)

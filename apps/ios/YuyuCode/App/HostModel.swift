@@ -794,8 +794,8 @@ final class HostModel: Identifiable {
   }
 
   /// The session's draft as this device kept it.
-  func savedDraft(_ sessionId: String) -> SessionDraft? {
-    drafts?.draft(sessionId, on: id)
+  func savedDraft(_ sessionId: String, opening: Bool = false) -> SessionDraft? {
+    drafts?.draft(sessionId, on: id, opening: opening)
   }
 
   func isolateHeldShares(for accountId: String?) {

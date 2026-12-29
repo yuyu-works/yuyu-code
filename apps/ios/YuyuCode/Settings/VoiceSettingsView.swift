@@ -8,13 +8,17 @@ struct VoiceSettingsView: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    // A server-side sign-out can leave this page open with a cached credential.
-    VoiceSettingsForm().id(app.account.account?.profile.id).id(ObjectIdentifier(app.account))
+    // Two profile changes can arrive in one frame and bring back the same visible id.
+    let owner = app.account.pairingAccount
+    VoiceSettingsForm(owner: owner)
+      .id(ObjectIdentifier(owner)).id(app.account.account?.profile.id).id(ObjectIdentifier(app.account))
   }
 }
 
 private struct VoiceSettingsForm: View {
   @Environment(AppModel.self) private var app
+  let owner: PairingAccount
+  private var current: Bool { owner.isCurrent && owner === app.account.pairingAccount }
   @AppStorage(VoiceInputPreferences.engineKey) private var engineRaw = VoiceInputEngine.system.rawValue
   @AppStorage(VoiceInputPreferences.enablePuncKey) private var enablePunc = true
   @AppStorage(VoiceInputPreferences.enableItnKey) private var enableItn = true
@@ -474,7 +478,7 @@ private struct VoiceSettingsForm: View {
 
   private func saveCredentials() {
     let creds = pendingCredentialsToTest
-    guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
+    guard current, creds.isConfigured && !app.isSample && !storeUnavailable else { return }
     do {
       try VoiceInputSecretStore().save(creds)
       savedCredentials = creds.hasAnySecret ? creds : nil
@@ -489,7 +493,7 @@ private struct VoiceSettingsForm: View {
   }
 
   private func clearCredentials() {
-    guard !app.isSample && !storeUnavailable else { return }
+    guard current, !app.isSample && !storeUnavailable else { return }
     do {
       try VoiceInputSecretStore().clear()
     } catch {
@@ -505,8 +509,7 @@ private struct VoiceSettingsForm: View {
   }
 
   private func runTest() {
-    let owner = app.account.pairingAccount
-    guard owner.allowsCloudVoice else { return }
+    guard current, owner.allowsCloudVoice else { return }
     let creds = pendingCredentialsToTest
     guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
     isTesting = true
@@ -521,11 +524,11 @@ private struct VoiceSettingsForm: View {
       )
       do {
         _ = try await VolcengineAsrClient.testCredentials(creds, polish: polish, account: owner)
-        if owner.allowsCloudVoice { testOutcome = .success }
+        if current && owner.allowsCloudVoice { testOutcome = .success }
       } catch let err as VolcengineAsrError {
-        if owner.allowsCloudVoice { testOutcome = .failure(err) }
+        if current && owner.allowsCloudVoice { testOutcome = .failure(err) }
       } catch {
-        if owner.allowsCloudVoice {
+        if current && owner.allowsCloudVoice {
           testOutcome = .failure(VolcengineAsrError(kind: .network, message: error.localizedDescription))
         }
       }

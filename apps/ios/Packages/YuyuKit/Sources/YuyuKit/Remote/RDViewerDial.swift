@@ -85,7 +85,13 @@ final class RDViewerDial: Sendable {
   /// The way the desktop is to take now, or nil once none is left. Asked again when that one fails.
   func next() async throws -> Path? {
     while let step = try advance() {
-      if let path = step.path { return path }
+      if let path = step.path {
+        guard path.lane.relayIsCurrent else {
+          failed(path, broke: false, why: "not_allowed")
+          continue
+        }
+        return path
+      }
       if step.isOver { return nil }
       let timer = step.wait.map { wait in
         Task { [clock, changes] in

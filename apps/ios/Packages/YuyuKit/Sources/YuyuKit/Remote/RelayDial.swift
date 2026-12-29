@@ -160,7 +160,12 @@ actor DialToken {
 extension RemoteChannel.RelayAccess {
   /// Reuse the dial check when a socket is kept through a policy change or a handoff.
   func barsOwnRelay(_ reach: HostReach) -> Bool {
-    guard let recheckOwnRelay, case .relay(let origin, _, _, true) = reach else { return false }
+    guard case .relay(let origin, _, _, true) = reach else { return false }
+    return barsOwnRelay(at: origin)
+  }
+
+  func barsOwnRelay(at origin: String) -> Bool {
+    guard let recheckOwnRelay else { return false }
     guard let url = URL(string: origin) else { return true }
     return (try? recheckOwnRelay(url)) == nil
   }
@@ -204,7 +209,13 @@ extension RemoteChannel.RelayAccess {
         socket.close()
         continue
       }
-      return (result, endpoints, await shared.given != nil)
+      let hadToken = await shared.given != nil
+      // Finishing the race waits for other attempts. The winner must still be usable now.
+      if case .joined(let socket, let origin) = result, !official.contains(origin), barsOwnRelay(at: origin) {
+        socket.close()
+        return (.unreachable, endpoints, hadToken)
+      }
+      return (result, endpoints, hadToken)
     }
   }
 }
@@ -338,6 +349,10 @@ extension Relay {
             return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
           if isJoined(text) {
+            if !endpoint.sendsToken, let recheckOwnRelay, (try? recheckOwnRelay(url)) == nil {
+              socket.close()
+              return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+            }
             return .joined(socket, relay, attemptId: attemptId)
           }
         }

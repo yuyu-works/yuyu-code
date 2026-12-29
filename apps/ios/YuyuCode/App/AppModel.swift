@@ -288,6 +288,9 @@ final class AppModel {
   @ObservationIgnored var receivingShares = false
   @ObservationIgnored var receivesSharesAgain = false
   @ObservationIgnored private(set) var draftStore: DraftStore
+  @ObservationIgnored let voiceInputs = NSHashTable<VoiceInputController>.weakObjects()
+  @ObservationIgnored private let outgoingDrafts = NSMapTable<NSURL, DraftStore>.strongToWeakObjects()
+  var interruptedVoiceRevision = 0
   @ObservationIgnored private var followAccountTask: Task<Void, Never>?
   /// Waits for the server's or device management's rules to run out.
   @ObservationIgnored private var policyExpiry: Task<Void, Never>?
@@ -394,10 +397,7 @@ final class AppModel {
     self.knownHosts = KnownHostStore(file: scope.knownHostsFile())
     self.ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     let cache = DeviceCache(folder: scope.deviceCacheFolder())
-    let drafts = DraftStore(folder: scope.draftsFolder())
     self.deviceCache = cache
-    self.draftStore = drafts
-    if teamEnabled && !sample { store.trackWrites(for: active, cache: cache, drafts: drafts) }
     self.hostOrder =
       sample ? [] : (UserDefaults.standard.stringArray(forKey: scope.hostOrderDefaultsKey) ?? [])
     let accountModel = AccountModel(
@@ -407,6 +407,10 @@ final class AppModel {
       managedLockedSHA256: teamEnabled ? store.managedConfig?.lockedCertificateSHA256 : nil,
       sample: sample)
     self.account = accountModel
+    let drafts = DraftStore(
+      folder: scope.draftsFolder(), voiceAccount: teamEnabled && !sample ? accountModel.signedInId.read : nil)
+    self.draftStore = drafts
+    if teamEnabled && !sample { store.trackWrites(for: active, cache: cache, drafts: drafts) }
     self.pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [accountModel] in accountModel.pairingAccount },
       mainRelay: services.relay, defaults: defaults)
@@ -494,6 +498,7 @@ final class AppModel {
         || now.blockingReasons != before.blockingReasons
     {
       // A change of list can withdraw the path already in use, just like a change of account.
+      pairingLinks.accountChanged()
       allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
     }
   }
@@ -561,9 +566,25 @@ final class AppModel {
 
   /// The account of a saved server that is not in use, to sign in to it first.
   func account(of server: ServerInstance) -> AccountModel {
-    AccountModel(
+    let model = AccountModel(
       services: .current, instance: server, policy: Self.policy(of: server, in: instanceStore),
       managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256)
+    followSignInDiscovery(of: model)
+    return model
+  }
+
+  /// Install the verified policy before sign-in can start hosts, including on an inactive server.
+  private func followSignInDiscovery(of model: AccountModel) {
+    guard model.isPrivateInstance else { return }
+    model.applySignInDiscovery = { [weak self, server = model.instance] discovery in
+      guard let self, let current = instanceStore.companyInstances.first(where: { $0.id == server.id }),
+        current.origin == server.origin, current.pinnedCertificate == server.pinnedCertificate,
+        !instanceStore.isDistrusted(id: server.id)
+      else { throw SignInCancelled() }
+      let saved = try instanceStore.upsertCompany(
+        discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
+      companyServerRead(saved)
+    }
   }
 
   /// Uses a server once its sign-in is done.
@@ -640,11 +661,14 @@ final class AppModel {
     let previousAccount = account
     // A background notification may share the personal sign-in. Only switching servers ends its cloud speech.
     if teamInstancesEnabled && (previousInstance.isPrivate || next.isPrivate) {
+      // Hand back the visible words before the old hosts stop or their drafts are flushed.
+      for input in voiceInputs.allObjects { input.interrupt(switching: true, discarding: discardingCurrent) }
       previousAccount.pairingAccount.endCloudVoice()
     }
     let previousHosts = allHosts
     let previousCache = deviceCache
     let previousDrafts = draftStore
+    if !discardingCurrent { outgoingDrafts.setObject(previousDrafts, forKey: previousDrafts.folder as NSURL) }
     shared = nil
     openedShareIds.removeAll()
     emptyBotShares.removeAll()
@@ -704,8 +728,6 @@ final class AppModel {
     knownHosts = KnownHostStore(file: scope.knownHostsFile())
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
-    draftStore = DraftStore(folder: scope.draftsFolder())
-    if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     ownRelayDiscoveryRevision += 1
     hostFilter = defaults.string(forKey: scope.hostFilterDefaultsKey)
@@ -718,6 +740,11 @@ final class AppModel {
       managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256,
       sample: false)
     account = nextAccount
+    let folder = scope.draftsFolder()
+    draftStore = DraftStore(
+      folder: folder, voiceAccount: teamInstancesEnabled ? nextAccount.signedInId.read : nil,
+      resumingVoiceFrom: outgoingDrafts.object(forKey: folder as NSURL))
+    if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     nextAccount.setForeground(foreground)
     pairingLinks = PairingLinks(
       isLocked: { [lock] in lock.locked }, account: { [nextAccount] in nextAccount.pairingAccount },
@@ -784,6 +811,7 @@ final class AppModel {
   /// Reads the account at launch once the app is in front, and once signed in tries every host
   /// again at once, the relay now within reach.
   private func followAccount() {
+    followSignInDiscovery(of: account)
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
@@ -1383,6 +1411,8 @@ final class AppModel {
         return nil
       }
       return step
+    } catch TransportError.closed {
+      return .failed(.unreachable)
     } catch {
       pairingSaveFailed = true
       return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
