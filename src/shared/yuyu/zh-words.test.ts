@@ -49,6 +49,7 @@ const AGENT_EXCEPTIONS: Readonly<Record<string, string>> = {
   'settings.json:sshServers.login.agentUnavailable': 'SSH agent connection error',
   'settings.json:sshServers.login.agentEmpty': 'SSH agent empty key list',
   'settings.json:sshServers.login.agentKeys_other': 'SSH agent loaded keys count',
+  'settings.json:sshServers.login.originLocalAgent': 'local SSH Agent label',
   'ssh.json:probeError.short.agentUnavailable': 'SSH Agent probe error title',
   'ssh.json:probeError.detail.agentUnavailable': 'SSH Agent probe error detail',
   'usage.json:settings.fromComputer.description': 'Hermes Agent product name',
