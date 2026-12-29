@@ -50,6 +50,8 @@ final class HostModel: Identifiable {
   var hostSettings: HostSettings? { accountSettings.value }
   var waitingForSettings: Bool { accountSettings.waiting }
   var needsSessionAccountPick: Bool { accountSettings.requiresChoice }
+  private var hasCompleteAgentList = false
+  var hasLiveSessionAgents: Bool { state.isConnected && !wasRemoved && hasCompleteAgentList }
   private(set) var changingAccount = false
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
@@ -934,6 +936,7 @@ final class HostModel: Identifiable {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
         hasLiveBotsSync = false
+        hasCompleteAgentList = false
       }
       account = known.account
     }
@@ -1079,6 +1082,7 @@ final class HostModel: Identifiable {
     if isOffline { triedAgain = true }
     switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
     case .none:
+      if state.isConnected && needsSessionAccountPick { readResumedSettings() }
       return
     case .retryTransport:
       guard let remote else { return }
@@ -1720,6 +1724,7 @@ final class HostModel: Identifiable {
     guard state.isConnected, let latest = try? await client.agents(), state.isConnected,
       connection == welcomeGeneration, cache.loadAgents(latest, askedAt: revision)
     else { return }
+    hasCompleteAgentList = true
     saveLists()
   }
 
@@ -2592,6 +2597,7 @@ final class HostModel: Identifiable {
         app?.pairingRequests.connected(self)
         if !resuming {
           appIssue = nil
+          hasCompleteAgentList = false
           readAhead?.connected()
           cache.reconnected()
           browserTabs.clear()
@@ -2857,7 +2863,7 @@ final class HostModel: Identifiable {
   }
 
   private func readResumedSettings() {
-    guard waitingForSettings else { return }
+    guard waitingForSettings || needsSessionAccountPick else { return }
     resumedSettingsTask?.cancel()
     let connection = welcomeGeneration
     resumedSettingsTask = Task { [weak self, accountSettings, client] in
@@ -2866,6 +2872,8 @@ final class HostModel: Identifiable {
         self.accountSettings.finish(read, connection: self.welcomeGeneration)
       else { return }
       if let settings = self.hostSettings { self.applySettingsMetadata(settings) }
+      // Retry the first failed read once, without putting the composer back into its waiting state.
+      if accountSettings.waiting && self.needsSessionAccountPick { self.readResumedSettings() }
     }
   }
 
@@ -3324,10 +3332,9 @@ final class HostModel: Identifiable {
     }
     var metadataLists = lists
     metadataLists.sessions = .failure(CancellationError())
-    if accountConnection != welcomeGeneration {
-      metadataLists.agents = .failure(CancellationError())
-    }
-    cache.load(metadataLists, agentsAskedAt: accountsAt)
+    // Apply agents separately so a rejected or partial list cannot certify a single account.
+    metadataLists.agents = .failure(CancellationError())
+    cache.load(metadataLists)
     // A quiet resume changes the welcome without starting a new reload. Keep the other
     // replies and catch up once per outstanding read, even if several welcomes arrived.
     while accountConnection != welcomeGeneration {
@@ -3335,10 +3342,12 @@ final class HostModel: Identifiable {
       accountsAt = cache.accountRevision
       lists.agents = await client.agentListResult()
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-      if accountConnection == welcomeGeneration, case .success(let items) = lists.agents {
-        let current = items.filled { id in cache.agents.first { $0.id == id } }
-        cache.loadAgents(current, askedAt: accountsAt)
-      }
+    }
+    if case .success(let items) = lists.agents {
+      let current = items.filled { id in cache.agents.first { $0.id == id } }
+      if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
+    } else {
+      hasCompleteAgentList = false
     }
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
@@ -3386,6 +3395,7 @@ final class HostModel: Identifiable {
         acceptSettings(full)
       } else {
         accountSettings.accept(nil, unsupported: settings.unsupported)
+        if needsSessionAccountPick { readResumedSettings() }
         if let settings = settings.snapshot {
           setCloudEnabled(settings.cloudEnabled)
           agentOrder = settings.agentOrder

@@ -42,6 +42,7 @@ struct NewSessionView: View {
   @State private var noProject = false
   @State private var agentId = "claude-code"
   @State private var choice: NewSessionChoice?
+  @State private var previousAutomatic: NewSessionChoice?
   private var explicitAgent: String? { choice?.id }
   /// Suggestions stay local until creation. A manual pick retires only its own suggestion.
   @State private var role: YuyuRole?
@@ -145,9 +146,13 @@ struct NewSessionView: View {
   /// The agent the session starts with; nil while the computer has none.
   private var account: NewSessionAccount? {
     guard settled, let place, place.id == hostId else { return nil }
+    if choice == nil, place.needsSessionAccountPick {
+      guard place.hasLiveSessionAgents, openedAccount == app.account.signedInId.value else { return nil }
+    }
     return NewSessionAccount(
       agents: agents, settings: place.hostSettings, last: agentId, explicit: choice,
-      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick)
+      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick,
+      previousAutomatic: previousAutomatic)
   }
   private var agent: String? { account?.id }
   /// The draft's attachments while their host is the one the session starts on.
@@ -677,6 +682,7 @@ struct NewSessionView: View {
     roleEffort = nil
     taskPins = [:]
     choice = nil
+    previousAutomatic = nil
     hostId = next.id
     let theirs = next.agents.menuAgents
     if !theirs.contains(where: { $0.id == agentId }),
@@ -1330,6 +1336,9 @@ struct NewSessionView: View {
 
   private func followPrepared() async {
     guard let host, let account else { return }
+    if choice == nil, let status = agents.first(where: { $0.id == account.id }) {
+      previousAutomatic = NewSessionChoice(status)
+    }
     let key = startKey
     let project = project
     setting = []
