@@ -46525,6 +46525,11 @@ export class SessionManager {
     for (const item of [...childSessionRecords, record]) {
       if (item.startedBy) starterIds.add(item.startedBy)
       const itemLive = this.live.get(item.id)
+      // A child waiting for sign-in owes a report before it has a turn or a queued prompt.
+      if (itemLive?.first) {
+        const caller = this.reportableCallerOf(itemLive, itemLive.first.entryId)
+        if (caller) droppedReports.add(caller.starterId)
+      }
       if (itemLive?.turn) {
         for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
           starterIds.add(target.starterId)
