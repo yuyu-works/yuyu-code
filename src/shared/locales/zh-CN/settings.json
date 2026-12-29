@@ -5877,7 +5877,7 @@
       "originSyncedPassword": "同步托管密码",
       "originLocalFile": "本机文件密钥",
       "originLocalFileNamed": "本机文件（{{file}}）",
-      "originLocalAgent": "本机 SSH Agent"
+      "originLocalAgent": "本机 SSH 密钥代理"
     },
     "more": {
       "title": "更多选项",
