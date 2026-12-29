@@ -10,7 +10,7 @@ export class HomeModes {
   private owner: string = '';
   private hosts: Set<string> = new Set();
   private modes: Record<string, HomeMode> = {};
-  private demo: boolean = false;
+  private temporary: boolean = false;
   private checkedFolds: boolean = false;
 
   private accepts(key: string): boolean {
@@ -18,22 +18,25 @@ export class HomeModes {
   }
 
   private save(): void {
-    if (!this.demo) saveModes(this.owner, this.modes);
+    if (!this.temporary) saveModes(this.owner, this.modes);
   }
 
   sync(store: AppStore): boolean {
     const owner = store.workflowOwner();
     const ids = new Set<string>(store.hosts.map(h => h.id));
-    const changed = this.owner !== owner || store.demoOnly !== this.demo;
+    const account = accountSession.state;
+    const temporary = store.demoOnly || account.status === 'loading' || account.status === 'signingIn' ||
+      (account.status === 'signedOut' && account.error === 'storage');
+    const changed = this.owner !== owner || temporary !== this.temporary;
     let reset = changed;
-    this.demo = store.demoOnly;
+    this.temporary = temporary;
     this.hosts = ids;
     if (changed) {
       this.owner = owner;
-      this.modes = this.demo ? {} : readModes(owner);
+      this.modes = temporary ? {} : readModes(owner);
     }
     if (store.sessionCardHostsReady) {
-      if (!this.demo && !this.checkedFolds && accountSession.state.status !== 'loading') {
+      if (!temporary && !this.checkedFolds) {
         this.checkedFolds = true;
         if (importHomeFolds(store, this.modes)) reset = true;
       }
@@ -61,11 +64,15 @@ export class HomeModes {
     const keys: string[] = [];
     let open = false;
     for (const section of homeView(input).sections) {
+      if (!section.blocks.length) continue;
+      const closed = this.read(section.key) === 'closed';
+      if (closed || section.kind === 'pinned') keys.push(section.key);
+      if (!closed && section.kind === 'pinned') open = true;
       for (const block of section.blocks) {
         if (block.kind === 'pinned' || block.drilldown || !block.lines.length) continue;
         keys.push(block.key);
         const mode = homeSelection(block, this.read(block.key), max, short).mode;
-        if (mode === 'full' || mode === 'short') open = true;
+        if (!closed && (mode === 'full' || mode === 'short')) open = true;
       }
     }
     if (!keys.length) return '';

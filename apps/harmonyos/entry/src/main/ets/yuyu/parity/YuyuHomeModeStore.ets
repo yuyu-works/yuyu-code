@@ -45,22 +45,22 @@ export function importHomeFolds(store: AppStore, modes: Record<string, HomeMode>
   if (AppStorage.get<boolean>(HOME_BOTS_COLLAPSED_KEY)) take('bots', false);
   if (AppStorage.get<boolean>(HOME_PINNED_COLLAPSED_KEY)) take('pinned', false);
   if (changed) {
-    const saved: SavedModes = { owner: store.workflowOwner(), modes };
-    const raw = JSON.stringify(saved);
-    writeAppearancePref(MODES_KEY, raw);
+    const raw = saveModes(store.workflowOwner(), modes);
     if (loadStoredStringPref(MODES_KEY) !== raw) return true;
   }
   writeAppearancePref(IMPORT_KEY, '1');
   return changed;
 }
 
-export function saveModes(owner: string, modes: Record<string, HomeMode>): void {
+export function saveModes(owner: string, modes: Record<string, HomeMode>): string {
   if (!Object.keys(modes).length) {
     deleteAppearancePref(MODES_KEY);
-    return;
+    return '';
   }
   const saved: SavedModes = { owner, modes };
-  writeAppearancePref(MODES_KEY, JSON.stringify(saved));
+  const raw = JSON.stringify(saved);
+  writeAppearancePref(MODES_KEY, raw);
+  return raw;
 }
 
 export function readModes(owner: string): Record<string, HomeMode> {

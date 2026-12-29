@@ -2366,7 +2366,7 @@ struct Index {
     this.replaceRoutes(routes);
   }
 
-  /** Uses ExternalNavigationPlan so jumping to a session from Search/Overview/RequestSheet pushes its project below it. */
+  /** Keep the source page when possible. Only a cold jump needs synthetic parents. */
   private openSessionWithExternalPlan(fullSessionId: string, entryId: string = ''): void {
     const summary = this.store.findSession(fullSessionId);
     const resolvedBotHomeHostId = summary?.bot !== undefined
@@ -2379,6 +2379,7 @@ struct Index {
         // A Bot profile must not leave a hidden active session behind on Back.
         const chat = entryId ? botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId)) : undefined;
         if (chat) this.openBotChat(resolvedBotHomeHostId, summary.bot.botId, chat.id, '', entryId);
+        else if (entryId) this.openSessionInStack(fullSessionId, entryId);
         else this.openBot(resolvedBotHomeHostId, summary.bot.botId);
         return;
       }
@@ -3435,7 +3436,6 @@ struct Index {
       else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       else if (target.projectPath && target.hostId) this.openProject(target.hostId, target.projectPath);
       else if (target.botId && target.hostId) this.openBotChat(target.hostId, target.botId);
-      else if (target.sessionId && keepTrial) this.openSessionInStack(target.sessionId);
       else if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
       else if (target.notice) this.store.showToast(target.notice);
       return;
