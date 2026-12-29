@@ -4494,11 +4494,8 @@ export class ConfigSyncManager {
     return after
   }
 
-  /**
-   * The settings to write, with `null` for each start mode that was cleared in the cloud. One the
-   * cloud never had is a choice made here and stays. When nothing tells them apart it goes, so
-   * that access taken back on another computer does not return from this one.
-   */
+  // Clear modes removed in the cloud unless known to be local-only. Restoring a revoked
+  // grant is worse than clearing a mode whose origin is unknown.
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
@@ -4532,11 +4529,8 @@ export class ConfigSyncManager {
     )
   }
 
-  /**
-   * Preferences also travel as individual settings. While the user is choosing,
-   * neither side's scalar copy may replace the other and come back as a new edit.
-   * Keep the cloud field in its group so unrelated settings can still go out.
-   */
+  // Keep the cloud value in the group while its scalar setting awaits a choice.
+  // This lets other edits sync without feeding either copy back as a new edit.
   private holdConflictedPreferences(round: SyncRound, incoming: IncomingChanges): void {
     const held = this.conflictedPreferences(round.state)
     if (!held) return
