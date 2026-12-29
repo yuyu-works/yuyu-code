@@ -5078,6 +5078,7 @@ export interface HostContract
     params: {
       sessionId: string
       entryId: string
+      version?: number
       kind: DecisionAnswerKind
       optionId?: string
       note?: string
@@ -5086,7 +5087,7 @@ export interface HostContract
   }
   // Undoes the latest decision answer: cancels dispatch within 1.2 s, or sends an undo notice after.
   'decisions.undo': {
-    params: { sessionId: string; entryId: string }
+    params: { sessionId: string; entryId: string; version?: number; answeredAt?: number }
     result: { dispatched: boolean }
   }
   // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports). The host

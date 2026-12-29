@@ -1,5 +1,5 @@
 import { sameAgentInboxSender, type AgentInboxSender } from '@shared/agent-inbox'
-import { ALREADY_ANSWERED } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type HostParams } from '@shared/agent-host'
 import type { AttentionRequest } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
 import {
@@ -11,7 +11,6 @@ import {
   formatDecisionResumePrompt,
   formatDecisionUndoPrompt,
   type DecisionAnswer,
-  type DecisionAnswerKind,
   type DecisionSnapshot,
 } from '@shared/decision'
 import type {
@@ -593,13 +592,7 @@ export class DecisionCards {
    * the undo grace window (`decisionUndoGraceMs`).
    */
   async answerDecision(
-    params: {
-      sessionId: string
-      entryId: string
-      kind: DecisionAnswerKind
-      optionId?: string
-      note?: string
-    },
+    params: HostParams<'decisions.answer'>,
     portId?: string,
     device?: FromDevice,
   ): Promise<{ answeredAt: number; undoUntil: number }> {
@@ -607,6 +600,9 @@ export class DecisionCards {
     const live = await this.host.revive(params.sessionId)
     const entry = live.thread.byId[params.entryId]
     if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
+    if (params.version !== undefined && entry.version !== params.version) {
+      throw new HostError('conflict', t('session.waiting.decision.changed'))
+    }
 
     if (entry.status !== 'waiting') {
       throw new HostError('not_found', t('session.waiting.decision.answered'), {
@@ -696,12 +692,17 @@ export class DecisionCards {
     entryId: string,
     portId?: string,
     device?: FromDevice,
+    shown?: Pick<HostParams<'decisions.undo'>, 'version' | 'answeredAt'>,
   ): Promise<{ dispatched: boolean }> {
     this.host.recordOf(sessionId)
     const live = await this.host.revive(sessionId)
     const entry = live.thread.byId[entryId]
     if (entry?.kind !== 'decision') throw notFound(t('session.waiting.decision.gone'))
-    if (entry.status !== 'answered') {
+    if (
+      entry.status !== 'answered' ||
+      (shown?.version !== undefined && shown.version !== entry.version) ||
+      (shown?.answeredAt !== undefined && shown.answeredAt !== entry.answer?.answeredAt)
+    ) {
       throw new HostError('conflict', t('session.waiting.decision.cannotUndo'))
     }
 

@@ -413,8 +413,15 @@ export async function setSideAccess(sideId: string, access: SideAccess): Promise
 /** Makes the side chat a session of its own, which the main area opens. */
 export async function keepSide(sessionId: string, sideId: string): Promise<void> {
   if (pageIsKept(sessionId) || pageIsKept(sideId)) return
-  if (useSessionsStore.getState().byId[sideId]?.side?.of !== sessionId) return
+  const side = useSessionsStore.getState().byId[sideId]?.side
+  if (side?.of !== sessionId || updatingAccess.has(sideId)) return
   if (!asksHere(sideWindowOf(sessionId).setup)) return
+  // Older hosts switch to the main conversation's permissions as part of keeping.
+  // The access menu shows the current mode and lets the user explicitly choose it.
+  if (side.access === 'read') {
+    toast(i18n.t('session:side.keepReadOnly'), undefined, { tone: 'warning' })
+    return
+  }
   try {
     const kept = await host('sessions.sideKeep', { sessionId: sideId })
     nextOpenSeq(sessionId)

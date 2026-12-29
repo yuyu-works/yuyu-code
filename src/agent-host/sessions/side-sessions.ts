@@ -234,7 +234,7 @@ export class SideSessions {
     )
   }
 
-  async setAccess(sessionId: string, access: SideAccess): Promise<void> {
+  async setAccess(sessionId: string, access: SideAccess, keeping = false): Promise<void> {
     const side = this.sideOf(sessionId)
     if (side.access === access) return
     const { agentId } = this.host.recordOf(sessionId)
@@ -245,6 +245,9 @@ export class SideSessions {
       )
     }
     const live = await this.host.revive(sessionId)
+    if (keeping && side.access === 'read' && live.turn && !live.turn.ended) {
+      throw new HostError('restricted', t('session.side.keepReadOnly'))
+    }
     const before = side.access
     side.access = access
     try {
@@ -273,7 +276,10 @@ export class SideSessions {
     this.sideOf(sessionId)
     const live = await this.host.revive(sessionId)
     const { record } = live
-    await this.setAccess(sessionId, 'follow')
+    await this.setAccess(sessionId, 'follow', true)
+    if (record.side?.access !== 'follow') {
+      throw new HostError('restricted', t('session.side.keepReadOnly'))
+    }
     delete record.side
     record.parentId = null
     this.host.update(live, { parentId: null })

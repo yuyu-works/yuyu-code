@@ -36,6 +36,7 @@
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
       "busy": "The last side question is still being answered",
+      "keepReadOnly": "This answer is read-only. Wait until it finishes or choose to follow the main conversation’s permissions first.",
       "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
@@ -218,6 +219,7 @@
         "answered": "This decision was already answered",
         "invalidOption": "Selected option does not exist on this decision card",
         "noteRequired": "Add a note saying what to change before asking for another version",
+        "changed": "This decision changed. Review the new version before answering.",
         "cannotUndo": "This decision cannot be undone"
       },
       "routine": {
