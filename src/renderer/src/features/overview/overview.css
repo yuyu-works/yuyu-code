@@ -34,13 +34,13 @@
   height: 16px;
   padding: 0 4.5px;
   border-radius: 8px;
-  background: var(--attention-dot);
+  background: var(--attention);
   font-size: 11px;
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   text-align: center;
-  color: var(--on-fill);
+  color: var(--attention-foreground);
 }
 
 .k-ov-dot {
@@ -462,7 +462,8 @@
   outline-offset: -2px;
 }
 
-.k-ov-row[aria-current='true'] {
+.k-ov-row[aria-current='true'],
+.k-ov-row[aria-pressed='true'] {
   background: var(--ov-select);
 }
 
@@ -1150,12 +1151,12 @@
   color: var(--on-fill);
 }
 
-.k-ov-main[data-pick] .k-ov-row[aria-current='true']:has(+ .k-ov-row[aria-current='true']) {
+.k-ov-main[data-pick] .k-ov-row[aria-pressed='true']:has(+ .k-ov-row[aria-pressed='true']) {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
 
-.k-ov-main[data-pick] .k-ov-row[aria-current='true'] + .k-ov-row[aria-current='true'] {
+.k-ov-main[data-pick] .k-ov-row[aria-pressed='true'] + .k-ov-row[aria-pressed='true'] {
   margin-top: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;

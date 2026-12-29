@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
@@ -17,10 +17,16 @@ import type {
 } from '@shared/thread'
 import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import DecisionEnlargeOverlay from '@renderer/features/inbox/decision-enlarge-overlay'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
-import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { respondToPermission } from '@renderer/features/session/entries/helpers'
+import { openOverview } from '@renderer/stores/view'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
   getProtectedOverlayRoots,
@@ -362,7 +368,11 @@ afterEach(() => {
   resetInboxRequestsStore()
   useRevealStore.setState({ target: null })
   useThreadsStore.setState({ replicas: {} })
-  useInboxUiStore.setState({ requestCardOpen: false, requestCardHasUndo: false })
+  useInboxUiStore.setState({
+    requestCardOpen: false,
+    requestCardHasUndo: false,
+    enlargedDecision: null,
+  })
   Object.defineProperty(window, 'kettu', { value: api, configurable: true })
 })
 
@@ -406,14 +416,15 @@ function button(label: string) {
     .find((b) => b.textContent?.includes(label))
 }
 
-function showLiveEntry(entry: ThreadEntry) {
+function showLiveEntry(entry: ThreadEntry, ...others: ThreadEntry[]) {
+  const entries = [entry, ...others]
   useThreadsStore.setState({
     replicas: {
       [SESSION_ID]: {
         status: 'ready',
         state: {
-          order: [entry.id],
-          byId: { [entry.id]: entry },
+          order: entries.map((item) => item.id),
+          byId: Object.fromEntries(entries.map((item) => [item.id, item])),
           session: useSessionsStore.getState().byId[SESSION_ID],
         },
       },
@@ -525,6 +536,248 @@ describe('Overview request receipts', () => {
     expect(field().value).toBe('Keep this note')
   })
 
+  it('pauses clicks and shortcuts when enlarging or replacing a decision', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const entry = makeDecisionEntry('dec-paused')
+    showLiveEntry(entry)
+    useInboxUiStore.getState().openDecisionCompare(SESSION_ID, entry.id)
+    render(
+      <TooltipProvider>
+        <DecisionEnlargeOverlay />
+      </TooltipProvider>,
+    )
+    await settle()
+    const pick = () => fireEvent.click(control<HTMLButtonElement>('.ks-dec [data-answer-enter]')!)
+    pick()
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+    now.mockReturnValue(2000)
+    act(() => showLiveEntry({ ...entry, version: 2, title: 'Updated choices' }))
+    pick()
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true })
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+    now.mockReturnValue(2000 + ANSWER_PAUSE_MS)
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true, repeat: true })
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+    pick()
+    expect(rpcsOf('decisions.answer')).toHaveLength(1)
+    await act(async () => rpcsOf('decisions.answer')[0]!.resolve({ answeredAt: NOW }))
+  })
+
+  it('keeps edited notes and shares pending answers across both decision cards', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const entry = makeDecisionEntry('dec-pending')
+    const inline = inlineCard(entry, vi.fn())
+    const open = () => useInboxUiStore.getState().openDecisionCompare(SESSION_ID, entry.id)
+    open()
+    render(
+      <TooltipProvider>
+        {inline}
+        <DecisionEnlargeOverlay />
+      </TooltipProvider>,
+    )
+    await settle()
+    const note = () => control<HTMLInputElement>('input.ks-dec__note')!
+    const pick = () => fireEvent.click(control<HTMLButtonElement>('.ks-dec [data-answer-enter]')!)
+    now.mockReturnValue(2000)
+    fireEvent.change(note(), { target: { value: 'Original' } })
+    pick()
+    const rpc = rpcsOf('decisions.answer')[0]!
+    expect(rpc.params.note).toBe('Original')
+    act(() => useInboxUiStore.getState().closeDecisionCompare())
+    fireEvent.click(button('Binary')!)
+    act(open)
+    now.mockReturnValue(3000)
+    fireEvent.change(note(), { target: { value: 'Updated while waiting' } })
+    pick()
+    await act(async () => rpc.resolve({ answeredAt: NOW }))
+    act(() => useInboxUiStore.getState().closeDecisionCompare())
+    act(open)
+    expect(note().value).toBe('Updated while waiting')
+    expect(rpcsOf('decisions.answer')).toHaveLength(1)
+    fireEvent.change(note(), { target: { value: '' } })
+  })
+
+  it('opens the session when the decision to enlarge is outside the loaded page', async () => {
+    const entry = makeDecisionEntry('dec-earlier')
+    render(card(entry))
+    await settle()
+    act(() => showLiveEntry(makePermissionEntry()))
+    fireEvent.click(button('Enlarge to compare')!)
+    expect(useInboxUiStore.getState().enlargedDecision).toBeNull()
+    expect(useRevealStore.getState().target).toMatchObject({
+      sessionId: SESSION_ID,
+      entryId: entry.id,
+    })
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+  })
+
+  it('prevents a second reply when moving between the inbox and the session', async () => {
+    const first = makePermissionEntry('moving', 'req-moving')
+    const onAnswered = vi.fn()
+    render(inlineCard(first, onAnswered))
+    await settle()
+    fireEvent.click(button('Allow once')!)
+    const other = respondToPermission(SESSION_ID, 'req-moving', 'reject-once').catch(
+      (error: unknown) => error,
+    )
+    const separate = respondToPermission('running', 'req-moving', 'reject-once')
+    const sends = rpcsOf('permissions.respond')
+    expect(sends.map((rpc) => rpc.params.sessionId)).toEqual([SESSION_ID, 'running'])
+    await act(async () => {
+      sends[0]!.reject(new Error('Host unavailable'))
+      sends[1]!.resolve({})
+      await separate
+    })
+    expect(await other).toBeInstanceOf(Error)
+    const retry = respondToPermission(SESSION_ID, 'req-moving', 'reject-once')
+    fireEvent.click(button('Allow once')!)
+    expect(rpcsOf('permissions.respond')).toHaveLength(3)
+    await act(async () => {
+      rpcsOf('permissions.respond')[2]!.resolve({})
+      await retry
+    })
+    expect(onAnswered).not.toHaveBeenCalled()
+  })
+
+  it('shows a new decision version while the previous summary is catching up', async () => {
+    const first = makeDecisionEntry('dec-after-ack')
+    const sessions = [useSessionsStore.getState().byId[SESSION_ID]!]
+    render(inlineCard(first, vi.fn()))
+    const { result } = renderHook(() => useInboxRequests('en', sessions))
+    await settle()
+    const visible = () => result.current.some((item) => item.key === requestItem(first).key)
+    expect(visible()).toBe(true)
+    fireEvent.click(button('Binary')!)
+    await act(async () => rpcsOf('decisions.answer')[0]!.resolve({ answeredAt: NOW }))
+    expect(visible()).toBe(false)
+    act(() => showLiveEntry({ ...first, version: 2, title: 'Revised decision' }))
+    await settle()
+    expect(visible()).toBe(true)
+  })
+
+  it('does not hide a revised decision when its previous version is acknowledged', async () => {
+    const first = makeDecisionEntry('dec-revised')
+    const next = { ...first, title: 'Choose the revised format', version: 2 }
+    const onAnswered = vi.fn()
+    const view = render(inlineCard(first, onAnswered))
+    await settle()
+    fireEvent.click(button('Binary')!)
+    const rpc = rpcsOf('decisions.answer')[0]!
+    act(() => view.rerender(inlineCard(next, onAnswered)))
+    await act(async () => rpc.resolve({ answeredAt: NOW }))
+    expect(onAnswered).not.toHaveBeenCalled()
+    expect(button('Binary')).toBeDefined()
+    fireEvent.click(button('Binary')!)
+    expect(rpcsOf('decisions.answer')).toHaveLength(2)
+    await act(async () => rpcsOf('decisions.answer')[1]!.resolve({ answeredAt: NOW + 1 }))
+    expect(onAnswered).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Undo on a late decision receipt without leaving the next question', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const first = makeDecisionEntry('dec-receipt')
+    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION_ID]!])
+    await settle()
+    openOverview()
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + SESSION_ID, { showAllClear: false })
+    showLiveEntry(first)
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    now.mockReturnValue(1800)
+    fireEvent.click(button('Binary')!)
+    const rpc = rpcsOf('decisions.answer')[0]!
+    act(() => {
+      showLiveEntry(
+        {
+          ...first,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'opt-bin', optionLabel: 'Binary', answeredAt: NOW },
+        },
+        makeQuestion(),
+      )
+    })
+    await settle()
+    expect(button('Staging')).toBeDefined()
+    expect(button('Undo')).toBeUndefined()
+    await act(async () => rpc.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
+    expect(button('Staging')).toBeDefined()
+    expect(button('Undo')).toBeDefined()
+    now.mockReturnValue(2600)
+    fireEvent.click(button('Undo')!)
+    await settle()
+    expect(rpcsOf('decisions.undo')[0]?.params).toEqual({
+      sessionId: SESSION_ID,
+      entryId: first.id,
+      version: first.version,
+      answeredAt: NOW,
+    })
+  })
+
+  it('keeps a new question in the same inbox row when an earlier approval settles', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const first = makePermissionEntry()
+    const waiting = useSessionsStore.getState().byId[SESSION_ID]!
+    useSessionsStore.getState().setAll([waiting])
+    await settle()
+    openOverview()
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + SESSION_ID, { showAllClear: false })
+    showLiveEntry(first)
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    now.mockReturnValue(1800)
+    fireEvent.click(button('Allow once')!)
+    const rpc = rpcsOf('permissions.respond')[0]!
+    act(() => showLiveEntry(makeQuestion()))
+    await settle()
+    expect(button('Staging')).toBeDefined()
+    await act(async () => rpc.resolve({}))
+    expect(useInboxUiStore.getState().allClearShown).toBe(false)
+    expect(button('Staging')).toBeDefined()
+  })
+
+  it('separates typed answers after a question changes in place', async () => {
+    const first = makeQuestion()
+    const next = makeQuestion()
+    next.permission!.questions![0]!.question = 'What should be deployed tomorrow?'
+    const view = render(inlineCard(first, vi.fn()))
+    await settle()
+    const field = () => control<HTMLInputElement>('input.k-ib-opt__input')!
+    fireEvent.change(field(), { target: { value: 'Preview' } })
+    act(() => view.rerender(inlineCard(next, vi.fn())))
+    expect(field().value).toBe('')
+    act(() => view.rerender(inlineCard(first, vi.fn())))
+    expect(field().value).toBe('Preview')
+  })
+
+  it('does not advance a replacement permission after a late approval', async () => {
+    const first = makePermissionEntry()
+    const next = makePermissionEntry(first.id, 'req-2', 'pwd')
+    const onAnswered = vi.fn()
+    const view = render(inlineCard(first, onAnswered))
+    await settle()
+    fireEvent.click(button('Allow once')!)
+    const rpc = rpcsOf('permissions.respond')[0]!
+    act(() => view.rerender(inlineCard(next, onAnswered)))
+    await act(async () => rpc.resolve({}))
+    expect(onAnswered).not.toHaveBeenCalled()
+    fireEvent.click(button('Allow once')!)
+    const second = rpcsOf('permissions.respond')[1]!
+    expect(second.params.requestId).toBe('req-2')
+    await act(async () => second.resolve({}))
+    expect(onAnswered).toHaveBeenCalledOnce()
+  })
+
   it('undoes only the decision that the host accepted', async () => {
     const entry = makeDecisionEntry()
     render(card(entry))
@@ -537,6 +790,7 @@ describe('Overview request receipts', () => {
     expect(rpc.params).toEqual({
       sessionId: SESSION_ID,
       entryId: entry.id,
+      version: entry.version,
       kind: 'pick',
       optionId: 'opt-bin',
     })
@@ -548,6 +802,8 @@ describe('Overview request receipts', () => {
     expect(rpcsOf('decisions.undo')[0]?.params).toEqual({
       sessionId: SESSION_ID,
       entryId: entry.id,
+      version: entry.version,
+      answeredAt: NOW,
     })
   })
 

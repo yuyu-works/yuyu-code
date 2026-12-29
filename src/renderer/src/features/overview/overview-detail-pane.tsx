@@ -81,6 +81,7 @@ import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stor
 import { useHostName } from '@renderer/stores/window-host'
 import { OverviewFlowGraph } from './overview-flow-graph'
 import type { OverviewWorkItem } from './overview-model'
+import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
 
 const UNDO_DURATION_MS = 4_000
 
@@ -185,9 +186,9 @@ export function OverviewDetailPane({
   // Lazily mark unread item as read once when opened in the detail pane.
   // Guarded by a per-mount ref so a failed RPC never re-triggers in a loop.
   const markedReadRef = useRef(false)
+  const inForeground = useOverviewForeground()
   useEffect(() => {
-    if (markedReadRef.current) return
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (markedReadRef.current || !inForeground || !canReadOverview()) return
     markedReadRef.current = true
     if (item.kind === 'flow' && item.activityTask?.task.unread) {
       void updateTask(item.id, { unread: false }).catch(() => {})
@@ -201,6 +202,7 @@ export function OverviewDetailPane({
       void useAgentInboxStore.getState().markRead(item.inboxSender.latest.id, false)
     }
   }, [
+    inForeground,
     item.key,
     item.kind,
     item.id,
@@ -273,7 +275,11 @@ export function OverviewDetailPane({
     return requests.filter((req) => req.source !== 'task' && ids.has(req.sessionId))
   }, [item.kind, item.id, item.subsessions, item.routine, requests])
 
-  const { ref: requestRef, pause, handlers } = useRequestPause(matchingRequests[0] ?? null)
+  const {
+    ref: requestRef,
+    pause,
+    handlers,
+  } = useRequestPause(matchingRequests[0] ?? null, undefined, { pauseOnMount: true })
 
   // Extract first user prompt and past decisions from live replica when available.
   const threadExtracts = useMemo(() => {
@@ -1063,6 +1069,7 @@ function WorkflowDetailSection({
           <StepNeedCards
             view={taskView}
             stepId={inspectedStep.id}
+            pauseOnShow
             inlineDocumentPreview
             onOpenArtifact={(artifactId) => openArtifact(artifactId)}
           />

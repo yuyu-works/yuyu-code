@@ -11,6 +11,7 @@ import { useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { useBotsStore } from '@renderer/stores/bots'
 
 export interface ChatWaitingDisplay {
+  entryId: string | null
   title: string
   tooltip: string
   hasContent: boolean
@@ -113,6 +114,7 @@ export function useChatWaitingDisplay(
 
   return useMemo(() => {
     const fallback: ChatWaitingDisplay = {
+      entryId: null,
       title: fallbackTitle,
       tooltip: fallbackTitle,
       hasContent: false,
@@ -140,6 +142,7 @@ export function useChatWaitingDisplay(
     const text = waitingText(earliest)
     if (!text.title) return fallback
     return {
+      entryId: earliest.source === 'entry' ? earliest.entryId : null,
       title: text.title,
       tooltip: text.tooltip || text.title,
       hasContent: true,

@@ -395,6 +395,10 @@ export function entryToInboxItem(
   if (entry.kind === 'bot_work_request' && entry.permission) {
     const { permission } = entry
     const workPath = workSummary?.projectPath ?? summary.projectPath
+    // A remote Bot records its ID for this computer. The resolved work session uses our IDs.
+    const workHost = workSummary
+      ? (hostOfSessionKey(workSummary.id) ?? hostOfPath(workSummary.projectPath))
+      : (entry.workHostId ?? hostId)
     const sub = entry.workSessionTitle || sessionName
     if (permission.plan) {
       return {
@@ -405,9 +409,9 @@ export function entryToInboxItem(
         entry,
         summary,
         workSummary,
-        hostId: entry.workHostId ?? hostId,
+        hostId: workHost,
         agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
+        agentHostId: workHost,
         projectPath: workPath,
         requestKind: 'plan',
         risk: null,
@@ -426,9 +430,9 @@ export function entryToInboxItem(
         entry,
         summary,
         workSummary,
-        hostId: entry.workHostId ?? hostId,
+        hostId: workHost,
         agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
+        agentHostId: workHost,
         projectPath: workPath,
         requestKind: 'form',
         risk: null,
@@ -456,9 +460,9 @@ export function entryToInboxItem(
         entry,
         summary,
         workSummary,
-        hostId: entry.workHostId ?? hostId,
+        hostId: workHost,
         agentId: entry.workAgentId,
-        agentHostId: entry.workHostId,
+        agentHostId: workHost,
         projectPath: workPath,
         requestKind: 'question',
         risk: null,
@@ -487,9 +491,9 @@ export function entryToInboxItem(
       entry,
       summary,
       workSummary,
-      hostId: entry.workHostId ?? hostId,
+      hostId: workHost,
       agentId: entry.workAgentId,
-      agentHostId: entry.workHostId,
+      agentHostId: workHost,
       projectPath: workPath,
       requestKind: 'permission',
       risk,

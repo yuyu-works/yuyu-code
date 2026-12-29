@@ -357,8 +357,6 @@
         "search": "搜索",
         "other": "执行操作"
       },
-      "undoPrompt": "撤回我刚才的决定，先暂停，不要继续。",
-      "undoneToast": "已告知会话撤回",
       "allowSessionMode": "这个会话都允许（可能切换到完全访问）",
       "answered": "这件事已经有人处理了。",
       "expired": "这条请求已过期。",

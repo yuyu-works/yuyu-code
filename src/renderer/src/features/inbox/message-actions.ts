@@ -33,28 +33,39 @@ function messageError({ latest, hostId, dueReminder }: InboxSenderRow): string |
   return messageContents(current) === messageContents(latest) ? null : expired
 }
 
+/** Keep unfinished choices and notes when a different sub-item receives its answer. */
+export function replySource({ latest, hostId, key, dueReminder }: InboxSenderRow): string {
+  if (!latest) return JSON.stringify([key, dueReminder?.id])
+  return JSON.stringify([
+    hostId,
+    {
+      ...latest,
+      createdAt: latest.turnId ? undefined : latest.createdAt,
+      updatedAt: undefined,
+      unread: undefined,
+      laterAt: undefined,
+      sessionArchived: undefined,
+      wasArchived: undefined,
+      items: latest.items?.map((sub) => ({ ...sub, answered: undefined })),
+    },
+  ])
+}
+
 /** Check the displayed message both before clearing inputs and when Undo expires. */
-export function useMessageActions(sender: InboxSenderRow, draft: string) {
-  const selectionSource = useMemo(
-    () =>
-      sender.latest?.items?.length
-        ? JSON.stringify([sender.hostId, messageContents(sender.latest)])
-        : undefined,
-    [sender.hostId, sender.latest],
-  )
+export function useMessageActions(sender: InboxSenderRow) {
+  const selectionSource = useMemo(() => replySource(sender), [sender])
+  const draft = useInboxUiStore((s) => s.drafts[selectionSource] ?? '')
   return useMemo(() => {
     const { key, latest, dueReminder } = sender
     function canSend() {
       const ui = useInboxUiStore.getState()
-      if (ui.busyBySender[key] || (ui.drafts[latest?.id ?? key] ?? '') !== draft) return false
-      if (
-        ui.optimisticCommits.some(({ overlay }) =>
-          'itemId' in overlay
-            ? overlay.itemId === latest?.id
-            : overlay.reminderId === dueReminder?.id,
-        )
+      if (ui.busyBySender[key] || (ui.drafts[selectionSource] ?? '') !== draft) return false
+      const pending = ui.optimisticCommits.some(({ overlay }) =>
+        'itemId' in overlay
+          ? overlay.itemId === latest?.id
+          : overlay.reminderId === dueReminder?.id,
       )
-        return false
+      if (pending) return false
       const error = messageError(sender)
       if (error) toast(error, undefined, { tone: 'warning' })
       return !error
@@ -62,6 +73,7 @@ export function useMessageActions(sender: InboxSenderRow, draft: string) {
     function scheduleCommit(input: ScheduleInboxCommitInput) {
       return useInboxUiStore.getState().scheduleCommit({
         ...input,
+        draftKey: selectionSource,
         commit: async () => {
           const error = messageError(sender)
           if (error) throw new Error(error)
@@ -69,6 +81,6 @@ export function useMessageActions(sender: InboxSenderRow, draft: string) {
         },
       })
     }
-    return { canSend, scheduleCommit, selectionSource }
+    return { canSend, scheduleCommit, selectionSource, draft }
   }, [sender, draft, selectionSource])
 }
