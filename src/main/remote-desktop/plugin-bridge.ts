@@ -926,7 +926,6 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     child.onStderr((text) => {
       if (this.proc === child) stderr.push(Buffer.from(text))
     })
-    let childExitError: PortRequestError | null = null
     child.onExit((code, signal) => {
       this.exitedProcs.add(child)
       if (this.stoppingProc === child) {
@@ -945,7 +944,6 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         message: `Remote Desktop helper exited (code=${String(code)}, signal=${String(signal)})`,
         data: desktopReason('rd_helper_not_running', 'helper_not_running'),
       })
-      childExitError = exitError
       if (this.readyReject) {
         this.readyReject(exitError)
       }
@@ -975,16 +973,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     try {
       const state = await readyPromise
-      if (this.proc !== child) {
-        throw (
-          childExitError ??
-          new PortRequestError({
-            code: 'unavailable',
-            message: 'Remote Desktop helper exited during startup',
-            data: desktopReason('rd_helper_not_running', 'helper_not_running'),
-          })
-        )
-      }
+      // A helper can exit after rd.ready but before this continuation. Keep the cleared state.
+      if (this.proc !== child) return this.state
       this.setRunState({ state: 'running' })
       return state
     } catch (error) {
