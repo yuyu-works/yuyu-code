@@ -105,6 +105,7 @@ final class RelayCredentials: Sendable {
     var rejected: [Data: TimeInterval] = [:]
     var pending: Set<Data>?
     var retryCleanupAt: TimeInterval = 0
+    var writePending = false
     var revalidatedBoot = false
     var nextRenewal: TimeInterval = 0
     var rateLimitedUntil: TimeInterval = 0
@@ -140,6 +141,7 @@ final class RelayCredentials: Sendable {
 
     mutating func remove() {
       guard let vault else { return }
+      writePending = false
       if vault.remove() { mark(nil) }
       else {
         if pending == nil { mark([]) }
@@ -153,9 +155,11 @@ final class RelayCredentials: Sendable {
       guard record.lostMain || record.grant.token.hasPrefix(Relay.relayTokenPrefix) else { return }
       do {
         try vault.secrets.write(try JSONEncoder().encode(record), account: vault.item)
+        writePending = false
         mark(nil)
       } catch {
-        // Never discard a still usable copy just because its replacement could not be written.
+        // A late refusal may still refer to the previous value on disk.
+        writePending = true
         retryCleanupAt = uptime().seconds + 5
       }
     }
@@ -173,7 +177,7 @@ final class RelayCredentials: Sendable {
     }
 
     mutating func current(main: String, now: Date) -> RelayToken? {
-      if pending != nil, loaded, !ended, uptime().seconds >= retryCleanupAt { save() }
+      if pending != nil || writePending, loaded, !ended, uptime().seconds >= retryCleanupAt { save() }
       guard var held = record, held.main == main else { return nil }
       let tick = uptime()
       let date = held.receipt?.date(at: now, tick: tick) ?? now
@@ -330,6 +334,9 @@ final class RelayCredentials: Sendable {
       state.rejected = state.rejected.filter { $0.value > tick }
       // Even if a newer value won the race, a later exchange cannot bring this one back.
       state.rejected[key] = tick + RelayToken.maximumLife
+      if state.writePending || !state.loaded, state.pending?.isEmpty != true {
+        state.mark((state.pending ?? []).union([key]))
+      }
       guard let held = state.current(main: main, now: now) else { return false }
       if held.token == token {
         state.record?.lostMain = true
@@ -339,7 +346,7 @@ final class RelayCredentials: Sendable {
       } else {
         return false
       }
-      state.mark((state.pending ?? []).union([key]))
+      if state.pending?.isEmpty != true { state.mark((state.pending ?? []).union([key])) }
       if state.record?.lostMain == true, state.record?.grant.nodeTokens.isEmpty == true {
         state.record = nil
       }

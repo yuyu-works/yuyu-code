@@ -470,6 +470,29 @@ import Testing
     #expect(f.calls.withLock { $0 } == 1)
   }
 
+  @Test func lateRejectionAlsoCoversAnOlderItemLeftBehindByAFailedWrite() async throws {
+    for node in [false, true] {
+      let store = Intermittent()
+      let f = Fixture()
+      let cache = store.cache(f)
+      let first = try await f.answer("kr1.first")
+      let second = try await f.answer("kr1.second")
+      cache.accept(first, main: f.main, now: f.now, revision: cache.revision)
+      store.locked.withLock { $0 = true }
+      cache.accept(second, main: f.main, now: f.now, revision: cache.revision)
+      let refused = node ? first.nodeTokens["hk-1"]!.token : first.token
+      #expect(!cache.refuse(refused, main: f.main, now: f.now))
+      #expect(cache.current(main: f.main, now: f.now) == second)
+      store.locked.withLock { $0 = false }
+      let restored = store.cache(f)
+      try await waitFor { !restored.restoring }
+      let held = try #require(restored.current(main: f.main, now: f.now))
+      #expect(held.token != refused)
+      #expect(held.nodeTokens["hk-1"]?.token != refused)
+      #expect(held.nodeTokens["sh-1"] == first.nodeTokens["sh-1"])
+    }
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())
