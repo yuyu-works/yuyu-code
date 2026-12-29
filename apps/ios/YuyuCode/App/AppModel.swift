@@ -580,7 +580,8 @@ final class AppModel {
       return
     }
     let certificate = \ServerInstance.pinnedCertificate?.sha256Fingerprint
-    if before.endpoints != saved.endpoints || before.identityProviders != saved.identityProviders
+    if before.storageScope != saved.storageScope || before.endpoints != saved.endpoints
+      || before.identityProviders != saved.identityProviders
       || before[keyPath: certificate] != saved[keyPath: certificate]
     {
       activateInstance(saved, keepsPages: true)

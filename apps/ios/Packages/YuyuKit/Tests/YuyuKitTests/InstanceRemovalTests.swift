@@ -23,8 +23,8 @@ struct InstanceRemovalTests {
   }
 
   @discardableResult
-  private func save(_ store: InstanceStore, number: Int = 1) throws -> ServerInstance {
-    let origin = "https://company-\(number).example"
+  private func save(_ store: InstanceStore, number: Int = 1, at address: String? = nil) throws -> ServerInstance {
+    let origin = address ?? "https://company-\(number).example"
     let discovery = InstanceDiscovery(
       instanceId: TeamWorld.id(number), mode: .selfHosted, name: "Company",
       identityProviders: [
@@ -169,6 +169,76 @@ struct InstanceRemovalTests {
     #expect(second.0.isDiscarded && second.1.isDiscarded)
     #expect(!separate.0.isDiscarded && !separate.1.isDiscarded)
     #expect(!personal.0.isDiscarded && !personal.1.isDiscarded)
+  }
+
+  @Test func removesEveryAddressOfTheInstallationAcrossRestarts() throws {
+    let store = open()
+    let old = try save(store)
+    let other = try save(store, number: 2)
+    let personal = ServerInstance.official()
+    let moved = try save(store, at: "https://moved.example")
+    #expect(old.id == moved.id && old.storageScope != moved.storageScope)
+    let fm = FileManager.default
+    let shared = KnownHost(name: "Shared", publicKey: Data(repeating: 7, count: 32), addresses: [])
+    let separate = KnownHost(name: "Personal", publicKey: Data(repeating: 8, count: 32), addresses: [])
+    let picture = PictureCache.diskFolder(for: shared.id, under: storage.pictures)
+    try fm.createDirectory(at: picture, withIntermediateDirectories: true)
+    for server in [old, moved, other, personal] {
+      let scope = server.storageScope
+      try credentials.write(Data([1]), account: scope.keychainAccount)
+      try KnownHostStore(file: scope.knownHostsFile(base: folder.url)).save(server.isOfficial ? separate : shared)
+      try fm.createDirectory(at: scope.draftsFolder(base: folder.url), withIntermediateDirectories: true)
+      let place = TeamPlace(server: scope.instanceKey, account: "a", team: "t")
+      try files.write([1], as: "state", of: place, key: storage.vault.cacheKey(of: place))
+    }
+    let copy = try #require(old.storageScope.instanceRootFolder(base: folder.url)).appending(path: "checkout")
+    try fm.createDirectory(at: copy, withIntermediateDirectories: true)
+    try save(store, number: 2, at: "https://also-moved.example")
+    try open().removeCompany(id: moved.id)
+    let restarted = open()
+    #expect(throws: InstanceStoreError.removalPending) { try save(restarted) }
+    restarted.retryCompanyRemovals(storage: storage)
+    try save(restarted)
+    for server in [old, moved, other, personal] {
+      let scope = server.storageScope
+      let kept = server.id != old.id
+      #expect((credentials.items[scope.keychainAccount] != nil) == kept)
+      #expect(fm.fileExists(atPath: scope.knownHostsFile(base: folder.url).path) == kept)
+      #expect(fm.fileExists(atPath: scope.draftsFolder(base: folder.url).path) == kept)
+      let place = TeamPlace(server: scope.instanceKey, account: "a", team: "t")
+      #expect(try files.names(of: place).isEmpty != kept)
+    }
+    #expect(fm.fileExists(atPath: picture.path))
+    #expect(fm.fileExists(atPath: copy.path))
+  }
+
+  @Test func cannotBypassUnfinishedCleanupByChangingAddresses() throws {
+    let store = open()
+    let old = try save(store)
+    let next = "https://moved.example"
+    let cache = DeviceCache(folder: old.storageScope.deviceCacheFolder(base: folder.url))
+    let drafts = DraftStore(folder: old.storageScope.draftsFolder(base: folder.url))
+    store.trackWrites(for: old, cache: cache, drafts: drafts)
+    let moved = try save(store, at: next)
+    let fm = FileManager.default
+    let blocked = old.storageScope.knownHostsFile(base: folder.url)
+    try fm.createDirectory(at: blocked, withIntermediateDirectories: true)
+    try credentials.write(Data([1]), account: moved.storageScope.keychainAccount)
+    try store.removeCompany(id: moved.id)
+    #expect(cache.isDiscarded && drafts.isDiscarded)
+    store.retryCompanyRemovals(storage: storage)
+    #expect(credentials.items[moved.storageScope.keychainAccount] != nil)
+    store.retryCompanyRemovals(afterClosing: moved, storage: storage)
+    #expect(credentials.items[moved.storageScope.keychainAccount] == nil)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store, at: next) }
+    let restarted = open()
+    #expect(throws: InstanceStoreError.removalPending) { try save(restarted, at: "https://third.example") }
+    try fm.removeItem(at: blocked)
+    restarted.retryCompanyRemovals(storage: storage)
+    try save(restarted, at: next)
+    let data = try Data(contentsOf: registry)
+    let saved = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(saved["removedCompanies"] == nil && saved["companyStorage"] == nil)
   }
 
   @Test func cannotReuseCompanyStorageUntilTheLastWriterEnds() throws {

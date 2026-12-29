@@ -1022,6 +1022,8 @@ public final class InstanceStore: Sendable {
     var companyInstances: [ServerInstance]
     /// Storage keys and any hosts that might only have been known in memory.
     var removedCompanies: [String: Set<String>]?
+    /// An installation keeps its id when it moves. Only the storage keys are needed for removal.
+    var companyStorage: [String: Set<String>]?
   }
 
   // A queued write keeps its store alive. Do not retain every session after switching servers.
@@ -1042,9 +1044,14 @@ public final class InstanceStore: Sendable {
     var recoveryBlocked: Bool = false
     var unreadable: Bool = false
     var removedCompanies: [String: Set<String>] = [:]
+    var companyStorage: [String: Set<String>] = [:]
     /// Only this process can still have writers of the previous session.
     var writers: [String: [Writers]] = [:]
     var closing: [String: Closing] = [:]
+
+    func keys(of company: ServerInstance) -> Set<String> {
+      (companyStorage[company.id] ?? []).union([company.storageScope.instanceKey])
+    }
   }
 
   public static let recoveryBlockedId = "recovery-blocked"
@@ -1131,9 +1138,20 @@ public final class InstanceStore: Sendable {
         companyInstances: validCompanies,
         recoveryBlocked: true)
     }
-    // Even a saved server currently hidden by device management still owns its files.
+    // A saved server owns all its addresses, including those hidden by device management.
+    let ids = Set(decoded.companyInstances.map(\.id))
+    var owners = Set(decoded.companyInstances.map { $0.storageScope.instanceKey })
+    for (id, keys) in decoded.companyStorage ?? [:] {
+      let currentKey = decoded.companyInstances.first { $0.id == id }?.storageScope.instanceKey
+      for key in keys where key != currentKey {
+        guard InstanceStorageScope(removedCompanyKey: key) != nil, owners.insert(key).inserted,
+          ids.contains(id) || decoded.removedCompanies?[key] != nil
+        else { throw InstanceStoreError.registryUnavailable }
+        loaded.companyStorage[id, default: []].insert(key)
+      }
+    }
     if let removed = decoded.removedCompanies {
-      let saved = Set(decoded.companyInstances.map { $0.storageScope.instanceKey })
+      let saved = Set(decoded.companyInstances.flatMap { loaded.keys(of: $0) })
       loaded.removedCompanies = removed.filter {
         !saved.contains($0.key) && InstanceStorageScope(removedCompanyKey: $0.key) != nil
       }
@@ -1311,7 +1329,7 @@ public final class InstanceStore: Sendable {
       guard managedConfig?.allows(candidate) ?? true else {
         throw InstanceStoreError.blockedByManagedPolicy
       }
-      guard current.removedCompanies[candidate.storageScope.instanceKey] == nil else {
+      guard current.keys(of: candidate).allSatisfy({ current.removedCompanies[$0] == nil }) else {
         throw InstanceStoreError.removalPending
       }
       if let existingByOrigin = current.companyInstances.first(where: { $0.origin == origin }),
@@ -1332,6 +1350,11 @@ public final class InstanceStore: Sendable {
         if pinnedCertificate == nil, let prevPin = previous.pinnedCertificate, prevPin.origin == origin {
           // Only clear a previously pinned certificate when explicitly requested via `updatePinnedCertificate`.
           updated.pinnedCertificate = prevPin
+        }
+        if previous.storageScope.instanceKey != updated.storageScope.instanceKey {
+          var history = current.keys(of: previous)
+          history.remove(updated.storageScope.instanceKey)
+          current.companyStorage[updated.id] = history
         }
         current.companyInstances[index] = updated
         if activate {
@@ -1391,9 +1414,15 @@ public final class InstanceStore: Sendable {
         throw InstanceStoreError.notFound
       }
       let removed = current.companyInstances.remove(at: index)
-      let key = removed.storageScope.instanceKey
-      current.removedCompanies[key] = activeHostIds
-      current.closing[key] = Closing(queues: queues)
+      // Journal every address together. Keep the association until the last one is clear.
+      let keys = current.keys(of: removed)
+      current.companyStorage[id] = keys
+      var writers: [Writers] = []
+      for key in keys {
+        current.removedCompanies[key] = key == removed.storageScope.instanceKey ? activeHostIds : []
+        current.closing[key] = Closing(queues: queues)
+        writers += current.writers.removeValue(forKey: key) ?? []
+      }
       if current.activeInstanceId == id {
         if managedConfig?.allowOfficial != false {
           current.activeInstanceId = ServerInstance.officialId
@@ -1403,7 +1432,7 @@ public final class InstanceStore: Sendable {
           current.activeInstanceId = Self.unconfiguredId
         }
       }
-      return (removed, current.writers.removeValue(forKey: key) ?? [])
+      return (removed, writers)
     }
     // Retire the stores only once the registry has accepted the removal.
     for writer in writers {
@@ -1431,8 +1460,9 @@ public final class InstanceStore: Sendable {
       if let server {
         let key = server.storageScope.instanceKey
         guard let closing = current.closing[key] else { return [] }
-        current.closing[key]?.waitingForTeams = false
-        return [(key, closing.queues)]
+        let keys = current.keys(of: server)
+        for key in keys { current.closing[key]?.waitingForTeams = false }
+        return keys.map { ($0, closing.queues) }
       }
       return current.removedCompanies.keys.compactMap { key in
         guard current.closing[key]?.waitingForTeams != true else { return nil }
@@ -1449,11 +1479,17 @@ public final class InstanceStore: Sendable {
           guard let hosts = current.removedCompanies[key], current.closing[key]?.queues === queues,
             let scope = InstanceStorageScope(removedCompanyKey: key)
           else { return }
-          let keeping = current.companyInstances.map(\.storageScope) + [ServerInstance.official().storageScope]
+          let keeping =
+            current.companyInstances.flatMap { current.keys(of: $0) }
+            .compactMap { InstanceStorageScope(removedCompanyKey: $0) } + [ServerInstance.official().storageScope]
           guard !keeping.contains(where: { $0.instanceKey == key }) else { return }
           try storage.clear(scope, hosts: hosts, keeping: keeping)
           current.removedCompanies[key] = nil
           current.closing[key] = nil
+          if let id = current.companyStorage.first(where: { $0.value.contains(key) })?.key {
+            current.companyStorage[id]?.remove(key)
+            if current.companyStorage[id]?.isEmpty == true { current.companyStorage[id] = nil }
+          }
         }
       } catch {
         Logger.account.error("Will retry clearing a removed company's data.")
@@ -1496,7 +1532,8 @@ public final class InstanceStore: Sendable {
         activeInstanceId: next.activeInstanceId,
         hasSelectedInstance: next.hasSelectedInstance,
         companyInstances: next.companyInstances,
-        removedCompanies: next.removedCompanies.isEmpty ? nil : next.removedCompanies)
+        removedCompanies: next.removedCompanies.isEmpty ? nil : next.removedCompanies,
+        companyStorage: next.companyStorage.isEmpty ? nil : next.companyStorage)
       let data = try JSONEncoder().encode(payload)
       let parent = file.deletingLastPathComponent()
       try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
