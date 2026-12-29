@@ -84,7 +84,7 @@ import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { startNewBotChat } from '@renderer/features/bots/start-bot-chat'
 import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
-import { useOpenWork, useSidebarOpenWork } from '@renderer/features/bots/use-bot-open-work'
+import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -878,8 +878,7 @@ export const BotRow = memo(function BotRow({
   const rowRef = useRef<HTMLDivElement>(null)
   const newChatLabel = t('bots:sidebar.newChatIn', { name: bot.name })
   const chatCount = botChatCount(bot, 'open')
-  const allOpenWork = useOpenWork(tree, requests, away)
-  const openWork = useSidebarOpenWork(bot, allOpenWork)
+  const openWork = useOpenWork(tree, requests, away)
   const hasMultipleChats = openChats.length > 1
   const expandable = hasMultipleChats || openWork.length > 0
   const showSubchats = expandable && expanded
@@ -926,15 +925,16 @@ export const BotRow = memo(function BotRow({
       ),
     false,
   )
-  const background = useMemo(() => {
-    const shownWorkIds = showSubchats ? new Set(openWork.map((work) => work.id)) : null
-    return joinBackground([
-      ...foldedSessionIds.map((id) => pendingBackground(chatSummaries[id])),
-      ...allOpenWork
-        .filter((work) => work.state === 'background' && !shownWorkIds?.has(work.id))
-        .map((work) => botWorkStatus(work).background),
-    ])
-  }, [foldedSessionIds, chatSummaries, showSubchats, openWork, allOpenWork])
+  const background = useMemo(
+    () =>
+      joinBackground([
+        ...foldedSessionIds.map((id) => pendingBackground(chatSummaries[id])),
+        ...(showSubchats ? [] : openWork)
+          .filter((work) => work.state === 'background')
+          .map((work) => botWorkStatus(work).background),
+      ]),
+    [foldedSessionIds, chatSummaries, showSubchats, openWork],
+  )
   const status = useMemo(() => {
     const own = botStatus(bot, tree, unreadState, away, liveState, background)
     return { ...own, waiting: Math.max(own.waiting, waitsOf(subagents)) }
