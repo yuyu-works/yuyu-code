@@ -534,7 +534,9 @@ data class RelayToken(
                 val token = entry.str("token") ?: continue
                 val expiresAt = (entry as? JsonObject)?.get("expiresAt")?.primOrNull()
                     ?.takeIf { !it.isString }?.longOrNull ?: continue
-                if (!RelayRegions.isRegionId(id) || token.length > Relay.MAX_ACCESS_TOKEN || Relay.nodeOfToken(token) != id) continue
+                if (!RelayRegions.isRegionId(id) || token.length > Relay.MAX_ACCESS_TOKEN ||
+                    Relay.nodeOfToken(token, ordinary = now != null) != id
+                ) continue
                 if (id == "main" || expiresAt < 0) continue
                 kept[id] = NodeToken(token, expiresAt, now?.let { validUntil(entry, expiresAt, it) })
             }

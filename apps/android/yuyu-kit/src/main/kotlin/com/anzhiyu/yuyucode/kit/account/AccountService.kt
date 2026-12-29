@@ -467,7 +467,9 @@ class AccountService(
         val response = body as? JsonObject ?: throw unexpected(path)
         val token = response.str("token")
         val expiresAt = response["expiresAt"]?.primOrNull()?.takeIf { !it.isString }?.longOrNull
-        if (token == null || token.toByteArray(Charsets.UTF_8).size !in 1..Relay.MAX_ACCESS_TOKEN || expiresAt == null || expiresAt < 0L) {
+        if (token == null || (!rd && token.startsWith("kr2.")) ||
+            token.toByteArray(Charsets.UTF_8).size !in 1..Relay.MAX_ACCESS_TOKEN || expiresAt == null || expiresAt < 0L
+        ) {
             throw unexpected("/api/v1/relay/token")
         }
         val now = if (rd) null else nowMs()

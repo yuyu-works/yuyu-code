@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.remote
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountService
+import com.anzhiyu.yuyucode.kit.account.AccountServiceException
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.long
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.IOException
+import org.junit.jupiter.api.assertThrows
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayTokenValidityTest {
@@ -132,6 +134,12 @@ class RelayTokenValidityTest {
     }
 
     @Test
+    fun aNodeTokenCannotStandInForTheMainRelay() {
+        val invalid = jsonObj("token" to nodeToken("gz-1"), "expiresAt" to expiry, "validUntil" to expiry)
+        assertThrows<AccountServiceException> { runTest { account(invalid).relayToken("access") } }
+    }
+
+    @Test
     fun extensionCannotReplaceANodesOwnExpiryOrChangeItsDestination() = runTest {
         val end = start + 12 * hour
         val nodeExpiry = expiry + hour
@@ -183,6 +191,8 @@ class RelayTokenValidityTest {
             "token" to "kr1.test", "expiresAt" to expires, "validUntil" to until,
             "nodeTokens" to jsonObj(region.id to grant),
         )
+        val ordinary = account(reply, clock).relayToken("access")
+        assertTrue(ordinary.nodeTokens.isEmpty())
         val held = account(reply, clock).relayToken("access", rd = true)
         assertNull(held.validUntilMs)
         assertNull(held.nodeTokens.getValue(region.id).validUntilMs)
