@@ -23,7 +23,7 @@ export interface CardMemory {
   sent?: string
   /** A recipient draft awaiting a receipt, and the attempt a late confirmation belongs to. */
   pending?: string
-  attempt?: symbol
+  attempt?: string
   /** A folded card the user opened again. */
   open?: boolean
   /** What a card from the Marketplace asked to have kept. */

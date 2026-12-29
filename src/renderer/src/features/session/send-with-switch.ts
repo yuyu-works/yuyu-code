@@ -231,7 +231,7 @@ export interface SendSessionMessageOptions {
   /** Pre-allocated idempotency key; skips `sendOnce` wrapper when supplied. */
   requestId?: string
   /** Hook invoked immediately before dispatching the host request. */
-  beforeSend?: (info: { again: boolean; switching: boolean }) => void
+  beforeSend?: (info: { again: boolean; switching: boolean; requestId: string }) => void
   /** Invoked when a timed-out send is later confirmed to have arrived on the host. */
   onArrived?: () => void
 }
@@ -274,7 +274,7 @@ export async function sendSessionMessage(
     explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
   const dispatch = async (reqId: string, again: boolean): Promise<SendSessionMessageResult> => {
-    beforeSend?.({ again, switching: staged !== null })
+    beforeSend?.({ again, switching: staged !== null, requestId: reqId })
     if (staged) {
       await withLegacyUnarchiveFallback(
         sessionId,

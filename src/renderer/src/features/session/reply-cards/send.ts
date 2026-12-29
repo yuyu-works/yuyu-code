@@ -17,11 +17,9 @@ export function sendFromCard(
 ): void {
   const memory = () => useReplyCardsStore.getState().byKey[key]
   if (pageIsKept(sessionId) || memory()?.pending) return
-  const attempt = pending ? Symbol() : undefined
+  let attempt: string | undefined
   const body = memory()?.body
-  if (shown !== null) {
-    rememberCard(key, { sent: pending ? undefined : shown, pending, attempt, open: false })
-  }
+  if (shown !== null && !pending) rememberCard(key, { sent: shown, attempt, open: false })
   const current = () => memory()?.attempt === attempt
   const arrived = () => {
     if (shown === null || !current() || (attempt && memory()?.body !== body)) return
@@ -35,6 +33,12 @@ export function sendFromCard(
     method: 'prompt',
     place: 'reply-card',
     sent: [key, said],
+    beforeSend: ({ requestId }) => {
+      if (!pending) return
+      // Retrying the same timed-out message reuses its original confirmation callback.
+      attempt = requestId
+      rememberCard(key, { sent: undefined, pending, attempt, open: false })
+    },
     onArrived: arrived,
   }).then(
     () => {
