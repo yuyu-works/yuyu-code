@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ConfigSyncDomain, PendingExecutableApproval } from '@shared/config-sync'
 import { specInputs } from '@shared/marketplace'
 import { approvalIdFor } from './gate'
-import type { PersistedSyncState } from './manager'
+import type { LocalSyncAdapter, PersistedSyncState } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
-import type { ExportedSyncItems, PortableMcpItem } from './provider'
+import type { ExportedSyncItems, LocalOriginals, PortableMcpItem } from './provider'
 import { itemKey } from './rollback-keys'
 
 export interface StagedExecutableEntry {
@@ -68,10 +68,14 @@ export function pendingInputs(state: PersistedSyncState): Map<string, Set<string
 
 /** A secret may arrive on a computer that never installs its server. Remember which
  * ones actually had a server here, even when only secrets sync or an update is rejected. */
-export function noteInstalledServers(state: PersistedSyncState, { mcp }: ExportedSyncItems): void {
-  for (const server of Object.values(mcp)) {
-    if (server.kind !== 'server') continue
-    const entry = state.items[itemKey('secrets', `mcp-values:${server.id}`)]
+export function noteServers(
+  state: PersistedSyncState,
+  { originals }: { originals: LocalOriginals },
+  adapter: LocalSyncAdapter,
+): void {
+  const installed = originals.servers.map(({ id }) => id)
+  for (const id of [...installed, ...(adapter.uninstalledMcpInputs?.() ?? [])]) {
+    const entry = state.items[itemKey('secrets', `mcp-values:${id}`)]
     if (entry && !entry.record.deleted) entry.hadMcp = true
   }
 }
@@ -98,8 +102,11 @@ export function approvalValue(
   { domain, localMcp, value }: StagedExecutableEntry,
   current: PortableMcpItem | undefined,
 ): unknown {
-  if (domain !== 'mcp' || localMcp === undefined || isDeepStrictEqual(localMcp, current ?? null))
-    return value
+  if (domain !== 'mcp' || isDeepStrictEqual(localMcp, current ?? null)) return value
+  if (localMcp === undefined) {
+    // Older clients saved no baseline. Keep the switch the user sees here.
+    return current?.kind === 'server' ? { ...(value as object), on: current.on } : value
+  }
   if (!localMcp || !current) return isDeepStrictEqual(value, current) ? value : null
   const before: Record<string, unknown> = localMcp
   const here: Record<string, unknown> = current
@@ -157,7 +164,8 @@ export function recoverPendingInputs(
   { mcp, secrets }: ExportedSyncItems,
 ): void {
   for (const { domain, itemId, localMcp } of Object.values(state.stagedExecutables)) {
-    if (domain !== 'mcp' || !itemId.startsWith('server:') || localMcp || mcp[itemId]) continue
+    if (domain !== 'mcp' || !itemId.startsWith('server:') || localMcp !== null || mcp[itemId])
+      continue
     const values = `mcp-values:${itemId.slice('server:'.length)}`
     const key = itemKey('secrets', values)
     const entry = state.items[key]

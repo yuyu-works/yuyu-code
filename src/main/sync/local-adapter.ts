@@ -185,6 +185,7 @@ export interface DesktopLocalSyncAdapterDeps {
         MarketKeys,
         | 'approve'
         | 'serversReturned'
+        | 'uninstalledMcpInputs'
         | 'pluginSecretsForSync'
         | 'capturePluginVersions'
         | 'pluginClearState'
@@ -575,6 +576,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   pluginClearState(id: string) {
     return this.deps.marketKeys?.pluginClearState?.(id)
+  }
+
+  uninstalledMcpInputs(): string[] {
+    return this.deps.marketKeys?.uninstalledMcpInputs?.() ?? []
   }
 
   pluginConflictPreview(id: string) {

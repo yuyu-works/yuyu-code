@@ -582,6 +582,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  uninstalledMcpInputs?(): string[]
   capturePluginVersions?(): PluginVersionCheck | null
   pluginClearState?: MarketKeys['pluginClearState']
   pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
@@ -5472,7 +5473,7 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
-      if (domain === 'secrets') stagedCommands.noteInstalledServers(state, local.exported)
+      if (domain === 'secrets') stagedCommands.noteServers(state, local, this.options.adapter)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue

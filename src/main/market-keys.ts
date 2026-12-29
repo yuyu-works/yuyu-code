@@ -1490,6 +1490,11 @@ export class MarketKeys {
     return this.readOnly !== null
   }
 
+  /** Uninstalls witnessed here, including before the first sync after an upgrade. */
+  uninstalledMcpInputs(): string[] {
+    return [...this.held].flatMap(([id, held]) => (held.keys?.size ? [id] : []))
+  }
+
   /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
   async applySyncSecrets(
     patch: {

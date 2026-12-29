@@ -1,6 +1,8 @@
 // The keys of an MCP server are for the address their user gave them for. A server that arrives
 // with another address, or with another command, keeps them here and waits for its user.
 
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
@@ -17,7 +19,7 @@ import { MarketKeys, marketKeysFile } from '../market-keys'
 import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
-import type { ConfigSyncManager } from './manager'
+import type { ConfigSyncManager, PersistedSyncState } from './manager'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
 
@@ -803,6 +805,40 @@ describe('the values of a server that is not here yet', () => {
     expect(sentBy(a)).toEqual(['serve', KEY])
     expect(sentBy(c)).toEqual(['serve', KEY])
   })
+
+  it.each(['disable', 'uninstall'])(
+    'keeps a local %s after upgrading with a pending command and no snapshot',
+    async (edit) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['update']))
+      await settle(a.sync, sync)
+      const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+      const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+      for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+      for (const item of Object.values(state.items)) delete item.hadMcp
+      await writeFile(file, JSON.stringify(state))
+      const again = await restart(b, gateway)
+      expect(await again.sync.listPendingApprovals()).toHaveLength(1)
+      if (edit === 'uninstall') {
+        again.device.settings.update({ marketplace: { mcp: [] } })
+        await again.keys.flush()
+        await settle(again.sync, a.sync)
+        expect(again.keys.contentsForHost().values[ID]).toBeUndefined()
+        expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      } else {
+        put(again, serverOf(again).spec, { on: false })
+        await again.approve()
+        expect(serverOf(again)).toMatchObject({ on: false, spec: { args: ['update'] } })
+        await settle(a.sync)
+        expect(serverOf(a).on).toBe(false)
+      }
+    },
+  )
 
   it('survive saving another server key while the command awaits approval', async () => {
     const { gateway, a, b, settle } = await computers()
