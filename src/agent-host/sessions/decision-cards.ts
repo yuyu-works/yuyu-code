@@ -337,12 +337,7 @@ export class DecisionCards {
     event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    madeAt?: number,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-    options?: { unarchive?: boolean },
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    options?: { unarchive?: boolean; madeAt?: number },
   ): Promise<boolean> {
     const record = this.host.records.get(sessionId)
     if (!record || record.origin === 'subagent') return false
@@ -352,6 +347,8 @@ export class DecisionCards {
       this.host.queue(sessionId, [{ type: 'text', text: prompt }], portId, device, undefined, {
         kettu: true,
         from: { sessionId: '', title: '', report: false, event },
+        source: 'answer',
+        madeAt: options?.madeAt,
       })
     if (isArchived && options?.unarchive === true) {
       await this.host.sendWithOptionalUnarchive(sessionId, true, send)
@@ -361,35 +358,7 @@ export class DecisionCards {
     const turn = this.host.live.get(sessionId)?.turn
     if (turn && !turn.ended) turn.userInterrupted = true
     try {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      await this.host.queue(
-        sessionId,
-        [{ type: 'text', text: prompt }],
-        portId,
-        device,
-        undefined,
-        {
-          kettu: true,
-          from: { sessionId: '', title: '', report: false, event },
-          source: 'answer',
-          madeAt,
-        },
-      )
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      await this.host.queue(
-        sessionId,
-        [{ type: 'text', text: prompt }],
-        portId,
-        device,
-        undefined,
-        {
-          kettu: true,
-          from: { sessionId: '', title: '', report: false, event },
-        },
-      )
-=======
       await send()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       return true
     } catch (error) {
       this.host.deps.diagnostics.log(

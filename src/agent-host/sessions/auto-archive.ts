@@ -3,10 +3,12 @@
 import { backgroundTaskCount, type StillRunning } from '@shared/agent-host'
 import type { AgentInboxFinished, AgentInboxFinishedPullRequest } from '@shared/agent-inbox'
 import { isWorktreeUnreadable } from '@shared/git'
+import { template } from '@shared/message-templates'
 import type { SessionAutoArchived } from '@shared/session-auto-archive'
 import { threadEntries, type QueuedPrompt, type StopReason, type ThreadEntry } from '@shared/thread'
+import type { ThreadNoticeWorkItem } from '@shared/yuyu/thread-notices'
 import { turnEndedNotice, turnEndedSoundScenario } from '../attention'
-import { HostError, invalidParams } from '../errors'
+import { HostError } from '../errors'
 import type { GitServiceApi } from '../git/api'
 import { t } from '../i18n'
 import { folderGone } from '../project-move/gone'
@@ -29,12 +31,19 @@ export interface AutoArchiveSessionHost {
   isProjectArchived(record: SessionRecord): boolean
   isTeardownPending(sessionId: string): boolean
   refuseWhileHeld(): void
-  assertRegisteredOrPreSendRescuable(sessionId: string): void
+  assertRegistered(sessionId: string): void
   checkAgentArchiveAllowed(sessionId: string): { allowed: boolean }
   blockingWaitingCount(live: Live): number
   hasFolderAsk(sessionId: string): boolean
-  workLeft(live: Live): string | null
-  addInfoNotice(live: Live, title: string, description?: string): void
+  workLeft(live: Live): { text: string; items: ThreadNoticeWorkItem[] } | null
+  notArchivedNotice(
+    live: Live,
+    byAgent: string,
+    work: string,
+    workItems?: readonly ThreadNoticeWorkItem[],
+  ): void
+  notArchivedPolicyNotice(live: Live, byAgent: string): void
+  archiveNotice(sessionId: string, byAgent: string): void
   pauseQueue(live: Live): void
   readHead(record: SessionRecord): Promise<unknown>
   readThread?(record: SessionRecord): Promise<StoredThread | null>
@@ -46,6 +55,7 @@ export interface AutoArchiveSessionHost {
     subSessions?: boolean,
     options?: { autoArchive?: { inboxItemId?: string } },
   ): Promise<void>
+  prepareArchiveRollback(record: SessionRecord): () => Promise<void>
   unarchive(sessionId: string): Promise<void>
   descendants(sessionId: string): SessionRecord[]
   syncRecordWaitingDecision(record: SessionRecord): void
@@ -82,13 +92,7 @@ export function runArchiveWhenIdle(
   }
   const policy = host.checkAgentArchiveAllowed(sessionId)
   if (!policy.allowed) {
-    if (live && !live.closing) {
-      host.addInfoNotice(
-        live,
-        t('notice.notArchivedByAgent.title', { agent: byAgent }),
-        t('notice.notArchivedByAgent.disabledDescription'),
-      )
-    }
+    if (live && !live.closing) host.notArchivedPolicyNotice(live, byAgent)
     return
   }
   void runArchiveByAgent(host, sessionId, byAgent, {
@@ -113,10 +117,7 @@ export async function runArchiveByAgent(
     const stored = await host.readHead(record).catch(() => null)
     if (stored) await host.revive(sessionId)
   }
-  if (!options?.autoArchiveInboxItemId) {
-    const live = host.liveOf(sessionId)
-    if (live) host.addInfoNotice(live, t('notice.archivedByAgent', { agent: byAgent }))
-  }
+  if (!options?.autoArchiveInboxItemId) host.archiveNotice(sessionId, byAgent)
   await host.archive(
     sessionId,
     true,
@@ -148,11 +149,7 @@ export function settlePendingTurnEndArchive(
   if (!policy.allowed && !live.closing) {
     queueMicrotask(() => {
       if (host.liveOf(live.id) === live) {
-        host.addInfoNotice(
-          live,
-          t('notice.notArchivedByAgent.title', { agent: byAgent }),
-          t('notice.notArchivedByAgent.disabledDescription'),
-        )
+        host.notArchivedPolicyNotice(live, byAgent)
       }
     })
     return
@@ -162,11 +159,7 @@ export function settlePendingTurnEndArchive(
   if (left && !live.closing) {
     queueMicrotask(() => {
       if (host.liveOf(live.id) === live) {
-        host.addInfoNotice(
-          live,
-          t('notice.notArchivedByAgent.title', { agent: byAgent }),
-          t('notice.notArchivedByAgent.description', { work: left }),
-        )
+        host.notArchivedNotice(live, byAgent, left.text, left.items)
       }
     })
     return
@@ -223,7 +216,17 @@ export function emitTurnEndedAttention(
     changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
     undefined,
     undefined,
-    meta,
+    {
+      ...meta,
+      ...(stopReason === 'end_turn'
+        ? { titleTemplate: template('attention.done', { title: host.titleOf(live) }) }
+        : {}),
+      ...(changed > 0
+        ? { bodyTemplate: template('attention.withChanges', { text, count: changed }) }
+        : reply == null
+          ? { bodyTemplate: template(`attention.turnEnd.${stopReason}`) }
+          : {}),
+    },
   )
 }
 
@@ -429,30 +432,45 @@ export async function runSendWithOptionalUnarchive<T>(
   ) {
     throw new HostError('not_found', t('project.notExist', { path: record.projectPath }))
   }
-  if (!options?.skipAgentEnabledCheck) {
-    host.assertRegisteredOrPreSendRescuable(sessionId)
-    if (!host.deps.agents.has(record.agentId)) {
-      throw invalidParams(t('agent.unknown', { agent: record.agentId }))
-    }
-    host.deps.agents.assertEnabled(record.agentId)
-  }
+  if (!options?.skipAgentEnabledCheck) host.assertRegistered(sessionId)
 
   const prevArchivedAt = target.archivedAt
   const prevAutoArchived = target.autoArchived ? { ...target.autoArchived } : undefined
   const prevUnarchivedAt = target.unarchivedAt
   const prevLeftSubSessions = target.leftSubSessions ? [...target.leftSubSessions] : undefined
 
+  const rollback = host.prepareArchiveRollback(target)
   await host.unarchive(sessionId)
+  const restoredAt = target.unarchivedAt
+  const pinnedAt = target.pinnedAt
+  const updatedAt = record.updatedAt
   try {
     return await deliver()
   } catch (error) {
-    if (host.has(target.id) && prevArchivedAt !== undefined) {
+    // Never undo a later restore, pin, or follow-up while the original send was in flight.
+    if (
+      prevArchivedAt !== undefined &&
+      host.has(target.id) &&
+      host.recordOf(target.id) === target &&
+      target.archivedAt === undefined &&
+      target.unarchivedAt === restoredAt &&
+      target.pinnedAt === pinnedAt &&
+      record.updatedAt === updatedAt
+    ) {
       target.archivedAt = prevArchivedAt
       if (prevAutoArchived) target.autoArchived = prevAutoArchived
       else delete target.autoArchived
       if (prevUnarchivedAt !== undefined) target.unarchivedAt = prevUnarchivedAt
       else delete target.unarchivedAt
       if (prevLeftSubSessions) target.leftSubSessions = prevLeftSubSessions
+      await rollback()
+      if (
+        !host.has(target.id) ||
+        host.recordOf(target.id) !== target ||
+        target.archivedAt !== prevArchivedAt
+      ) {
+        throw error
+      }
       host.syncRecordWaitingDecision(target)
       host.syncSessionBusy(target.id)
       host.syncSessionIndex(target)

@@ -925,6 +925,7 @@ function archiving(running: Record<string, RunningWork[]>, startedStatus = 'read
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
     agentName: () => 'Claude Code',
     work: (id: string) => running[id] ?? [],
+    postAutoArchiveSummary: async () => ({ id: 'ibx-self' }),
     archiveAfterTurn,
     archiveNow,
   } as unknown as SessionToolsDeps
@@ -944,13 +945,39 @@ const validSelfSummary = {
 }
 
 describe('archive_session', () => {
+  it('declares the summary output formats and suggestions accepted by the parser', () => {
+    const schema = SESSION_TOOLS.find((tool) => tool.name === 'archive_session')!.inputSchema
+    const validate = new AjvJsonSchemaValidator().getValidator(schema)
+    for (const outputs of ['None', [], ['Readme', { label: 'Preview', artifactId: 'a1' }]]) {
+      expect(validate({ summary: { ...validSelfSummary, outputs } }).valid).toBe(true)
+    }
+    const missingLabel = { ...validSelfSummary, outputs: [{ value: 'x' }] }
+    expect(validate({ summary: missingLabel }).valid).toBe(false)
+  })
+
+  it('refuses top-level self-archive when Inbox storage is unavailable', async () => {
+    const archiveAfterTurn = vi.fn<SessionToolsDeps['archiveAfterTurn']>()
+    const t = new SessionTools({
+      info: () => session('starter', null),
+      agentName: () => 'Claude Code',
+      work: () => [],
+      archiveAfterTurn,
+    } as unknown as SessionToolsDeps)
+    const out = await t.call(caller, 'archive_session', { summary: validSelfSummary })
+    expect(out.isError).toBe(true)
+    expect(text(out)).toContain('Inbox is unavailable')
+    expect(archiveAfterTurn).not.toHaveBeenCalled()
+  })
+
   it('archives the caller once its turn ends when only the turn runs', async () => {
     const { tools: t, archiveAfterTurn } = archiving({
       starter: [work('starter', { turn: true, waiting: 1 })],
     })
     const out = await t.call(caller, 'archive_session', { summary: validSelfSummary })
     expect(out.isError).toBeUndefined()
-    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
+    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code', {
+      inboxItemId: 'ibx-self',
+    })
   })
 
   it('requires a 3-part summary for top-level user self-archive and refuses to archive when summary persistence fails', async () => {
@@ -1154,6 +1181,7 @@ describe('archive_session', () => {
       work: () => [],
       archiveAfterTurn,
       archiveNow,
+      postAutoArchiveSummary: async () => ({ id: 'ibx-self' }),
       autoArchiveSettings: () => ({ finishedSessions, finishedBotWork }),
     } as unknown as SessionToolsDeps)
 
@@ -1189,7 +1217,9 @@ describe('archive_session', () => {
     finishedSessions = true
     const selfAllowed = await t.call(caller, 'archive_session', { summary: validSelfSummary })
     expect(selfAllowed.isError).toBeUndefined()
-    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code')
+    expect(archiveAfterTurn).toHaveBeenCalledWith('starter', 'Claude Code', {
+      inboxItemId: 'ibx-self',
+    })
   })
 
   it('allows a bot_main chat to self-archive while rejecting sibling, cross-bot, remote, and user-initiated bot_main archive (#7860)', async () => {
@@ -5461,6 +5491,7 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       },
       work: () => [],
       archiveAfterTurn: () => {},
+      postAutoArchiveSummary: async () => ({ id: 'ibx-self' }),
       archiveNow: async () => {},
       unarchive: async (id: string) => {
         const target = allSessions.find((s) => s.id === id)
@@ -5565,6 +5596,9 @@ describe('SESSION_TOOLS outputSchema validation', () => {
       await t.call(caller, 'rename_session', { id: 'child-1', title: 'Renamed child' }),
     )
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', {}))
+    const self = await t.call(caller, 'archive_session', { summary: validSelfSummary })
+    expect(self.isError).toBeUndefined()
+    expectValidOutput('archive_session', self)
     expectValidOutput('archive_session', await t.call(caller, 'archive_session', { id: 'child-1' }))
     expectValidOutput(
       'archive_completed_subsessions',
@@ -7276,6 +7310,7 @@ describe('acpSessionId fallback resolution (#5232)', () => {
       work: () => [],
       archiveNow,
       archiveAfterTurn,
+      postAutoArchiveSummary: async () => ({ id: 'ibx-self' }),
       unarchive,
       markRead,
       started: (callerId: string) => sessions.filter((item) => item.startedBy === callerId),
@@ -7379,8 +7414,14 @@ describe('acpSessionId fallback resolution (#5232)', () => {
       summary: validSelfSummary,
     })
     expect(archivedSelf.isError).toBeUndefined()
-    expect(archivedSelf.structuredContent).toEqual({ id: 'starter', archived: 'after_turn' })
-    expect(fx.archiveAfterTurn).toHaveBeenCalledWith('starter', 'Codex')
+    expect(archivedSelf.structuredContent).toEqual({
+      id: 'starter',
+      archived: 'after_turn',
+      inboxItemId: 'ibx-self',
+    })
+    expect(fx.archiveAfterTurn).toHaveBeenCalledWith('starter', 'Codex', {
+      inboxItemId: 'ibx-self',
+    })
 
     const unarchived = await fx.tools.call(caller, 'unarchive_session', { id: 'acp-arch-1' })
     expect(unarchived.isError).toBeUndefined()

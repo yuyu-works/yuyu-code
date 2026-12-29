@@ -33,12 +33,8 @@ import {
   validateAgentInboxTitle,
 } from '@shared/agent-inbox'
 import { parseBotToolSet } from '@shared/bot-tools'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { parseShownSessions } from '@shared/front-sessions'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
 import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import {
   type HostParams,
   MAX_ARCHIVED_LIST_LIMIT,
@@ -1197,15 +1193,7 @@ export function sessionsValidators(
     'sessions.toolArchive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       const ifUnused = optionalFlag(o, 'ifUnused')
-      return {
-        sessionId: sessionId(o),
-        ...(subSessions === undefined ? {} : { subSessions }),
-        ...(ifUnused === undefined ? {} : { ifUnused }),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
-=======
       let summary: AutoArchiveSummaryPayload | undefined
       if (o.summary !== undefined) {
         const s = fields(o.summary)
@@ -1263,8 +1251,8 @@ export function sessionsValidators(
       return {
         sessionId: sessionId(o),
         ...(subSessions === undefined ? {} : { subSessions }),
+        ...(ifUnused === undefined ? {} : { ifUnused }),
         ...(summary !== undefined ? { summary } : {}),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       }
     },
     'sessions.toolRename': (params) => {
