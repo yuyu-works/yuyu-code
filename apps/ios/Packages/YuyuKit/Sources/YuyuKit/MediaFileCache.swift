@@ -1,6 +1,12 @@
 import Foundation
 import Synchronization
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// Content/metadata fingerprint derived from a host's `MediaFile` descriptor.
 public struct MediaFileFingerprint: Hashable, Sendable {
   public var kind: MediaKind
@@ -206,6 +212,8 @@ public enum MediaReadFailure: Error, Equatable, Sendable {
   }
 }
 
+private struct SharedOperationAbandonedError: Error {}
+
 /// Reference-counted in-flight async operation: multiple waiters share one underlying task, and a
 /// waiter cancelling only cancels the underlying task when zero waiters remain. Each joins with
 /// `join()` before it calls `value(for:)`, so one that is already cancelled when it comes to wait
@@ -220,8 +228,13 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
   }
 
   private let state = Mutex(State())
+  private let onAbandoned: @Sendable () -> Void
 
-  init(operation: @escaping @Sendable () async throws -> Value) {
+  init(
+    onAbandoned: @escaping @Sendable () -> Void,
+    operation: @escaping @Sendable () async throws -> Value
+  ) {
+    self.onAbandoned = onAbandoned
     let task = Task { [weak self] in
       let outcome: Result<Value, any Error>
       do {
@@ -231,7 +244,9 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
       }
       self?.finish(with: outcome)
     }
-    state.withLock { $0.task = task }
+    state.withLock { s in
+      if s.result == nil { s.task = task }
+    }
   }
 
   private func finish(with outcome: Result<Value, any Error>) {
@@ -253,14 +268,17 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
   func join() -> UUID? {
     let waiterId = UUID()
     return state.withLock { s in
-      if case .failure(is CancellationError) = s.result { return nil }
+      // yuyu: Register under the cache lock. Only an abandoned operation needs a replacement.
+      // Once joined, callers can propagate the operation's own cancellation without retrying.
+      if case .failure(is SharedOperationAbandonedError) = s.result { return nil }
       s.joined.insert(waiterId)
       return waiterId
     }
   }
 
   func value(for waiterId: UUID) async throws -> Value {
-    try await withTaskCancellationHandler {
+    defer { leave(waiterId) }
+    return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         let immediate: Result<Value, any Error>? = state.withLock { s in
           if Task.isCancelled { return .failure(CancellationError()) }
@@ -273,19 +291,26 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
         }
       }
     } onCancel: {
-      let cancelled = state.withLock { s -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?) in
-        let cont = s.waiters.removeValue(forKey: waiterId)
-        s.joined.remove(waiterId)
-        guard s.joined.isEmpty, s.result == nil else { return (cont, nil) }
-        s.result = .failure(CancellationError())
-        let task = s.task
-        s.task = nil
-        return (cont, task)
-      }
-      // First, so that whoever sees this waiter cancelled finds the operation cancelled too.
-      cancelled.1?.cancel()
-      cancelled.0?.resume(throwing: CancellationError())
+      leave(waiterId)
     }
+  }
+
+  private func leave(_ waiterId: UUID) {
+    let cancelled = state.withLock { s -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?) in
+      guard s.joined.remove(waiterId) != nil else { return (nil, nil) }
+      let cont = s.waiters.removeValue(forKey: waiterId)
+      guard s.joined.isEmpty, s.result == nil else { return (cont, nil) }
+      s.result = .failure(SharedOperationAbandonedError())
+      let task = s.task
+      s.task = nil
+      return (cont, task)
+    }
+    // Joining takes the cache lock first. Release the operation lock before calling back.
+    if let task = cancelled.1 {
+      task.cancel()
+      onAbandoned()
+    }
+    cancelled.0?.resume(throwing: CancellationError())
   }
 }
 
@@ -691,17 +716,21 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
           return (nil, joined)
         }
         let opToken = UUID()
-        let op = SharedMediaOperation<MediaBytesPayload> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightBytes[key]?.token == opToken {
-                s.inFlightBytes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightBytes[key]?.token == opToken {
+              s.inFlightBytes.removeValue(forKey: key)
             }
           }
+        }
+        let op = SharedMediaOperation<MediaBytesPayload>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           let data = try await fetch()
-          return self.state.withLock { s in
+          return try self.state.withLock { s in
+            try Task.checkCancellation()
+            guard s.inFlightBytes[key]?.token == opToken else { throw CancellationError() }
             if let existing = self.byteCache.object(forKey: storageKey as NSString) {
               return MediaBytesPayload(
                 data: existing.data, media: existing.media, revision: existing.revision, contentChanged: false)
@@ -717,11 +746,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
       }
       if let hit = step.hit { return hit }
       guard let joined = step.joined else { continue }
-      do {
-        return try await joined.value()
-      } catch is CancellationError where !Task.isCancelled {
-        continue
-      }
+      return try await joined.value()
     }
   }
 
@@ -775,15 +800,17 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             nil
           }
 
-        let op = SharedMediaOperation<MediaBytesPayload> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightBytes[key]?.token == opToken {
-                s.inFlightBytes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightBytes[key]?.token == opToken {
+              s.inFlightBytes.removeValue(forKey: key)
             }
           }
+        }
+        let op = SharedMediaOperation<MediaBytesPayload>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           return try await self.executeFileBytesLoad(
             key: key,
             storageKey: storageKey,
@@ -800,12 +827,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
 
       if let hit = step.hit { return hit }
       guard let joined = step.joined else { continue }
-      do {
-        return try await joined.value()
-      } catch is CancellationError where !Task.isCancelled {
-        // Shared op cancelled because its previous sole waiter left; retry for this active caller.
-        continue
-      }
+      return try await joined.value()
     }
   }
 
@@ -829,12 +851,14 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
       } catch is CancellationError {
         throw CancellationError()
       } catch {
+        try Task.checkCancellation()
         // Transient transport/offline/busy error during revalidation: keep serving cached bytes
         // without advancing `validatedAt`/`validatedEpoch` so the next attempt revalidates.
         return MediaBytesPayload(
           data: cached.data, media: cached.media, revision: cached.revision, contentChanged: false)
       }
 
+      try Task.checkCancellation()
       switch probeRead {
       case .granted(let probedFile, _, _, _):
         guard probedFile.size <= maxBytes else {
@@ -844,7 +868,8 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         let probedFP = MediaFileFingerprint(probedFile)
         if cached.fingerprint.matchesForReuse(probedFP) {
           let now = clock()
-          return state.withLock { s in
+          return try state.withLock { s in
+            try Task.checkCancellation()
             if let existing = s.entries[key], existing.storedSequence > opSequence,
               let newer = byteCache.object(forKey: storageKey as NSString), newer.revision == existing.revision
             {
@@ -875,6 +900,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     } catch is CancellationError {
       throw CancellationError()
     } catch {
+      try Task.checkCancellation()
       if knownChanged {
         // We already confirmed the cached file is stale; evict it and surface the error.
         evictIfNotSuperseded(key, opSequence: opSequence)
@@ -888,6 +914,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
       throw error
     }
 
+    try Task.checkCancellation()
     guard case .granted(let file, _, _, let bytes) = fullRead else {
       evictIfNotSuperseded(key, opSequence: opSequence)
       throw MediaReadFailure(fullRead) ?? MediaReadFailure.notMedia
@@ -899,7 +926,8 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
 
     let now = clock()
     let newFP = MediaFileFingerprint(file)
-    return state.withLock { s in
+    return try state.withLock { s in
+      try Task.checkCancellation()
       // Guard against an older in-flight request overwriting a newer request's committed cache.
       if let existing = s.entries[key], existing.storedSequence > opSequence {
         if let newer = byteCache.object(forKey: storageKey as NSString), newer.revision == existing.revision {
@@ -1099,24 +1127,28 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         let opToken = UUID()
         let opSequence = s.nextSequence()
         let opEpoch = requiredEpoch
-        let created = SharedMediaOperation<ThumbnailProbeOutcome> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightThumbnailProbes[key]?.token == opToken {
-                s.inFlightThumbnailProbes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightThumbnailProbes[key]?.token == opToken {
+              s.inFlightThumbnailProbes.removeValue(forKey: key)
             }
           }
+        }
+        let created = SharedMediaOperation<ThumbnailProbeOutcome>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           let probeRead: MediaRead
           do {
             probeRead = try await probe()
           } catch is CancellationError {
             throw CancellationError()
           } catch {
+            try Task.checkCancellation()
             // Transient error: keep serving warm thumbnail without refreshing validity timestamp.
             return .unchanged(revision: expectedRevision)
           }
+          try Task.checkCancellation()
           switch probeRead {
           case .granted(let probedFile, _, _, _):
             guard probedFile.size <= maxBytes else {
@@ -1126,7 +1158,8 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             let probedFP = MediaFileFingerprint(probedFile)
             if expectedFingerprint.matchesForReuse(probedFP) {
               let now = self.clock()
-              return self.state.withLock { s in
+              return try self.state.withLock { s in
+                try Task.checkCancellation()
                 if let current = s.entries[key], current.revision == expectedRevision {
                   s.entries[key]?.validatedAt = now
                   s.entries[key]?.validatedEpoch = max(current.validatedEpoch, opEpoch)
@@ -1147,11 +1180,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         return Joined(created)
       }
       guard let joined else { continue }
-      do {
-        return try await joined.value()
-      } catch is CancellationError where !Task.isCancelled {
-        continue
-      }
+      return try await joined.value()
     }
   }
 
@@ -1159,6 +1188,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
 
   private func evictIfNotSuperseded(_ key: MediaCacheKey, opSequence: UInt64) {
     state.withLock { s in
+      guard !Task.isCancelled else { return }
       if let existing = s.entries[key], existing.storedSequence > opSequence { return }
       evictLocked(key, state: &s)
     }
@@ -1241,5 +1271,276 @@ public enum MediaThreadMutation {
       }
     }
     return false
+  }
+}
+
+// MARK: - Media Attachment Filename & Temporary Storage Safety
+
+/// Sanitizes untrusted media attachment names so they can never traverse directories, inject path
+/// separators, or resolve to empty/dot path segments.
+public enum MediaFileSafety {
+  /// Maximum UTF-8 byte length accepted for a single filename component on APFS/POSIX.
+  public static let maxFileNameBytes = 255
+
+  /// Returns `raw` trimmed when it is a safe single filename component, or `nil` when it is empty,
+  /// overly long, a dot segment, contains path separators (`/` or `\`), `..`, control characters,
+  /// or percent-encoded equivalents of any of those.
+  public static func sanitizeAttachmentName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isSafeSingleComponent(trimmed), !trimmed.contains("..") else { return nil }
+    if trimmed.contains("%"), let decoded = trimmed.removingPercentEncoding {
+      let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard isSafeSingleComponent(decodedTrimmed), !decodedTrimmed.contains("..") else { return nil }
+    }
+    return trimmed
+  }
+
+  /// Returns a guaranteed-safe single filename component, falling back to `fallback` (or `"file"`
+  /// when `fallback` itself is unsafe).
+  public static func safeFileName(_ raw: String?, fallback: String = "file") -> String {
+    if let valid = sanitizeAttachmentName(raw) { return valid }
+    if let safeFallback = sanitizeAttachmentName(fallback) { return safeFallback }
+    return "file"
+  }
+
+  fileprivate static func isSafeSingleComponent(_ value: String) -> Bool {
+    guard !value.isEmpty,
+      value.utf8.count <= maxFileNameBytes,
+      value != ".",
+      value != "..",
+      !value.contains("/"),
+      !value.contains("\\")
+    else { return false }
+    return !value.unicodeScalars.contains { scalar in
+      scalar.value < 0x20 || scalar.value == 0x7F
+    }
+  }
+}
+
+/// A staged temporary media file paired with the dedicated UUID directory created to hold it.
+public struct StagedTempMediaFile: Hashable, Sendable {
+  /// The dedicated per-entry UUID directory directly under the media temporary cache root.
+  public let directory: URL
+  /// The staged file strictly inside `directory`.
+  public let file: URL
+
+  public init(directory: URL, file: URL) {
+    self.directory = directory
+    self.file = file
+  }
+}
+
+/// Errors thrown when staging a temporary media file fails containment validation.
+public enum MediaTempStorageError: Error, Equatable, Sendable {
+  case pathEscapesContainer
+  case fileCreationFailed(Int32)
+}
+
+/// Stages and evicts temporary media files strictly inside a dedicated cache directory without ever
+/// traversing outside that directory or recursively deleting parent directories.
+public enum MediaTempStorage {
+  /// Dedicated subdirectory under `URL.temporaryDirectory` reserved for staged media files.
+  public static var defaultRootDirectory: URL {
+    URL.temporaryDirectory.appending(component: "kettu-media-temp", directoryHint: .isDirectory)
+  }
+
+  /// Resolves symlinks and standardizes `url` into a canonical POSIX path.
+  public static func canonicalPath(for url: URL) -> String {
+    normalizedDirectoryPath(url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+  }
+
+  /// Returns true iff `candidate` resolves strictly inside `container` (never equal to `container`
+  /// and immune to sibling prefix collisions such as `/tmp/cache` vs `/tmp/cache2`).
+  public static func isStrictlyInside(_ candidate: URL, container: URL) -> Bool {
+    isStrictlyInside(canonicalPath: canonicalPath(for: candidate), containerPath: canonicalPath(for: container))
+  }
+
+  /// Stages `data` in a newly created UUID directory strictly inside `rootDirectory`.
+  public static func write(
+    _ data: Data,
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    do {
+      try data.write(to: staged.file, options: [.withoutOverwriting])
+      guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+        throw MediaTempStorageError.pathEscapesContainer
+      }
+      return staged
+    } catch {
+      _ = remove(staged, in: rootDirectory)
+      throw error
+    }
+  }
+
+  /// Creates an empty regular file strictly inside a fresh UUID directory under `rootDirectory`
+  /// using `O_CREAT | O_EXCL | O_NOFOLLOW` for streaming writes.
+  public static func createEmptyFile(
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    let filePath = staged.file.path(percentEncoded: false)
+    let fd = open(filePath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      let err = errno
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.fileCreationFailed(err)
+    }
+    close(fd)
+    guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return staged
+  }
+
+  /// Removes ONLY the verified staged regular file and its empty UUID directory inside
+  /// `rootDirectory`. Never follows symlinks and never recursively deletes directories.
+  @discardableResult
+  public static func remove(
+    _ staged: StagedTempMediaFile,
+    in rootDirectory: URL = defaultRootDirectory
+  ) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil
+    else { return false }
+    return removeValidatedEntry(
+      file: staged.file,
+      directory: staged.directory,
+      in: rootDirectory)
+  }
+
+  /// Safely removes a single regular file and its empty direct-child directory (matching
+  /// `expectedDirectoryPrefix`) inside `rootDirectory` without recursive deletion.
+  @discardableResult
+  public static func removeVerifiedTempFile(
+    _ file: URL,
+    expectedDirectoryPrefix: String,
+    in rootDirectory: URL = URL.temporaryDirectory
+  ) -> Bool {
+    guard !expectedDirectoryPrefix.isEmpty else { return false }
+    let directory = file.deletingLastPathComponent()
+    // yuyu: Each downloader names its own folder with a fixed prefix and a fresh UUID.
+    let name = directory.lastPathComponent
+    guard name.hasPrefix(expectedDirectoryPrefix),
+      UUID(uuidString: String(name.dropFirst(expectedDirectoryPrefix.count))) != nil
+    else { return false }
+    return removeValidatedEntry(file: file, directory: directory, in: rootDirectory)
+  }
+
+  private static func allocateDestination(
+    name: String?,
+    fallback: String,
+    in rootDirectory: URL
+  ) throws -> StagedTempMediaFile {
+    try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+    // yuyu: A system temp path can contain aliases, but the media root itself must be a directory.
+    guard isNonSymlinkDirectory(at: rootDirectory) else { throw MediaTempStorageError.pathEscapesContainer }
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let safeName = MediaFileSafety.safeFileName(name, fallback: fallback)
+    let folder = URL(filePath: canonicalRoot, directoryHint: .isDirectory)
+      .appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let file = folder.appending(component: safeName, directoryHint: .notDirectory)
+
+    let canonicalFolder = canonicalPath(for: folder)
+    let canonicalFolderParent = canonicalPath(for: folder.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard isNonSymlinkDirectory(at: folder),
+      canonicalFolderParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalFolder, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalFolder,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalFolder),
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalRoot)
+    else {
+      _ = rmdir(normalizedDirectoryPath(folder.path(percentEncoded: false)))
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return StagedTempMediaFile(directory: folder, file: file)
+  }
+
+  private static func isVerifiedStagedFile(_ staged: StagedTempMediaFile, in rootDirectory: URL) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil,
+      isNonSymlinkDirectory(at: rootDirectory),
+      isNonSymlinkDirectory(at: staged.directory),
+      isNonSymlinkRegularFile(at: staged.file)
+    else { return false }
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: staged.directory)
+    let canonicalDirParent = canonicalPath(for: staged.directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: staged.file)
+    let canonicalFileParent = canonicalPath(for: staged.file.deletingLastPathComponent())
+    return canonicalDirParent == canonicalRoot
+      && isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot)
+      && canonicalFileParent == canonicalDir
+      && isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+  }
+
+  private static func removeValidatedEntry(
+    file: URL,
+    directory: URL,
+    in rootDirectory: URL
+  ) -> Bool {
+    // yuyu: A download URL already names a file on disk. Its literal name can contain repeated dots.
+    guard file.isFileURL, MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
+      MediaFileSafety.isSafeSingleComponent(file.lastPathComponent),
+      isNonSymlinkDirectory(at: rootDirectory),
+      isNonSymlinkDirectory(at: directory)
+    else { return false }
+
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: directory)
+    let canonicalDirParent = canonicalPath(for: directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard canonicalDirParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalDir,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+    else { return false }
+
+    let rawFilePath = file.path(percentEncoded: false)
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: rawFilePath) {
+      guard (attrs[.type] as? FileAttributeType) == .typeRegular else { return false }
+      if unlink(rawFilePath) != 0 && errno != ENOENT {
+        return false
+      }
+    }
+    return rmdir(normalizedDirectoryPath(directory.path(percentEncoded: false))) == 0 || errno == ENOENT
+  }
+
+  private static func isNonSymlinkDirectory(at url: URL) -> Bool {
+    let raw = normalizedDirectoryPath(url.path(percentEncoded: false))
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeDirectory
+  }
+
+  private static func isNonSymlinkRegularFile(at url: URL) -> Bool {
+    let raw = url.path(percentEncoded: false)
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeRegular
+  }
+
+  private static func normalizedDirectoryPath(_ path: String) -> String {
+    var result = path
+    while result.count > 1, result.hasSuffix("/") {
+      result.removeLast()
+    }
+    return result
+  }
+
+  private static func isStrictlyInside(canonicalPath candidate: String, containerPath container: String) -> Bool {
+    guard !container.isEmpty, candidate.count > container.count else { return false }
+    let prefix = container == "/" ? "/" : container + "/"
+    return candidate.hasPrefix(prefix)
   }
 }

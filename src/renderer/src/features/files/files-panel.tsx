@@ -85,6 +85,7 @@ import {
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import { useFileHostPending } from '@renderer/stores/file-panels'
 import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
 import {
   resetFilesRailWidth,
@@ -799,10 +800,11 @@ function ActiveFileDoc({
   const changeRoot = tab.root ?? projectPath
   const relPath = tab.filePath ?? tab.id
   const changes = useFileChanges(changeRoot)
+  const pending = useFileHostPending(projectPath, tab)
   useEffect(() => {
-    showOpenFile(projectPath, tab)
+    if (!pending) showOpenFile(projectPath, tab)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectPath, tab.id])
+  }, [projectPath, tab.id, pending])
   const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
 
   return (

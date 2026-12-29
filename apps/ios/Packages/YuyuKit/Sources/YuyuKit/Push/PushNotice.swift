@@ -83,6 +83,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
   /// takes that one away: the text is nowhere else.
   public var typed: String?
   private var replyOwner: ReplyOwner?
+  private var requestGone: Bool?
 
   /// The pairing key identifies the computer independently of its notification signer.
   public struct ReplyOwner: Codable, Hashable, Sendable {
@@ -363,7 +364,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
 
   /// The notice of the notification that says an answer wasn't used: it opens the same session and
   /// offers no answers itself. `typed` is what was written, kept until it is opened.
-  public func unanswered(typed: String? = nil, owner: ReplyOwner? = nil) -> PushNotice {
+  public func unanswered(typed: String? = nil, owner: ReplyOwner? = nil, gone: Bool = false) -> PushNotice {
     var notice = self
     notice.allow = nil
     notice.deny = nil
@@ -371,12 +372,24 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     notice.allowsTextReply = nil
     notice.typed = typed
     notice.replyOwner = typed == nil ? nil : owner
+    notice.requestGone = gone ? true : nil
     return notice
   }
 
-  /// The identifier of the notification that says an answer wasn't used. One that keeps typed text
-  /// has its own, so nothing the computer sends for the request replaces or withdraws it.
-  public var unansweredId: String { typed == nil ? tag : "typed:\(tag):\(requestId ?? "")" }
+  /// Keep a draft or final feedback separate from the computer's session-wide notification tag.
+  public var unansweredId: String {
+    if typed != nil { return "typed:\(tag):\(requestId ?? "")" }
+    return requestGone == true ? "gone:\(host):\(sessionId ?? ""):\(requestId ?? "")" : tag
+  }
+
+  public var keepsAnswerFeedback: Bool { typed != nil || requestGone == true }
+
+  /// Only muting a session (no answered request) clears its other notifications.
+  public func shouldRemove(host: String, sessionId: String, answeredRequestId: String?) -> Bool {
+    guard self.host == host, self.sessionId == sessionId, typed == nil else { return false }
+    guard let answeredRequestId else { return true }
+    return !answeredRequestId.isEmpty && kind == .permission && requestId == answeredRequestId && requestGone != true
+  }
 
   /// 解析通知动作标识符中的单选提问选项 ID（如 "question.1" → quickOptionIds[1]）。
   public func questionOptionId(for actionIdentifier: String) -> String? {

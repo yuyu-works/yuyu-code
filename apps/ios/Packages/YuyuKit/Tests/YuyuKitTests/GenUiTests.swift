@@ -97,6 +97,144 @@ import Testing
     #expect(
       GenUiEvaluator.evaluateCondition(GenUiVisibleWhen(key: "__proto__", truthy: false), state: state) == false)
   }
+
+  @Test func guardsRoundAndFormatNumAgainstNonFiniteAndOutOfRangePrecision() {
+    #expect(GenUiEvaluator.precisionDigits(.nan) == 0)
+    #expect(GenUiEvaluator.precisionDigits(.infinity) == 0)
+    #expect(GenUiEvaluator.precisionDigits(-.infinity) == 0)
+    #expect(GenUiEvaluator.precisionDigits(-Double.greatestFiniteMagnitude) == 0)
+    #expect(GenUiEvaluator.precisionDigits(-1e20) == 0)
+    #expect(GenUiEvaluator.precisionDigits(-1) == 0)
+    #expect(GenUiEvaluator.precisionDigits(-0.0) == 0)
+    #expect(GenUiEvaluator.precisionDigits(0.9) == 0)
+    #expect(GenUiEvaluator.precisionDigits(2.9) == 2)
+    #expect(GenUiEvaluator.precisionDigits(6.9) == 6)
+    #expect(GenUiEvaluator.precisionDigits(1e20) == 6)
+    #expect(GenUiEvaluator.precisionDigits(Double(Int.max)) == 6)
+    #expect(GenUiEvaluator.precisionDigits(Double(Int.min)) == 0)
+    #expect(GenUiEvaluator.precisionDigits(Double.greatestFiniteMagnitude) == 6)
+
+    let state: GenUiState = [
+      "nan": .number(.nan),
+      "posInf": .number(.infinity),
+      "negInf": .number(-.infinity),
+      "huge": .number(1e20),
+      "negHuge": .number(-1e20),
+      "maxVal": .number(Double.greatestFiniteMagnitude),
+      "pi": .number(3.14159265),
+    ]
+
+    #expect(GenUiEvaluator.evaluate("round(pi, nan)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(pi, posInf)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(pi, negInf)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(pi, huge)", state: state) == .number(3.141593))
+    #expect(GenUiEvaluator.evaluate("round(pi, negHuge)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(pi, maxVal)", state: state) == .number(3.141593))
+    #expect(GenUiEvaluator.evaluate("round(pi, 10000000000 * 10000000000)", state: state) == .number(3.141593))
+    #expect(GenUiEvaluator.evaluate("round(pi, -10000000000 * 10000000000)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(pi, maxVal * 10)", state: state) == .number(3))
+    #expect(GenUiEvaluator.evaluate("round(nan)", state: state) == .number(0))
+    #expect(GenUiEvaluator.evaluate("round(nan, 2)", state: state) == .number(0))
+    #expect(GenUiEvaluator.evaluate("round(posInf, 2)", state: state) == .number(0))
+    #expect(GenUiEvaluator.evaluate("round(negInf, 2)", state: state) == .number(0))
+    #expect(GenUiEvaluator.evaluate("round(-0.001, 2)", state: state) == .number(0))
+
+    #expect(GenUiEvaluator.evaluate("formatNum(pi, nan)", state: state) == .string("3"))
+    #expect(GenUiEvaluator.evaluate("formatNum(pi, posInf)", state: state) == .string("3"))
+    #expect(GenUiEvaluator.evaluate("formatNum(pi, huge)", state: state) == .string("3.141593"))
+    #expect(GenUiEvaluator.evaluate("formatNum(pi, negHuge)", state: state) == .string("3"))
+    #expect(GenUiEvaluator.evaluate("formatNum(pi, 10000000000 * 10000000000)", state: state) == .string("3.141593"))
+  }
+
+  @Test func preservesLargeValuesWhenRoundingWouldOverflow() {
+    let state: GenUiState = ["largeVal": .number(1e305)]
+    #expect(GenUiEvaluator.evaluate("round(largeVal, 6)", state: state) == .number(1e305))
+  }
+}
+
+@Suite struct GenUiInputSafetyTests {
+  @Test func normalizesSliderBoundsAgainstInvertedDegenerateAndNonFiniteInputs() {
+    let normal = GenUiInputSafety.sliderBounds(min: 1, max: 8, step: 1)
+    #expect(normal.range == 1...8)
+    #expect(normal.step == 1)
+    #expect(normal.isInteractive)
+    #expect(normal.clamp(nil) == 1)
+    #expect(normal.clamp(4) == 4)
+    #expect(normal.clamp(-2) == 1)
+    #expect(normal.clamp(20) == 8)
+    #expect(normal.clamp(.nan) == 1)
+    #expect(normal.clamp(.infinity) == 8)
+    #expect(normal.clamp(-.infinity) == 1)
+
+    let inverted = GenUiInputSafety.sliderBounds(min: 100, max: 0, step: 5)
+    #expect(inverted.range == 0...100)
+    #expect(inverted.step == 5)
+    #expect(inverted.isInteractive)
+    #expect(inverted.clamp(50) == 50)
+    #expect(inverted.clamp(150) == 100)
+    #expect(inverted.clamp(-10) == 0)
+
+    let equal = GenUiInputSafety.sliderBounds(min: 5, max: 5, step: 1)
+    #expect(equal.range == 5...5)
+    #expect(!equal.isInteractive)
+    #expect(equal.clamp(99) == 5)
+    #expect(equal.clamp(-99) == 5)
+
+    let oneNan = GenUiInputSafety.sliderBounds(min: .nan, max: 12, step: 2)
+    #expect(oneNan.range == 12...12)
+    #expect(!oneNan.isInteractive)
+    #expect(oneNan.clamp(nil) == 12)
+
+    let oneInf = GenUiInputSafety.sliderBounds(min: 3, max: .infinity, step: .nan)
+    #expect(oneInf.range == 3...3)
+    #expect(oneInf.step == 1)
+    #expect(!oneInf.isInteractive)
+
+    let bothNonFinite = GenUiInputSafety.sliderBounds(min: -.infinity, max: .nan, step: .infinity)
+    #expect(bothNonFinite.range == 0...0)
+    #expect(bothNonFinite.step == 1)
+    #expect(!bothNonFinite.isInteractive)
+
+    let overflowingSpan = GenUiInputSafety.sliderBounds(
+      min: -Double.greatestFiniteMagnitude, max: Double.greatestFiniteMagnitude, step: 1)
+    #expect(!overflowingSpan.isInteractive)
+    #expect(overflowingSpan.clamp(42) == 42)
+
+    let invalidSteps: [Double?] = [nil, 0, -5, .nan, .infinity, -.infinity]
+    for badStep in invalidSteps {
+      let cfg = GenUiInputSafety.sliderBounds(min: 0, max: 10, step: badStep)
+      #expect(cfg.step == 1)
+      #expect(cfg.isInteractive)
+    }
+
+    let tinyStep = GenUiInputSafety.sliderBounds(min: 0, max: 1e20, step: .leastNonzeroMagnitude)
+    #expect(tinyStep.isInteractive)
+    #expect((1e20 / tinyStep.step).isFinite)
+  }
+
+  @Test func normalizesNumberInputBoundsAndGuardsNegativeTextMaxLength() {
+    let numBounds = GenUiInputSafety.numberInputBounds(min: 50, max: 10, step: .infinity)
+    #expect(numBounds.min == 10)
+    #expect(numBounds.max == 50)
+    #expect(numBounds.step == 1)
+    #expect(numBounds.clamp(5) == 10)
+    #expect(numBounds.clamp(90) == 50)
+    #expect(numBounds.clamp(.nan) == 10)
+
+    let nonFiniteBounds = GenUiInputSafety.numberInputBounds(min: .nan, max: .infinity, step: -2)
+    #expect(nonFiniteBounds.min == nil)
+    #expect(nonFiniteBounds.max == nil)
+    #expect(nonFiniteBounds.step == 1)
+    #expect(nonFiniteBounds.clamp(.nan) == 0)
+
+    #expect(GenUiInputSafety.limitText("hello", maxLength: nil) == "hello")
+    #expect(GenUiInputSafety.limitText("hello", maxLength: -1) == "hello")
+    #expect(GenUiInputSafety.limitText("hello", maxLength: Int.min) == "hello")
+    #expect(GenUiInputSafety.limitText("hello", maxLength: 0) == "")
+    #expect(GenUiInputSafety.limitText("hello", maxLength: 3) == "hel")
+    #expect(GenUiInputSafety.limitText("hi", maxLength: 10) == "hi")
+    #expect(GenUiInputSafety.limitText("🦊🚀✅", maxLength: 2) == "🦊🚀")
+  }
 }
 
 @Suite struct GenUiDecodingAndProtocolTests {
@@ -468,5 +606,122 @@ import Testing
     #expect(rules.first?["trigger"]?["url-filter"] == ".*")
     let allowedFilters = rules.dropFirst().compactMap { $0["trigger"]?["url-filter"]?.stringValue }
     #expect(allowedFilters == ["^kettu-genui:", "^data:", "^blob:", "^about:"])
+  }
+
+  @Test func sanitizesBridgePayloadsWithNonFiniteNumbersDatesAndUnsupportedObjects() throws {
+    let epoch = Date(timeIntervalSince1970: 1_700_000_000)
+    let raw: [AnyHashable: Any] = [
+      "count": NSNumber(value: 42),
+      "ratio": 1.5,
+      "flag": NSNumber(value: true),
+      "off": false,
+      "zero": NSNumber(value: 0),
+      "one": NSNumber(value: 1),
+      "label": "ready",
+      "empty": NSNull(),
+      "tags": ["a", "b"],
+      "badTags": ["a", Double.nan],
+      "nanVal": Double.nan,
+      "posInf": Double.infinity,
+      "negInf": -Double.infinity,
+      "floatNan": Float.nan,
+      "decimalNan": NSDecimalNumber.notANumber,
+      "swiftDecimalNan": Decimal.nan,
+      "swiftDecimal": Decimal(string: "12.5")!,
+      "when": epoch,
+      "invalidDate": Date(timeIntervalSince1970: .nan),
+      "outOfRangeDate": Date(timeIntervalSince1970: 1e15),
+      "url": URL(string: "https://example.com")!,
+      "blob": Data([1, 2, 3]),
+      "obj": NSObject(),
+      "nested": [
+        "ok": "yes",
+        "bad": Double.infinity,
+        "date": epoch,
+      ] as [String: Any],
+      123: "non-string-key",
+    ]
+
+    let sanitized = GenUiHtmlSandbox.sanitizeBridgeJSONObject(raw)
+    #expect(sanitized != nil)
+    if let sanitized {
+      #expect(JSONSerialization.isValidJSONObject(sanitized))
+      // Must serialize cleanly without raising NSInvalidArgumentException.
+      let data = try JSONSerialization.data(withJSONObject: sanitized)
+      #expect(!data.isEmpty)
+      #expect(sanitized["nanVal"] == nil)
+      #expect(sanitized["posInf"] == nil)
+      #expect(sanitized["negInf"] == nil)
+      #expect(sanitized["floatNan"] == nil)
+      #expect(sanitized["decimalNan"] == nil)
+      #expect(sanitized["swiftDecimalNan"] == nil)
+      #expect(sanitized["invalidDate"] == nil)
+      #expect(sanitized["outOfRangeDate"] == nil)
+      #expect(sanitized["url"] == nil)
+      #expect(sanitized["blob"] == nil)
+      #expect(sanitized["obj"] == nil)
+      #expect((sanitized["nested"] as? [String: Any])?["bad"] == nil)
+      #expect((sanitized["nested"] as? [String: Any])?["ok"] as? String == "yes")
+    }
+
+    let state = GenUiHtmlSandbox.decodeBridgeState(raw)
+    #expect(state != nil)
+    #expect(state?["count"] == .number(42))
+    #expect(state?["ratio"] == .number(1.5))
+    #expect(state?["flag"] == .bool(true))
+    #expect(state?["off"] == .bool(false))
+    #expect(state?["zero"] == .number(0))
+    #expect(state?["one"] == .number(1))
+    #expect(state?["label"] == .string("ready"))
+    #expect(state?["empty"] == .null)
+    #expect(state?["tags"] == .stringArray(["a", "b"]))
+    // Mixed array containing NaN becomes ["a", null], which is rejected instead of corrupted to ["a"].
+    #expect(state?["badTags"] == nil)
+    #expect(state?["swiftDecimal"] == .number(12.5))
+    #expect(state?["when"] == .string("2023-11-14T22:13:20.000Z"))
+    #expect(state?["nanVal"] == nil)
+    #expect(state?["posInf"] == nil)
+    #expect(state?["negInf"] == nil)
+    #expect(state?["url"] == nil)
+    #expect(state?["obj"] == nil)
+
+    // Payload with only invalid values decodes to empty state without crashing.
+    let onlyInvalid = GenUiHtmlSandbox.decodeBridgeState([
+      "total": Double.nan,
+      "limit": Double.infinity,
+      "bad": NSObject(),
+    ])
+    #expect(onlyInvalid == [:])
+
+    // Non-dictionary roots return nil.
+    #expect(GenUiHtmlSandbox.decodeBridgeState(nil) == nil)
+    #expect(GenUiHtmlSandbox.decodeBridgeState("text") == nil)
+    #expect(GenUiHtmlSandbox.decodeBridgeState([1, 2, 3]) == nil)
+    #expect(GenUiHtmlSandbox.decodeBridgeState(Date()) == nil)
+
+    // Excessive nesting depth is bounded cleanly without stack overflow.
+    var deep: [String: Any] = ["leaf": 1]
+    for _ in 0..<(GenUiHtmlSandbox.maxBridgeNestingDepth + 8) {
+      deep = ["child": deep]
+    }
+    let bounded = GenUiHtmlSandbox.sanitizeBridgeJSONObject(deep)
+    #expect(bounded != nil)
+    #expect(bounded.map(JSONSerialization.isValidJSONObject) == true)
+    var nested = bounded
+    for _ in 0..<GenUiHtmlSandbox.maxBridgeNestingDepth {
+      nested = nested?["child"] as? [String: Any]
+    }
+    #expect(nested?.isEmpty == true)
+
+    // Positive finite height helper rejects booleans and non-finite numbers.
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(NSNumber(value: 320)) == 320)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(240.5) == 240.5)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(NSNumber(value: true)) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(true) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(0) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(-10) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(Double.nan) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber(Double.infinity) == nil)
+    #expect(GenUiHtmlSandbox.positiveFiniteNumber("320") == nil)
   }
 }

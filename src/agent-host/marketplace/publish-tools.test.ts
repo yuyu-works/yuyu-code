@@ -13,6 +13,7 @@ import {
   type MineListing,
 } from '@shared/market-publish'
 import type { MarketPublishOutcome } from '@shared/thread'
+import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import type { Caller } from '../artifacts/tools'
 import { PublishDrafts } from './publish-drafts'
 import {
@@ -915,7 +916,7 @@ describe.each(['full', 'ask'] as const)('Marketplace cards in the %s tier', (tie
     }
   })
 
-  it('carries minKettuVersion 0.1.109 in check, ask, and published manifest when workflow sets limits.parallel', async () => {
+  it('carries minKettuVersion 0.2.18 in check, ask, and published manifest when workflow sets limits.parallel', async () => {
     const parallelDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-publish-parallel-'))
     const defaultDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-publish-default-'))
     try {
@@ -950,7 +951,7 @@ steps:
         slug: 'parallel-pipeline',
         name: 'Parallel Pipeline',
         kind: 'workflow',
-        minKettuVersion: '0.1.109',
+        minKettuVersion: SINCE_KETTU_0_1_109,
       })
       const harness = createHarness({
         tier,
@@ -962,17 +963,17 @@ steps:
       const checked = await harness.tools.call(CALLER, MARKET_CHECK, { path: parallelDir })
       expect(checked.structuredContent).toMatchObject({
         ready: true,
-        minKettuVersion: '0.1.109',
+        minKettuVersion: SINCE_KETTU_0_1_109,
       })
-      expect((checked.content[0] as { text: string }).text).toContain('0.1.109')
+      expect((checked.content[0] as { text: string }).text).toContain(SINCE_KETTU_0_1_109)
 
       await harness.tools.call(CALLER, MARKET_PUBLISH, { path: parallelDir })
-      expect(harness.asks[0]).toMatchObject({ minKettuVersion: '0.1.109' })
+      expect(harness.asks[0]).toMatchObject({ minKettuVersion: SINCE_KETTU_0_1_109 })
       const publishCall = harness.calls.find((c) => c.kind === 'publish')
       expect(publishCall).toBeDefined()
       expect(
         (publishCall as Extract<MarketCall, { kind: 'publish' }>).manifest.minKettuVersion,
-      ).toBe('0.1.109')
+      ).toBe(SINCE_KETTU_0_1_109)
 
       // A workflow without limits.parallel omits minKettuVersion from check, ask, and manifest.
       const defaultHarness = createHarness({

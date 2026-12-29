@@ -75,6 +75,7 @@ import {
   useViewStore,
   type SettingsSection,
 } from '@renderer/stores/view'
+import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
@@ -506,10 +507,13 @@ export function useAppCommands(): void {
           confirmDebugRestart()
           break
         case 'window-hidden':
-          setWindowHidden(true)
+          setWindowHidden(true, command.blurredOnly ? { blurredOnly: true } : undefined)
           break
         case 'window-shown':
           setWindowHidden(false)
+          break
+        case 'gpu-crashed':
+          disableTerminalWebgl('gpu-process-crashed')
           break
         case 'import-provider':
           coordinator.cancel()

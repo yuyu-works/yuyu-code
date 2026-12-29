@@ -369,6 +369,50 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
   }
 
+  @Test func answeringClearsOnlyThatRequestAndKeepsGoneFeedback() throws {
+    let request = PushNotice(
+      host: "host", hostName: "Mac", tag: "session-tag", kind: .permission, sessionId: "s", requestId: "r",
+      allow: "once", deny: "no")
+    let feedback = try #require(PushNotice(userInfo: request.unanswered(gone: true).userInfo))
+    let typed = request.unanswered(typed: "Monday")
+    #expect(feedback.keepsAnswerFeedback)
+    #expect(feedback.unansweredId != request.tag)
+    #expect(feedback.unansweredId != typed.unansweredId)
+    #expect(feedback.sessionId == request.sessionId)
+    #expect(feedback.host == request.host)
+    #expect(feedback.category == nil)
+
+    func removed(_ notice: PushNotice) -> Bool {
+      notice.shouldRemove(host: "host", sessionId: "s", answeredRequestId: "r")
+    }
+    #expect(removed(request))
+    #expect(!removed(feedback))
+    #expect(!removed(typed))
+    var other = request
+    other.tag = "reminder"
+    #expect(removed(other))
+    other.requestId = "q"
+    #expect(!removed(other))
+    other.tag = request.tag
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    #expect(other.shouldRemove(host: "host", sessionId: "s", answeredRequestId: nil))
+    #expect(!typed.shouldRemove(host: "host", sessionId: "s", answeredRequestId: nil))
+    other.requestId = nil
+    #expect(!removed(other))
+    other = request
+    other.host = "other"
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    other = request
+    other.sessionId = "other"
+    #expect(!removed(other))
+    #expect(other.unanswered(gone: true).unansweredId != feedback.unansweredId)
+    other = request
+    other.kind = .turnEnded
+    #expect(!removed(other))
+  }
+
   @Test func supportsInlineTextReplyForQuestionsAndOmitsAllowForDestructive() throws {
     let base = try #require(PushVectors.file.flatMap { $0.opener.open($0.sealed[0].envelope) })
 

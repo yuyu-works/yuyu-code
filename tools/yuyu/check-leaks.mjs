@@ -457,19 +457,26 @@ export function checkOwnCatalog(file, text, errors) {
     return true
   }
   if (OWN_CATALOG_TS.test(file)) {
-    const lines = text.split('\n')
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (!/kettu/i.test(line)) continue
-      for (const match of line.matchAll(/\b(?:en|zh)\s*:\s*"((?:\\.|[^"\\])*)"/g)) {
-        const value = JSON.parse(`"${match[1]}"`)
-        const cleaned = withoutAllowRules(file, value)
-        if (OWN_CATALOG_KETTU.test(cleaned)) {
-          errors.push(
-            `${file}:${i + 1}: HostMessageTable value names Kettu: ${value.slice(0, 120)}`,
-          )
-        }
+    if (!/kettu|\\[ux]/i.test(text)) return true
+    const cleaned = stripCodeComments(text, false, true)
+    if (!/kettu|\\[ux]/i.test(cleaned)) return true
+    const entryRe =
+      /(\b(?:en|zh)\s*:\s*)(?:"((?:\\[\s\S]|[^"\\\n])*)"|'((?:\\[\s\S]|[^'\\\n])*)'|`((?:\\[\s\S]|[^`\\])*)`)/g
+    for (const match of cleaned.matchAll(entryRe)) {
+      const raw = match[2] ?? match[3] ?? match[4] ?? ''
+      if (!/kettu|\\[ux]/i.test(raw)) continue
+      const value = decodeJsString(raw)
+      const cleanedVal = withoutAllowRules(file, value)
+      if (!OWN_CATALOG_KETTU.test(cleanedVal)) continue
+      const valueStart = match.index + match[1].length
+      let hitOffset = valueStart
+      if (match[4] !== undefined && raw.includes('\n')) {
+        const rawHit = raw.search(OWN_CATALOG_KETTU)
+        if (rawHit >= 0) hitOffset = valueStart + 1 + rawHit
       }
+      errors.push(
+        `${file}:${lineNumber(cleaned, hitOffset)}: HostMessageTable value names Kettu: ${value.slice(0, 120)}`,
+      )
     }
     return true
   }
@@ -491,24 +498,165 @@ const IMMEDIATE_DIRECT =
 const MOBILE_LOG_CALL =
   /(?:\b(?:hilog|console|Timber)\.\w+|\bLog\.(?:[dvieaw]|wtf)|\b(?:[A-Za-z_]\w*[Ll]og(?:ger)?|logger|log)\.(?:debug|info|warn|warning|error|notice|fault|trace|log|verbose|critical|fatal|wtf|[diwev])|\b(?:os_log|NSLog|println|print|debugPrint))\s*\(/g
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'typeof',
+  'in',
+  'of',
+  'delete',
+  'void',
+  'throw',
+  'new',
+  'do',
+  'else',
+  'await',
+  'yield',
+  'instanceof',
+])
+
+function isIdentCharCode(code) {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 ||
+    code === 36
+  )
+}
+
+/** Whether `/` at `slashIndex` can open a JS/TS regex literal (not division or `a.in / 2`). */
+function isRegexStart(text, slashIndex) {
+  let prev = slashIndex - 1
+  while (prev >= 0 && (text[prev] === ' ' || text[prev] === '\t' || text[prev] === '\r')) prev--
+  if (prev < 0) return true
+  const p = text[prev]
+  if ('(=[,:!&|?;{}\n'.includes(p)) return true
+  if (!isIdentCharCode(text.charCodeAt(prev))) return false
+  let start = prev
+  while (start > 0 && isIdentCharCode(text.charCodeAt(start - 1))) start--
+  if (!REGEX_PREFIX_KEYWORDS.has(text.slice(start, prev + 1))) return false
+  let beforeWord = start - 1
+  while (
+    beforeWord >= 0 &&
+    (text[beforeWord] === ' ' ||
+      text[beforeWord] === '\t' ||
+      text[beforeWord] === '\r' ||
+      text[beforeWord] === '\n')
+  ) {
+    beforeWord--
+  }
+  return !(beforeWord >= 0 && text[beforeWord] === '.')
+}
+
+/** If a regex literal starts at `slashIndex`, return the index after its closing `/`; else -1. */
+function skipRegexLiteral(text, slashIndex) {
+  if (text[slashIndex] !== '/' || text[slashIndex + 1] === '/' || text[slashIndex + 1] === '*') {
+    return -1
+  }
+  if (!isRegexStart(text, slashIndex)) return -1
+  let j = slashIndex + 1
+  let inClass = false
+  while (j < text.length && text[j] !== '\n') {
+    if (text[j] === '\\') {
+      if (j + 1 < text.length && text[j + 1] === '\n') return -1
+      j += 2
+      continue
+    }
+    if (text[j] === '[') inClass = true
+    else if (text[j] === ']') inClass = false
+    else if (text[j] === '/' && !inClass) return j + 1
+    j++
+  }
+  return -1
+}
+
+function decodeJsString(raw) {
+  return raw.replace(
+    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([\s\S]))/g,
+    (_, uBrace, u4, x2, ch) => {
+      if (uBrace) return String.fromCodePoint(parseInt(uBrace, 16))
+      if (u4) return String.fromCharCode(parseInt(u4, 16))
+      if (x2) return String.fromCharCode(parseInt(x2, 16))
+      if (ch === 'n') return '\n'
+      if (ch === 'r') return '\r'
+      if (ch === 't') return '\t'
+      if (ch === '\n') return ''
+      return ch
+    },
+  )
+}
+
+/** Skip a TS/ArkTS template literal starting at `start` (including nested `${...}` expressions). */
+function skipTsTemplate(text, start) {
+  let i = start + 1
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === '$' && text[i + 1] === '{') {
+      i += 2
+      let depth = 1
+      while (i < text.length && depth > 0) {
+        const c = text[i]
+        if (c === '/') {
+          const afterRe = skipRegexLiteral(text, i)
+          if (afterRe > i) {
+            i = afterRe
+            continue
+          }
+        }
+        if (c === '"' || c === "'") {
+          i = skipString(text, i)
+          continue
+        }
+        if (c === '`') {
+          i = skipTsTemplate(text, i)
+          continue
+        }
+        if (c === '{') depth++
+        else if (c === '}') depth--
+        i++
+      }
+      continue
+    }
+    if (ch === '`') return i + 1
+    i++
+  }
+  return i
+}
+
 /** Balanced `(start, end)` ranges of actual log calls in comment-stripped source. */
-function findLogCallRanges(cleaned, isSwift) {
+function findLogCallRanges(cleaned, isSwift, isTs = false) {
   const ranges = []
   MOBILE_LOG_CALL.lastIndex = 0
   let match
   while ((match = MOBILE_LOG_CALL.exec(cleaned)) !== null) {
     const openParen = match.index + match[0].length - 1
-    const end = skipBalancedCall(cleaned, openParen, isSwift)
+    const end = skipBalancedCall(cleaned, openParen, isSwift, isTs)
     if (end > openParen) ranges.push([openParen, end])
   }
   return ranges
 }
 
-function skipBalancedCall(text, openParen, isSwift) {
+function skipBalancedCall(text, openParen, isSwift, isTs = false) {
   let depth = 0
   let i = openParen
   while (i < text.length) {
     const ch = text[i]
+    if (isTs && ch === '/') {
+      const afterRe = skipRegexLiteral(text, i)
+      if (afterRe > i) {
+        i = afterRe
+        continue
+      }
+    }
+    if (isTs && ch === '`') {
+      i = skipTsTemplate(text, i)
+      continue
+    }
     if (ch === '"' && text[i + 1] === '"' && text[i + 2] === '"') {
       i += 3
       while (i < text.length && !(text[i] === '"' && text[i + 1] === '"' && text[i + 2] === '"')) {
@@ -527,7 +675,8 @@ function skipBalancedCall(text, openParen, isSwift) {
     }
     if (
       ch === '"' ||
-      (!isSwift && (ch === '`' || (ch === "'" && !(i > 0 && /[a-zA-Z]/.test(text[i - 1])))))
+      (!isSwift &&
+        (ch === '`' || (ch === "'" && (isTs || !(i > 0 && /[a-zA-Z]/.test(text[i - 1]))))))
     ) {
       if (isSwift) {
         i++
@@ -627,8 +776,128 @@ function normalizeSwiftKey(key) {
 const COMMENT_OR_STRING_OTHER =
   /("""[\s\S]*?"""|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`)|\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\//g
 
-/** Replace comments with spaces while keeping line numbers and handling Swift `\(...)` strings. */
-function stripCodeComments(text, isSwift) {
+/** Strip JS/TS/ArkTS comments to spaces while preserving newlines, strings, templates, and regexes. */
+function stripTsComments(text) {
+  const chunks = []
+  let segStart = 0
+  let i = 0
+
+  const skipTemplate = () => {
+    i++
+    while (i < text.length) {
+      const ch = text[i]
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === '$' && text[i + 1] === '{') {
+        i += 2
+        skipTemplateExpr()
+        continue
+      }
+      if (ch === '`') {
+        i++
+        return
+      }
+      i++
+    }
+  }
+
+  const skipTemplateExpr = () => {
+    let depth = 1
+    while (i < text.length && depth > 0) {
+      const ch = text[i]
+      if (ch === '/' && text[i + 1] === '/') {
+        chunks.push(text.slice(segStart, i))
+        const nl = text.indexOf('\n', i + 2)
+        const end = nl === -1 ? text.length : nl
+        chunks.push(' '.repeat(end - i))
+        i = end
+        segStart = i
+        continue
+      }
+      if (ch === '/' && text[i + 1] === '*') {
+        chunks.push(text.slice(segStart, i))
+        const close = text.indexOf('*/', i + 2)
+        const end = close === -1 ? text.length : close + 2
+        chunks.push(text.slice(i, end).replace(/[^\n]/g, ' '))
+        i = end
+        segStart = i
+        continue
+      }
+      if (ch === '/') {
+        const afterRe = skipRegexLiteral(text, i)
+        if (afterRe > i) {
+          i = afterRe
+          continue
+        }
+      }
+      if (ch === '"' || ch === "'") {
+        i = skipString(text, i)
+        continue
+      }
+      if (ch === '`') {
+        skipTemplate()
+        continue
+      }
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+      i++
+    }
+  }
+
+  const tokenRe = /\/\/|\/\*|["'`/]/g
+  while (i < text.length) {
+    tokenRe.lastIndex = i
+    const tok = tokenRe.exec(text)
+    if (!tok) break
+    i = tok.index
+    const ch = text[i]
+    if (ch === '/' && text[i + 1] === '/') {
+      chunks.push(text.slice(segStart, i))
+      const nl = text.indexOf('\n', i + 2)
+      const end = nl === -1 ? text.length : nl
+      chunks.push(' '.repeat(end - i))
+      i = end
+      segStart = i
+      continue
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      chunks.push(text.slice(segStart, i))
+      const close = text.indexOf('*/', i + 2)
+      const end = close === -1 ? text.length : close + 2
+      chunks.push(text.slice(i, end).replace(/[^\n]/g, ' '))
+      i = end
+      segStart = i
+      continue
+    }
+    if (ch === '/') {
+      const afterRe = skipRegexLiteral(text, i)
+      if (afterRe > i) {
+        i = afterRe
+        continue
+      }
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      i = skipString(text, i)
+      continue
+    }
+    if (ch === '`') {
+      skipTemplate()
+      continue
+    }
+    i++
+  }
+  chunks.push(text.slice(segStart))
+  return chunks.join('')
+}
+
+/** Replace comments with spaces while keeping line numbers and handling Swift `\(...)` or TS/ArkTS regexes. */
+function stripCodeComments(text, isSwift, isTs = false) {
+  if (!text.includes('//') && !text.includes('/*')) return text
+  if (isTs) return stripTsComments(text)
   if (!isSwift) {
     return text.replace(COMMENT_OR_STRING_OTHER, (match, str) =>
       str !== undefined ? str : match.replace(/[^\n]/g, ' '),
@@ -687,7 +956,12 @@ function stripCodeComments(text, isSwift) {
     }
   }
 
+  const swiftTok = /\/\/|\/\*|"/g
   while (i < text.length) {
+    swiftTok.lastIndex = i
+    const tok = swiftTok.exec(text)
+    if (!tok) break
+    i = tok.index
     if (text[i] === '"') {
       skipSwiftString()
       continue
@@ -716,6 +990,26 @@ function stripCodeComments(text, isSwift) {
   return chunks.join('')
 }
 
+/** Locate the source line of the first unallowed `Kettu` match across literal segments. */
+function findHitLine(segments, file, fallbackLine) {
+  for (const seg of segments) {
+    const allowed = withoutAllowRules(file, seg.text)
+    const idx = allowed.search(MOBILE_KETTU_WORD)
+    if (idx < 0) continue
+    if (allowed.length === seg.text.length) {
+      return seg.line + seg.text.slice(0, idx).split('\n').length - 1
+    }
+    const segLines = seg.text.split('\n')
+    for (let k = 0; k < segLines.length; k++) {
+      if (MOBILE_KETTU_WORD.test(withoutAllowRules(file, segLines[k]))) {
+        return seg.line + k
+      }
+    }
+    return seg.line + allowed.slice(0, idx).split('\n').length - 1
+  }
+  return fallbackLine
+}
+
 function extractSwiftLiterals(cleaned) {
   const results = []
   let i = 0
@@ -727,36 +1021,34 @@ function extractSwiftLiterals(cleaned) {
     const triple = cleaned[i + 1] === '"' && cleaned[i + 2] === '"'
     i += triple ? 3 : 1
     let segStart = i
+    let segLine = line
     const rawParts = []
     const normParts = []
+    const segments = []
     const nested = []
+    const pushSeg = (end) => {
+      if (end > segStart) {
+        const seg = cleaned.slice(segStart, end)
+        rawParts.push(seg)
+        normParts.push(seg)
+        segments.push({ text: seg, line: segLine })
+      }
+    }
     while (i < cleaned.length) {
       if (triple && cleaned[i] === '"' && cleaned[i + 1] === '"' && cleaned[i + 2] === '"') {
-        if (i > segStart) {
-          const seg = cleaned.slice(segStart, i)
-          rawParts.push(seg)
-          normParts.push(seg)
-        }
+        pushSeg(i)
         i += 3
         break
       }
       const ch = cleaned[i]
       if (!triple && ch === '\n') {
-        if (i > segStart) {
-          const seg = cleaned.slice(segStart, i)
-          rawParts.push(seg)
-          normParts.push(seg)
-        }
+        pushSeg(i)
         line++
         i++
         break
       }
       if (ch === '\\') {
-        if (i > segStart) {
-          const seg = cleaned.slice(segStart, i)
-          rawParts.push(seg)
-          normParts.push(seg)
-        }
+        pushSeg(i)
         if (cleaned[i + 1] === '(') {
           i += 2
           let depth = 1
@@ -778,9 +1070,11 @@ function extractSwiftLiterals(cleaned) {
           rawParts.push('\\(...)')
           normParts.push('%@')
           segStart = i
+          segLine = line
           continue
         }
         const next = cleaned[i + 1] ?? ''
+        if (next === '\n') line++
         rawParts.push('\\' + next)
         if (next === '"') normParts.push('"')
         else if (next === 'n') normParts.push('\n')
@@ -789,14 +1083,11 @@ function extractSwiftLiterals(cleaned) {
         else normParts.push('\\' + next)
         i += 2
         segStart = i
+        segLine = line
         continue
       }
       if (!triple && ch === '"') {
-        if (i > segStart) {
-          const seg = cleaned.slice(segStart, i)
-          rawParts.push(seg)
-          normParts.push(seg)
-        }
+        pushSeg(i)
         i++
         break
       }
@@ -808,6 +1099,8 @@ function extractSwiftLiterals(cleaned) {
       normalized: normParts.join(''),
       line: startLine,
       start,
+      multiline: triple && line > startLine,
+      segments,
       nested,
     }
   }
@@ -824,6 +1117,155 @@ function extractSwiftLiterals(cleaned) {
   return results
 }
 
+/** Extract single-line quotes and multiline backtick templates from comment-stripped TS/ArkTS. */
+function extractTsLiterals(cleaned) {
+  const lastKettu = cleaned.lastIndexOf('Kettu')
+  if (lastKettu === -1) return []
+  const results = []
+  let i = 0
+  let line = 1
+
+  const advanceLine = (from, to) => {
+    for (let p = from; p < to; p++) if (cleaned.charCodeAt(p) === 10) line++
+  }
+
+  const readQuoted = (quote) => {
+    const start = i
+    const startLine = line
+    i++
+    const bodyStart = i
+    while (i < cleaned.length) {
+      const ch = cleaned[i]
+      if (ch === '\\') {
+        if (i + 1 < cleaned.length && cleaned.charCodeAt(i + 1) === 10) line++
+        i += 2
+        continue
+      }
+      if (ch === quote) {
+        const value = cleaned.slice(bodyStart, i)
+        i++
+        results.push({
+          raw: value,
+          line: startLine,
+          start,
+          multiline: false,
+          segments: [{ text: value, line: startLine }],
+        })
+        return
+      }
+      if (cleaned.charCodeAt(i) === 10) {
+        line++
+        i++
+        return
+      }
+      i++
+    }
+  }
+
+  const readTemplate = () => {
+    const start = i
+    const startLine = line
+    i++
+    let segStart = i
+    let segLine = line
+    const rawParts = []
+    const segments = []
+    const pushSeg = (end) => {
+      if (end > segStart) {
+        const seg = cleaned.slice(segStart, end)
+        rawParts.push(seg)
+        segments.push({ text: seg, line: segLine })
+      }
+    }
+    while (i < cleaned.length) {
+      const ch = cleaned[i]
+      if (ch === '\\') {
+        if (i + 1 < cleaned.length && cleaned.charCodeAt(i + 1) === 10) line++
+        i += 2
+        continue
+      }
+      if (ch === '$' && cleaned[i + 1] === '{') {
+        pushSeg(i)
+        i += 2
+        scanTemplateExpr()
+        rawParts.push('${...}')
+        segStart = i
+        segLine = line
+        continue
+      }
+      if (ch === '`') {
+        pushSeg(i)
+        i++
+        results.push({
+          raw: rawParts.join(''),
+          line: startLine,
+          start,
+          multiline: line > startLine,
+          segments,
+        })
+        return
+      }
+      if (cleaned.charCodeAt(i) === 10) line++
+      i++
+    }
+  }
+
+  const scanTemplateExpr = () => {
+    let depth = 1
+    while (i < cleaned.length && depth > 0) {
+      const ch = cleaned[i]
+      if (ch === '/') {
+        const afterRe = skipRegexLiteral(cleaned, i)
+        if (afterRe > i) {
+          i = afterRe
+          continue
+        }
+      }
+      if (ch === '"' || ch === "'") {
+        readQuoted(ch)
+        continue
+      }
+      if (ch === '`') {
+        readTemplate()
+        continue
+      }
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+      else if (cleaned.charCodeAt(i) === 10) line++
+      i++
+    }
+  }
+
+  const tokenRe = /["'`/]/g
+  while (i < cleaned.length) {
+    tokenRe.lastIndex = i
+    const tok = tokenRe.exec(cleaned)
+    if (!tok || tok.index > lastKettu) break
+    advanceLine(i, tok.index)
+    i = tok.index
+    const ch = cleaned[i]
+    if (ch === '/') {
+      const afterRe = skipRegexLiteral(cleaned, i)
+      if (afterRe > i) {
+        i = afterRe
+        continue
+      }
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      readQuoted(ch)
+      continue
+    }
+    if (ch === '`') {
+      readTemplate()
+      continue
+    }
+    i++
+  }
+  return results
+}
+
 export function checkMobileLiterals(file, text, keys, errors) {
   if (
     !file.startsWith('apps/') ||
@@ -834,7 +1276,7 @@ export function checkMobileLiterals(file, text, keys, errors) {
     return
   }
   const firstKettu = text.indexOf('Kettu')
-  if (firstKettu === -1) return
+  if (firstKettu === -1 || !MOBILE_KETTU_WORD.test(text)) return
   if (!text.includes('"""') && !text.includes('`')) {
     let maybeQuoted = false
     for (let idx = firstKettu; idx !== -1; idx = text.indexOf('Kettu', idx + 5)) {
@@ -849,33 +1291,41 @@ export function checkMobileLiterals(file, text, keys, errors) {
   }
   const isSwift = file.endsWith('.swift')
   const isKt = file.endsWith('.kt')
-  const cleaned = stripCodeComments(text, isSwift)
-  if (!cleaned.includes('Kettu')) return
-  const logRanges = findLogCallRanges(cleaned, isSwift)
-  const lines = text.split('\n')
-  const cleanLines = cleaned.split('\n')
+  const isTs = !isSwift && !isKt
+  const cleaned = stripCodeComments(text, isSwift, isTs)
+  if (!MOBILE_KETTU_WORD.test(cleaned)) return
+  let logRanges
+  let lines
+  let cleanLines
+  const getLogRanges = () => (logRanges ??= findLogCallRanges(cleaned, isSwift, isTs))
+  const getLines = () => (lines ??= text.split('\n'))
+  const getCleanLines = () => (cleanLines ??= cleaned.split('\n'))
 
   if (isSwift) {
     const reportedLines = new Set()
     const visit = (node) => {
       for (const child of node.nested) visit(child)
       if (!MOBILE_KETTU_WORD.test(node.raw)) return
-      const srcLine = lines[node.line - 1] ?? ''
+      const srcLines = getLines()
+      const srcLine = srcLines[node.line - 1] ?? ''
       if (/^\s*import\b/.test(srcLine)) return
-      if (insideRanges(node.start, logRanges)) return
-      if (!MOBILE_KETTU_WORD.test(withoutAllowRules(file, srcLine))) return
+      if (insideRanges(node.start, getLogRanges())) return
+      const allowedVal = withoutAllowRules(file, node.multiline ? node.raw : srcLine)
+      if (!MOBILE_KETTU_WORD.test(allowedVal)) return
       const lineStart = cleaned.lastIndexOf('\n', node.start - 1) + 1
       const beforeOnLine = cleaned.slice(lineStart, node.start)
-      const callPrefix = beforeOnLine.trim() ? beforeOnLine : (cleanLines[node.line - 2] ?? '')
+      const callPrefix = beforeOnLine.trim() ? beforeOnLine : (getCleanLines()[node.line - 2] ?? '')
       if (
         !IMMEDIATE_DIRECT.test(callPrefix) &&
         keys.swift.has(normalizeSwiftKey(node.normalized))
       ) {
         return
       }
-      if (!reportedLines.has(node.line)) {
-        reportedLines.add(node.line)
-        errors.push(`${file}:${node.line}: ${srcLine.trim().slice(0, 150)}`)
+      const hitLine = node.multiline ? findHitLine(node.segments, file, node.line) : node.line
+      if (!reportedLines.has(hitLine)) {
+        reportedLines.add(hitLine)
+        const shown = (srcLines[hitLine - 1] ?? srcLine).trim().slice(0, 150)
+        errors.push(`${file}:${hitLine}: ${shown}`)
       }
     }
     for (const node of extractSwiftLiterals(cleaned)) visit(node)
@@ -886,14 +1336,15 @@ export function checkMobileLiterals(file, text, keys, errors) {
     const reportedLines = new Set()
     for (const node of extractKotlinLiterals(cleaned)) {
       if (!MOBILE_KETTU_WORD.test(node.value)) continue
-      const srcLine = lines[node.line - 1] ?? ''
+      const srcLines = getLines()
+      const srcLine = srcLines[node.line - 1] ?? ''
       if (/^\s*(?:import|package)\b/.test(srcLine)) continue
-      if (insideRanges(node.start, logRanges)) continue
+      if (insideRanges(node.start, getLogRanges())) continue
       const allowedVal = withoutAllowRules(file, node.multiline ? node.value : srcLine)
       if (!MOBILE_KETTU_WORD.test(allowedVal)) continue
       const lineStart = cleaned.lastIndexOf('\n', node.start - 1) + 1
       const beforeOnLine = cleaned.slice(lineStart, node.start)
-      const callPrefix = beforeOnLine.trim() ? beforeOnLine : (cleanLines[node.line - 2] ?? '')
+      const callPrefix = beforeOnLine.trim() ? beforeOnLine : (getCleanLines()[node.line - 2] ?? '')
       if (!IMMEDIATE_DIRECT.test(callPrefix) && keys.kotlin.has(node.value)) continue
       const hitLine = node.multiline
         ? node.line +
@@ -903,31 +1354,29 @@ export function checkMobileLiterals(file, text, keys, errors) {
         : node.line
       if (!reportedLines.has(hitLine)) {
         reportedLines.add(hitLine)
-        const shown = (lines[hitLine - 1] ?? srcLine).trim().slice(0, 150)
+        const shown = (srcLines[hitLine - 1] ?? srcLine).trim().slice(0, 150)
         errors.push(`${file}:${hitLine}: ${shown}`)
       }
     }
     return
   }
 
-  // HarmonyOS `.ets` / `.ts`: compute line offsets so log-call range checks stay exact.
-  let offset = 0
-  for (let i = 0; i < cleanLines.length; i++) {
-    const cleanLine = cleanLines[i]
-    const lineStart = offset
-    offset += cleanLine.length + 1
-    if (!cleanLine.includes('Kettu')) continue
-    const srcLine = lines[i]
+  // HarmonyOS `.ets` / `.ts`: scan strings (including multiline backtick templates) on full
+  // comment-stripped source while skipping regex literals.
+  const reportedLines = new Set()
+  for (const node of extractTsLiterals(cleaned)) {
+    if (!MOBILE_KETTU_WORD.test(node.raw)) continue
+    const srcLines = getLines()
+    const srcLine = srcLines[node.line - 1] ?? ''
     if (/^\s*(?:import|package)\b/.test(srcLine)) continue
-    const allowedLine = withoutAllowRules(file, cleanLine)
-    if (!allowedLine.includes('Kettu')) continue
-    const litRe = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`/g
-    for (const match of allowedLine.matchAll(litRe)) {
-      const value = match[1] ?? match[2] ?? match[3]
-      if (!MOBILE_KETTU_WORD.test(value)) continue
-      if (insideRanges(lineStart + match.index, logRanges)) continue
-      errors.push(`${file}:${i + 1}: ${srcLine.trim().slice(0, 150)}`)
-      break
+    if (insideRanges(node.start, getLogRanges())) continue
+    const allowedVal = withoutAllowRules(file, node.multiline ? node.raw : srcLine)
+    if (!MOBILE_KETTU_WORD.test(allowedVal)) continue
+    const hitLine = node.multiline ? findHitLine(node.segments, file, node.line) : node.line
+    if (!reportedLines.has(hitLine)) {
+      reportedLines.add(hitLine)
+      const shown = (srcLines[hitLine - 1] ?? srcLine).trim().slice(0, 150)
+      errors.push(`${file}:${hitLine}: ${shown}`)
     }
   }
 }
@@ -939,14 +1388,14 @@ const RAW_NAME_READ_SCOPE =
   /^(?:src\/renderer\/src\/|apps\/ios\/(?:YuyuCode|YuyuWidgets|YuyuShare|YuyuNotifications|Packages\/YuyuKit\/Sources)\/|apps\/android\/(?:app|yuyu-kit)\/src\/main\/|apps\/harmonyos\/(?:entry|yuyu_kit)\/src\/main\/).*\.(?:tsx?|jsx?|swift|kt|ets)$/
 const RAW_NAME_READ_SKIP = /\/smoke\/|\.min\.js$/
 const BUILTIN_SKILL_FILE =
-  /(?:skills\??\.builtIn|builtInSkills|builtinSkills|BuiltInSkill|BuiltInRowModel|ParsedBuiltinSkillInfo)/
+  /(?:skills\s*\??\.\s*builtIn|builtInSkills|builtinSkills|BuiltInSkill|BuiltInRowModel|ParsedBuiltinSkillInfo)/
 
 const RAW_NAME_COMBINED =
-  /\.(?:toolTitle|waitingTitle|toolName|serverName|requestText|missingTools)\b|\b(?:tool|entry|call|activity|snapshot|ask|permission|request|step)\??\.title\b|\bgrant\??\.(?:server|tool)\b|\belicitation\??\.server\b|\bentry\??\.(?:request|target)\b|\btools\??\.(?:mcp|skills)\b/g
+  /\.(?:toolTitle|waitingTitle|toolName|serverName|requestText|missingTools)\b|(?<=\b(tool|entry|call|activity|snapshot|ask|permission|request|step)\s*\??)\.\s*title\b|(?<=\b(grant)\s*\??)\.\s*(?:server|tool)\b|(?<=\b(elicitation)\s*\??)\.\s*server\b|(?<=\b(entry)\s*\??)\.\s*(?:request|target)\b|(?<=\b(tools)\s*\??)\.\s*(?:mcp|skills)\b/g
 const BUILTIN_SKILL_NAME_RE =
-  /(?:\b(?:skill|sk|info|item)\??\.name\b|\$0\.name\b|\bbuiltIn(?:\[[^\]]+\])?\??\.name\b|\\\.name\b)/g
+  /(?:(?<=\b(?:skill|sk|info|item)\s*\??)\.\s*name\b|(?<=\$0\s*)\.\s*name\b|(?<=\bbuiltIn(?:\[[^\]]+\])?\s*\??)\.\s*name\b|\\\.name\b)/g
 const RAW_NAME_QUICK =
-  /\.(?:toolTitle|waitingTitle|toolName|serverName|requestText|missingTools)\b|\b(?:tool|entry|call|activity|snapshot|ask|permission|request|step)\??\.title\b|\bgrant\??\.(?:server|tool)\b|\belicitation\??\.server\b|\bentry\??\.(?:request|target)\b|\btools\??\.(?:mcp|skills)\b|skills\??\.builtIn|builtInSkills|builtinSkills|BuiltInSkill|BuiltInRowModel|ParsedBuiltinSkillInfo/
+  /\.(?:toolTitle|waitingTitle|toolName|serverName|requestText|missingTools)\b|(?<=\b(?:tool|entry|call|activity|snapshot|ask|permission|request|step)\s*\??)\.\s*title\b|(?<=\bgrant\s*\??)\.\s*(?:server|tool)\b|(?<=\belicitation\s*\??)\.\s*server\b|(?<=\bentry\s*\??)\.\s*(?:request|target)\b|(?<=\btools\s*\??)\.\s*(?:mcp|skills)\b|(?<=\bskills\s*\??)\.\s*builtIn\b|builtInSkills|builtinSkills|BuiltInSkill|BuiltInRowModel|ParsedBuiltinSkillInfo/
 /**
  * Strip comments and dead string-literal text while preserving code inside interpolations:
  * `${...}` in TypeScript/ArkTS template literals and Kotlin strings, and `\(...\)` in Swift
@@ -983,6 +1432,13 @@ function stripCommentsAndStrings(text, file) {
         out.push(' ')
         seg = i
         continue
+      }
+      if (!isSwift && !isKt && ch === '/') {
+        const afterRe = skipRegexLiteral(text, i)
+        if (afterRe > i) {
+          i = afterRe
+          continue
+        }
       }
       if (ch === '"' || (!isKt && (ch === "'" || ch === '`'))) {
         flush(i)
@@ -1098,32 +1554,11 @@ function stripCommentsAndStrings(text, file) {
       seg = i
       continue
     }
-    if (!isSwift && !isKt && ch === '/' && text[i + 1] !== '/' && text[i + 1] !== '*') {
-      let prev = i - 1
-      while (prev >= 0 && (text[prev] === ' ' || text[prev] === '\t')) prev--
-      const p = prev >= 0 ? text[prev] : ''
-      if (p === '' || '(=[,:!&|?;{}\n'.includes(p)) {
-        let j = i + 1
-        let inClass = false
-        let closed = false
-        while (j < text.length && text[j] !== '\n') {
-          if (text[j] === '\\') {
-            j += 2
-            continue
-          }
-          if (text[j] === '[') inClass = true
-          else if (text[j] === ']') inClass = false
-          else if (text[j] === '/' && !inClass) {
-            closed = true
-            j++
-            break
-          }
-          j++
-        }
-        if (closed) {
-          i = j
-          continue
-        }
+    if (!isSwift && !isKt && ch === '/') {
+      const afterRe = skipRegexLiteral(text, i)
+      if (afterRe > i) {
+        i = afterRe
+        continue
       }
     }
     if (ch === '"') {
@@ -1151,10 +1586,11 @@ function stripCommentsAndStrings(text, file) {
 }
 
 function rawFieldKey(matched) {
-  if (matched.startsWith('?.'))
-    return matched.slice(1) === '.missingTools' ? 'missingTools' : matched.slice(1)
-  if (matched.startsWith('.')) return matched === '.missingTools' ? 'missingTools' : matched
-  return matched.replace('?.', '.')
+  const compact = matched.replace(/\s+/g, '')
+  if (compact.startsWith('?.'))
+    return compact.slice(1) === '.missingTools' ? 'missingTools' : compact.slice(1)
+  if (compact.startsWith('.')) return compact === '.missingTools' ? 'missingTools' : compact
+  return compact.replace('?.', '.')
 }
 
 function stripPreviewBlocks(code, file) {
@@ -1211,15 +1647,21 @@ export function isRawNameReadTarget(file) {
 
 const RAW_NAME_FAST_GATE =
   /\.(?:title|toolTitle|waitingTitle|toolName|serverName|requestText|missingTools|server|tool|request|target|mcp|skills)\b|builtIn|builtinSkills|BuiltIn/
+const RAW_NAME_FAST_GATE_SPACE = /\.\s+(?:title|server|tool|request|target|mcp|skills|builtIn)\b/
 
 export function scanRawNameReads(file, text) {
-  if (!isRawNameReadTarget(file) || !RAW_NAME_FAST_GATE.test(text) || !RAW_NAME_QUICK.test(text)) {
+  if (
+    !isRawNameReadTarget(file) ||
+    (!RAW_NAME_FAST_GATE.test(text) && !RAW_NAME_FAST_GATE_SPACE.test(text)) ||
+    !RAW_NAME_QUICK.test(text)
+  ) {
     return {}
   }
   const stripped = stripPreviewBlocks(stripCommentsAndStrings(text, file), file)
   const counts = {}
   for (const match of stripped.matchAll(RAW_NAME_COMBINED)) {
-    const key = rawFieldKey(match[0])
+    const obj = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? ''
+    const key = rawFieldKey(`${obj}${match[0]}`)
     counts[key] = (counts[key] ?? 0) + 1
   }
   if (BUILTIN_SKILL_FILE.test(stripped)) {
@@ -1283,7 +1725,7 @@ export function compareRawNameReads(found, baseline) {
       if (count > before) {
         const hint = rawNameHelperHint(file, field)
         added.push(
-          `${file}: ${field} ×${count}${before ? ` (allowed ${before})` : ''} — if displayed, format with ${hint}; if only used for comparison or lookup and never displayed, record the count and reason in tools/yuyu/raw-name-reads.json`,
+          `${file}: ${field} ×${count}${before ? ` (allowed ${before})` : ''} — if displayed, format with ${hint} and record the count and helper used in tools/yuyu/raw-name-reads.json; if never displayed, record the count as lookup/comparison only`,
         )
       }
     }

@@ -46,6 +46,7 @@ import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './h
 import { runViewed } from '../host/routine-sessions'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
 import { runWithBotStartLock } from './time-limit'
+import { DELETE_ROUTINE, RUN_ROUTINE, routineActions, RoutineTools, UPDATE_ROUTINE } from './tools'
 
 const ID = 'r-0123456789ab'
 const NOW = Date.UTC(2026, 10, 25, 12)
@@ -446,6 +447,193 @@ function setup(overrides?: {
     running,
   }
 }
+
+describe('Routine confirmation cards', () => {
+  async function openCard(tool: string, input: object, initial = ROUTINE, withRun = false) {
+    const h = setup({ initialRoutines: [initial] })
+    await h.manager.load()
+    if (withRun) await h.running()
+    const answer = deferred()
+    const ask = vi.fn(() => ({
+      entryId: 'card',
+      answer: answer.promise.then(() => ({ decision: 'confirm' as const })),
+    }))
+    const settled = vi.fn()
+    const tools = new RoutineTools({
+      ...routineActions(() => h.manager, vi.fn()),
+      agents: () => [],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      sessionAgent: () => ROUTINE.agentId,
+      sessionProject: () => ROUTINE.projectPath,
+      project: async (value) => value,
+      ask,
+      settle: settled,
+    })
+    const caller = { sessionId: 'chat', project: '/p' }
+    const pending = tools.call(caller, tool, { routine: ID, ...input })
+    await settle()
+    expect(ask).toHaveBeenCalledTimes(1)
+    const confirm = async () => {
+      answer.resolve()
+      const result = await pending
+      expect(ask).toHaveBeenCalledTimes(1)
+      return result
+    }
+    return { ...h, confirm, settled }
+  }
+
+  it.each([
+    ['run', RUN_ROUTINE, {}],
+    ['disable', UPDATE_ROUTINE, { enabled: false }],
+    ['enable', UPDATE_ROUTINE, { enabled: true }],
+    ['delete', DELETE_ROUTINE, {}],
+    ['rename', UPDATE_ROUTINE, { name: 'Nightly check' }],
+  ] as const)('refuses to %s a routine edited after asking', async (action, tool, input) => {
+    const h = await openCard(tool, input, { ...ROUTINE, enabled: action !== 'enable' })
+    const revised = await h.manager.update(ID, {
+      projectPath: '/b',
+      prompt: 'Check project B',
+      scope: { level: 'edit', web: false },
+    })
+    expect((await h.confirm()).isError).toBe(true)
+    expect(h.settled).toHaveBeenCalledWith(
+      'chat',
+      'card',
+      expect.objectContaining({ kind: 'failed' }),
+    )
+    expect((await h.manager.list()).routines).toEqual([revised])
+    expect(h.store.runs.size).toBe(0)
+    expect(h.createdRuns).toHaveLength(0)
+  })
+
+  it('checks the routine again after resolving the confirmed project', async () => {
+    const h = await openCard(UPDATE_ROUTINE, { project: '/q' })
+    const release = h.holdProject()
+    const updating = h.confirm()
+    await settle()
+    const revised = await h.manager.update(ID, { prompt: 'Revised check' })
+    release()
+    expect((await updating).isError).toBe(true)
+    expect((await h.manager.list()).routines).toEqual([revised])
+  })
+
+  it('checks a model provider change even if the options are empty', async () => {
+    const h = await openCard(
+      RUN_ROUTINE,
+      {},
+      {
+        ...ROUTINE,
+        prompt: encodeProviderModelChoice('original', 'model'),
+      },
+    )
+    await h.manager.moveProvider({ fromId: 'original', toId: 'updated' })
+    expect(h.shown.get(ID)?.prompt).toBe(encodeProviderModelChoice('updated', 'model'))
+    expect((await h.confirm()).isError).toBe(true)
+    expect(h.createdRuns).toHaveLength(0)
+  })
+
+  it('keeps a session created and finished during the last deletion check', async () => {
+    const h = await openCard(DELETE_ROUTINE, {})
+    const read = h.manager.sessionsForDelete.bind(h.manager)
+    h.manager.sessionsForDelete = async (id) => {
+      const sessions = await read(id)
+      const fresh = await h.running()
+      h.manager.hooks.turnEnded(fresh, ENDED)
+      await settle()
+      return sessions
+    }
+    expect((await h.confirm()).isError).toBe(true)
+    expect(h.deletedSessions).toEqual([])
+    expect(h.live.has('s-1')).toBe(true)
+  })
+
+  it('does not start a revised routine when a confirmed run leaves the queue', async () => {
+    const h = await openCard(RUN_ROUTINE, {})
+    for (let i = 0; i < WORKING_RUNS; i++) {
+      const busy = await h.manager.create(ROUTINE)
+      await h.manager.runNow(busy.id)
+    }
+    await settle()
+    expect(h.createdRuns).toHaveLength(WORKING_RUNS)
+    expect((await h.confirm()).isError).toBeUndefined()
+    await settle()
+    expect(h.shown.get(ID)?.activeRun?.status).toBe('queued')
+    await h.manager.update(ID, { prompt: 'Revised check', scope: { level: 'edit', web: false } })
+    h.manager.hooks.turnEnded('s-1', ENDED)
+    await settle()
+    expect(h.createdRuns).toHaveLength(WORKING_RUNS)
+    expect(h.shown.get(ID)?.activeRun).toBeNull()
+  })
+
+  it('keeps an edit valid when a one-time routine turns itself off after running', async () => {
+    const h = await openCard(
+      UPDATE_ROUTINE,
+      { name: 'One check' },
+      {
+        ...ROUTINE,
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'once', at: '2026-11-25T12:01', timeZone: 'UTC' },
+        },
+      },
+    )
+    h.manager.start()
+    h.advance(NOW + 60_000)
+    await settle()
+    h.manager.hooks.turnEnded('s-1', ENDED)
+    await settle()
+    expect(h.shown.get(ID)?.state).toBe('done')
+    expect((await h.confirm()).isError).toBeUndefined()
+    expect(h.shown.get(ID)).toMatchObject({ enabled: false, name: 'One check' })
+  })
+
+  it.each([false, true])('checks the sessions to delete (replaced: %s)', async (replace) => {
+    const h = await openCard(DELETE_ROUTINE, {}, ROUTINE, true)
+    h.manager.hooks.turnEnded('s-1', ENDED)
+    await settle()
+    if (replace) {
+      await h.sessions.delete('s-1')
+      await h.manager.runNow(ID)
+      await settle()
+    }
+    expect((await h.manager.list()).routines[0]?.sessions).toBe(1)
+    const result = await h.confirm()
+    if (replace) {
+      expect(result.isError).toBe(true)
+      expect(h.live.has('s-2')).toBe(true)
+    } else {
+      expect(result.isError).toBeUndefined()
+      expect(h.deletedSessions).toEqual(['s-1'])
+    }
+  })
+
+  it.each([
+    ['keeps an edit valid', UPDATE_ROUTINE, { name: 'Nightly check' }],
+    ['requires a new deletion confirmation', DELETE_ROUTINE, {}],
+  ] as const)('%s when a scheduled run adds a session', async (_label, tool, input) => {
+    const h = await openCard(tool, input)
+    h.manager.start()
+    const dueAt = nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at
+    h.advance(dueAt)
+    await settle()
+    h.manager.hooks.turnStarted('s-1')
+    h.manager.hooks.turnEnded('s-1', ENDED)
+    await settle()
+    const [current] = (await h.manager.list()).routines
+    expect(current).toMatchObject({ lastRun: { status: 'succeeded' }, sessions: 1 })
+    expect(current?.nextRunAt).toBeGreaterThan(dueAt)
+    const result = await h.confirm()
+    if (tool === DELETE_ROUTINE) {
+      expect(result.isError).toBe(true)
+      expect(h.deletedSessions).toEqual([])
+      expect((await h.manager.list()).routines).toEqual([current])
+    } else {
+      expect(result.isError).toBeUndefined()
+      expect(h.shown.get(ID)?.name).toBe('Nightly check')
+    }
+  })
+})
 
 describe('RoutinesManager', () => {
   describe.each(['schedule', 'manual'] as const)('Bot routine via %s', (trigger) => {
@@ -2327,6 +2515,7 @@ describe('RoutinesManager', () => {
       expect(view2.lastRun?.id).toBe(run2.id)
       expect(view2.lastRun?.status).toBe('cancelled')
       expect(view2.lastRun?.error).toBeNull()
+      expect(view2.lastRun?.sessionId).toBeNull()
 
       // Case 3: Stop arrives during attachOptions before connection.newSession is called.
       newSessionGate = null
@@ -5039,10 +5228,9 @@ describe('starting run time limits', () => {
     }
   })
 
-  it('uses a fallback starting ceiling when timeLimitMinutes is absent and releases the Bot start lock on timeout', async () => {
+  it('uses a fallback starting ceiling when timeLimitMinutes is absent', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      // 1) Routine without a finite positive timeLimitMinutes still times out while starting.
       const unlimited = {
         ...ROUTINE,
         id: 'r-119580000010',
@@ -5067,8 +5255,16 @@ describe('starting run time limits', () => {
       expect(hUnlimited.manager.activeRuns()).toEqual([])
       gate.release()
       await settle()
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
 
-      // 2) Hung Bot prepareRun releases the per-Bot start lock on timeout so the next run proceeds.
+  it.each(['cancel', 'disable', 'timeout'])('frees a stalled Bot start on %s', async (action) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const hungPrepare = deferred()
+    try {
       const botA: Routine = {
         ...ROUTINE,
         id: 'r-119580000011',
@@ -5081,10 +5277,10 @@ describe('starting run time limits', () => {
         botId: 'bot-1',
         timeLimitMinutes: 30,
       }
-      const hungPrepare = deferred()
+      const queued = { ...botB, id: 'r-119580000013' }
       const preparedIds: string[] = []
       const hBot = setup({
-        initialRoutines: [botA, botB],
+        initialRoutines: [botA, botB, queued, ROUTINE],
         timings: { minuteMs: 2 },
         bots: {
           prepareRun: async (_botId, routine) => {
@@ -5109,22 +5305,95 @@ describe('starting run time limits', () => {
       })
       await hBot.manager.load()
       const runA = await hBot.manager.runNow(botA.id)
-      const runB = await hBot.manager.runNow(botB.id)
       await settle()
-
       expect(preparedIds).toEqual([botA.id])
       expect(hBot.store.runs.get(runA.id)?.status).toBe('starting')
-      expect(hBot.store.runs.get(runB.id)?.status).toBe('starting')
 
-      await vi.advanceTimersByTimeAsync(15 * 2)
+      if (action === 'cancel') await hBot.manager.cancelRun(runA.id)
+      const runB = await hBot.manager.runNow(botB.id)
+      if (action === 'disable') {
+        const runC = await hBot.manager.runNow(queued.id)
+        const other = await hBot.manager.runNow(ID)
+        expect(runC.status).toBe('queued')
+        expect(other.status).toBe('queued')
+        await hBot.manager.disableForBot('bot-1')
+        await settle()
+        expect(hBot.runEvents.filter((r) => r.id === runC.id).map((r) => r.status)).toEqual([
+          'queued',
+          'cancelled',
+        ])
+        expect(hBot.store.runs.get(other.id)?.status).toBe('running')
+      }
       await settle()
+      if (action === 'timeout') {
+        expect(preparedIds).toEqual([botA.id])
+        expect(hBot.store.runs.get(runB.id)?.status).toBe('starting')
+      } else {
+        expect(hBot.store.runs.get(runA.id)?.status).toBe('cancelled')
+      }
 
-      expect(hBot.store.runs.get(runA.id)?.status).toBe('timed_out')
-      expect(preparedIds).toEqual([botA.id, botB.id])
-      expect(hBot.store.runs.get(runB.id)?.status).toBe('running')
+      await vi.advanceTimersByTimeAsync(16 * 2)
+      await settle()
+      const status = action === 'timeout' ? 'timed_out' : 'cancelled'
+      expect(hBot.store.runs.get(runA.id)?.status).toBe(status)
+      expect(preparedIds).toEqual(action === 'disable' ? [botA.id] : [botA.id, botB.id])
+      expect(hBot.store.runs.get(runB.id)?.status).toBe(
+        action === 'disable' ? 'cancelled' : 'running',
+      )
+      hungPrepare.resolve()
+      await settle()
+      expect(hBot.createdRuns).toHaveLength(1)
+      expect(hBot.runEvents.filter((r) => r.id === runA.id && !ACTIVE.has(r.status))).toEqual([
+        expect.objectContaining({ status }),
+      ])
+      await hBot.manager.shutdown()
     } finally {
+      hungPrepare.resolve()
       vi.clearAllTimers()
       vi.useRealTimers()
+    }
+  })
+
+  it('keeps an already registered session when its cancelled start returns', async () => {
+    const gate = deferred()
+    const h = setup({ onCreated: () => gate.promise })
+    try {
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      expect(h.store.runs.get(run.id)).toMatchObject({ status: 'starting', sessionId: 's-1' })
+      await h.manager.cancelRun(run.id)
+      await settle()
+      expect(h.store.runs.get(run.id)?.status).toBe('cancelled')
+      expect(h.manager.activeRuns()).toEqual([])
+      gate.resolve()
+      await settle()
+      expect(h.cancelledSessions).toEqual(['s-1'])
+      expect(h.deletedSessions).toEqual([])
+      expect(h.store.runs.get(run.id)).toMatchObject({ status: 'cancelled', sessionId: 's-1' })
+    } finally {
+      gate.resolve()
+      await h.manager.shutdown()
+    }
+  })
+
+  it('cleans up a session first reported after cancellation and removal', async () => {
+    const h = setup()
+    const gate = h.holdCreate()
+    try {
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      expect(h.createdRuns).toHaveLength(1)
+      await h.manager.cancelRun(run.id)
+      await h.manager.delete(ID)
+      gate.release()
+      await settle()
+      expect(h.deletedSessions).toEqual(['s-1'])
+      expect(h.store.runs.size).toBe(0)
+    } finally {
+      gate.release()
+      await h.manager.shutdown()
     }
   })
 

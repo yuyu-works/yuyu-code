@@ -124,7 +124,7 @@ extension HostClient {
   public func lists(since: Int?) async -> HostListsReply {
     async let sessions = settled { try await sessionsSync(since: since) }
     async let projects = settled { try await items("projects.list", id: "path", of: Project.self) }
-    async let agents = settled { try await items("agents.list", id: "id", of: AgentStatus.self) }
+    async let agents = agentListResult()
     async let options = settled { try await items("agents.options", id: "agentId", of: AgentOptions.self) }
     return await HostListsReply(sessions: sessions, projects: projects, agents: agents, agentOptions: options)
   }
@@ -132,8 +132,18 @@ extension HostClient {
   /// Reads the tasks and the Bots side by side, each for itself too.
   public func work() async -> HostWorkReply {
     async let tasks = settled { try await items("tasks.list", id: "id", of: TaskSummary.self) }
-    async let bots = settled { try await bots() }
+    async let bots = botListResult()
     return await HostWorkReply(tasks: tasks, bots: bots)
+  }
+
+  /// A quiet welcome can invalidate just one reply in a batch. Use the same partial decoding
+  /// and older-host fallbacks when reading it again.
+  public func agentListResult() async -> Result<HostItems<AgentStatus>, any Error> {
+    await settled { try await items("agents.list", id: "id", of: AgentStatus.self) }
+  }
+
+  public func botListResult() async -> Result<BotList, any Error> {
+    await settled { try await bots() }
   }
 
   private func settled<T: Sendable>(_ read: () async throws -> T) async -> Result<T, any Error> {

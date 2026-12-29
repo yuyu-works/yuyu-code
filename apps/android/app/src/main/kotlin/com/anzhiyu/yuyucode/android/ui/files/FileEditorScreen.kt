@@ -79,6 +79,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.isFileConflict
 import com.anzhiyu.yuyucode.kit.client.readFile
 import com.anzhiyu.yuyucode.kit.client.writeFile
@@ -90,6 +91,34 @@ import com.anzhiyu.yuyucode.kit.model.EditorFindOptions
 import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.FileWriteLimits
+import com.anzhiyu.yuyucode.kit.model.FileWritten
+
+// files.create returns no version. Like the desktop editor, use the SHA-256 of zero bytes.
+internal const val EMPTY_FILE_VERSION = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/** A null result asks the editor to resolve a conflict before sending a write. */
+internal suspend fun HostClient.writeEditorFile(
+    projectPath: String,
+    path: String,
+    text: String,
+    baseVersion: String?,
+    forceOverwrite: Boolean = false,
+): FileWritten? {
+    val version = when {
+        forceOverwrite -> null
+        !baseVersion.isNullOrBlank() -> baseVersion
+        else -> {
+            // Older new-file drafts have no base. Never adopt a later edit as their baseline.
+            val current = readFile(projectPath, path)
+            check(current is FileContent.Text && current.editable && current.version.isNotBlank()) {
+                YuyuStrings.t("This file is no longer editable text.")
+            }
+            if (current.text.isNotEmpty() || current.size != 0 || current.version != EMPTY_FILE_VERSION) return null
+            current.version
+        }
+    }
+    return writeFile(projectPath, path, text, version)
+}
 
 /** Result of settling a completed file write against the editor's live text. */
 internal data class FileEditorSaveOutcome(
@@ -439,17 +468,22 @@ fun FileEditorScreen(
     fun performSave(forceOverwrite: Boolean = false) {
         if (saving || overLimit) return
         val savedText = editorValue.text
-        val expectedVersion = if (forceOverwrite) null else fileVersion
+        val expectedVersion = fileVersion
         saving = true
         saveError = null
         scope.launch {
             try {
-                val written = host.client.writeFile(
+                val written = host.client.writeEditorFile(
                     projectPath = projectPath,
                     path = filePath,
                     text = savedText,
-                    version = expectedVersion,
+                    baseVersion = expectedVersion,
+                    forceOverwrite = forceOverwrite,
                 )
+                if (written == null) {
+                    showConflictDialog = true
+                    return@launch
+                }
                 val outcome = resolveFileEditorSaveOutcome(
                     savedText = savedText,
                     currentText = editorValue.text,

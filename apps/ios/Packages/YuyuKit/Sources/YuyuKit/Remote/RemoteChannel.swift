@@ -1352,13 +1352,15 @@ public actor RemoteChannel: HostChannel {
       switch result {
       case .welcomed(var session, let welcome):
         guard !stopped else { return session.transport.close() }
-        // A switch can finish while the handshake or welcome is outstanding. A move
+        // Relay access or the account can change while waiting for a welcome. A move
         // already has a fresh sign-in from the top of this iteration.
-        let staleRelay = onKettuRelay(session.reach) && session.account != (move == nil ? account() : signedIn)
+        let official = onKettuRelay(session.reach)
+        let staleAccount = official && session.account != (move == nil ? account() : signedIn)
+        let staleRelay = staleAccount || (official && relay?.canUseOfficial != true)
         if staleRelay, pairing != nil {
           // Cleanup must survive cancellation of the pairing task.
           stalePairingRollback = Task { [session] in await Self.rollBackStalePairing(session, welcome) }
-          return failPairing(.wrongAccount)
+          return failPairing(staleAccount ? .wrongAccount : .unreachable)
         }
         if session.withdrawn || staleRelay {
           session.transport.close()
@@ -1652,6 +1654,12 @@ public actor RemoteChannel: HostChannel {
         addresses, within: limit, relay: relay, hostKey: host.publicKey, key: key, psk: pairing?.secret,
         now: timing.now, connect: connect)
       let (transport, ciphers, reach) = (opened.transport, opened.ciphers, opened.reach)
+      // Do not send a hello (which can consume a pairing code) over a relay turned off mid-handshake.
+      if onKettuRelay(reach), self.relay?.canUseOfficial != true {
+        transport.close()
+        if pairing == nil { interrupted = true }
+        return .failed(relay: nil)
+      }
       handshaken.withLock { $0 = true }
       if reach.isRelay { joinedRelay.withLock { $0 = reach } }
       do {
