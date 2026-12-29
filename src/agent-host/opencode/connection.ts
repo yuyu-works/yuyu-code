@@ -45,7 +45,8 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { KETTU_TOOLS } from '../acp/agy-tools'
+import { KETTU_TOOLS } from '@shared/yuyu/joined-tools'
+import { ownToolAction } from './own-tool'
 import { embeddedTextRef } from '../embedded-text'
 import { SERVICE_NAME } from '../service-name'
 import { guideBlock } from '../guide/guide'
@@ -161,31 +162,12 @@ interface PendingPrompt {
   reject(error: Error): void
 }
 
-/**
- * Display-only built-in MCP identity for OpenCode permission requests: matches only when
- * configured MCP servers uniquely resolve `<server>_<tool>` to the built-in server and `<tool>`
- * is in `KETTU_TOOLS`.
- */
-function builtinDisplayMcpTool(
-  action: string,
-  mcpServerNames: readonly string[] | null,
-): { server: string; tool: string } | undefined {
-  if (!mcpServerNames || mcpServerNames.length === 0) return undefined
-  const matches = mcpServerNames.filter((name) => name !== '' && action.startsWith(`${name}_`))
-  if (matches.length !== 1 || matches[0] !== SERVICE_NAME) return undefined
-  const tool = action.slice(SERVICE_NAME.length + 1)
-  if (!KETTU_TOOLS.has(tool)) return undefined
-  return { server: SERVICE_NAME, tool }
-}
-
 interface Session {
   id: string
   cwd: string
   mapper: SessionMapper
   /** The session a subagent runs under; null for one Kettu opened. */
   parentId: string | null
-  /** Configured MCP server names for this session, or null when unavailable. */
-  mcpServerNames: readonly string[] | null
   chosen: Chosen
   turn: Turn | null
   /** Prompt awaiting `streaming()`, so `cancel()` aborts dispatch before `session.turn` exists. */
@@ -1213,9 +1195,6 @@ export class OpenCodeConnection implements AgentConnection {
       cwd,
       mapper: new SessionMapper(cwd),
       parentId,
-      mcpServerNames: options.mcpServers
-        ? [...new Set(options.mcpServers.map((server) => server.name))]
-        : null,
       chosen: { model: null, agent: null },
       turn: null,
       pendingPrompt: null,
@@ -1267,9 +1246,6 @@ export class OpenCodeConnection implements AgentConnection {
   ): Promise<ConfigOption[]> {
     const offer = await this.offer(session.cwd)
     if (!session.hidden) {
-      if (options.mcpServers !== undefined) {
-        session.mcpServerNames = [...new Set(options.mcpServers.map((server) => server.name))]
-      }
       await this.mount(session.cwd, options.mcpServers ?? [])
       await this.instruct(session, options, fresh)
       this.deliver(session.id, {
@@ -2707,7 +2683,6 @@ export class OpenCodeConnection implements AgentConnection {
     if (!parent || parent.hidden || this.sessions.has(data.sessionID)) return
     const child = this.open(data.sessionID, parent.cwd, {}, parent.id)
     child.chosen = { ...parent.chosen }
-    child.mcpServerNames = parent.mcpServerNames
     this.deliver(this.rootOf(parent.id), {
       patches: [],
       effects: [
@@ -2972,6 +2947,7 @@ export class OpenCodeConnection implements AgentConnection {
   }
 
   private async ask(session: Session, request: PermissionRequestInfo): Promise<void> {
+    if (session.requests.has(request.id)) return
     const route = `/api/session/${session.id}/permission/${request.id}/reply`
     const target = this.targets.get(session.id)
     if (!target || session.hidden) {
@@ -3004,17 +2980,29 @@ export class OpenCodeConnection implements AgentConnection {
     const abort = new AbortController()
     session.requests.set(request.id, abort)
     let answer: PermissionAnswer
-    const mcpTool =
-      request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
-        ? undefined
-        : builtinDisplayMcpTool(request.action, session.mcpServerNames)
     try {
+      const script = request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
+      const ownTool = request.action.startsWith(`${SERVICE_NAME}_`)
+        ? await ownToolAction(
+            this.api,
+            session.cwd,
+            request.action,
+            this.mounted.get(this.folderKey(session.cwd)),
+            abort.signal,
+            () => this.hooks.log('warn', 'OpenCode MCP list unavailable, using mounted servers'),
+          )
+        : false
+      if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
+      const tool = request.action.slice(SERVICE_NAME.length + 1)
+      const mcpTool =
+        ownTool && !script && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined
       answer = await target.requestPermission(
         {
           toolCallId: callId,
           toolEntryId: entryId,
           output,
           options,
+          ownTool,
           ...(mcpTool ? { mcpTool } : {}),
         },
         abort.signal,

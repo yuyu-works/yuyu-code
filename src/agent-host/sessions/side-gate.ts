@@ -29,7 +29,10 @@ function commandVerdict(tool: ToolEntry | undefined, shell: PermissionRequest['s
 function isKettuCall(tool: ToolEntry | undefined, request: PermissionRequest): boolean {
   if (request.mcpTool) return request.mcpTool.server === KETTU_SERVER
   if (request.mcpTool === null || request.toolName) return false
-  const calls = tool?.toolKind === 'execute' ? null : mcpCallsOf(tool?.title ?? '')
+  if (request.ownTool !== undefined) return request.ownTool === true
+  if (!tool || tool.toolKind === 'execute') return false
+  if (tool.title.split(',').some((part) => part.trim().startsWith('kettu_'))) return false
+  const calls = mcpCallsOf(tool.title)
   return calls?.every((call) => call.server === KETTU_SERVER) ?? false
 }
 
