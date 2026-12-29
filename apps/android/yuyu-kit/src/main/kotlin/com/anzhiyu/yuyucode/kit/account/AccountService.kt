@@ -480,7 +480,8 @@ class AccountService(
         }
         val now = if (rd) null else httpDateMs(date) ?: nowMs()
         val until = now?.let { RelayToken.validUntil(response, expiresAt, it) }
-        val nodes = RelayToken.parseNodeTokens(response["nodeTokens"], now)
+        val table = response["nodeTokens"]
+        val nodes = RelayToken.parseNodeTokens(table, now)
         val bodyGroups = AccountReading.parseRelayGroups(response) ?: Relay.relayTokenGroups(token)
         return RelayToken(
             token = token,
@@ -489,6 +490,7 @@ class AccountService(
             nodeTokens = nodes,
             validUntilMs = until,
             serverTimeMs = now?.takeIf { until != null || nodes.values.any { node -> node.validUntilMs != null } },
+            emptyNodeTable = !rd && (table == null || table is JsonObject && table.isEmpty()),
         )
     }
 

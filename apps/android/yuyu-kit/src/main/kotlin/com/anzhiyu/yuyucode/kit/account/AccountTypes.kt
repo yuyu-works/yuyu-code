@@ -510,6 +510,8 @@ data class RelayToken(
     val validUntilMs: Long? = null,
     /** Account response time for ordinary extended credentials. Legacy and desktop use wall time. */
     val serverTimeMs: Long? = null,
+    /** A nonempty reply that failed validation must never recover omitted nodes. */
+    @kotlinx.serialization.Transient internal val emptyNodeTable: Boolean = nodeTokens.isEmpty(),
 ) {
     val deadlineMs: Long get() = validUntilMs ?: expiresAtMs
     override fun toString(): String = "RelayToken(expiresAtMs=$expiresAtMs, nodes=${nodeTokens.size})"

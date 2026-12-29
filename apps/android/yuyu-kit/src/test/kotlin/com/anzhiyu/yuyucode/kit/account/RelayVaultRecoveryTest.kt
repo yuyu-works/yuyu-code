@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayVaultRecoveryTest {
-    private val wall = 1_800_000_000_000L
+    private var wall = 1_800_000_000_000L
+    private val hour = 3_600_000L
     private var elapsed = 60_000L
     private val login = MemorySecretStore()
     private val disk = MemorySecretStore()
@@ -436,5 +437,100 @@ class RelayVaultRecoveryTest {
             assertEquals(rebuild, disk.read(item) != null)
             service.close()
         }
+    }
+
+    private suspend fun response(nodes: String?): RelayToken {
+        val table = nodes?.let { ""","nodeTokens":$it""" }.orEmpty()
+        val body = """{"token":"kr1.new","expiresAt":${wall + hour},"validUntil":${wall + 12 * hour}$table}"""
+        return AccountService(nowMs = { wall }, fetcher = AccountHttpFetcher {
+            AccountHttpResponse(200, body.toByteArray())
+        }).relayToken("test")
+    }
+
+    private fun claimedNode(json: String): String = "kr2." + Base64Url.encode(json.encodeToByteArray()) + ".sig"
+
+    @Test
+    fun anEmptyTableKeepsTheExactRemainingTimeAcrossAChangeOfServerClock() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for (offset in listOf(-2 * hour, 2 * hour)) {
+            for (table in listOf(null, "{}")) {
+                val issued = wall + offset
+                val node = RelayToken.NodeToken(nodeToken("gz-1"), issued + hour, issued + 2 * hour)
+                val other = node.copy(token = claimedNode("""{"n":"jp-1","a":"another"}"""))
+                val sponsor = node.copy(token = claimedNode("""{"n":"s-01234567","a":"per-node-pseudonym"}"""))
+                seed(RelayToken(
+                    "kr1.old", issued + hour, validUntilMs = issued + 6 * hour, serverTimeMs = issued,
+                    nodeTokens = mapOf("gz-1" to node, "jp-1" to other, "s-01234567" to sponsor),
+                ))
+                wall += hour
+                elapsed += hour
+                val active = regions(dispatcher) { response(table) }
+                active.setActive(true)
+                runCurrent()
+                assertEquals("kr1.old", active.token())
+                runCurrent()
+                assertEquals("kr1.new", active.token())
+                active.close()
+                val reader = account(dispatcher)
+                val kept = checkNotNull(reader.restoreRelay(reader.reportOwners.value, "reader", wall, elapsed)?.grant)
+                assertEquals(setOf("gz-1", "s-01234567"), kept.credentials.nodeTokens.keys)
+                val remaining = kept.credentials.nodeTokens.getValue("gz-1").deadlineMs - kept.checkedTime(wall, elapsed)
+                assertEquals(hour, remaining)
+                elapsed += hour
+                val later = account(dispatcher)
+                val expired = checkNotNull(later.restoreRelay(later.reportOwners.value, "reader", wall, elapsed)?.grant)
+                assertTrue(expired.credentials.nodeTokens.isEmpty())
+                disk.delete(item)
+            }
+        }
+    }
+
+    @Test
+    fun aNonemptyTableNeverRestoresAnOmittedNodeEvenWhenEveryEntryIsFiltered() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val old = RelayToken.NodeToken(nodeToken("gz-1"), wall + hour, wall + 2 * hour)
+        val desktop = claimedNode("""{"n":"jp-1","rd":true}""")
+        val other = claimedNode("""{"n":"jp-1","a":"another"}""")
+        for ((token, expiry) in listOf(
+            nodeToken("jp-1") to wall + 2 * hour,
+            desktop to wall + 2 * hour,
+            other to wall + 2 * hour,
+            nodeToken("wrong") to wall + 2 * hour,
+            nodeToken("jp-1") to wall - 1L,
+        )) {
+            seed(grant("old").copy(nodeTokens = mapOf("gz-1" to old)))
+            elapsed += hour
+            val active = regions(dispatcher) {
+                response("""{"jp-1":{"token":"$token","expiresAt":$expiry,"validUntil":$expiry}}""")
+            }
+            active.setActive(true)
+            runCurrent()
+            active.token()
+            runCurrent()
+            assertEquals("kr1.new", active.token())
+            active.close()
+            val reader = account(dispatcher)
+            val kept = checkNotNull(reader.restoreRelay(reader.reportOwners.value, "reader", wall, elapsed)?.grant)
+            val expected = if (token == nodeToken("jp-1") && expiry > wall) setOf("jp-1") else emptySet()
+            assertEquals(expected, kept.credentials.nodeTokens.keys)
+            disk.delete(item)
+        }
+    }
+
+    @Test
+    fun aRefusedNodeCannotReturnFromAnEmptyTable() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val node = RelayToken.NodeToken(nodeToken("gz-1"), wall + hour, wall + 2 * hour)
+        seed(grant("old").copy(nodeTokens = mapOf("gz-1" to node, "jp-1" to node.copy(token = nodeToken("jp-1")))))
+        val active = regions(dispatcher) { response("{}") }
+        active.setActive(true)
+        runCurrent()
+        active.refusedNodeToken("https://gz.example", node.token, active.dialGeneration())
+        runCurrent()
+        assertEquals("kr1.new", active.token())
+        active.close()
+        val reader = account(dispatcher)
+        val kept = checkNotNull(reader.restoreRelay(reader.reportOwners.value, "reader", wall, elapsed)?.grant)
+        assertEquals(setOf("jp-1"), kept.credentials.nodeTokens.keys)
     }
 }

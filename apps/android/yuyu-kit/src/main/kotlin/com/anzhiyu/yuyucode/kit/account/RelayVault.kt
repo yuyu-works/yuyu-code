@@ -36,6 +36,38 @@ internal class RelayGrant(
         return start + age.coerceIn(0L, RelayToken.MAX_LIFETIME_MS)
     }
 
+    private fun belongsTo(account: String?): Boolean =
+        account == null || claims(credentials.token)?.str("a")?.let { it == account } != false
+
+    private fun ordinaryNode(id: String, node: RelayToken.NodeToken, account: String?): Boolean {
+        if (Relay.nodeOfToken(node.token, ordinary = true) != id) return false
+        // The account service uses a different pseudonym for every sponsor node.
+        if (id.startsWith("s-") || account == null) return true
+        return claims(node.token)?.str("a")?.let { it == account } != false
+    }
+
+    /** An empty ordinary list can mean the issuer could not fetch its catalog. Preserve remaining time only. */
+    fun forExchange(previous: RelayGrant?, account: String?): RelayGrant? {
+        if (!belongsTo(account)) return null
+        val held = credentials
+        if (!held.emptyNodeTable || held.nodeTokens.isNotEmpty() || previous == null || !previous.belongsTo(account)) {
+            if (account == null) return this
+            return withTokens(held.copy(nodeTokens = held.nodeTokens.filter { (id, node) -> ordinaryNode(id, node, account) }))
+        }
+        val oldNow = previous.checkedTime(receivedAt, elapsedAt, bootId)
+        val now = held.serverTimeMs ?: receivedAt
+        val nodes = previous.credentials.nodeTokens.filter { (id, node) ->
+            node.deadlineMs - oldNow in 1..RelayToken.MAX_LIFETIME_MS && ordinaryNode(id, node, account)
+        }.mapValues { (_, node) ->
+            // The next response may be missing Date, or the phone may have changed its clock.
+            node.copy(
+                expiresAtMs = (now + (node.expiresAtMs - oldNow)).coerceAtLeast(1L),
+                validUntilMs = node.validUntilMs?.let { now + (it - oldNow) },
+            )
+        }
+        return withTokens(held.copy(nodeTokens = nodes))
+    }
+
     fun forStorage(account: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayGrant? {
         val now = checkedTime(wall, elapsed, bootId)
         if (receivedAt <= 0 || elapsedAt < 0) return null
@@ -48,15 +80,14 @@ internal class RelayGrant(
             if (held.expiresAtMs != 0L || held.validUntilMs != null || held.relayGroups == null) return null
         } else {
             if (!held.token.startsWith("kr1.") || held.token.length !in 5..Relay.MAX_ACCESS_TOKEN) return null
-            val owner = claims(held.token)?.str("a")
-            if (owner != null && owner != account) return null
+            if (!belongsTo(account)) return null
             if (held.expiresAtMs !in 1..latest || held.deadlineMs !in held.expiresAtMs..latest) return null
         }
         val nodes = held.nodeTokens.filter { (id, node) ->
             (!nodesOnly || node.validUntilMs != null) && id != "main" && RelayRegions.isRegionId(id) &&
                 node.token.length <= Relay.MAX_ACCESS_TOKEN &&
                 node.expiresAtMs in 1..latest && node.deadlineMs in node.expiresAtMs..latest && node.deadlineMs > now &&
-                Relay.nodeOfToken(node.token) == id && claims(node.token)?.containsKey("rd") == false
+                ordinaryNode(id, node, account)
         }
         if ((nodesOnly || held.deadlineMs <= now) && nodes.values.none { it.validUntilMs != null }) return null
         return withTokens(held.copy(relayGroups = groups, nodeTokens = nodes))

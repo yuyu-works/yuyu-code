@@ -3251,13 +3251,17 @@ class RelayRegionService(
                                 val elapsed = elapsedMs()
                                 refusedGrants.entries.removeAll { it.value <= elapsed }
                                 val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
-                                if (fresh != null && fresh.deadlineMs in (now + 1)..latest && fingerprint(fresh.token) !in refusedGrants) {
-                                    val nodes = fresh.nodeTokens.filterValues {
+                                val next = fresh?.let { RelayGrant(it, wall, elapsed, bootId()) }
+                                    ?.forExchange(grant, activeAccount.takeIf { relayAccount != null })
+                                if (next != null && next.credentials.deadlineMs in (now + 1)..latest &&
+                                    fingerprint(next.credentials.token) !in refusedGrants
+                                ) {
+                                    val nodes = next.credentials.nodeTokens.filterValues {
                                         it.deadlineMs in (now + 1)..latest && fingerprint(it.token) !in refusedGrants
                                     }
-                                    grant = RelayGrant(fresh.copy(nodeTokens = nodes), wall, elapsed, bootId())
+                                    grant = next.withTokens(next.credentials.copy(nodeTokens = nodes))
                                     restored = false
-                                    rememberMainLocked(fresh.token)
+                                    rememberMainLocked(next.credentials.token)
                                     recordRenewalLocked(success = true, retryAfterMs = null)
                                     saveGrantLocked()
                                 } else if (hadValid) {
