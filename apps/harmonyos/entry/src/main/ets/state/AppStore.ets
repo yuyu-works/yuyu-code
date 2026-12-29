@@ -12785,6 +12785,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
+  /** A removed blank chat may be followed by another with the same key. */
+  discardClosedBotDraft(id: string, box: AttachmentDraft): void {
+    if (this.attachmentDrafts.get(id) === box) this.discardSessionDraft(id);
+  }
+
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
     this.botDraftClaims.delete(fullSessionId);
     const draft = this.loadDraft(fullSessionId);

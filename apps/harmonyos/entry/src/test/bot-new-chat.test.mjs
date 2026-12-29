@@ -1376,3 +1376,88 @@ for (const order of ['interrupt', 'receipt', 'cleared', 'edited']) {
     assert.equal(sends().length, 0);
   });
 }
+
+async function closeFixture(chats = [MAIN, BLANK]) {
+  const phone = await onPage(chats);
+  const alerts = [];
+  const toasts = [];
+  const calls = [];
+  phone.page.getUIContext = () => ({ showAlertDialog: dialog => alerts.push(dialog) });
+  phone.store.showToast = (...args) => toasts.push(args);
+  phone.store.archiveBotChat = async (hostId, bot, id) => {
+    calls.push([hostId, bot, id]);
+    return { ...phone.bot(), chats: [MAIN] };
+  };
+  if (chats.includes(BLANK)) phone.show('blank');
+  const close = async () => {
+    phone.page.switcherOpen = true;
+    controls(phone.page);
+    switcher.onDismiss();
+    switcher.onArchiveCurrent();
+    await settled();
+  };
+  return { ...phone, alerts, toasts, calls, close };
+}
+
+for (const lang of ['en', 'zh-CN']) {
+  test('closing a recording blank Bot chat offers to keep or discard speech in ' + lang, async () => {
+    const phone = await closeFixture();
+    phone.page.strings.language = lang;
+    const key = phone.page.firstDraftId;
+    beginSpeech(phone, 'spoken');
+    const old = recording;
+    await phone.close();
+    assert.equal(phone.page.voice, null);
+    assert.deepEqual(phone.calls, []);
+    assert.equal(phone.disk.get(key).text, 'spoken');
+    assert.equal(phone.alerts.length, 1);
+    const question = phone.alerts[0];
+    assert.match(question.primaryButton.value, lang === 'en' ? /Keep/ : /留下/);
+    assert.match(question.secondaryButton.value, lang === 'en' ? /Discard/ : /丢/);
+    question.primaryButton.action();
+    assert.equal(phone.view().typed, 'spoken');
+    await phone.close();
+    phone.alerts[1].secondaryButton.action();
+    phone.alerts[1].secondaryButton.action();
+    await settled();
+    assert.deepEqual(phone.calls, [['h1', 'bot-busy', 'blank']]);
+    assert.equal(phone.disk.has(key), false);
+    assert.equal(phone.toasts.at(-1)[2], undefined);
+    phone.show('main');
+    phone.push(botAt(7000, [MAIN, { ...BLANK, createdAt: 7000 }]));
+    phone.show('blank');
+    old.keepVoice(old.original, 'late');
+    assert.equal(phone.view().typed, '');
+    assert.equal(phone.store.draftText(key), '');
+  });
+}
+
+test('a changed draft invalidates the close question and an unchanged last slot keeps its text', async () => {
+  const phone = await closeFixture([EMPTY_MAIN]);
+  phone.type('draft');
+  await phone.close();
+  phone.type('newer');
+  phone.alerts[0].secondaryButton.action();
+  await settled();
+  assert.deepEqual(phone.calls, []);
+  phone.store.archiveBotChat = async () => phone.bot();
+  await phone.close();
+  phone.alerts[1].secondaryButton.action();
+  await settled();
+  assert.equal(phone.view().typed, 'newer');
+  assert.equal(phone.toasts.length, 0);
+});
+
+test('only a chat returned as archived offers undo', async () => {
+  const blank = await closeFixture();
+  await blank.close();
+  assert.equal(blank.alerts.length, 0);
+  assert.equal(blank.toasts.at(-1)[2], undefined);
+  const archived = await closeFixture([MAIN, SIDE]);
+  const restored = [];
+  archived.store.archiveBotChat = async () => ({ ...archived.bot(), chats: [{ ...MAIN, archived: true }, SIDE] });
+  archived.store.restoreBotChatAction = (...args) => restored.push(args);
+  await archived.close();
+  archived.toasts.at(-1)[2]();
+  assert.deepEqual(restored, [['h1', 'bot-busy', 'main', 'en']]);
+});
