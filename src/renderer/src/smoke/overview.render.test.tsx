@@ -1057,6 +1057,36 @@ describe('OverviewPage render smoke', () => {
   const stepComposer = () => document.querySelector('[data-testid="overview-flow-composer"]')!
   const stepSend = () => stepComposer().querySelector<HTMLButtonElement>('.k-ov-send-btn')!
 
+  it.each(['detail', 'batch'])('handles a round change during Stop from %s', async (source) => {
+    const view = composerView(true)
+    await showWorkflow(view)
+    if (source === 'detail') {
+      fireEvent.click(stepComposer().querySelector('.k-ov-stop-btn')!)
+    } else {
+      fireEvent.click(document.querySelector('[data-overview-pick]')!)
+      fireEvent.click(screen.getByText('Select all'))
+      fireEvent.click(screen.getByText('Stop 1'))
+    }
+    await settle()
+    const next = structuredClone(view)
+    next.steps[2]!.rounds++
+    next.updatedAt++
+    act(() => useTasksStore.getState().receive(next, null))
+    await settle()
+    const cancel = vi.spyOn(rpc, 'host').mockResolvedValue(next)
+    const confirm = [document.body, ...getProtectedOverlayRoots()]
+      .flatMap((root) => [...root.querySelectorAll('[data-slot="alert-dialog-content"] button')])
+      .find((button) => button.textContent?.trim() === 'Stop')
+    fireEvent.click(confirm!)
+    await settle()
+    if (source === 'detail') {
+      expect(cancel).toHaveBeenCalledExactlyOnceWith('tasks.cancel', { taskId: view.id })
+    } else {
+      expect(cancel).not.toHaveBeenCalled()
+      expect(useOverviewUiStore.getState().pickedKeys).toEqual([`task:${view.id}`])
+    }
+  })
+
   it.each(['', 'Check the image'])('sends a step attachment with text "%s"', async (text) => {
     const view = composerView(false)
     const tasks = useTasksStore.getState()
@@ -1137,14 +1167,18 @@ describe('OverviewPage render smoke', () => {
     expect(rerun).not.toHaveBeenCalled()
     const messages = [stepComposer().textContent, ...notice.mock.calls.map(([title]) => title)]
     expect(messages.join(' ')).toContain('This will rerun the step.')
+    notice.mockClear()
+    fireEvent.change(input, { target: { value: 'Follow up with edits' } })
+    await settle()
     fireEvent.click(stepSend())
     await settle()
     expect(rerun).toHaveBeenCalledExactlyOnceWith(null, 'tasks.retriggerStep', {
       taskId: view.id,
       stepId: 'web',
-      text: 'Follow up',
+      text: 'Follow up with edits',
       requestId: expect.any(String),
     })
+    expect(notice.mock.calls.flat().join(' ')).not.toContain('This will rerun the step.')
     expect(stepSend().disabled).toBe(true)
   })
 
