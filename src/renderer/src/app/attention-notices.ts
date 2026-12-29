@@ -185,7 +185,10 @@ const controller = createAttentionToastController({
           if (payload.hasMultiple) {
             if (opened) controller.pruneVisible()
             // An old side link may only open the parent. Don't strand the other notices.
-            if (!opened || (!isTaskAttentionNotice(payload.latest) && payload.latest.sideSessionId)) {
+            if (
+              !opened ||
+              (!isTaskAttentionNotice(payload.latest) && payload.latest.sideSessionId)
+            ) {
               controller.removeKey(attentionNoticeKey(payload.latest))
             }
           }

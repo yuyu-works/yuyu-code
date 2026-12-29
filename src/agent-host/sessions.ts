@@ -9796,7 +9796,11 @@ export class SessionManager {
     if (this.runCardIds(live).has(requestId)) return entryId
     // Its own chat tells the user already.
     if (isExternalAgent(draft.workAgentId)) return entryId
-    this.deps.events.attention(live.id, 'permission', ...workRequestAttention(entry, this.titleOf(live)))
+    this.deps.events.attention(
+      live.id,
+      'permission',
+      ...workRequestAttention(entry, this.titleOf(live)),
+    )
     return entryId
   }
 

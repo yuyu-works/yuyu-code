@@ -74,7 +74,13 @@ it('moves past a detached side chat in a merged notification', () => {
   sessions.upsert({ ...base, id: 'moved' })
   const { shown, openLatest } = watchNotices()
   for (const sideSessionId of ['review', 'moved']) {
-    noticeOf({ kind: 'permission', sessionId: 'pinned', sideSessionId, title: sideSessionId, body: 'Check' })
+    noticeOf({
+      kind: 'permission',
+      sessionId: 'pinned',
+      sideSessionId,
+      title: sideSessionId,
+      body: 'Check',
+    })
   }
   openLatest()
   expect(shown.mock.calls.at(-1)?.[0]).toMatchObject({ title: 'review' })
