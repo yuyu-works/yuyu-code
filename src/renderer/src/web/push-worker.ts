@@ -64,7 +64,11 @@ function commandOf(content: WebPushContent): AppCommand {
           sessionId: content.sessionId,
         }
       }
-      return { kind: 'open-session', sessionId: content.sessionId }
+      return {
+        kind: 'open-session',
+        sessionId: content.sessionId,
+        ...(content.sideSessionId ? { sideSessionId: content.sideSessionId } : {}),
+      }
   }
 }
 
