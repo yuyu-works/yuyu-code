@@ -235,7 +235,7 @@ describe('Session always-allow button names the target mode', () => {
     expect(sessionBtn.getAttribute('data-danger')).toBeNull()
   })
 
-  it.each(['snapshot', 'summary'])(
+  it.each(['snapshot', 'summary', 'worktree'])(
     'shows the remote work computer and project from the %s and answers via the Bot chat',
     async (source) => {
       const entry: BotWorkRequestEntryModel = {
@@ -246,7 +246,7 @@ describe('Session always-allow button names the target mode', () => {
         workHostId: 'studio',
         workHostName: 'Studio',
         workAgentId: 'claude-code',
-        ...(source === 'snapshot' ? { workProjectPath: '/server/app' } : {}),
+        ...(source !== 'summary' ? { workProjectPath: '/server/app' } : {}),
         toolTitle: 'pnpm test',
         toolKind: 'execute',
         rawInput: 'pnpm test',
@@ -256,10 +256,26 @@ describe('Session always-allow button names the target mode', () => {
         after: null,
       }
       seedSession('codex', [], 'bot_main', entry)
-      if (source === 'summary') {
+      if (source !== 'snapshot') {
         const sessions = useSessionsStore.getState()
         const id = sessionKey('studio', entry.workSessionId)
-        sessions.upsert({ ...sessions.byId.waiting!, id, projectPath: '/server/app' })
+        sessions.upsert({
+          ...sessions.byId.waiting!,
+          id,
+          projectPath: '/server/app',
+          ...(source === 'worktree'
+            ? {
+                worktree: {
+                  path: '/task',
+                  cwd: '/task/sub',
+                  branch: 'review',
+                  base: 'main',
+                  baseOid: 'a',
+                  state: 'ready' as const,
+                },
+              }
+            : {}),
+        })
         onTestFinished(() => sessions.remove(id))
       }
       const { container } = render(
@@ -269,7 +285,7 @@ describe('Session always-allow button names the target mode', () => {
       )
       await settle()
       expect(container.textContent).toContain('Studio')
-      expect(container.textContent).toContain('/server/app')
+      expect(container.textContent).toContain(source === 'worktree' ? '/task/sub' : '/server/app')
       expect(container.textContent).not.toContain('/Users/me/code/app')
       expect(queryProtectedEntryControl(entry.id, '.ks-permission__always')).not.toBeNull()
       fireEvent.click(queryProtectedEntryControl(entry.id, '.ui-prc__btn--primary')!)

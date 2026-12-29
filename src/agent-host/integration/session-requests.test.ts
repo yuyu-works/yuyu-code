@@ -758,6 +758,8 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     toolKind: 'execute',
     locations: [],
     rawInput: 'rm -r out',
+    // yuyu: the session's actual folder wins over the registered project snapshot.
+    workProjectPath: '/registered-project',
     permission: {
       requestId: 'req-command-title',
       options: [
@@ -772,7 +774,7 @@ it('routes notification answerPermission for bot_work through BotManager and sur
       .slice(beforeCommand)
       .find((m) => m.type === 'host:attention' && m.kind === 'permission'),
   ).toMatchObject({
-    title: expect.stringContaining('Mac · '),
+    title: expect.stringContaining('Mac · ' + host.project),
     body: 'Wants to run rm -r out',
     parts: { kind: 'run', command: 'rm -r out' },
     allowOnce: { requestId: 'req-command-title', optionId: 'allow-once', targetInTitle: true },

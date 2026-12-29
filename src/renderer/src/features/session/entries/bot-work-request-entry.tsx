@@ -93,8 +93,9 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
 
   const workAgentName = askerName ?? agentLabel(entry.workAgentId, workHostId)
   const workFolder =
-    entry.workProjectPath ||
-    (workSummary && (!entry.workHostId || workHostId) ? hostPath(sessionFolder(workSummary)) : '')
+    workSummary && (!entry.workHostId || workHostId)
+      ? hostPath(sessionFolder(workSummary))
+      : (entry.workProjectPath ?? '')
   const target = (
     <span className="text-xs wrap-anywhere text-secondary">
       {markHidden(host || entry.workHostId || home || t('bots:thisComputer'))} ·{' '}

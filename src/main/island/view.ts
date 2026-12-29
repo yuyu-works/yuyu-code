@@ -661,8 +661,9 @@ function workTarget(
       pending.workHostName ||
       pending.workHostId ||
       t('island.thisComputer'),
-    project:
-      pending.workProjectPath || work?.worktree?.cwd || work?.worktree?.path || work?.projectPath || '',
+    project: work?.worktree
+      ? (work.worktree.cwd ?? work.worktree.path)
+      : work?.projectPath || pending.workProjectPath || '',
     agent: (agent && target?.agents.get(agent)?.name) || agent || '',
   }
 }
@@ -970,6 +971,16 @@ function buildRequest(
           }
         }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
+        if (listedChange && work && text !== null) {
+          const where = workLine(work)
+          if (
+            where.length + 1 + text.length > room &&
+            (lines.length >= MAX_REQUEST_LINES || !fitsCard([where, ...lines], code)) &&
+            !fitsTitle(where + ' · ' + title)
+          ) {
+            titleIssue = 'part'
+          }
+        }
         if (
           hasAllow &&
           titleIssue === null &&

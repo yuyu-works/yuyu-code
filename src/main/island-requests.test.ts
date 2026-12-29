@@ -213,11 +213,16 @@ function pending(
   }
 }
 
-function build(request: PendingRequest, wholeText = false, allowApprovals = true) {
+function build(
+  request: PendingRequest,
+  wholeText = false,
+  allowApprovals = true,
+  work?: SessionSummary,
+) {
   const host: HostState = {
     key: 'local',
     host: null,
-    sessions: new Map([[session.id, session]]),
+    sessions: new Map([session, ...(work ? [work] : [])].map((s) => [s.id, s])),
     agents: new Map(),
     options: new Map(),
     requests: new Map([[session.id, { requests: [request], askedAt: { e1: NOW } }]]),
@@ -381,6 +386,43 @@ describe('a request on the island', () => {
     expect(build(pendingRequest(edit)!).card.options.map((o) => o.style)).toEqual(['deny'])
     const known = build(pendingRequest({ ...edit, workProjectPath: '/other/app' })!)
     expect(known.card.options.map((o) => o.style)).toContain('allow_once')
+
+    const path = '/' + 'directory/'.repeat(25) + 'app'
+    const longEdit = pendingRequest({
+      ...edit,
+      workProjectPath: path,
+      locations: [{ path: path + '/a.ts' }],
+    })!
+    expect(build(longEdit).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(longEdit, true)
+    expect(full.card.lines[0]).toContain(path)
+    expect(full.card.options.map((o) => o.style)).toContain('allow_once')
+    const shortCommand = pendingRequest({ ...entry, workProjectPath: path })!
+    expect(build(shortCommand).card.options.map((o) => o.style)).toContain('allow_once')
+  })
+
+  it('shows the actual worktree folder instead of the registered project', () => {
+    const entry = mappedCommand('remote Bot', { cwd: FOLDER })
+    if (entry.kind !== 'bot_work_request') throw new Error('Missing work request')
+    const ask = pendingRequest({
+      ...entry,
+      workHostId: null,
+      workProjectPath: FOLDER,
+    })!
+    const { card, sent } = build(ask, true, true, {
+      ...session,
+      id: entry.workSessionId,
+      worktree: {
+        path: '/task',
+        cwd: '/task/sub',
+        branch: 'review',
+        base: 'main',
+        baseOid: 'a',
+        state: 'ready',
+      },
+    })
+    expect(sent.projectPath).toBe('/task/sub')
+    expect(card.lines[0]).toContain('/task/sub')
   })
 
   it('shows the exact persistent prefix and binds it to the answer', () => {
