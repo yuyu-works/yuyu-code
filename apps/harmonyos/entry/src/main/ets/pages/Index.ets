@@ -512,7 +512,7 @@ struct Index {
   @StorageLink(PENDING_SYSTEM_SHARE_KEY) @Watch('consumeSystemShare') pendingSystemShare: string = '';
   @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
-  @State @Watch('syncStatusBar') store: AppStore = new AppStore();
+  @State @Watch('storeChanged') store: AppStore = new AppStore();
   @State demoOnboardingStep: string = '';
   @State demoPinSessionId: string = '';
   @State demoParts: boolean = false;
@@ -1332,9 +1332,13 @@ struct Index {
     this.navStack = [this.navStack[0], this.routineRoute(session.hostId, session.routine.routineId), leaf];
   }
 
+  private storeChanged(): void {
+    this.syncStatusBar();
+    this.backfillRoutine();
+  }
+
   syncStatusBar(): void {
     systemColorMode.show(resolveThemeColorModePolicy(this.store.themePreference, this.pinnedMode()).effectiveOverride);
-    this.backfillRoutine();
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();

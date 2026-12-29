@@ -3140,8 +3140,9 @@ test('a cold routine run backfills only its own Library stack without replacing 
   page.backfillRoutine();
   assert.equal(page.navStack.length, 2);
   session.hostId = 'a';
-  page.backfillRoutine();
-  page.backfillRoutine();
+  page.syncStatusBar = () => {};
+  page.storeChanged();
+  page.storeChanged();
   assert.equal(page.topRoute(), leaf);
   assert.equal(page.navStack.length, 3);
   assert.equal(page.navStack[1].routineId, 'nightly');
