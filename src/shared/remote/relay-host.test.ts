@@ -13,6 +13,67 @@ afterEach(() => {
 })
 
 describe('RelayHost auth refusal and resume recovery', () => {
+  it('renews in place if a grant rotates before the relay answers ready', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('first', 'account-1')
+    relays.accounts.set('next', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const host = new RelayHost({
+      main: MAIN,
+      id: await relayHostId(key.publicKey),
+      key,
+      openSocket: (url) => {
+        const socket = relays.openSocket(url)
+        const send = socket.send.bind(socket)
+        socket.send = (data) => {
+          send(data)
+          if (String(data).includes('"sign-in"')) host.setToken('next')
+        }
+        return socket
+      },
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('first')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(relays.relay(MAIN).sockets).toHaveLength(1)
+    expect(relays.relay(MAIN).sockets[0]?.sent).toContain(
+      JSON.stringify({ type: 'token', token: 'next' }),
+    )
+  })
+
+  it('uses the latest credential after signing a pending challenge', async () => {
+    const relays = new FakeRelays()
+    relays.accounts.set('fresh', 'account-1')
+    const key = await importRelayKey(await newRelaySeed())
+    const host = new RelayHost({
+      main: MAIN,
+      id: await relayHostId(key.publicKey),
+      key: {
+        ...key,
+        sign: (data) => {
+          host.setToken('fresh')
+          return key.sign(data)
+        },
+      },
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: () => {},
+      changed: () => {},
+      log,
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('previous')
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(relays.relay(MAIN).sockets).toHaveLength(1)
+    expect(relays.relay(MAIN).sockets[0]?.sent.join('')).not.toContain('previous')
+  })
+
   it('reports unauthorized (4401) and reconnects immediately when a fresh token is supplied', async () => {
     const relays = new FakeRelays()
     const key = await importRelayKey(await newRelaySeed())

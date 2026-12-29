@@ -59,6 +59,55 @@ describe('AccountApi relay tokens', () => {
   const skewedLocalNow = serverNow + 2 * hour
   const grant = { token: 'kr1.a.b', expiresAt: serverNow + hour }
 
+  it('keeps separate relay and node validity windows on a skewed clock', async () => {
+    const { regionId, ordinary } = rdVector
+    const validUntil = serverNow + 12 * hour
+    const node = { token: ordinary, expiresAt: grant.expiresAt, validUntil: serverNow + 24 * hour }
+    const api = new AccountApi(
+      'https://accounts.example.test',
+      async () => json({ ...grant, expiresIn: 3600, validUntil, nodeTokens: { [regionId]: node } }),
+      () => skewedLocalNow,
+    )
+    expect(await api.relayToken('access')).toEqual({
+      token: grant.token,
+      expiresAt: skewedLocalNow + hour,
+      validUntil: skewedLocalNow + 12 * hour,
+      nodeTokens: { [regionId]: { ...node, localExpiresAt: skewedLocalNow + hour } },
+    })
+  })
+
+  it.each([
+    null,
+    '123',
+    true,
+    grant.expiresAt - 1,
+    grant.expiresAt + 0.5,
+    serverNow + 24 * hour + 1,
+  ])('ignores invalid relay and node validity %s without losing the tokens', async (validUntil) => {
+    const { regionId, ordinary } = rdVector
+    const node = { token: ordinary, expiresAt: grant.expiresAt }
+    const api = new AccountApi(
+      'https://accounts.example.test',
+      async () =>
+        json({ ...grant, validUntil, nodeTokens: { [regionId]: { ...node, validUntil } } }),
+      () => serverNow,
+    )
+    expect(await api.relayToken('access')).toEqual({
+      ...grant,
+      nodeTokens: { [regionId]: { ...node, localExpiresAt: grant.expiresAt } },
+    })
+  })
+
+  it('does not repeat a credential echoed by a failed relay exchange', async () => {
+    const secret = 'synthetic-relay-secret'
+    const api = new AccountApi('https://accounts.example.test', async () =>
+      json({ error: 'invalid_token', error_description: secret, reason: secret }, 401),
+    )
+    const error = await api.relayToken(secret).catch((error: unknown) => error)
+    expect(error).toMatchObject({ status: 401, code: 'invalid_token' })
+    expect(String(error) + JSON.stringify(error)).not.toContain(secret)
+  })
+
   function issuedGrant(minutes: number) {
     const expiresAt = serverNow + minutes * minute
     const claims = { k: 'k1', a: 'account', f: 'login', i: serverNow, e: expiresAt }

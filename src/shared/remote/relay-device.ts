@@ -74,11 +74,13 @@ export interface RelayDialOptions {
    * relay the host's owner runs, which takes none.
    */
   token: string | null
+  /** Recheck after a stagger or socket handshake. A withdrawn credential cancels this attempt. */
+  tokenFor?(relay: string): string | null
   openSocket(url: string, pin?: string): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
   attempted?(relay: string, outcome: RelayAttempt): void
   /** A relay did not take the token given to it. */
-  refused?(relay: string): void
+  refused?(relay: string, token?: string): void
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
   /** Dialing strategy: `'priority'` dials tier-by-tier; `'auto'` (default) staggers across all relays. */
@@ -150,6 +152,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       }
       sockets.add(socket)
       let opened = false
+      let sent: string | undefined
       const connectTimer = setTimeout(() => close(socket), CONNECT_TIMEOUT_MS + timeoutMs)
       const onMessage = (event: MessageEvent): void => {
         if (done || !isJoined(event.data)) return
@@ -167,10 +170,17 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         finish({ kind: 'joined', socket, relay })
       }
       const onOpen = (): void => {
-        opened = true
+        if (done) return close(socket)
         // Enforce zero token leakage: self-hosted endpoints NEVER receive Kettu tokens.
-        const endpointToken =
-          endpoint.own === true ? null : endpoint.token !== undefined ? endpoint.token : token
+        const own = endpoint.own === true || endpoint.token === null
+        const endpointToken = own
+          ? null
+          : options.tokenFor
+            ? options.tokenFor(relay)
+            : (endpoint.token ?? token)
+        if (!own && options.tokenFor && !endpointToken) return close(socket)
+        opened = true
+        sent = endpointToken ?? undefined
         socket.send(JSON.stringify(connectMessage(endpointToken)))
       }
       const onClose = (event: CloseEvent): void => {
@@ -179,7 +189,10 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         if (opened) {
           const given = relayRefusal(event.code)
           const reason = endpoint.node && given === 'forbidden' ? 'unauthorized' : given
-          if (reason === 'unauthorized') options.refused?.(relay)
+          if (reason === 'unauthorized') {
+            if (options.tokenFor) options.refused?.(relay, sent)
+            else options.refused?.(relay)
+          }
           // A relay that closed without a reason answered, but said nothing of the host.
           refusals.push(reason ?? 'offline')
         }

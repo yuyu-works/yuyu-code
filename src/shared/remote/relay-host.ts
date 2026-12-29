@@ -402,6 +402,8 @@ class Control {
           this.failureReportedDay = null
           this.options.connected?.(this.region, true)
           this.set({ state: 'connected' })
+          // A rotation while waiting for ready could not be sent on this socket yet.
+          if (!this.leaving) this.renewed()
           // The first round trip at once, for the host's leg; then as the keepalive goes.
           this.sendPing()
           this.schedulePing()
@@ -496,8 +498,11 @@ class Control {
         token,
       )
       if (this.socket === socket) {
-        this.sentToken = token
-        this.sendJson(message)
+        // The signature covers the challenge, not the credential, which may have rotated.
+        const current = this.token
+        if (!current) return this.dropped(socket, 'closed')
+        this.sentToken = current
+        this.sendJson({ ...message, token: current })
       }
     } catch (error) {
       this.options.log('error', `Cannot sign in to the relay: ${(error as Error).message}`)

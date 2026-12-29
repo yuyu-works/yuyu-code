@@ -93,6 +93,7 @@ import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
+import type { RelayDeadline } from './remote/relay-time'
 import type {
   DirectSettings,
   HostSettings,
@@ -1583,6 +1584,7 @@ export type MainToRemoteHost =
       type: 'remote-host:token'
       token: string | null
       relay?: string | null
+      relayDeadline?: RelayDeadline
       /** What each listed node gets instead, by region id. */
       nodes?: NodeTokens
     }
@@ -1924,7 +1926,7 @@ export type RemoteHostToMain =
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
   // A listed relay node has no token here, or did not take the one it got; new ones are to be had.
-  | { type: 'remote-host:node-tokens-missing' }
+  | { type: 'remote-host:node-tokens-missing'; refused?: { id: string; token: string } }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
   // 应答主进程的本机回环监听端口探测请求。

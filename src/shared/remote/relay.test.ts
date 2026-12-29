@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { FakeSocket } from './fake-relay'
+import { dialRelay } from './relay-device'
 import { parseKnownHost } from './hosts'
 import { parseWelcome } from './protocol'
 import vectors from './relay-vectors.json'
@@ -37,6 +39,34 @@ import {
 const bytes = (text: string): Uint8Array => decodeRelayBytes(text)!
 
 describe('the relay protocol', () => {
+  it.each(['rotated', null])(
+    'rechecks the credential when the socket opens (%s)',
+    async (fresh) => {
+      const url = 'https://node.relay.example.com'
+      const socket = new FakeSocket(url)
+      const refused: (string | undefined)[] = []
+      let current: string | null = 'previous'
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url, node: true, token: current }],
+        token: 'main',
+        tokenFor: () => current,
+        openSocket: () => socket as unknown as WebSocket,
+        refused: (_, token) => refused.push(token),
+        timeoutMs: 1000,
+      })
+      current = fresh
+      socket.opened()
+      current = 'later'
+      if (socket.sent.length) socket.closed(4401)
+      await dial
+      expect(socket.sent.map((value) => JSON.parse(String(value)).token)).toEqual(
+        fresh ? [fresh] : [],
+      )
+      expect(refused).toEqual(fresh ? [fresh] : [])
+    },
+  )
+
   it("derives a host's id from its Ed25519 key", async () => {
     const key = await importRelayKey(bytes(vectors.key.seed))
     expect(encodeRelayBytes(key.publicKey)).toBe(vectors.key.publicKey)

@@ -11,6 +11,7 @@ import {
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
+import { relayValidity } from '@shared/remote/relay-time'
 import { REPORT_ID, reportSubmitError, type ReportSubmitError } from '@shared/report'
 import {
   isBetaGateStatus,
@@ -273,6 +274,16 @@ export class AccountNetworkError extends Error {
     super(message)
     this.name = 'AccountNetworkError'
   }
+}
+
+/** An unavailable service can be retried with the current grant. A revoked login cannot. */
+export function isRelaySignInError(error: unknown): boolean {
+  if (!(error instanceof AccountServiceError)) return false
+  if (error.status === 401) return true
+  if (error.status < 400 || error.status >= 500 || error.status === 429) return false
+  return (
+    error.code === 'signed_out' || error.code === 'invalid_token' || isRevokedRefreshError(error)
+  )
 }
 
 /** How long a sign-out waits before it asks a service that was away once more. */
@@ -793,6 +804,7 @@ export class AccountApi {
   ): Promise<{
     token: string
     expiresAt: number
+    validUntil?: number
     relayGroups?: RelayGroup[]
     /** What each listed relay node gets instead, by region id. */
     nodeTokens?: NodeTokens
@@ -816,16 +828,31 @@ export class AccountApi {
       Number.isFinite(date) ? date : -Infinity,
       isFiniteNonNegative(expiresIn) ? expiresAt - Math.floor(expiresIn * 1000) : -Infinity,
     )
-    const serverNow = Math.max(
+    const estimatedNow = Math.max(
       Number.isFinite(hintedNow) ? hintedNow : now,
       expiresAt - relayTokenLifetime(token),
     )
-    const nodeTokens = body?.nodeTokens === undefined ? undefined : parseNodeTokens(body.nodeTokens)
+    const validUntil = rd ? undefined : relayValidity(body?.validUntil, expiresAt, estimatedNow)
+    const serverNow =
+      validUntil === undefined
+        ? estimatedNow
+        : Math.max(estimatedNow, expiresAt - relayTokenLifetime(token, expiresAt))
+    const nodeTokens =
+      body?.nodeTokens === undefined
+        ? undefined
+        : parseNodeTokens(body.nodeTokens, rd ? 'rd' : undefined, serverNow)
     // yuyu: Keep the signed expiry intact for Remote Desktop. Only ordinary relay selection
     // uses the local cutoff, calculated from the same response as the main token.
     for (const node of Object.values(nodeTokens ?? {})) {
       node.localExpiresAt =
-        now + Math.min(node.expiresAt - serverNow, relayTokenLifetime(node.token))
+        now +
+        Math.min(
+          node.expiresAt - serverNow,
+          relayTokenLifetime(
+            node.token,
+            node.validUntil === undefined ? undefined : node.expiresAt,
+          ),
+        )
     }
     const relayGroups =
       parseAccountRelayGroups(body?.relayGroups) ??
@@ -835,6 +862,7 @@ export class AccountApi {
     return {
       token,
       expiresAt: now + (expiresAt - serverNow),
+      ...(validUntil !== undefined ? { validUntil: now + (validUntil - serverNow) } : {}),
       ...(relayGroups ? { relayGroups } : {}),
       ...(nodeTokens ? { nodeTokens } : {}),
     }
@@ -880,6 +908,7 @@ export class AccountApi {
     timeoutMs = TIMEOUT_MS,
     expectedStatus?: number,
   ): Promise<{ body: Record<string, unknown> | null; response: Response }> {
+    const relay = path === '/api/v1/relay/token' || path === '/api/v1/relay/token?rd=1'
     let response: Response
     try {
       const timeout = AbortSignal.timeout(timeoutMs)
@@ -890,12 +919,18 @@ export class AccountApi {
         signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       })
     } catch (error) {
+      if (relay) throw new AccountNetworkError('Could not reach the relay token service')
       throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)
     }
     let text: string
     try {
       text = await response.text()
     } catch (error) {
+      if (relay) {
+        if (!response.ok)
+          throw new AccountServiceError('server_error', 'Relay exchange failed', response.status)
+        throw new AccountNetworkError('Could not read the relay token response')
+      }
       // A truncated conflict or old endpoint is still a definite HTTP rejection.
       if (expectedStatus && !response.ok) {
         throw new AccountServiceError('server_error', 'Daemon request refused', response.status)
@@ -911,9 +946,21 @@ export class AccountApi {
     const retryAfter = parseRetryAfterSeconds(
       body?.retryAfter,
       response.headers.get('retry-after'),
-      path === '/api/v1/relay/token' || path === '/api/v1/relay/token?rd=1',
+      relay,
     )
     const code = body?.error
+    if (relay) {
+      // Never copy an echoed bearer from the service into an exception or a diagnostic.
+      const safe = [
+        'invalid_token',
+        'invalid_grant',
+        'account_disabled',
+        'signed_out',
+        'rate_limited',
+      ]
+      const reason = isText(code) && safe.includes(code) ? code : 'server_error'
+      throw new AccountServiceError(reason, reason, response.status, null, null, null, retryAfter)
+    }
     if (!isText(code)) {
       throw new AccountServiceError(
         'server_error',
