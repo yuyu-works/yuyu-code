@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SavedAttachment, StashedPrompt } from '@shared/prompt-stash'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { PromptStashControl } from '@renderer/features/session/composer/prompt-stash-menu'
-import { removeStashedPromptEntry } from '@renderer/features/session/composer/stash-undo'
+import {
+  clearStashedPromptEntriesForScope,
+  removeStashedPromptEntry,
+} from '@renderer/features/session/composer/stash-undo'
 import { BoxText } from '@renderer/features/session/composer/use-prompt-box'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
@@ -167,6 +170,48 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     fireEvent.click(screen.getByRole('button', { name: undo }))
     expect(texts()).toEqual(['A', 'B', 'C', 'D'])
     clearStashedPromptsForScope(scope)
+  })
+
+  it('keeps undo reachable in a narrow composer with a draft after clearing the stash', async () => {
+    const scopeKey = `narrow-${locale}`
+    const items = () => stashedPromptsForScope(scopeKey)
+    for (const [at, text] of ['C', 'B', 'A'].entries()) {
+      stashPrompt(entry(text, { scopeKey, text }), at + 1)
+    }
+    const [a] = items()
+    if (!a) throw new Error('Missing saved draft')
+    removeStashedPromptEntry(scopeKey, a.id)
+    clearStashedPromptEntriesForScope(scopeKey)
+    expect(items()).toEqual([])
+
+    const source = new BoxText('Keep editing')
+    render(
+      <TooltipProvider>
+        <PromptStashControl
+          scopeKey={scopeKey}
+          items={items()}
+          draft={{ source, holds: Boolean }}
+          disabled={false}
+          onStash={vi.fn()}
+          onRestore={vi.fn()}
+          onRemove={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    const trigger = screen.getByRole('button', { name: i18n.t('composer:stash.triggerBoxLabel') })
+    // At 420px and below this selector hides the empty trigger next to Save.
+    const hidden = '.ks-stash-trigger--save + .ks-stash-trigger:not([data-count])'
+    expect(trigger.matches(hidden)).toBe(false)
+    fireEvent.click(trigger)
+    await settle()
+    const undo = i18n.t('composer:stash.undoClear')
+    fireEvent.click(screen.getByRole('button', { name: `${undo} #2` }))
+    expect(items().map((item) => item.text)).toEqual(['B', 'C'])
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('composer:stash.undoRemove') }))
+    expect(items().map((item) => item.text)).toEqual(['A', 'B', 'C'])
+    expect(source.text).toBe('Keep editing')
+    clearStashedPromptsForScope(scopeKey)
   })
 
   it('copies the focused draft in full without swapping, removing or closing it', async () => {
