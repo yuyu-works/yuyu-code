@@ -513,17 +513,17 @@ test('an undelivered team leave keeps local data through a restore and restart',
   assert.equal(posts.length, 0);
 });
 
-test('another team can report the restore during a pending team or project leave', async () => {
+test('the team record can report a restore during a pending team or project leave', async () => {
   for (const project of [false, true]) {
     const team = await example();
     const { app, world, who, checkout, store, teamId, posts } = team;
     await disconnectBeforeLeave(team, project ? checkout.project : null);
     world.isMember = () => false;
-    app.others = [{
-      id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
-    }];
+    world.answer = ({ path }) => path.includes(`${teamId}/chain/`)
+      ? reply(409, { error: 'restore_replay_mode' }) : null;
     await app.desk.refresh();
-    app.others = [];
+    assert.equal((await store.read(teamId)).rows.missedAt, app.now);
+    world.answer = null;
     app.now += HOUR;
     app.start();
     await app.use(SHANQUE, who);
@@ -531,6 +531,20 @@ test('another team can report the restore during a pending team or project leave
     assert.ok((await store.read(teamId)).keys.device);
     assert.equal(posts.length, 0);
   }
+});
+
+test('a restore elsewhere neither blocks a project leave nor hides a confirmed absence', async () => {
+  const team = await example();
+  const { app, world, checkout, store, teamId, prepare, posts } = team;
+  app.others = [{
+    id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
+  }];
+  assert.equal(typeof (await prepare(checkout.project)).confirm, 'function');
+  await disconnectBeforeLeave(team, null);
+  world.isMember = () => false;
+  await app.desk.refresh();
+  assert.equal((await store.teams()).includes(teamId), false);
+  assert.equal(posts.length, 0);
 });
 
 test('a lost reply followed by a restore keeps the team hidden for a week without replay', async () => {
