@@ -285,7 +285,9 @@ export class RelayToken {
     const elapsed = now - this.lastUnauthorizedAt
     if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) return
     this.lastUnauthorizedAt = now
-    void this.read(undefined, true)
+    // Take the matching main refusal before read() clears its retry timer.
+    const refused = this.scheduledRefused === this.relay.token ? this.scheduledRefused : undefined
+    void this.read(refused, true)
   }
 
   stop(): void {
@@ -299,6 +301,8 @@ export class RelayToken {
       this.lastUnauthorizedAt = performance.now()
       this.unauthorizedStreak++
     }
+    // A refusal can arrive during either the access read or the relay exchange.
+    const rejected = (token: string) => token === refused || token === this.pendingRefused
     const refusedAccess =
       refused !== undefined &&
       this.sentCredential?.kind === 'access' &&
@@ -317,7 +321,7 @@ export class RelayToken {
           // yuyu: retry a rate-limited node renewal even if the main token is still fresh.
           this.rateLimitedUntil === 0 &&
           this.relay !== null &&
-          this.relay.token !== refused &&
+          !rejected(this.relay.token) &&
           relayRemaining(this.relay, this.now()) > RELAY_TOKEN_RENEW_MS
         if (existingFresh) {
           relay = this.relay
@@ -359,16 +363,16 @@ export class RelayToken {
         return
       }
       const now = this.now()
+      const retryRefused = this.pendingRefused ?? refused
       if (!access) {
-        const rejected = refused ?? this.pendingRefused ?? undefined
-        if (this.relay && (this.relay.token === rejected || relayRemaining(this.relay, now) <= 0)) {
+        if (this.relay && (rejected(this.relay.token) || relayRemaining(this.relay, now) <= 0)) {
           this.relay = null
         }
         this.pendingRefused = null
         // Service could not be reached: keep `sentCredential` and any non-expired relay token
         // so a later retry or 4401 once the network returns still recovers cleanly.
-        this.schedule(RETRY_MS, rejected)
-        if (reconnect && rejected !== undefined) this.reconnect()
+        this.schedule(RETRY_MS, retryRefused)
+        if (reconnect && retryRefused !== undefined) this.reconnect()
         return
       }
       // Without a new relay token, keep the one sent before until it actually expires unless it
@@ -376,13 +380,19 @@ export class RelayToken {
       if (
         failed &&
         this.relay &&
-        this.relay.token !== refused &&
+        !rejected(this.relay.token) &&
         relayRemaining(this.relay, now) > 0
       ) {
         relay = this.relay
       }
+      // The exchange itself can return the very credential the relay refused.
+      if (relay && rejected(relay.token)) {
+        relay = null
+        failed = true
+      }
       this.relay = relay
-      this.send(access.token, relay?.token ?? null, relay?.nodeTokens)
+      if (!relay && rejected(access.token)) failed = true
+      else this.send(access.token, relay?.token ?? null, relay?.nodeTokens)
       const remaining = relay ? relayRemaining(relay, now) : Infinity
       const wait = Math.min(access.expiresAt - now, remaining - RELAY_TOKEN_RENEW_MS)
       const rateWait = this.rateLimitedUntil - performance.now()
@@ -392,12 +402,11 @@ export class RelayToken {
       const retryWait = Math.min(baseRetryWait, Math.max(1, remaining))
       // Keep a failed exchange eligible for one retry on the new connection, even
       // while the remote host uses the access token as a fallback.
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait), failed ? refused : undefined)
-      const pending = this.pendingRefused
       this.pendingRefused = null
-      if (pending !== null && pending === this.sentCredential?.token) {
-        this.unauthorized(pending)
-      }
+      this.schedule(
+        failed ? retryWait : Math.max(MIN_WAIT_MS, wait),
+        failed ? retryRefused : undefined,
+      )
       if (reconnect && this.scheduledRefused !== undefined) this.reconnect()
     })()
     return this.reading

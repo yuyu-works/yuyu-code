@@ -771,6 +771,91 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it('keeps a scheduled refusal when a node refresh gets the first timer slot', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await t.token.ready()
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // The node's timer was registered first, so it runs before the pending refusal is retried.
+    setTimeout(() => t.token.nodeTokensMissing(), 60_000)
+    t.token.unauthorized('relay-3')
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.exchange).toHaveBeenCalledTimes(4)
+    expect(t.sent).toEqual([
+      ['access-1', 'relay-1'],
+      ['access-2', 'relay-2'],
+      ['access-3', 'relay-3'],
+      ['access-4', null],
+    ])
+    t.token.reconnect()
+    await t.token.ready()
+    expect(t.sent.slice(4)).toEqual([['access-5', 'relay-4']])
+    t.token.stop()
+  })
+
+  it('skips a cached relay refused during ordinary access renewal', async () => {
+    const t = tokens({ relayTokens: true })
+    t.current.mockResolvedValueOnce({ token: 'first', expiresAt: Date.now() + 30_000 })
+    await t.token.ready()
+    const access = Promise.withResolvers<Expiring>()
+    t.current.mockReturnValueOnce(access.promise)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(t.current).toHaveBeenCalledTimes(2)
+    t.token.unauthorized('relay-1')
+    access.resolve({ token: 'next', expiresAt: Date.now() + HOUR })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent).toEqual([
+      ['first', 'relay-1'],
+      ['next', 'relay-2'],
+    ])
+    t.token.stop()
+  })
+
+  it.each(['same token', 'offline', '429'])(
+    'never sends a relay refused during a node exchange (%s)',
+    async (outcome) => {
+      const t = tokens({ relayTokens: true })
+      await t.token.ready()
+      const node = Promise.withResolvers<Expiring>()
+      t.exchange.mockReturnValueOnce(node.promise)
+      t.token.nodeTokensMissing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      t.token.unauthorized('relay-1')
+      if (outcome === 'same token') node.resolve({ token: 'relay-1', expiresAt: Date.now() + HOUR })
+      else if (outcome === '429') node.reject({ status: 429, retryAfter: 300 })
+      else node.reject(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent).toEqual([
+        ['access-1', 'relay-1'],
+        ['access-2', null],
+      ])
+      const delay = outcome === '429' ? 300_000 : 60_000
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(t.sent.slice(2)).toEqual([['access-3', 'relay-2']])
+      t.token.stop()
+    },
+  )
+
+  it('skips a refused access credential when there is no relay replacement', async () => {
+    const t = tokens({ relayTokens: false })
+    await t.token.ready()
+    t.current.mockResolvedValueOnce({ token: 'access-1', expiresAt: Date.now() + HOUR })
+    t.token.unauthorized('access-1')
+    await t.token.ready()
+    expect(t.sent).toEqual([['access-1', null]])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.current.mock.calls.at(-1)).toEqual(['access-1'])
+    expect(t.sent.slice(1)).toEqual([['access-2', null]])
+    t.token.stop()
+  })
+
   // yuyu: a missing node token forces renewal even when the main relay token is fresh.
   it('retries a forced node token exchange after the rate limit without dropping the relay', async () => {
     const t = tokens({ relayTokens: true })
