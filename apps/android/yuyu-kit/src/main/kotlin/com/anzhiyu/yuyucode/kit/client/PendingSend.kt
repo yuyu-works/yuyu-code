@@ -129,7 +129,7 @@ data class PendingSend(
 class SendOnce(
     private val client: HostClient,
     private val scope: CoroutineScope,
-    private val wait: suspend (Long) -> Unit = { delay(it) },
+    private val wait: suspend (Long) -> Unit = ::delay,
 ) {
     private data class Key(val place: String, val to: String, val message: String)
 
