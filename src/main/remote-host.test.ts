@@ -2,8 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { HostStore } from '../remote-host/hosts'
 import { DeviceStore } from '../remote-host/devices'
+import { ActivityLog } from '../remote-host/activity'
+import { startRemoteHost } from '../remote-host/start'
+import { inWriteTurn } from './atomic-write'
+import { blockFileWrites, clearBlockedFileWrites } from './testing/block-write'
 import { loadStoredDevices } from './remote-devices'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
@@ -117,6 +123,11 @@ vi.mock('../remote-host/index?modulePath', () => ({
   default: '/fake/remote-host.js',
 }))
 
+vi.mock('../remote-host/peers', () => ({
+  loadPeers: async () => null,
+  loadMediaPeers: async () => null,
+}))
+
 const { RemoteHost } = await import('./remote-host')
 
 beforeEach(() => {
@@ -165,6 +176,7 @@ function createRemoteHost(options?: {
   hostsKnown?: () => Promise<boolean>
   hostsChanged?: () => void
   changed?: () => void
+  relayReconnect?: () => void
   relayTokenReady?: () => Promise<void>
 }) {
   const hostsChanged = vi.fn(options?.hostsChanged ?? (() => {}))
@@ -206,6 +218,7 @@ function createRemoteHost(options?: {
     ...(options?.account ? { account: options.account } : {}),
     ...(options?.relayPreference ? { relayPreference: options.relayPreference } : {}),
     relayTokenReady,
+    relayReconnect: options?.relayReconnect,
     openPort: () => null,
     computerLive: options?.computerLive,
     openTerminalPort: () => null,
@@ -218,6 +231,38 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+describe('online expiry snapshots', () => {
+  it('seeds a newly started server once with the latest withdrawal and no push', async () => {
+    const { host } = createRemoteHost()
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    host.adminEvent({ type: 'attention', attention: expiryMessage([item], 'en') }, null)
+    const event = { type: 'attention', attention: expiryMessage([], 'en') } as const
+    host.adminEvent(event, null)
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const status = {
+      type: 'remote-host:status',
+      status: {
+        publicKey: Buffer.alloc(32, 5).toString('base64'),
+        plainTextKey: false,
+        devices: [],
+        online: [],
+        refused: 0,
+        direct: { state: 'off' },
+        relays: [],
+      },
+    } satisfies RemoteHostToMain
+    child.emit(status)
+    child.emit(status)
+    expect(
+      child.posted.filter(
+        (m) => m.type === 'remote-host:admin-event' || m.type === 'remote-host:attention',
+      ),
+    ).toEqual([{ type: 'remote-host:admin-event', deviceId: null, event }])
+    await host.stop()
+  })
+})
 
 describe('private window ports', () => {
   it('returns an explicit denial, transfers only an authorized live window port and closes failed transfers', async () => {
@@ -283,6 +328,129 @@ describe('private window ports', () => {
     })
     await host.stop()
   })
+})
+
+it('keeps a rename when a stopped server retries its activity write after serving resumes', async () => {
+  const userDataPath = await tempFolder('device-activity-')
+  const file = join(userDataPath, 'remote', 'activity.json')
+  const devices = await DeviceStore.load(userDataPath, () => {})
+  const { id } = (await devices.add({
+    publicKey: Buffer.alloc(32, 8).toString('base64'),
+    name: 'Phone',
+    kind: 'ios',
+    model: '',
+    platform: 'iOS',
+  }))!
+  const first = await ActivityLog.load(userDataPath, () => {})
+  const load = vi.spyOn(ActivityLog, 'load').mockResolvedValueOnce(first)
+  const listeners = new Set(process.listeners('unhandledRejection'))
+  const privateKey = Buffer.alloc(32, 7).toString('base64')
+  let send!: (message: MainToRemoteHost) => void
+  const ready = Promise.withResolvers<void>()
+  const stopped = Promise.withResolvers<void>()
+  const renamed = Promise.withResolvers<boolean>()
+  const done = Promise.withResolvers<void>()
+  vi.useFakeTimers()
+  try {
+    startRemoteHost(
+      {
+        onMessage: (listener) => (send = listener),
+        send(message) {
+          if (message.type === 'remote-host:ready') ready.resolve()
+          if (message.type === 'remote-host:device-renamed') renamed.resolve(message.renamed)
+          if (message.type === 'remote-host:stop-serving') {
+            if (message.requestId === 1) stopped.resolve()
+            else done.resolve()
+          }
+        },
+      },
+      { openAgentPort: async () => null, openTerminalPort: async () => null },
+    )
+    send({
+      type: 'remote-host:init',
+      userDataPath,
+      hostName: 'Desktop',
+      platform: 'darwin',
+      locale: 'en',
+      terminal: true,
+      appVersion: '0.2.17',
+      privateKey,
+      plainTextKey: false,
+    })
+    await ready.promise
+    const unblock = blockFileWrites(file)
+    first.opened(id)
+    first.closed(id)
+    send({ type: 'remote-host:stop-serving', requestId: 1 })
+    await stopped.promise
+    // The same process stays alive for outgoing connections. Block retries at 5 and 15s.
+    await vi.advanceTimersByTimeAsync(19_000)
+    unblock()
+    send({
+      type: 'remote-host:serve',
+      privateKey,
+      plainTextKey: false,
+      direct: { enabled: false, web: false, port: null, addresses: [] },
+    })
+    send({ type: 'remote-host:rename-device', id, name: 'Office', requestId: 2 })
+    expect(await renamed.promise).toBe(true)
+    await vi.advanceTimersByTimeAsync(500)
+    await inWriteTurn(file, async () => expect(await readFile(file, 'utf8')).toContain('Office'))
+    await vi.advanceTimersByTimeAsync(15_500)
+    send({ type: 'remote-host:stop-serving', requestId: 3 })
+    await done.promise
+    const reloaded = await inWriteTurn(file, () => ActivityLog.load(userDataPath, () => {}))
+    expect(reloaded.list(id)).toMatchObject([
+      { kind: 'renamed', from: 'Phone', to: 'Office' },
+      { kind: 'connected' },
+    ])
+  } finally {
+    vi.useRealTimers()
+    clearBlockedFileWrites()
+    load.mockRestore()
+    for (const listener of process.listeners('unhandledRejection')) {
+      if (!listeners.has(listener)) process.off('unhandledRejection', listener)
+    }
+  }
+})
+
+it('recovers only unwritten local activity on exit after the server takes over', async () => {
+  const dir = await tempFolder('local-activity-')
+  const file = join(dir, 'remote', 'activity.json')
+  const devices = await DeviceStore.load(dir, () => {})
+  const { id } = (await devices.add({
+    publicKey: Buffer.alloc(32, 8).toString('base64'),
+    name: 'Phone',
+    kind: 'ios',
+    model: '',
+    platform: 'iOS',
+  }))!
+  const { host } = createRemoteHost({ devices: () => loadStoredDevices(dir, () => {}) })
+  vi.useFakeTimers()
+  try {
+    await host.setEnabled(false)
+    expect(await host.renameDevice(id, 'Desk')).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    const unblock = blockFileWrites(file)
+    expect(await host.renameDevice(id, 'Office')).toBe(true)
+    await host.setEnabled(true)
+    unblock()
+    await vi.advanceTimersByTimeAsync(1)
+    const served = await ActivityLog.load(dir, () => {})
+    served.opened(id)
+    await served.flush()
+    await vi.advanceTimersByTimeAsync(15_000)
+    await host.stop()
+    const reloaded = await ActivityLog.load(dir, () => {})
+    expect(reloaded.list(id)).toMatchObject([
+      { kind: 'connected' },
+      { kind: 'renamed', from: 'Desk', to: 'Office' },
+      { kind: 'renamed', from: 'Phone', to: 'Desk' },
+    ])
+  } finally {
+    vi.useRealTimers()
+    clearBlockedFileWrites()
+  }
 })
 
 describe('two-way pairing with remote access off', () => {
@@ -814,7 +982,8 @@ describe('RemoteHost disconnects', () => {
   })
 
   it('keeps a paired computer disconnected over a restart and lets its owner reconnect it', async () => {
-    const { host } = createRemoteHost({ hostsKnown: async () => true })
+    const relayReconnect = vi.fn()
+    const { host } = createRemoteHost({ hostsKnown: async () => true, relayReconnect })
     await host.setEnabled(false)
     await flushChanges(host)
     const fake = fakeHosts.instances.at(-1)!
@@ -845,7 +1014,9 @@ describe('RemoteHost disconnects', () => {
     expect(await host.manageSshHost(id, { kind: 'update' })).toEqual(unknown)
     expect(fake.posted.some((m) => m.type === 'remote-host:manage-ssh')).toBe(false)
 
+    expect(relayReconnect).not.toHaveBeenCalled()
     const reconnect = host.manageSshHost(id, { kind: 'reconnect' })
+    expect(relayReconnect).toHaveBeenCalledTimes(1)
     const message = fake.posted.at(-1)
     expect(message).toMatchObject({
       type: 'remote-host:manage-ssh',
@@ -863,6 +1034,24 @@ describe('RemoteHost disconnects', () => {
     report({ state: 'connecting' })
     expect(restored()).not.toHaveProperty('disconnectedHosts')
   })
+})
+
+it('retries on user request and network changes from the current host only', async () => {
+  const relayReconnect = vi.fn()
+  const { host } = createRemoteHost({ relayReconnect })
+  await host.setEnabled(true)
+  const child = fakeHosts.instances[0]!
+  host.resume()
+  expect(relayReconnect).not.toHaveBeenCalled()
+  host.retryRelay()
+  expect(relayReconnect).toHaveBeenCalledTimes(1)
+  host.resume({ retry: true })
+  expect(relayReconnect).toHaveBeenCalledTimes(2)
+  child.emit({ type: 'remote-host:network-changed' })
+  expect(relayReconnect).toHaveBeenCalledTimes(3)
+  await host.stop()
+  child.emit({ type: 'remote-host:network-changed' })
+  expect(relayReconnect).toHaveBeenCalledTimes(3)
 })
 
 describe('RemoteHost relayNodes lifecycle (#6810)', () => {
@@ -1453,6 +1642,26 @@ describe('RemoteHost host names in sync', () => {
 
     expect(hostsChanged).toHaveBeenCalledTimes(1)
     expect(seen).toEqual([[]])
+  })
+
+  it('exposes hostsReadFailed when remote access is off and hosts.json cannot be read, and clears it after retry recovers', async () => {
+    const hostsKnown = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('remote/hosts.json cannot be read'))
+      .mockResolvedValueOnce(false)
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown })
+
+    await host.setEnabled(false)
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(hostsKnown).toHaveBeenCalledTimes(2)
+    expect(host.hosts).toEqual([])
+    expect(host.hostsReadFailed).toBe(false)
+    expect(hostsChanged).toHaveBeenCalledTimes(2)
   })
 })
 

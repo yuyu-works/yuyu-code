@@ -465,11 +465,7 @@ final class SwarmSessionModel {
     let genericTitle: String
     switch entry {
     case .tool(let tool):
-      genericTitle =
-        tool.question?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? tool.permission?.questions?.first?.question.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? tool.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? fallbackTitle
+      genericTitle = SwarmPendingApproval.fallbackToolTitle(tool, fallbackTitle: fallbackTitle)
     case .deviceAccess(let e): genericTitle = e.deviceName
     case .surfaceAccess(let e): genericTitle = e.targetName
     case .fileAccess(let e):

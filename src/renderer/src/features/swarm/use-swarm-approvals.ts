@@ -11,7 +11,6 @@ import {
   type BotWorkRequestEntry,
   type PermissionOption,
   type ThreadEntry,
-  type ThreadState,
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
@@ -22,6 +21,7 @@ import {
   isEntryWaiting,
   isTruncatedRawInput,
   permissionRiskOf,
+  reconcileWaitingEntries,
 } from '@renderer/features/overview/inbox-model'
 import {
   hasMarkedHidden,
@@ -213,16 +213,6 @@ function extractEntryApproval(
   }
 }
 
-function waitingEntriesFromThread(state: ThreadState | null | undefined): ThreadEntry[] {
-  if (!state) return []
-  const out: ThreadEntry[] = []
-  for (const id of state.order) {
-    const entry = state.byId[id]
-    if (entry && isEntryWaiting(entry)) out.push(entry)
-  }
-  return out
-}
-
 function fetchMemberRequests(sessionId: string, signature: string): void {
   if (inFlightRequests.get(sessionId) === signature) return
   inFlightRequests.set(sessionId, signature)
@@ -378,9 +368,7 @@ export function useSwarmApprovals(
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
       const threadState = threadStates[i]
-      const fromThread = waitingEntriesFromThread(threadState)
-      const entries =
-        fromThread.length > 0 ? fromThread : (bucket?.entries.filter(isEntryWaiting) ?? [])
+      const entries = reconcileWaitingEntries(bucket?.entries, threadState)
       const askedAt = bucket?.askedAt ?? {}
 
       let added = 0

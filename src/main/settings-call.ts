@@ -3,6 +3,7 @@
 
 import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
+import type { Platform } from '@shared/platform'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
@@ -17,6 +18,7 @@ export interface SettingsOwner {
   marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
   desktop: boolean
+  platform?: Platform
   /** What the owner reads beyond the file; never a secret's value. */
   facts(): SettingFacts
   /** Runs before committing a change patch (e.g. disk checks or OS login-item sync). */
@@ -75,6 +77,7 @@ export function applyRemoteSettingsChange(
   patch: Record<string, unknown>,
   keys: Pick<MarketKeys, 'editedBy'>,
   deviceId: string,
+  platform: Platform,
   disabledAgentIds?: unknown,
 ): SettingsFile | Promise<SettingsFile> {
   if (disabledAgentIds !== undefined) {
@@ -85,7 +88,7 @@ export function applyRemoteSettingsChange(
     patch,
     {},
     (apply) => keys.editedBy(deviceId, apply),
-    () => assertRemoteSettingsPatchAllowed(settings.get(), patch),
+    () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
   )
 }
 
@@ -144,7 +147,8 @@ export async function answerSettingsCall(
       const { patch } = call
       const check = () => {
         if (call.remote === true && isRecord(patch)) {
-          assertRemoteSettingsPatchAllowed(owner.settings.get(), patch, t)
+          const platform = owner.desktop ? (owner.platform ?? process.platform) : undefined
+          assertRemoteSettingsPatchAllowed(owner.settings.get(), patch, platform, t)
         }
       }
       check()

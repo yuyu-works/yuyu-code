@@ -756,7 +756,7 @@ export class HostAdmin {
   }
 
   private part(file: SettingsFile): HostAdminResult<'settings.get'> {
-    const part = hostSettingsPart(file)
+    const part = hostSettingsPart(file, this.deps.platform)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
@@ -861,7 +861,7 @@ export class HostAdmin {
   }
 
   private async run(deviceId: string, method: HostAdminMethod, params: unknown): Promise<unknown> {
-    const { settings, agentFolders, platform, remote } = this.deps
+    const { settings, agentFolders, platform, remote, marketKeys } = this.deps
     const reason = settings.unread ? t('hostAdmin.settingsUnread') : settings.cannotSaveReason
     if (reason && writesHostSettings(method)) throw new AdminError('unavailable', reason)
     switch (method) {
@@ -893,12 +893,12 @@ export class HostAdmin {
         ) {
           throw invalid('Remote desktop is not supported on this host')
         }
-        assertRemoteSettingsPatchAllowed(settings.get(), record)
+        assertRemoteSettingsPatchAllowed(settings.get(), record, platform)
         const validated = validateSettingsPatch(record)
         const merged = mergeSettings(settings.get(), validated)
         const userDataPath = settings.dataPath
         await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
-        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId, targets)
+        await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
         return this.hostPart()
       }
       case 'settings.addAgent': {

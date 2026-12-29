@@ -1400,6 +1400,13 @@ private fun BotRoleEditorSheet(
 // Section 2: Model (Agent, Model, Reasoning effort, Default chat level)
 // ============================================================================
 
+internal fun botChatLevelSettingsFooter(chatLevel: BotGrantLevel?): String =
+    if (chatLevel != null) {
+        YuyuStrings.t("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+    } else {
+        YuyuStrings.t("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+    }
+
 @Composable
 private fun BotModelSettingsCard(
     hostState: HostUiState,
@@ -1435,7 +1442,7 @@ private fun BotModelSettingsCard(
 
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
-        footer = YuyuStrings.t("Direct chats start at this default permission level; dispatched project work stays within Access."),
+        footer = botChatLevelSettingsFooter(bot.chatLevel),
     ) {
         // Agent
         Box {

@@ -7,6 +7,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { shouldRepublishNotificationForLanguage } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
 import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import * as subscriptionAlerts from '../main/ets/state/SubscriptionNotices.ts';
 import * as lockRules from '../main/ets/state/SecurityLockModel.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -67,7 +68,7 @@ function phone(overrides = {}, beforeOpen = () => {}) {
     const AppStorage = { setOrCreate: (key, value) => pending.set(key, value) };
     const hilog = { info: (...args) => logged.push(args), warn: (...args) => logged.push(args) };
     const controller = run(strip(read('state/NotificationController.ets')), {
-      ...kit, ...answers, PublishedNotices, AppStorage, hilog, notificationManager: manager, canIUse: () => true,
+      ...kit, ...answers, ...subscriptionAlerts, PublishedNotices, AppStorage, hilog, notificationManager: manager, canIUse: () => true,
       util: { generateRandomUUID: () => randomUUID() },
       preferences: { getPreferencesSync() {
         beforeOpen();

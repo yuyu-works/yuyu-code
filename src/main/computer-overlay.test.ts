@@ -254,8 +254,17 @@ describe('ComputerOverlay', () => {
 
   describe('permission panel boundary', () => {
     let settings = structuredClone(DEFAULT_SETTINGS)
+    let desktop: {
+      getStatus: () => {
+        enabled: boolean
+        permissionsReady: boolean
+        permissions: { screenRecording: boolean; accessibility: boolean }
+      }
+      screenPermissionGranted: () => Promise<void>
+    } | null = null
     beforeEach(() => {
       settings = structuredClone(DEFAULT_SETTINGS)
+      desktop = null
       vi.useFakeTimers()
       vi.stubGlobal(
         'process',
@@ -265,7 +274,7 @@ describe('ComputerOverlay', () => {
         }),
       )
       mocks.monitor.mockReturnValue(mocks.stop)
-      permissionHandlers({ get: () => settings } as never, () => null)
+      permissionHandlers({ get: () => settings } as never, () => desktop as never)
     })
     afterEach(() => {
       mocks.appEmitter.emit('will-quit')
@@ -385,9 +394,17 @@ describe('ComputerOverlay', () => {
       [true, true],
       [true, false],
       [false, true],
-    ])('checks both remote switches before promising control (%s, %s)', async (remote, desktop) => {
+    ])('checks both remote switches before promising control (%s, %s)', async (remote, rdOn) => {
       settings.remote.enabled = remote
-      settings.remoteDesktop.enabled = desktop
+      settings.remoteDesktop.enabled = rdOn
+      desktop = {
+        getStatus: () => ({
+          enabled: rdOn,
+          permissionsReady: true,
+          permissions: { screenRecording: true, accessibility: true },
+        }),
+        screenPermissionGranted: vi.fn(async () => {}),
+      }
       mocks.trusted.mockReturnValue(true)
       const ready = requestMacPermission({
         permission: 'screen-recording',
@@ -401,7 +418,7 @@ describe('ComputerOverlay', () => {
       await vi.advanceTimersByTimeAsync(3400)
       expect(win.webContents.send).toHaveBeenLastCalledWith(
         PANEL.state,
-        expect.objectContaining({ stage: 'done', remoteDesktop: remote && desktop }),
+        expect.objectContaining({ stage: 'done', remoteDesktop: remote && rdOn }),
       )
     })
 

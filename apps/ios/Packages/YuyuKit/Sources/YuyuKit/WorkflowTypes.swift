@@ -304,8 +304,17 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   public var changedAt: Double?
   /// Who does each step for every task of this workflow, by step id; Auto for the rest.
   public var pins: [String: StepPick]
+  /// A newer version staged alongside an approved or edited workflow until the user approves it.
+  public struct PendingVersion: Decodable, Hashable, Sendable {
+    public var hash: String
+    public var version: String?
+    public var at: Double?
+  }
+
   /// Whether this workflow is enabled in the workflow menu; omitted by older hosts (treated as true).
   public var enabled: Bool?
+  /// Staged replacement version waiting for approval; absent on older hosts or when none is staged.
+  public var pending: PendingVersion?
 
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }

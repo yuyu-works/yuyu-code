@@ -21,13 +21,13 @@ export async function checkCommunityListingUpdate({
   scope,
   listingId,
   installedVersion,
-  name,
+  name: nameInput,
   cloudOff,
 }: {
   scope: HostScope
   listingId: string
   installedVersion: string | null
-  name: string
+  name: string | (() => string)
   cloudOff: boolean
 }): Promise<DetailUpdateCheckOutcome> {
   if (cloudOff) {
@@ -39,6 +39,7 @@ export async function checkCommunityListingUpdate({
     market.getState().loadCommunityInstalled(true),
     market.getState().loadCommunityListing(listingId, true),
   ])
+  const name = typeof nameInput === 'function' ? nameInput() : nameInput
   const state = market.getState()
   const standing = state.communityInstalled?.standings[listingId]
   const page = state.communityListings[listingId]
@@ -175,7 +176,7 @@ export async function checkInstalledMcpUpdate({
         scope,
         listingId,
         installedVersion: server.version,
-        name: installedTextOf(scope, i18n.language).server(server).name,
+        name: () => installedTextOf(scope, i18n.language).server(server).name,
         cloudOff,
       })
     }

@@ -63,7 +63,7 @@ export type UsageRequest =
   | { id: number; op: 'awaitsTurnCosts' }
   | { id: number; op: 'restoreTurnCosts'; costs: StoredCost[]; last: boolean }
   | ({ id: number; op: 'scan' } & ScanRequest)
-  | { id: number; op: 'cancel' }
+  | { id: number; op: 'cancel'; agents?: AgentId[] }
   | { id: number; op: 'removeLogs'; agentId: AgentId; includeAdded?: boolean }
   | { id: number; op: 'clearRecord' }
   | { id: number; op: 'close' }

@@ -154,4 +154,48 @@ public enum BotTargetAccessCopy {
       return t("Always let \(bot) do anything in \(target) (Full access)")
     }
   }
+
+  /// Resolved receipt metadata for a settled `bot_target_access` allow outcome.
+  public struct Receipt: Equatable, Sendable {
+    public let registered: Bool
+    public let migrated: Bool
+    public let level: BotGrantLevel?
+
+    public init(registered: Bool, migrated: Bool, level: BotGrantLevel?) {
+      self.registered = registered
+      self.migrated = migrated
+      self.level = level
+    }
+  }
+
+  /// Mirrors desktop `botTargetAccessReceipt` so legacy unchecked receipts never show a certain level.
+  public static func receipt(
+    for entry: BotTargetAccessEntry,
+    permanent: Bool,
+    level: BotGrantLevel?,
+    promotedProject: Bool = false
+  ) -> Receipt {
+    let selected = level ?? entry.level
+    let registered = permanent && (promotedProject || entry.registerProjectOnly)
+    let folder = entry.existingFolderGrantLevel
+    let computer = entry.existingComputerGrantLevel
+    let migrated = permanent && !registered && entry.requestedFolder != true && (folder != nil || computer != nil)
+    if !registered && !migrated {
+      return Receipt(registered: registered, migrated: migrated, level: selected ?? .read)
+    }
+    if entry.grantsChecked, let level {
+      return Receipt(registered: registered, migrated: migrated, level: level)
+    }
+    var known = level ?? .read
+    if let folder, folder.rank > known.rank { known = folder }
+    if let computer, computer.rank > known.rank { known = computer }
+    let fallbackRank = (entry.level ?? .full).rank
+    let uncertain =
+      (computer == nil && (folder == nil || !entry.grantsChecked) && known != .full)
+      || (level == nil && known.rank < fallbackRank)
+    return Receipt(registered: registered, migrated: migrated, level: uncertain ? nil : known)
+  }
+
+  /// Receipt label when an older host did not confirm the final grant level.
+  public static var allowedUnknownLevelLabel: String { ty("Allowed") }
 }

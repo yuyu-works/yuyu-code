@@ -3,19 +3,21 @@
 // so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
-// the repositories in there, so no program and no address that it names may be used.
+// the repositories in there, so never run a configured program or contact a remote.
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
+import { lstat, readdir, readlink } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
-import { commandFailureText, type Exec } from '../git/exec'
+import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
 import { isInside, pathKey, samePath } from '../paths'
-import type { HiddenWork, WorktreeUnsettled } from './api'
+import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
+import { remoteBranches } from './remote-branches'
+import { gitError, ok } from './stale-entries'
 import { changedFiles } from './unlisted'
 
 const LOOK_TIMEOUT_MS = 120_000
@@ -23,13 +25,22 @@ const LOOK_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 /** What moves HEAD without making a commit. */
 const MOVED_ONLY_RE = /^(?:clone|checkout|reset): |^(?:merge|pull)\b.*: Fast-forward$/
+const IN_PROGRESS = new Set([
+  'rebase-merge',
+  'rebase-apply',
+  'REBASE_HEAD',
+  'MERGE_HEAD',
+  'MERGE_AUTOSTASH',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'BISECT_START',
+  'sequencer',
+  'locked',
+])
 /** The programs git runs to compare a file. */
 const FILTER_RE = /^(?:filter\..*\.(?:clean|process)|lfs\.extension\.)/is
 /** Where git's configuration is the user's own. */
 const TRUSTED_SCOPES: ReadonlySet<string | undefined> = new Set(['system', 'global', 'command'])
-/** Of a mirror: the remote's refs replace its own. */
-const MIRROR_RE = /^\s*fetch\s*=\s*\+refs\/\*:refs\/\*\s*$/m
-
 const reviewKey = randomBytes(32)
 
 /** Bind the second confirmation to this host, removal and all the work in the warning. */
@@ -75,8 +86,10 @@ export interface WorktreeFolder {
   review?: HiddenWorkReview
   exec: Exec
   platform: Platform
-  /** The folder that is to go, by its real path. */
-  root: string
+  /** The folder that is to go, or null when only its registration remains. */
+  root: string | null
+  /** Git directories of registered worktrees whose folders are gone. */
+  missing?: readonly string[]
   /** The worktrees that `git status` was asked about, by their real paths. */
   own: readonly {
     path: string
@@ -89,21 +102,25 @@ export interface WorktreeFolder {
 
 /** Something in the folder that may be saved nowhere else, or null when it can go. */
 export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | null> {
-  const { platform, root, own, resolve, review } = at
+  const { platform, root, own, resolve, review, missing = [] } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
   /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
-  const doomedGitDirs = new Set<string>()
+  const doomedGitDirs = new Set(missing)
   /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
-  const ownGitDirs: string[] = []
+  const ownGitDirs = [...missing]
+  const inspected = new Set<string>()
   const isDotGit = (name: string): boolean =>
     (platform === 'linux' ? name : name.toLowerCase()) === '.git'
 
   // Git would fetch what a partial clone lacks, from where and how its configuration says.
   const exec: Exec = (file, args, options) =>
-    at.exec(file, args, { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'none' } })
+    at.exec(file, args, {
+      ...options,
+      env: { ...options.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_REPLACE_OBJECTS: '1' },
+    })
 
-  const git = async (cwd: string, args: readonly string[]): Promise<string> => {
+  const git = async (cwd: string, args: readonly string[], stdin?: string): Promise<string> => {
     const result = await exec(
       'git',
       [
@@ -111,7 +128,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         ...['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`],
         ...args,
       ],
-      { cwd, timeoutMs: LOOK_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES },
+      { cwd, timeoutMs: LOOK_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, stdin },
     )
     if (result.failure !== null || result.code !== 0) {
       throw new HostError('git_error', commandFailureText('git', result))
@@ -153,6 +170,15 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return false
   }
 
+  /** A clean status can hide an interrupted operation or an autostash. */
+  const readableCheckout = async (dir: string, names: string[]): Promise<boolean> => {
+    if (names.some((name) => IN_PROGRESS.has(name))) return false
+    const moves = await readRefLog(p.join(dir, 'logs', 'HEAD'))
+    if (!moves) return false
+    const head = await askGitDir(dir, 'rev-parse', '--verify', 'HEAD^{commit}')
+    return moves.at(-1)!.to === head.trim()
+  }
+
   /** What a worktree in there loses, but for the commits of a repository that goes along. */
   const lostWith = async (folder: string): Promise<WorktreeUnsettled | null> => {
     const listed = await ask(folder, 'config', '--list', '--show-scope', '--name-only', '-z')
@@ -178,15 +204,20 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       }
     }
     const { gitDir, commonDir } = await gitDirsOf(folder)
+    inspected.add(pathKey(gitDir, platform))
     if (!samePath(gitDir, commonDir, platform)) doomedGitDirs.add(gitDir)
     if (await hidesChange(folder, commonDir)) return 'uncommitted'
     const entries = await readdir(gitDir)
     if (entries.includes('locked')) return 'unknown'
     // The repository of a submodule goes along with the worktree.
     if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
-      return (await hasOwnCommits(gitDir, entries)) ? 'unpushed' : null
+      if (!(await readableCheckout(gitDir, entries))) return 'unknown'
+      const common = samePath(gitDir, commonDir, platform) ? entries : await readdir(commonDir)
+      return (await hasOwnCommits(commonDir, common)) ? 'unpushed' : null
     }
-    if (samePath(commonDir, root, platform) || isInside(commonDir, root, platform)) return null
+    if (root && (samePath(commonDir, root, platform) || isInside(commonDir, root, platform))) {
+      return null
+    }
     const saved = ['--branches', '--tags', '--remotes']
     const commits = await ask(
       folder,
@@ -200,47 +231,36 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return commits.trim() === (review ? '' : '0') ? null : 'unpushed'
   }
 
-  /**
-   * What came from the remote of a clone besides its branches, if HEAD was only moved since. The tags,
-   * when all of them came with the clone: one made there may have a commit alone. And the commit that
-   * a submodule of `own` is at, when git wrote down that it fetched it by its id from there, as it does
-   * for a pinned one that no branch has: that would keep a folder after every failed round. Git writes
-   * the same of a commit it already had, so the log has to show that none was made there. One fetched
-   * from elsewhere looks no different after `git submodule update`.
+  /** Only the gitlink at a published parent commit can vouch for a pin off all branches.
+   * A fetch by id can succeed entirely from local objects. Never use FETCH_HEAD as a receipt.
    */
-  const cameAlong = async (gitDir: string): Promise<string[]> => {
+  const publishedPin = async (gitDir: string, entries: readonly string[]): Promise<string[]> => {
+    const parent = ownGitDirs.find((dir) => isInside(gitDir, p.join(dir, 'modules'), platform))
+    if (!parent || entries.includes('commondir')) return []
     const moves = await readRefLog(p.join(gitDir, 'logs', 'HEAD'))
-    if (!moves?.[0]?.why.startsWith('clone: ')) return []
+    if (!moves?.[0]?.why.startsWith('clone: ') || moves[0].from !== null) return []
     if (!moves.every(({ why }) => MOVED_ONLY_RE.test(why))) return []
-    const known: string[] = []
-    const tags = await readdir(p.join(gitDir, 'refs', 'tags')).catch(() => null)
-    // A clone writes its log after this file. Git may have packed a tag made there since.
-    const packed = await stat(p.join(gitDir, 'packed-refs')).catch(() => null)
-    const packedAt = Math.floor((packed?.mtimeMs ?? Infinity) / 1000)
-    if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
-    if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
-      const { to } = moves.at(-1)!
-      const url = (await askGitDir(gitDir, 'ls-remote', '--get-url', 'origin')).trim()
-      // As git writes it down: without a user, a password, and slashes or `.git` at the end.
-      const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
-      const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')
-      if (fetched.split('\n').includes(`${to}\t\t'${to}' of ${from}`)) known.push(to)
+    const pin = moves.at(-1)!.to
+    if ((await askGitDir(gitDir, 'rev-parse', '--verify', 'HEAD')).trim() !== pin) return []
+    // A commit may have been made in a second checkout, then checked out here.
+    if (entries.includes('worktrees')) {
+      const linked = p.join(gitDir, 'worktrees')
+      for (const name of await readdir(linked)) {
+        const log = await readRefLog(p.join(linked, name, 'logs', 'HEAD'))
+        if (!log?.every(({ from, why }) => (!from && !why) || MOVED_ONLY_RE.test(why))) return []
+      }
     }
-    return known
-  }
-
-  /** Whether it is a mirror of its remote that nothing was put in since. */
-  const isMirror = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
-    if (!MIRROR_RE.test(await readFile(p.join(gitDir, 'config'), 'utf8'))) return false
-    if (entries.includes('worktrees') || !entries.includes('packed-refs')) return false
-    const refs = await readdir(p.join(gitDir, 'refs'), { recursive: true, withFileTypes: true })
-    if (!refs.every((entry) => entry.isDirectory())) return false
-    // A clone writes its HEAD last. Git may have packed since what was put in.
-    const [packed, head] = await Promise.all([
-      stat(p.join(gitDir, 'packed-refs')),
-      stat(p.join(gitDir, 'HEAD')),
-    ])
-    return packed.mtimeMs <= head.mtimeMs
+    const outer = (...args: string[]) => askGitDir(parent, ...args)
+    const head = (await outer('rev-parse', '--verify', 'HEAD')).trim()
+    if (!(await remoteBranches(outer, head)).length) return []
+    const name = p.relative(p.join(parent, 'modules'), gitDir).split(p.sep).join('/')
+    const key = `submodule.${name}.path`
+    const file = await outer('config', '-z', '--blob', `${head}:.gitmodules`, '--get', key)
+      .then((path) => path.split('\0')[0])
+      .catch(() => null)
+    if (!file) return []
+    const tree = await outer('--literal-pathspecs', 'ls-tree', '-z', head, '--', file)
+    return tree === `160000 commit ${pin}\t${file}\0` ? [pin] : []
   }
 
   /** Whether it is a fixture that the repository around it keeps, whose files git compared. */
@@ -252,24 +272,120 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return (await git(around, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true'
   }
 
+  /** Only a bare mirror without linked checkouts can be replaced by a cache refresh. */
+  const cacheConfig = async (dir: string, names: readonly string[]) => {
+    const raw = await askGitDir(dir, 'config', '--local', '--no-includes', '-z', '--list')
+    const values = new Map<string, string>()
+    for (const entry of raw.split('\0')) {
+      const split = entry.indexOf('\n')
+      const key = split < 0 ? entry : entry.slice(0, split)
+      // Require an unambiguous value, including for the checkout's origin.
+      values.set(key, split < 0 || values.has(key) ? '' : entry.slice(split + 1))
+    }
+    const mirror =
+      !names.includes('worktrees') &&
+      values.get('core.bare') === 'true' &&
+      [...values].some(([key, value]) => {
+        const remote = /^(remote\..+)\.mirror$/.exec(key)?.[1]
+        return remote && value === 'true' && values.get(`${remote}.fetch`) === '+refs/*:refs/*'
+      })
+    return { mirror, origin: values.get('remote.origin.url') }
+  }
+
+  /** A shared checkout may be pinned to a tag off every branch in its local mirror. */
+  const localMirror = async (folder: string, origin: string): Promise<string | null> => {
+    if (!root || origin !== origin.trim() || /^[\\/]{2}/.test(origin)) return null
+    if (!p.isAbsolute(origin) && origin.includes(':')) return null
+    if (!isInside(p.resolve(folder, origin), root, platform)) return null
+    const dir = await resolve(folder, origin)
+    if (!isInside(dir, root, platform)) return null
+    const names = await readdir(dir).catch(() => null)
+    if (!names || names.includes('commondir')) return null
+    if (!['HEAD', 'objects', 'refs', 'config'].every((name) => names.includes(name))) return null
+    for (const file of ['alternates', 'http-alternates']) {
+      const target = p.join(dir, 'objects', 'info', file)
+      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return null
+    }
+    return (await cacheConfig(dir, names)).mirror ? dir : null
+  }
+
+  /** Check objects in one batch, including detached commits and those left only in a reflog. */
+  const missingFromMirror = async (gitDir: string, source: string): Promise<boolean> => {
+    const commits = await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')
+    if (review) review.record([gitDir, commits])
+    const check = '--batch-check=%(objectname) %(objecttype)'
+    const copies = await git(
+      source,
+      ['--git-dir=.', '--work-tree=.', 'cat-file', check, '--buffer'],
+      commits,
+    )
+    // A missing object produces an "<id> missing" line instead of "<id> commit".
+    return copies !== commits.replaceAll('\n', ' commit\n')
+  }
+
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
-    if ((await isTracked(gitDir)) || (await isMirror(gitDir, entries))) return false
-    const known = ['--remotes', ...(await cameAlong(gitDir))]
+    const module = [...doomedGitDirs].some((dir) =>
+      isInside(gitDir, p.join(dir, 'modules'), platform),
+    )
+    if (!module && (await isTracked(gitDir))) return false
+    if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
+      const { mirror, origin } = await cacheConfig(gitDir, entries)
+      if (mirror) return false
+      if (origin && isDotGit(p.basename(gitDir))) {
+        const source = await localMirror(p.dirname(gitDir), origin)
+        if (source) return missingFromMirror(gitDir, source)
+      }
+    }
+    const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
+    known.push(...(await publishedPin(gitDir, entries)))
     const commits = await askGitDir(
       gitDir,
       'rev-list',
       ...(review ? [] : ['--count']),
       '--all',
+      // A reset may leave the last copy in any linked checkout's HEAD reflog.
+      ...(module ? ['--reflog'] : []),
       '--not',
       ...known,
+      '--', // The loose refs are also files in this working directory.
     )
     if (review) review.record([gitDir, commits])
     return commits.trim() !== (review ? '' : '0')
   }
 
-  const look = async (folder: string): Promise<HiddenWork | null> => {
+  /** A missing checkout cannot account for a linked worktree's index or pending operations. */
+  const incomplete = async (dir: string, names: string[]): Promise<boolean> => {
+    if (!names.includes('config')) return true
+    if (names.includes('worktrees')) {
+      const linked = p.join(dir, 'worktrees')
+      for (const name of await readdir(linked)) {
+        if (!inspected.has(pathKey(p.join(linked, name), platform))) return true
+      }
+    }
+    if (inspected.has(pathKey(dir, platform))) return false
+    const parent = ownGitDirs.find((at) => isInside(dir, p.join(at, 'modules'), platform))
+    if (!parent || missing.includes(parent)) return false
+    // A registered module with no checkout may have been deinitialized. A removed gitlink
+    // no longer has an entry in the parent's committed .gitmodules.
+    const name = p.relative(p.join(parent, 'modules'), dir).split(p.sep).join('/')
+    const files = await askGitDir(parent, 'ls-tree', '-z', 'HEAD', '--', '.gitmodules')
+    if (!files) return false
+    const keys = await askGitDir(
+      parent,
+      'config',
+      '-z',
+      '--name-only',
+      '--blob',
+      'HEAD:.gitmodules',
+      '--list',
+    )
+    return keys.split('\0').includes(`submodule.${name}.path`)
+  }
+
+  const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
     const inside: string[] = []
+    let group: boolean
     try {
       const entries = await readdir(folder, { withFileTypes: true })
       const names = entries.map((entry) => entry.name)
@@ -281,19 +397,32 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         }
       }
       const isRepository = ['HEAD', 'objects', 'refs'].every((name) => names.includes(name))
+      // Between modules/ and a repository there can be path components, never loose files.
+      group = modules && !isRepository
+      if (group && entries.some((entry) => !entry.isDirectory())) {
+        return { path: folder, reason: 'unknown' }
+      }
+      if (modules && isRepository && !(await readableCheckout(folder, names))) {
+        return { path: folder, reason: 'unknown' }
+      }
       if (isRepository && (await hasOwnCommits(folder, names))) {
         const place = isDotGit(p.basename(folder)) ? p.dirname(folder) : folder
         if (!review) return { path: place, reason: 'unpushed' }
         review.add({ path: place, reason: 'unpushed' })
+      } else if (modules && isRepository && (await incomplete(folder, names))) {
+        return { path: folder, reason: 'unknown' }
       }
       for (const entry of entries) {
+        if (modules && entry.name === 'modules' && !entry.isDirectory()) {
+          return { path: folder, reason: 'unknown' }
+        }
         if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
       }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }
     }
     for (const next of inside) {
-      const found = await look(next)
+      const found = await look(next, group || (modules && p.basename(next) === 'modules'))
       if (found !== null) return found
     }
     return null
@@ -310,16 +439,59 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       return { path: folder, reason: 'unknown', cause: messageOf(error) }
     }
   }
-  const found = await look(root)
+  const found = root === null ? null : await look(root)
   if (found !== null) return found
   // A submodule that has lost its folder still has its repository there.
   for (const gitDir of doomedGitDirs) {
     const modules = p.join(gitDir, 'modules')
-    const isThere = await stat(modules).catch(({ code }) => code !== 'ENOENT')
-    const left = isThere ? await look(modules) : null
+    const info = await lstat(modules).catch(({ code }) => (code === 'ENOENT' ? null : undefined))
+    if (info === null) continue
+    if (!info || !info.isDirectory()) return { path: modules, reason: 'unknown' }
+    const left = await look(modules, true)
     if (left !== null) return left
   }
   return review?.first ?? null
+}
+
+/**
+ * Git requires force even for a clean worktree with submodules. Only an unattended discard
+ * of a published checkout can use it, after another check of the modules and working files.
+ */
+export async function cleanSubmodules(
+  options: RemoveWorktreeOptions,
+  head: string | null,
+  gitDir: string,
+  git: (args: string[]) => Promise<ExecResult>,
+  check: () => Promise<void>,
+): Promise<boolean> {
+  if (
+    options.branch !== 'discard' ||
+    options.confirmed ||
+    options.onlySettled ||
+    !options.checkHiddenWork ||
+    !head ||
+    head !== options.expected.head ||
+    head !== options.expected.checkout
+  ) {
+    return false
+  }
+  const names = await readdir(gitDir)
+  if (!names.includes('modules') || names.some((name) => IN_PROGRESS.has(name))) return false
+  const ask = async (...args: string[]) => {
+    const result = await git(['--no-replace-objects', ...args])
+    if (!ok(result)) throw gitError(`git ${args[0]}`, result)
+    return result.stdout
+  }
+  if (!(await remoteBranches(ask, head)).length) return false
+  await check()
+  const status = await ask(
+    'status',
+    '--porcelain',
+    '-z',
+    '--untracked-files=all',
+    '--ignore-submodules=none',
+  )
+  return status === '' && (await ask('rev-parse', '--verify', 'HEAD')).trim() === head
 }
 
 function messageOf(error: unknown): string {

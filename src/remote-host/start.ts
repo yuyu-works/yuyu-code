@@ -104,8 +104,9 @@ import {
 } from '@shared/settings'
 import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
-import { ActivityLog } from './activity'
+import { ActivityLog, type PendingActivity } from './activity'
 import { HostClient } from './client'
+import { onNetworkChange } from './network-print'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import {
   bridgeRemoteDesktopDataLane,
@@ -405,6 +406,7 @@ export function startRemoteHost(
   let init: Init | null = null
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
+  let pendingActivity: PendingActivity = []
   let client: HostClient | null = null
   let clientDeviceId: string | null = null
   let rtcFactory: RtcFactory | null = null
@@ -448,6 +450,9 @@ export function startRemoteHost(
   let relayRegions: string[] | null = null
   let relayPreference = 'auto'
   let relayToken: string | null = null
+  const stopNetworkChanges = onNetworkChange(() => {
+    if (relayToken) send({ type: 'remote-host:network-changed' })
+  })
   let relayOnlyToken: string | null = null
   let nodeTokens: NodeTokens = {}
   let officialOnly = false
@@ -1023,6 +1028,8 @@ export function startRemoteHost(
       // What a run before was sent and nobody claimed.
       clearUploads(uploads),
     ])
+    activity.resume(pendingActivity)
+    pendingActivity = []
     const publicKey = Buffer.from(staticKey.publicKey).toString('base64')
     const relayKey = options.relayKey
       ? await importRelayKey(Buffer.from(options.relayKey, 'base64'))
@@ -1380,7 +1387,10 @@ export function startRemoteHost(
     }
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)
-    if (present !== null) notifications?.setPresent(present)
+    if (present !== null) {
+      server.expiryEvents.setPresent(present)
+      notifications?.setPresent(present)
+    }
     const officialSwitch = new RelaySwitch(() => {
       if (stopped || !relayKey || !relayId || !relayUrl) return null
       const mainRelayOrigin = relayOrigin(relayUrl)
@@ -1801,6 +1811,7 @@ export function startRemoteHost(
     current.direct.stop()
     current.loopback?.stop()
     await Promise.all([current.server.stop(reason), current.relayMoves])
+    pendingActivity = current.server.options.activity.pending
     notifyRelayNodes()
     return null
   }
@@ -2882,7 +2893,10 @@ export function startRemoteHost(
         if (typeof message.present === 'boolean') {
           const now = message.present
           present = now
-          withServing(({ notifications }) => notifications?.setPresent(now))
+          withServing(({ server, notifications }) => {
+            server.expiryEvents.setPresent(now)
+            notifications?.setPresent(now)
+          })
         }
         break
       case 'remote-host:client-pace':
@@ -3131,6 +3145,7 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:shutdown': {
+        stopNetworkChanges()
         daemonEpoch = null
         for (const grant of grants.values()) grant.finish({ ok: false, reason: 'failed' })
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
@@ -3148,7 +3163,15 @@ export function startRemoteHost(
           remoteBridge.dispose()
           finishNodeRefresh?.()
           const kept = regions?.stop()
-          const stopped = serving.then((current) => stopServing(current, reason))
+          const stopped = serving.then(async (current) => {
+            if (!current && pendingActivity.length) {
+              // Main has released the files. Try once more before the process exits.
+              const last = await ActivityLog.load(init!.userDataPath, log).catch(() => null)
+              last?.resume(pendingActivity)
+              await last?.release()
+            }
+            return stopServing(current, reason)
+          })
           serving = stopped
           await Promise.all([transferJobs.stop(), fileTransfer.close()])
           await Promise.all([stopped, client?.stop(), kept, pluginStreamBus.dispose()])

@@ -210,6 +210,10 @@ export struct BotSettingsPage {
   @State handleDraft: string = '';
   @State descDraft: string = '';
   @State savingIdentity: boolean = false;
+  private identityBaseName?: string;
+  private identityBaseHandle?: string;
+  private identityBaseDesc?: string;
+  private identitySaveGen: number = 0;
 
   @State roleEditorOpen: boolean = false;
   @State roleEditMode: boolean = false;
@@ -275,9 +279,19 @@ export struct BotSettingsPage {
   // A native alert can disappear with its page without delivering a button event.
   private cancelSshConfirmation?: () => void;
 
+  private clearIdentityBase(): void {
+    this.identityBaseName = undefined;
+    this.identityBaseHandle = undefined;
+    this.identityBaseDesc = undefined;
+  }
+
   private cancelPendingConfirmation(): void {
     this.cancelSshConfirmation?.();
     this.cancelSshConfirmation = undefined;
+    this.identitySaveGen++;
+    this.identitySheetOpen = false;
+    this.savingIdentity = false;
+    this.clearIdentityBase();
   }
 
   aboutToDisappear(): void {
@@ -446,9 +460,43 @@ export struct BotSettingsPage {
   }
 
   private syncIdentityDrafts(b: BotView): void {
-    this.nameDraft = b.name;
-    this.handleDraft = b.handle;
-    this.descDraft = b.description;
+    const name = b.name ?? '';
+    const handle = b.handle ?? '';
+    const desc = b.description ?? '';
+    this.nameDraft = name;
+    this.handleDraft = handle;
+    this.descDraft = desc;
+    this.identityBaseName = name.trim();
+    this.identityBaseHandle = sanitizeBotHandleInput(handle);
+    this.identityBaseDesc = desc.trim();
+  }
+
+  private buildIdentityChanges(b: BotView): BotChanges | undefined {
+    const trimmedName = (this.nameDraft ?? '').trim();
+    if (trimmedName.length === 0) return undefined;
+    const changes: BotChanges = {};
+    let changed = false;
+    const currentName = (b.name ?? '').trim();
+    const baseName = this.identityBaseName ?? currentName;
+    if (trimmedName !== baseName && trimmedName !== currentName) {
+      changes.name = trimmedName;
+      changed = true;
+    }
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    const currentHandle = sanitizeBotHandleInput(b.handle ?? '');
+    const baseHandle = this.identityBaseHandle ?? currentHandle;
+    if (cleanHandle.length > 0 && cleanHandle !== baseHandle && cleanHandle !== currentHandle) {
+      changes.handle = cleanHandle;
+      changed = true;
+    }
+    const trimmedDesc = (this.descDraft ?? '').trim();
+    const currentDesc = (b.description ?? '').trim();
+    const baseDesc = this.identityBaseDesc ?? currentDesc;
+    if (trimmedDesc !== baseDesc && trimmedDesc !== currentDesc) {
+      changes.description = trimmedDesc;
+      changed = true;
+    }
+    return changed ? changes : undefined;
   }
 
   private personalCopy(): YuyuPersonalAgentCopy {
@@ -664,21 +712,32 @@ export struct BotSettingsPage {
   private async saveIdentity(): Promise<void> {
     const b = this.bot();
     if (b === undefined || !this.online() || this.savingIdentity) return;
-    const trimmedName = this.nameDraft.trim();
-    if (trimmedName.length === 0) return;
+    if (this.nameDraft.trim().length === 0) return;
+    const changes = this.buildIdentityChanges(b);
+    if (changes === undefined) {
+      this.identitySheetOpen = false;
+      this.clearIdentityBase();
+      return;
+    }
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const saveGen = ++this.identitySaveGen;
     this.savingIdentity = true;
     try {
-      await this.store.updateBot(this.hostId, this.botId, {
-        name: trimmedName,
-        handle: sanitizeBotHandleInput(this.handleDraft),
-        description: this.descDraft.trim(),
-      });
-      this.identitySheetOpen = false;
-      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      await this.store.updateBot(hostId, botId, changes);
+      if (!this.closed && saveGen === this.identitySaveGen && this.hostId === hostId && this.botId === botId) {
+        this.identitySheetOpen = false;
+        this.clearIdentityBase();
+        this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      }
     } catch (error) {
-      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
+      if (!this.closed && saveGen === this.identitySaveGen) {
+        this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
+      }
     } finally {
-      this.savingIdentity = false;
+      if (saveGen === this.identitySaveGen) {
+        this.savingIdentity = false;
+      }
     }
   }
 

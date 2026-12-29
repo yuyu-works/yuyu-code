@@ -7500,7 +7500,11 @@ export class AgentManager {
             : keptRaw
       if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
-      if (slot.def.id === 'antigravity' && kept.length > 0) {
+      const keptBalances =
+        !officialDisabled && this.usageLimits.hasLimits(agentId) ? (entry.balances ?? []) : []
+      if (keptBalances.length !== (entry.balances?.length ?? 0)) pruned = true
+      slot.balances = keptBalances
+      if (slot.def.id === 'antigravity' && (kept.length > 0 || keptBalances.length > 0)) {
         // Carry over the latest persisted reading timestamp so app restarts honor the cooldown.
         slot.limitsReadAt = Math.max(0, ...kept.map((limit) => limit.observedAt))
         if (entry.usageRefusedAt !== undefined) {
@@ -7508,10 +7512,6 @@ export class AgentManager {
           slot.agyRegionRefusedAt = entry.usageRefusedAt
         }
       }
-      const keptBalances =
-        !officialDisabled && this.usageLimits.hasLimits(agentId) ? (entry.balances ?? []) : []
-      if (keptBalances.length !== (entry.balances?.length ?? 0)) pruned = true
-      slot.balances = keptBalances
       this.resetCodexCreditsTracking(slot)
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true

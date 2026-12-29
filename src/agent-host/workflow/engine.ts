@@ -3808,6 +3808,7 @@ export class TaskEngine implements TaskSessionHooks {
             branch: string
             text: string
             laneBase: string | null
+            into: string[]
             repositoryBases: LaneRepositoryBase[] | undefined
             parentWorktree: WorktreeRecord | null
           } => {
@@ -3838,6 +3839,7 @@ export class TaskEngine implements TaskSessionHooks {
           branch,
           text,
           laneBase: lane.base,
+          into: this.branches.targets(task, lane),
           repositoryBases: structuredClone(lane.repositoryBases),
           parentWorktree: parent.worktree ? structuredClone(parent.worktree) : null,
         }
@@ -3896,7 +3898,7 @@ export class TaskEngine implements TaskSessionHooks {
     })
 
     if (!attached) {
-      const target = { projectPath: plan.projectPath, record: createdWorktree, into: [] }
+      const target = { projectPath: plan.projectPath, record: createdWorktree, into: plan.into }
       const result = await worktrees.remove(target, 'delete')
       if (!result.removed) {
         this.deps.log('warn', `Kept a cancelled lane worktree at ${createdWorktree.path}`)

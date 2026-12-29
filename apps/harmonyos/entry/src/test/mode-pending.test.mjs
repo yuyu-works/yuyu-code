@@ -1883,3 +1883,61 @@ test('Bot grant edits wait for the previous receipt before using the next grant 
   assert.deepEqual(writes, [[second], []]);
   assert.equal(lock.prompts, 0);
 });
+
+
+test('#2334: BotSettingsPage.saveIdentity sends only fields modified by the user', async () => {
+  const lock = gate();
+  const sent = [];
+  const toasts = [];
+  const bot = { id: 'bot', name: 'Helper', handle: 'helper', description: 'Original' };
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true,
+      botById: () => bot,
+      showToast: (...args) => toasts.push(args),
+      updateBot: async (...args) => sent.push(args),
+    },
+  }, {
+    sanitizeBotHandleInput: kit.sanitizeBotHandleInput,
+    friendlyErrorWords: (e) => String(e),
+  });
+
+  // Open identity editor, then another device updates handle and description before Save.
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  bot.handle = 'updated_elsewhere';
+  bot.description = 'Updated elsewhere';
+
+  // User only changed nameDraft: handle and description must be omitted.
+  page.nameDraft = 'Helper Two';
+  await page.saveIdentity();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0][2], { name: 'Helper Two' });
+  assert.equal(page.identitySheetOpen, false);
+
+  // Opening again and clicking Save without changes makes no RPC and closes the sheet.
+  bot.name = 'Helper Two';
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  await page.saveIdentity();
+  assert.equal(sent.length, 1);
+  assert.equal(page.identitySheetOpen, false);
+
+  // Clearing handleDraft while changing name omits empty handle so host validation does not fail.
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  page.nameDraft = 'Helper Three';
+  page.handleDraft = '';
+  await page.saveIdentity();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1][2], { name: 'Helper Three' });
+
+  // Explicitly clearing a non-empty description sends only description: ''.
+  bot.name = 'Helper Three';
+  page.syncIdentityDrafts(bot);
+  page.identitySheetOpen = true;
+  page.descDraft = '   ';
+  await page.saveIdentity();
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[2][2], { description: '' });
+});

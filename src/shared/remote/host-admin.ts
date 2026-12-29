@@ -2,7 +2,8 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
-import { PRIVACY_SCREEN } from '../yuyu/features'
+import type { Platform } from '../platform'
+import { offersPrivacyScreen } from '../remote-desktop-privacy'
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
@@ -389,7 +390,7 @@ function pick(value: object, keys: readonly string[], kept: boolean): Record<str
 }
 
 /** The host's part of a settings file. */
-export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
+export function hostSettingsPart(file: SettingsFile, platform?: Platform): HostSettingsPart {
   const part: Record<string, unknown> = {}
   for (const [section, keys] of [
     ...Object.entries(HOST_SETTING_KEYS),
@@ -398,7 +399,7 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     const rawValue = file[section]
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
-    if (section === 'remoteDesktop' && !PRIVACY_SCREEN) {
+    if (section === 'remoteDesktop' && !offersPrivacyScreen(platform)) {
       part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
     } else if (keys === 'all') {
       part[section] = structuredClone(value)
@@ -663,6 +664,7 @@ type RemoteSettingsMessage =
 export function assertRemoteSettingsPatchAllowed(
   current: SettingsFile,
   patch: Record<string, unknown>,
+  platform?: Platform,
   translate?: (key: RemoteSettingsMessage) => string,
 ): void {
   const deny = (fallback: string, key: RemoteSettingsMessage = 'hostAdmin.settingLocalOnly') => {
@@ -678,7 +680,10 @@ export function assertRemoteSettingsPatchAllowed(
       deny('Clipboard sharing can only be enabled locally on the host computer')
     }
     const disablesPrivacy = rdPatch.privacyScreen === false && current.remoteDesktop.privacyScreen
-    if (!PRIVACY_SCREEN && ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)) {
+    if (
+      !offersPrivacyScreen(platform) &&
+      ('privacyScreen' in rdPatch || 'privacyLook' in rdPatch)
+    ) {
       deny(
         'Privacy screen settings are unavailable',
         disablesPrivacy ? 'hostAdmin.privacyLocalOnly' : 'hostAdmin.privacyUnavailable',
@@ -1680,6 +1685,20 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'inbox.changed': true,
   'sync.changed': true,
   attention: true,
+}
+
+/** Only a snapshot addressed to every owner can be replayed to a later connection. */
+export function isExpiryBroadcast(
+  event: HostAdminEvent,
+  deviceId: string | null,
+  except?: string,
+): boolean {
+  return (
+    deviceId === null &&
+    except === undefined &&
+    event.type === 'attention' &&
+    event.attention?.kind === 'subscription-expiry'
+  )
 }
 
 export function isHostAdminEvent(event: { type?: unknown }): event is HostAdminEvent {

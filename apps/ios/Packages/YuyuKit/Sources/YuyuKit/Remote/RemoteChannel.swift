@@ -5272,7 +5272,7 @@ public actor RemoteChannel: HostChannel {
   private static func text(_ key: String.LocalizationValue) -> String { t(key) }
 
   private static var offline: HostRequestError {
-    HostRequestError(code: "offline", message: text("The host is offline."))
+    HostRequestError(code: "offline", message: text("The host is offline."), unsentLocally: true)
   }
 
   private static var dropped: HostRequestError {
