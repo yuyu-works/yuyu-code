@@ -21,7 +21,7 @@ import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import { hidesText, markHidden } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
-import { isSessionGrantOption } from '@shared/permission-modes'
+import { isSessionGrantOption, KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
@@ -556,6 +556,15 @@ function planSignature(
   return { version, digest }
 }
 
+function lastingRule(option: PendingPermission['options'][number]): string | null {
+  const rule = ruleText(option.ruleMeta, locale())
+  if (rule) return rule
+  if (option.nameTemplate?.key === 'codex.approval.allowSession') {
+    return worded(option.name, option.nameTemplate)
+  }
+  return option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID ? (option.description ?? null) : null
+}
+
 function optionScopeOf(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 32)
 }
@@ -878,7 +887,7 @@ function buildRequest(
       const bindOnce =
         !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
       const lasting = choices.find((option) => option.kind === 'allow_always')
-      const rule = !permission.plan && lasting ? ruleText(lasting.ruleMeta, locale()) : null
+      const rule = !permission.plan && lasting ? lastingRule(lasting) : null
       const options = choices.map((option, i) => {
         const optionScope =
           (bindOnce && option.kind === 'allow_once') || (rule && option === lasting)
