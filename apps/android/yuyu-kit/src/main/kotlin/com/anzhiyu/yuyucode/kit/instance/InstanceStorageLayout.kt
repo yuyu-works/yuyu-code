@@ -207,6 +207,7 @@ class InstanceRegistryStore(
 ) {
     private val lock = Any()
     private val _state: MutableStateFlow<InstanceRegistryState>
+    private val recordedRequests = mutableMapOf<String, Long>()
     private var unreadable: Boolean
 
     val state: StateFlow<InstanceRegistryState>
@@ -333,9 +334,14 @@ class InstanceRegistryStore(
             diskCorrupt = false,
         )
         persist(next)
+        // An outstanding read of a previous registration cannot update this one.
+        recordedRequests[merged.key] = InstanceDiscoveryClient.nextRequestNumber()
         _state.value = next
         merged
     }
+
+    fun recordAnswer(instanceKey: String, discovery: InstanceDiscovery, nowMs: Long): ServerInstance? =
+        recordAnswer(instanceKey, InstanceDiscoveryResult.Success(discovery), nowMs)
 
     /**
      * Takes in what the server behind [instanceKey] answered at [nowMs]. Hearing from a server is no
@@ -344,15 +350,18 @@ class InstanceRegistryStore(
      *
      * @throws InstanceIdentityMismatchException when another installation answers at its address.
      */
-    fun recordAnswer(instanceKey: String, discovery: InstanceDiscovery, nowMs: Long): ServerInstance? =
+    fun recordAnswer(instanceKey: String, answer: InstanceDiscoveryResult.Success, nowMs: Long): ServerInstance? =
         synchronized(lock) {
             val current = _state.value
             val known = current.instances.firstOrNull { it.key == instanceKey && !it.isOfficial }
                 ?: return@synchronized null
+            val discovery = answer.discovery
             if (discovery.instanceId != known.instanceId) {
                 throw InstanceIdentityMismatchException(known.origin, known.instanceId, discovery.instanceId)
             }
             if (discovery.mode != InstanceMode.SELF_HOSTED) return@synchronized null
+            // The monitor and sign-in can finish in either order, even at the same policy version.
+            if (answer.requestNumber <= (recordedRequests[instanceKey] ?: 0L)) return@synchronized known
             val updated = known.copy(
                 name = discovery.name,
                 mode = discovery.mode,
@@ -364,6 +373,7 @@ class InstanceRegistryStore(
                 instances = current.instances.map { if (it.key == instanceKey) updated else it },
             )
             persist(next)
+            recordedRequests[instanceKey] = answer.requestNumber
             _state.value = next
             updated
         }
@@ -414,6 +424,7 @@ class InstanceRegistryStore(
             diskCorrupt = false,
         )
         persist(next)
+        recordedRequests.remove(instanceKey)
         _state.value = next
         removed
     }

@@ -475,9 +475,10 @@ class InstanceManager(
             discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
             onSignInDiscovery = { answer ->
                 val saved = withContext(Dispatchers.IO) {
-                    registry.recordAnswer(immutableInstance.key, answer, nowMs())
+                    checkNotNull(registry.recordAnswer(immutableInstance.key, answer, nowMs()))
                 }
-                onSignInPolicy(checkNotNull(saved).key)
+                onSignInPolicy(saved.key)
+                checkNotNull(saved.discovery)
             },
             company = stores.companySession,
             log = log,

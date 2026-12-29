@@ -169,7 +169,7 @@ class YuyuAccount(
     private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val companyAllowsCloudVoice: () -> Boolean = { false },
-    private val onSignInDiscovery: suspend (InstanceDiscovery) -> Unit = {},
+    private val onSignInDiscovery: suspend (InstanceDiscoveryResult.Success) -> InstanceDiscovery = { it.discovery },
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -510,8 +510,8 @@ class YuyuAccount(
      */
     private suspend fun askServer(trying: Attempt): SignInFailure? {
         val company = company ?: return null
-        val server = when (val answer = discover?.invoke() ?: return null) {
-            is InstanceDiscoveryResult.Success -> answer.discovery
+        val verified = when (val answer = discover?.invoke() ?: return null) {
+            is InstanceDiscoveryResult.Success -> answer
             is InstanceDiscoveryResult.CertificateChanged -> return SignInFailure.CERTIFICATE_CHANGED
             is InstanceDiscoveryResult.NetworkError ->
                 return if (answer.cause is InstanceEgressBlockedException) SignInFailure.POLICY_BLOCKED else SignInFailure.NETWORK
@@ -520,10 +520,10 @@ class YuyuAccount(
             InstanceDiscoveryResult.RedirectRejected,
             -> return SignInFailure.SERVER_ERROR
         }
-        if (server.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
+        if (verified.discovery.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
         // A browser callback can outlive this process. Keep the verified policy before opening it.
         if (mutex.withLock { attempt !== trying }) return null
-        onSignInDiscovery(server)
+        val server = onSignInDiscovery(verified)
         if (!canSignIn()) return SignInFailure.POLICY_BLOCKED
         if (server.renewsSignIns && service.proofInstanceId != null) {
             // Without a safe place for a key there is none, and the server gives access for a few minutes only.

@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.android.share.discard
 import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
 import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
@@ -15,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgress
 import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
@@ -475,12 +477,84 @@ class InstanceManagerTest {
             val response = discovery(origin, null).dropLast(1) +
                 ""","policy":{"policyVersion":2,"allowedRelayOrigins":["https://current.example"]}}"""
             thread(isDaemon = true) { server.accept().use { it.answer(response) } }
-            leaveInBrowser(manager, saved, origin)
+            withTimeout(20_000) { leaveInBrowser(manager, saved, origin) }
             val latest = checkNotNull(manager.registry.findByKey(saved.key))
             assertEquals(listOf("https://current.example"), latest.discovery?.policy?.allowedRelayOrigins)
             assertTrue(manager.registry.activeInstance.isOfficial)
             val restored = startApp(context, Vaults(context)).registry.findByKey(saved.key)
             assertEquals(latest.discovery?.policy, restored?.discovery?.policy)
+        }
+    }
+
+    @Test
+    fun `a late answer from either sign-in or monitoring cannot restore an older relay list`(@TempDir root: File) = runBlocking {
+        for (loginFirst in listOf(false, true)) withTimeout(20_000) {
+            ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+                server.soTimeout = 10_000
+                val context = DeviceContext(File(root, "login-first-$loginFirst"))
+                val manager = startApp(context, Vaults(context))
+                val origin = "http://127.0.0.1:${server.localPort}"
+                val saved = manager.save(company(InstancePolicyDocument(), origin))
+                val account = manager.createScope(saved).account
+                fun response(first: Boolean): String {
+                    val relay = if (first) "former" else "current"
+                    return discovery(origin, null).dropLast(1) +
+                        ""","policy":{"policyVersion":2,"allowedRelayOrigins":["https://$relay.example"]}}"""
+                }
+                val checking = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val recorded = CompletableDeferred<Unit>()
+                val monitor = CompanyServerMonitor(
+                    scope = this,
+                    isDeviceOnline = { true },
+                    discover = {
+                        InstanceDiscoveryClient.fetch(origin) {
+                            checking.complete(Unit)
+                            if (!loginFirst) release.await()
+                            AccountHttpResponse(200, response(!loginFirst).toByteArray())
+                        }
+                    },
+                    probe = { error("Unexpected certificate probe") },
+                    record = { target, answer ->
+                        manager.registry.recordAnswer(target.key, answer, System.currentTimeMillis())
+                        recorded.complete(Unit)
+                    },
+                    onCertificateChanged = {},
+                    renewSignIn = {},
+                    onAnswered = { null },
+                    teams = TeamReads {},
+                )
+                monitor.follow(saved)
+                try {
+                    if (!loginFirst) {
+                        monitor.setInFront(true)
+                        checking.await()
+                    }
+                    val opened = async(Dispatchers.IO) {
+                        var shown = false
+                        account.signIn {
+                            shown = true
+                            throw SignInCancelledException()
+                        }
+                        shown
+                    }
+                    withContext(Dispatchers.IO) { server.accept() }.use { login ->
+                        if (loginFirst) {
+                            monitor.setInFront(true)
+                            recorded.await()
+                        }
+                        withContext(Dispatchers.IO) { login.answer(response(loginFirst)) }
+                    }
+                    assertTrue(opened.await())
+                    release.complete(Unit)
+                    recorded.await()
+                    val restored = InstanceRegistryStore(File(context.filesDir, InstanceManager.REGISTRY_FILENAME))
+                    val answer = checkNotNull(restored.findByKey(saved.key))
+                    assertEquals(listOf("https://current.example"), answer.discovery?.policy?.allowedRelayOrigins)
+                } finally {
+                    monitor.setInFront(false)
+                }
+            }
         }
     }
 
