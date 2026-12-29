@@ -371,6 +371,18 @@ test('copy, Markdown export, find, and previews strip ui fences and settings', (
   assert.ok(!lastMsg.includes('```ui'));
 });
 
+test('visible card tables keep inline recommendations and chart events', () => {
+  for (const [type, source, label] of [
+    ['choice', '| Option | Why |\n|---|---|\n| Redirect (recommended) | Safe |', 'Redirect (recommended)'],
+    ['choice', '| Option | Why |\n|---|---|\n| Redirect | 推荐：避免失效 |', '推荐：避免失效'],
+    ['compare', '| Redis (recommended) | Cookie |\n|---|---|\n| yes | no |', 'Redis (recommended)'],
+    ['chart', 'kind: line\n| Day | Visits |\n|---|---|\n| Tue (outage) | 0 |', 'Tue (outage)'],
+  ]) {
+    const blocks = parseMarkdown(['```ui ' + type, source, '```'].join('\n'));
+    assert.ok(blocks.find(b => b.kind === 'table').rows.flat(2).some(span => span.text === label), label);
+  }
+});
+
 test('reply card cells keep numbered filenames and decimal labels', () => {
   const body = '| File | Caption |\n|---|---|\n| 1.png | A |\n| 2.png | B |';
   assert.deepEqual(ReplyCard.parse('gallery', body, true).galleryItems().map(item => item.path), ['1.png', '2.png']);

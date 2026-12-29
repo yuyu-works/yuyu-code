@@ -1218,7 +1218,8 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
       if (allowReplyCards && fenceInfo.card !== undefined &&
         (options?.allowReplyCards !== 'gallery' || fenceInfo.card === 'gallery')) {
         const done = fenceClosed || !streaming;
-        const card = ReplyCard.parse(fenceInfo.card, source, done);
+        // The phone shows a table without the desktop's separate recommendation or chart marker.
+        const card = ReplyCard.parse(fenceInfo.card, source, done, true);
         const cardListDepth = fenceInList && activeList !== undefined ? activeList.level + 1 : undefined;
         if (card.type === 'gallery') {
           const items = card.galleryItems();

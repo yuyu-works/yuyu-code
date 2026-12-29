@@ -442,7 +442,7 @@ export class ReplyCard {
   }
 
   /** Reads the block of the card `name`, as `nameOf` gives it. */
-  static parse(name: string, source: string, done: boolean): ReplyCard {
+  static parse(name: string, source: string, done: boolean, keepLabels: boolean = false): ReplyCard {
     const known = BUILTIN_KINDS.has(name);
     const alias = known || name.includes('/') ? undefined : CARD_ALIASES.get(name);
     const type = alias !== undefined ? alias.type : name;
@@ -603,11 +603,11 @@ export class ReplyCard {
       if (own.length === 1) {
         const idx = own[0];
         if (!settings.has('best')) settings.set('best', rows[idx][0]);
-        rows[idx][1] = rows[idx][1].replace(SAYS_RECOMMENDED_RE, '');
+        if (!keepLabels) rows[idx][1] = rows[idx][1].replace(SAYS_RECOMMENDED_RE, '');
       }
       for (let i = 0; i < rows.length; i++) {
         if (RECOMMENDED_RE.test(rows[i][0])) {
-          rows[i][0] = rows[i][0].replace(RECOMMENDED_RE, '');
+          if (!keepLabels) rows[i][0] = rows[i][0].replace(RECOMMENDED_RE, '');
           if (!settings.has('best')) settings.set('best', rows[i][0]);
           break;
         }
@@ -617,7 +617,7 @@ export class ReplyCard {
     if (type === 'compare' && head !== null) {
       for (let i = 0; i < head.length; i++) {
         if (RECOMMENDED_RE.test(head[i])) {
-          head[i] = head[i].replace(RECOMMENDED_RE, '');
+          if (!keepLabels) head[i] = head[i].replace(RECOMMENDED_RE, '');
           if (!settings.has('best')) settings.set('best', head[i]);
           break;
         }
@@ -635,7 +635,7 @@ export class ReplyCard {
       }
       if (noted.length === 1) {
         const picked = noted[0];
-        rows[picked.index][0] = picked.point;
+        if (!keepLabels) rows[picked.index][0] = picked.point;
         settings.set('mark', `${picked.point}\t${picked.note}`);
       }
     }
