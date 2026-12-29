@@ -12,6 +12,7 @@ import {
 import { win32 } from 'node:path'
 import type { Platform } from '@shared/platform'
 import { powerShellScriptArgs } from '@shared/windows-shell'
+import { responseTimeout } from '../response-timeout'
 
 /** Maximum time to wait for an OS user-input idle probe before failing open. */
 export const USER_IDLE_PROBE_MS = 4_000
@@ -86,7 +87,7 @@ export interface ReadUserIdleOptions {
 
 interface PendingLine {
   resolve: (line: string | null) => void
-  timer: ReturnType<typeof setTimeout>
+  cancelTimeout: () => void
 }
 
 /**
@@ -121,7 +122,7 @@ export class WindowsIdleWorker {
     const waiter = this.waiter
     this.waiter = null
     if (waiter) {
-      clearTimeout(waiter.timer)
+      waiter.cancelTimeout()
       waiter.resolve(null)
     }
     const child = this.child
@@ -220,12 +221,16 @@ export class WindowsIdleWorker {
     const existing = this.takeBufferedLine()
     if (existing !== null) return Promise.resolve(existing)
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.waiter?.resolve === resolve) this.waiter = null
-        resolve(null)
-      }, timeoutMs)
-      timer.unref?.()
-      this.waiter = { resolve, timer }
+      const cancelTimeout = responseTimeout(
+        timeoutMs,
+        () => {
+          if (this.waiter?.resolve !== resolve) return
+          this.waiter = null
+          resolve(null)
+        },
+        { unref: true },
+      )
+      this.waiter = { resolve, cancelTimeout }
     })
   }
 
@@ -245,7 +250,7 @@ export class WindowsIdleWorker {
     if (line === null) return
     const waiter = this.waiter
     this.waiter = null
-    clearTimeout(waiter.timer)
+    waiter.cancelTimeout()
     waiter.resolve(line)
   }
 

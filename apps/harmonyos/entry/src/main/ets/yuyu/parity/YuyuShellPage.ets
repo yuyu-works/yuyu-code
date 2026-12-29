@@ -119,12 +119,15 @@ export struct YuyuShellPage {
     if (this.route.agentId && this.route.hostId) {
       UsageTabView({
         store: this.store, palette: this.palette, strings: this.strings,
-        originHost: this.route.hostId, originAgent: this.route.agentId, bottomSpace: this.bottomInset,
+        originHost: this.route.hostId, originAgent: this.route.agentId, openedFromUsage: true,
+        originProviderCardId: this.route.providerCardId ?? '', bottomSpace: this.bottomInset,
         onBack: this.nav.back, onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
-        onShowUsage: hostId => this.nav.openPage({ kind: 'usage', hostId }),
+        onShowUsage: hostId => this.nav.openPage({ kind: 'usage', hostId,
+          usageAgentId: this.route.agentId, providerCardId: this.route.providerCardId }),
       });
     } else {
       YuyuUsageRoute({
+        usageAgentId: this.route.usageAgentId ?? '', providerCardId: this.route.providerCardId ?? '',
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId ?? '', topInset: this.topInset, bottomInset: this.bottomInset,

@@ -1161,12 +1161,11 @@ export interface AgyIsolationInfo {
   sharedConfig: boolean
   tokenPresent: boolean
   terminalCommand: string | null
-  loginCommands: {
-    posix: string
-    powershell: string
-    cmd: string
-  }
+  loginCommands: { posix: string; powershell: string; cmd: string }
 }
+
+/** What the host verified for this terminal command, independent of any cached account. */
+export type AgentSignInCheck = 'signed-in' | 'signed-out' | 'unverified'
 
 export interface AgentStatus {
   id: AgentId
@@ -2667,7 +2666,8 @@ export interface HostContract
   }
   'agents.refreshAccount': {
     params: { agentId: AgentId; force?: boolean; afterSignIn?: boolean }
-    result: void
+    // Older hosts and agents without a terminal sign-in check return nothing.
+    result: { signInCheck: AgentSignInCheck } | void
   }
   // Sets the day (`YYYY-MM-DD`) the account's subscription ends and whether it renews by itself,
   // each as the user says; null goes back to what is known without them.

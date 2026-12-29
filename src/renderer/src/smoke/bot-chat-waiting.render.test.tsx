@@ -295,7 +295,9 @@ describe('ChatWaitingRow', () => {
         guard.rootOptions,
       )
       await settle()
-      const row = sidebar.container.querySelector('.kettu-bot-subchat[data-row-title="Main chat"]')!
+      const row = sidebar.container.querySelector(
+        '.kettu-bot-subchat[data-row-title="Release thread"]',
+      )!
       expect(row.querySelector('[data-status="waiting"]')).toBeTruthy()
       fireEvent.click(row)
       await settle()

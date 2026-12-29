@@ -493,6 +493,34 @@ describe('YUYU_STRINGS', () => {
     }
   })
 
+  it('resolves zh-CN hub.own permissions and keeps Yuyu Code.app', () => {
+    const resources = {
+      'zh-CN': {
+        remoteDesktop: upstream('zh-CN', 'remoteDesktop'),
+        settings: upstream('zh-CN', 'settings'),
+      },
+    } as Parameters<typeof brandResources>[0]
+
+    for (const [version, control, screen] of [
+      ['14.5', '辅助功能', '屏幕录制'],
+      ['15.7', '辅助功能', '录屏与系统录音'],
+      ['27.0', '设备控制和数据访问', '录屏与系统录音'],
+      ['27.3', '系统与App保护覆盖', '录屏与系统录音'],
+    ] as const) {
+      const rd = brandResources(resources, version)['zh-CN'].remoteDesktop
+      expect(at(rd, 'hub.own.accessibility')).toBe(`${control}权限`)
+      expect(at(rd, 'hub.own.screenRecording')).toBe(`${screen}权限`)
+      expect(at(rd, 'hub.own.missingAccessibilityDesc')).toBe(`还差${control}权限，现在连不进来`)
+      expect(at(rd, 'hub.own.missingScreenDesc')).toBe(`还差${screen}权限，现在连不进来`)
+      expect(at(rd, 'hub.own.missingBothDesc')).toBe(`还差${screen}和${control}权限，现在连不进来`)
+    }
+
+    const brandedSettings = brandResources(resources)['zh-CN'].settings
+    expect(at(brandedSettings, 'appearance.appIcon.bundleUnwritableHint')).toBe(
+      'Yuyu Code.app 所在位置不可写（如磁盘映像），移到「应用程序」后再试。',
+    )
+  })
+
   it('says it in place of upstream as the catalogs load', () => {
     const resources = {
       en: { settings: upstream('en', 'settings') },

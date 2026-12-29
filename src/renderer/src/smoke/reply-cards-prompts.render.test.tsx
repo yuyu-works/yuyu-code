@@ -416,7 +416,7 @@ describe('#12341 two drafts in one reply', () => {
     ].join('\n\n')
 
     const view = await renderReply(zhDrafts)
-    act(() => screen.getAllByRole('button', { name: '请助手发送' })[0]!.click())
+    act(() => screen.getAllByRole('button', { name: '请智能体发送' })[0]!.click())
     await settle()
     expect(prompts).toHaveLength(1)
     expect(prompts[0]!.text).toBe('发出去吧（客户通知）')
@@ -426,7 +426,7 @@ describe('#12341 two drafts in one reply', () => {
     const reopened = await renderReply(zhDrafts, prompts[0]!.text)
     const cards = reopened.container.querySelectorAll('[data-card="draft"]')
     expect(cards[0]!.hasAttribute('data-folded')).toBe(true)
-    expect(cards[0]!.textContent).toContain('已请助手发送')
+    expect(cards[0]!.textContent).toContain('已请智能体发送')
     expect(cards[1]!.hasAttribute('data-folded')).toBe(false)
     reopened.unmount()
 

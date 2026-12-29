@@ -1,8 +1,27 @@
+import { hostPaused, readPendingInput } from '../response-timeout'
 import type { GetAccountResponse } from './protocol'
 import { RpcError, type RpcPeer } from './rpc'
 import { METHOD_NOT_FOUND } from './thread-lifecycle'
 
 type Timers = Set<ReturnType<typeof setTimeout>>
+
+/** Give Node a chance to read replies already in the pipe before aborting a probe. */
+export function stallTimer(
+  timers: Timers,
+  ms: number,
+  kind: 'warning' | 'probe',
+  fire: () => void,
+) {
+  const due = performance.now() + ms
+  const check = async () => {
+    if (kind === 'probe' || hostPaused(due)) await readPendingInput(due)
+    if (timers.delete(timer)) fire()
+  }
+  const timer = setTimeout(() => void check(), ms)
+  timer.unref?.()
+  timers.add(timer)
+  return timer
+}
 
 /** Keep the original sign-in answer eligible while the local probe is in flight. */
 export async function readSignIn(
@@ -13,9 +32,7 @@ export async function readSignIn(
 ): Promise<GetAccountResponse | 'alive' | 'unresponsive'> {
   const abort = new AbortController()
   const warning = Promise.withResolvers<boolean>()
-  const timer = setTimeout(() => warning.resolve(probe()), warningMs)
-  timer.unref?.()
-  timers.add(timer)
+  const timer = stallTimer(timers, warningMs, 'warning', () => warning.resolve(probe()))
   try {
     const reading = rpc.request<GetAccountResponse>(
       'account/read',
@@ -60,11 +77,15 @@ export async function withRpcTimeout<T>(
   timers: Timers | null,
   timeoutMs: number,
   request: (signal: AbortSignal) => Promise<T>,
+  kind: 'request' | 'probe' = 'request',
 ): Promise<T | null> {
   const abort = new AbortController()
-  const timer = setTimeout(() => abort.abort(), timeoutMs)
-  timer.unref?.()
-  timers?.add(timer)
+  const expire = () => abort.abort()
+  const timer =
+    timers && kind === 'probe'
+      ? stallTimer(timers, timeoutMs, 'probe', expire)
+      : setTimeout(expire, timeoutMs).unref()
+  if (kind === 'request') timers?.add(timer)
   try {
     return await request(abort.signal)
   } catch (error) {
@@ -82,18 +103,27 @@ export async function probeAppServer(
   timers: Timers,
   timeoutMs: number,
 ): Promise<boolean> {
-  let received = rpc.receivedCount
-  const answered = await withRpcTimeout(timers, Math.max(1, timeoutMs), async (signal) => {
-    try {
-      await rpc.request('config/read', { includeLayers: false }, undefined, signal)
-    } catch (error) {
-      if (!(error instanceof RpcError && error.code === METHOD_NOT_FOUND)) throw error
-      // Discount only this error. Another thread may already have answered during the probe.
-      received++
-      await rpc.request('account/read', { refreshToken: false }, undefined, signal)
+  const ms = Math.max(1, timeoutMs)
+  for (;;) {
+    let received = rpc.receivedCount
+    const due = performance.now() + ms
+    const check = async (signal: AbortSignal) => {
+      try {
+        await rpc.request('config/read', { includeLayers: false }, undefined, signal)
+      } catch (error) {
+        if (!(error instanceof RpcError && error.code === METHOD_NOT_FOUND)) throw error
+        // A reply first read at the deadline proves activity. No time remains for a fallback.
+        if (performance.now() >= due) return true
+        // Discount only this error. Another thread may already have answered during the probe.
+        received++
+        await rpc.request('account/read', { refreshToken: false }, undefined, signal)
+      }
+      return true
     }
-    return true
-  }).catch(() => true)
-  // A busy server can keep serving other threads while the probe waits in its queue.
-  return answered !== null || rpc.receivedCount !== received
+    const answered = await withRpcTimeout(timers, ms, check, 'probe').catch(() => true)
+    // A busy server can keep serving other threads while the probe waits in its queue.
+    if (answered !== null || rpc.receivedCount !== received || rpc.isClosed) return true
+    // A host pause says nothing about the server. Give a fresh probe its full window.
+    if (!hostPaused(due)) return false
+  }
 }

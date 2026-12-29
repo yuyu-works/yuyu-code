@@ -12,6 +12,7 @@ import type { StepState, TaskStepSummary, TaskSummary } from '@shared/workflow'
 import { IslandBridge, type HelperProcess } from './island/bridge'
 import { HostFeed, type HostRequest, type IslandHostMethod } from './island/host-feed'
 import { ISLAND_PROTOCOL, type MainToIsland } from './island/protocol'
+import type { IslandSnapshotWriter } from './island/snapshot'
 import { buildView, type HostState } from './island/view'
 
 const NOW = Date.UTC(2026, 11, 19, 12, 0, 0)
@@ -220,6 +221,148 @@ function makeToolPermissionEntry(entryId: string, requestId: string, title: stri
     permissionResult: null,
   }
 }
+
+describe('IslandBridge remote target snapshot', () => {
+  const agent = makeAgent({ id: 'codex', harnessId: 'codex', name: 'Codex' })
+  const session = (id: string, overrides: Partial<SessionSummary> = {}) =>
+    makeSession({ id, agentId: agent.id, ...overrides })
+
+  function setup() {
+    const reads: Deferred<unknown[]>[] = []
+    const bridge = new IslandBridge({
+      enabled: () => false,
+      allowed: () => true,
+      windowFocused: () => false,
+      colorMode: () => 'dark',
+      version: '0.2.17',
+      locale: () => 'en',
+      strings: () => ({}),
+      spawn: async () => null,
+      connectLocal: () => null,
+      callRemote: async (_, method) => {
+        if (method === 'agents.list') return [agent]
+        if (method !== 'sessions.list') return []
+        const read = deferred<unknown[]>()
+        reads.push(read)
+        return read.promise
+      },
+      openRemotes: () => ['remote'],
+      open: () => {},
+      updateStatus: () => null,
+      noticeAction: () => {},
+      status: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      snapshot: {
+        schedule: () => {},
+        cancel: () => {},
+        dispose: () => {},
+      } as unknown as IslandSnapshotWriter,
+    })
+    bridge.firstWindowShown()
+    bridge.remoteHosts([{ id: 'remote', name: 'Remote' }])
+    return {
+      bridge,
+      reads,
+      snapshot: () => bridge.targetSnapshot('remote'),
+      event: (event: HostEvent) => bridge.remoteEvent('remote', event),
+    }
+  }
+
+  it('counts only listed work and replays session and agent changes over a complete load', async () => {
+    const { bridge, reads, snapshot, event } = setup()
+    try {
+      expect(snapshot()).toBeNull()
+      const newer = { ...agent, name: 'Renamed' }
+      event({ type: 'agent.status', status: newer })
+      event({ type: 'session.removed', sessionId: 'ended' })
+      event({ type: 'session.summary', summary: session('new', { status: 'starting' }) })
+      expect(snapshot()).toBeNull()
+      reads[0]!.resolve([
+        session('ended'),
+        session('ordinary'),
+        session('waiting', { status: 'awaiting_permission', origin: 'bot_work' }),
+        session('idle', { status: 'ready' }),
+        session('task', { origin: 'task' }),
+        session('routine', { origin: 'routine' }),
+        session('side', { side: { of: 'ordinary', access: 'read', readAt: null } }),
+        session('blank', { prepared: { config: [], notices: [], openedAt: NOW } }),
+        session('parent', { archivedAt: NOW }),
+        session('child', { parentId: 'parent', origin: 'subagent' }),
+        session('grandchild', { parentId: 'child', origin: 'subagent' }),
+      ])
+      await flushMicrotasks(8)
+      expect(snapshot()).toEqual({ workingSessions: 3, agents: [newer] })
+      event({ type: 'session.summary', summary: session('parent') })
+      event({ type: 'agent.removed', agentId: agent.id })
+      expect(snapshot()).toEqual({ workingSessions: 6, agents: [] })
+      event({ type: 'session.summary', summary: session('parent', { archivedAt: NOW }) })
+      expect(snapshot()?.workingSessions).toBe(3)
+    } finally {
+      bridge.quit()
+    }
+  })
+
+  it('withholds old answers through resync, failure, disconnect and overlapping reconnects', async () => {
+    const { bridge, reads, snapshot } = setup()
+    try {
+      reads[0]!.resolve([session('old')])
+      await flushMicrotasks(8)
+      expect(snapshot()?.workingSessions).toBe(1)
+      bridge.remoteResync('remote')
+      expect(snapshot()).toBeNull()
+      reads[1]!.reject(new Error('lost the session list'))
+      await flushMicrotasks(8)
+      expect(snapshot()).toBeNull()
+      bridge.remoteResync('remote')
+      bridge.remoteClosed('remote')
+      expect(snapshot()).toBeNull()
+      bridge.remoteOpened('remote')
+      reads[2]!.resolve([session('stale')])
+      await flushMicrotasks(8)
+      expect(snapshot()).toBeNull()
+      reads[3]!.resolve([])
+      await flushMicrotasks(8)
+      expect(snapshot()).toEqual({ workingSessions: 0, agents: [agent] })
+      bridge.remoteClosed('remote')
+      expect(snapshot()).toBeNull()
+      bridge.remoteHosts([])
+      expect(snapshot()).toBeNull()
+    } finally {
+      bridge.quit()
+    }
+  })
+
+  it('falls back on incomplete lists, unknown ancestry and unreadable updates', async () => {
+    const { bridge, reads, snapshot } = setup()
+    try {
+      reads[0]!.resolve([session('known'), { id: 'incomplete' }])
+      await flushMicrotasks(8)
+      expect(snapshot()).toBeNull()
+      bridge.remoteResync('remote')
+      reads[1]!.resolve([session('orphan', { parentId: 'missing', origin: 'subagent' })])
+      await flushMicrotasks(8)
+      expect(snapshot()).toBeNull()
+      bridge.remoteResync('remote')
+      reads[2]!.resolve([session('known')])
+      await flushMicrotasks(8)
+      expect(snapshot()?.workingSessions).toBe(1)
+      bridge.remoteEvent('remote', { type: 'session.summary', summary: { id: 'known' } })
+      expect(snapshot()).toBeNull()
+      bridge.remoteResync('remote')
+      reads[3]!.resolve([session('cycle', { parentId: 'cycle' })])
+      await flushMicrotasks(8)
+      expect(snapshot()).toBeNull()
+      bridge.remoteResync('remote')
+      reads[4]!.resolve([])
+      await flushMicrotasks(8)
+      expect(snapshot()?.agents).toEqual([agent])
+      bridge.remoteEvent('remote', { type: 'agent.status', status: { id: agent.id } })
+      expect(snapshot()).toBeNull()
+    } finally {
+      bridge.quit()
+    }
+  })
+})
 
 describe('HostFeed load() live event buffering and replay', () => {
   it('preserves live session.removed and task.changed review alerts arriving while slower list RPCs are pending (#7485)', async () => {

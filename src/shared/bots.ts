@@ -3527,7 +3527,7 @@ type BotWorkOwner = { botId: string; requestId: string }
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
-  | { kind: 'list_targets'; retryHostId?: string }
+  | { kind: 'list_targets'; retryHostId?: string; detail?: 'hosts' | 'projects' }
   | { kind: 'account_context' }
   | {
       kind: 'dispatch_session'

@@ -963,7 +963,8 @@ struct Index {
         return a.parity?.kind === b.parity?.kind && a.parity?.destination === b.parity?.destination &&
           a.parity?.project === b.parity?.project && a.parity?.setting === b.parity?.setting &&
           a.parity?.chatTab === b.parity?.chatTab && a.parity?.workHostId === b.parity?.workHostId &&
-          a.parity?.workPath === b.parity?.workPath;
+          a.parity?.workPath === b.parity?.workPath && a.parity?.providerCardId === b.parity?.providerCardId &&
+          a.parity?.usageAgentId === b.parity?.usageAgentId;
       case 'overview': return a.overviewTool === b.overviewTool;
       case 'overview_detail': return a.overviewRowId === b.overviewRowId && a.overviewFilter === b.overviewFilter;
       case 'project':
@@ -1206,9 +1207,12 @@ struct Index {
       } else this.shellUnavailable();
     });
     nav.openUsageCard = card => run(() => {
-      if (!card.hostId || !card.agentId) this.shellUnavailable();
-      else if (SUBSCRIPTION_DATES) this.pushShell({ kind: 'usage', hostId: card.hostId, agentId: card.agentId });
-      else this.openHostAgentDetail(card.hostId, card.agentId);
+      if (!card?.hostId || !card.agentId) this.shellUnavailable();
+      else if (SUBSCRIPTION_DATES) {
+        const page: ParityRoute = { kind: 'usage', hostId: card.hostId, agentId: card.agentId };
+        if (card.provider) page.providerCardId = card.id;
+        this.pushShell(page);
+      } else this.openHostAgentDetail(card.hostId, card.agentId);
     });
     return nav;
   }
@@ -2569,6 +2573,9 @@ struct Index {
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
       if (this.store.allowsHostSound(hostId, ev)) {
+        if (SUBSCRIPTION_DATES && ev.type === 'host:attention') {
+          notificationController.syncSubscriptionOwner(this.store.workflowOwner());
+        }
         notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
           hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
           choices: this.store.hostNotificationsByHost[hostId]?.choices,
@@ -2586,6 +2593,7 @@ struct Index {
       activeSessionId: string | null,
     ): void => {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
+      if (SUBSCRIPTION_DATES) notificationController.syncSubscriptionOwner(this.store.workflowOwner());
       void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId,
         (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items));
       this.tellGoneRequest();
@@ -3604,7 +3612,7 @@ struct Index {
       if (link.kind === 'overview' && top?.kind === 'overview' && !top.overviewTool) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
         top.parity.hostId === (link.hostId ?? this.store.selectedHostId ?? '') &&
-        top.parity.agentId === link.agentId) return;
+        !top.parity.usageAgentId && top.parity.agentId === link.agentId) return;
       // Show the empty page without persisting a server choice on behalf of an external caller.
       if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
         this.store.onboardingFinished = true;

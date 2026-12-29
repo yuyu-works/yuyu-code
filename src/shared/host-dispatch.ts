@@ -835,13 +835,19 @@ export interface HostBridgeCreateSessionParams {
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
-  | { kind: 'list_targets'; hostsOnly?: true }
+  | { kind: 'list_targets'; hostsOnly?: true; detail?: 'workflow' | 'recheck' | 'projects' }
   /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
   | { kind: 'wake_host'; hostId: string }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   /** Answers with its `YuyuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }
-  | { kind: 'list_sessions'; hostId: string; projectPath?: string }
+  | {
+      kind: 'list_sessions'
+      hostId: string
+      projectPath?: string
+      /** Omitted for callers that need every session, including reconciliation. */
+      page?: { includeArchived: boolean; limit: number; cursor?: string }
+    }
   | { kind: 'inspect_session'; hostId: string; sessionId: string; silent?: true }
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }

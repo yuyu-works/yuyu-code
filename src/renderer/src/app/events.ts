@@ -1,5 +1,6 @@
 // In-app events between parts of the interface that do not share a store.
 
+import type { AgentSignInCheck } from '@shared/agent-host'
 import type { UserContent } from '@shared/thread'
 import type { Incoming } from '@renderer/features/files/upload'
 
@@ -109,7 +110,12 @@ export type AppEvent =
   // The sign-in command's terminal exited, on the host `hostId` (null for this computer).
   | { kind: 'sign-in-finished'; agentId: string; hostId: string | null }
   // The account was read again after it, or could not be.
-  | { kind: 'sign-in-checked'; agentId: string; hostId: string | null }
+  | {
+      kind: 'sign-in-checked'
+      agentId: string
+      hostId: string | null
+      signInCheck?: AgentSignInCheck
+    }
 
 const listeners = new Set<(event: AppEvent) => void>()
 

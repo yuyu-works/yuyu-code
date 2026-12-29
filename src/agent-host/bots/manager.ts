@@ -2068,7 +2068,7 @@ export class BotManager {
     this.deliveryActions.clearRetryState()
     this.deliveryActions.heldCleanups.stop()
     this.deliveryTriage.clearAll()
-    this.targets.remoteTargetsInFlight = null
+    this.targets.invalidateRemoteTargets()
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
@@ -3445,7 +3445,7 @@ export class BotManager {
   }): Promise<BotGrant[]> {
     await this.load()
     return resolveBotGrantDisplayNames(params.grants, {
-      targets: await this.targets.discoverAllTargets({ allowCached: true }),
+      targets: await this.targets.projectTargets(),
       localHostName: this.deps.hostName().trim() || os.hostname(),
       localPlatform: this.deps.platform,
       existingGrants: params.existingGrants,
@@ -3466,7 +3466,7 @@ export class BotManager {
     sshServerName?: (serverId: string) => string | undefined
   }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
     await this.load()
-    const targets = await this.targets.discoverAllTargets({ allowCached: true })
+    const targets = await this.targets.projectTargets()
     const proposerBotId =
       this.botIdOfChat(params.sessionId) ??
       this.deps.sessions.botRefOf?.(params.sessionId)?.botId ??
@@ -4584,10 +4584,19 @@ export class BotManager {
 
   private startDeliverySweep(): void {
     if (this.disposed || this.deliverySweepTimer) return
-    this.deliverySweepTimer = setInterval(
-      () => void this.deliveryActions.sweepDeliveries(),
-      DELIVERY_SWEEP_EVERY_MS,
-    )
+    this.deliverySweepTimer = setInterval(() => {
+      const started = performance.now()
+      void this.deliveryActions
+        .sweepDeliveries()
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Could not check Bot deliveries: ${String(error)}`)
+        })
+        .finally(() => {
+          // Leave a full interval after an overrun without shifting the usual schedule.
+          const elapsed = performance.now() - started
+          if (elapsed >= DELIVERY_SWEEP_EVERY_MS) this.deliverySweepTimer?.refresh()
+        })
+    }, DELIVERY_SWEEP_EVERY_MS)
     this.deliverySweepTimer.unref?.()
     // Not at once: until the windows are back, nothing tells which session the user has open.
     if (!this.finishedWorkTimer) {
@@ -6575,7 +6584,7 @@ export class BotManager {
     }
     if (!useWorkspace) {
       // Pre-validate project authorization strictly via existing Bot grants before dispatching.
-      const allTargets = await this.targets.discoverAllTargets()
+      const allTargets = await this.targets.grantTargets(targetHostId)
       const temporary = this.getTemporaryGrants(selfBot.id, sourceSessionId)
       const authorized = await this.targets.authorizeTarget(
         selfBot,
@@ -10904,6 +10913,7 @@ export class BotManager {
     const temporary = this.getTemporaryGrants(bot.id, chatSessionId)
     const info = await this.targets.listTargetsForBot(bot.id, chatSessionId, {
       skipRemote: !botAuthorizesRemoteHost(bot, temporary),
+      detail: 'projects',
       allowCached: true,
       remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
     })
@@ -13556,6 +13566,8 @@ export class BotManager {
         r.archivedAt === null &&
         !r.supersededBy &&
         (r.status === 'queued' || r.status === 'waiting_host') &&
+        // A local launch already holds a slot. A remote one can still return to waiting_host.
+        !(r.targetHostId === null && this.launching.has(r.id)) &&
         !mayReadOwnWork(this.workOrigins.originOfRequest(r))
       ) {
         count++
@@ -14970,6 +14982,8 @@ export class BotManager {
     const endedAt = request.endedAt
     const generation = this.requestGenerationOf(request.id)
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
+      detail: 'projects',
+      skipRemote: request.targetHostId === null,
       skipWaitingTrigger: true,
     })
     const freshBot = this.bots.get(bot.id) ?? bot
@@ -19901,10 +19915,7 @@ export class BotManager {
     void this.moves.withdrawals.retry()
     const hostIds = new Set(this.waitingHosts(true))
     if (hostIds.size === 0) return
-    const { targets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
-      skipWaitingTrigger: true,
-    })
-    if (this.disposed || !remoteOk) return
+    const targets = await this.targets.hostsForReconcile()
     for (const target of targets) {
       if (this.disposed) return
       if (!target.hostId || !hostIds.has(target.hostId) || !hostReachable(target)) continue
@@ -20078,7 +20089,7 @@ export class BotManager {
     if (hostId === request.targetHostId) return request
     this.activeRequestStarts.add(request.id)
     try {
-      const targets = await this.targets.discoverAllTargets({ skipWaitingTrigger: true })
+      const targets = await this.targets.grantTargets(hostId, true)
       const host = targets.find((target) => target.hostId === hostId)
       if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
       if (!hostReachable(host)) {
@@ -21871,7 +21882,10 @@ export class BotManager {
       .filter((r) => activeBotIds.has(r.botId) && r.status === 'queued')
       .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
     if (queued.length === 0) return
-    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
+    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
+      detail: 'projects',
+      skipRemote: queued.every((item) => item.targetHostId === null),
+    })
     if (this.disposed) return
     const blockedBots = new Set<string>()
     for (const next of queued) {

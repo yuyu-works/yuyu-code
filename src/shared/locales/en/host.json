@@ -3087,6 +3087,14 @@
     "notAccepted": "{{vendor}} did not accept the stored sign-in",
     "answered": "{{vendor}} answered {{status}}",
     "replyUnreadable": "{{vendor}}'s usage reply could not be read",
+    "deveco": {
+      "account": "HUAWEI ID",
+      "noPort": "Could not reserve a local port for DevEco Code",
+      "exited": "The DevEco Code server stopped before the quota was read",
+      "refused": "DevEco Code returned {{status}} when asked for the quota",
+      "timedOut": "The DevEco Code quota read timed out",
+      "unavailable": "The DevEco Code quota is temporarily unavailable"
+    },
     "kilo": {
       "noPort": "Could not reserve a local port",
       "exited": "Kilo server exited before the profile read",

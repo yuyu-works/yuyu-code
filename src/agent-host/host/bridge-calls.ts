@@ -89,10 +89,11 @@ export class BridgeCalls {
   /** Forwards a cross-computer Bot bridge call to the parent. */
   callBots(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextCall++
-    // A targeted SSH wake waits for the port and never answers a full discovery.
-    const fullList = call.kind === 'list_targets' && !call.retryHostId
+    // A targeted SSH wake waits for the port. Only full discovery replies update the cache.
+    const discovery = call.kind === 'list_targets' && !call.retryHostId
+    const fullList = discovery && !call.detail
     const timeoutMs =
-      fullList || call.kind === 'list_remote_bots' || call.kind === 'account_context'
+      discovery || call.kind === 'list_remote_bots' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
         : call.kind === 'dispatch_session' ||
             call.kind === 'agent_handoff' ||
@@ -187,7 +188,7 @@ export class BridgeCalls {
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostCalls.delete(callId)) return
-        if (call.kind === 'list_targets') {
+        if (call.kind === 'list_targets' && !call.detail) {
           this.lateHostLists.add(callId, { hostsOnly: call.hostsOnly === true })
         }
         const paused = this.host.mainPaused()
@@ -202,7 +203,7 @@ export class BridgeCalls {
       }, timeoutMs)
       timer.unref?.()
       this.hostCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: call.kind === 'list_targets' && !call.detail,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)

@@ -4,8 +4,11 @@
 import type { Readable, Writable } from 'node:stream'
 import { t } from '../i18n'
 import { LocalizedError } from '../localized-error'
+import { responseTimeout } from '../response-timeout'
 import { jsonLineWriter, readJsonLines, type JsonLineWriter } from './jsonl'
 import type { PiEvent, PiResponse, PiUiAnswer } from './protocol'
+
+const ABORT_TIMEOUT_MS = 15_000
 
 /** A command pi answered with `success: false`. */
 export class PiCommandError extends Error {
@@ -37,7 +40,7 @@ interface Pending {
   command: string
   resolve(data: unknown): void
   reject(error: Error): void
-  timer: ReturnType<typeof setTimeout> | null
+  cancelTimer?: () => void
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,9 +71,18 @@ export class PiRpc {
     return this.ended
   }
 
+  /** Return on time. Only process termination waits for a fresh window after a host pause. */
+  async abort(stop: (error: unknown) => Promise<void>): Promise<void> {
+    const due = Promise.withResolvers<void>()
+    const timer = setTimeout(due.resolve, ABORT_TIMEOUT_MS).unref()
+    const abort = this.request({ type: 'abort' }, ABORT_TIMEOUT_MS).catch(stop)
+    await Promise.race([abort, due.promise]).finally(() => clearTimeout(timer))
+  }
+
   /**
    * Sends a command and resolves with its response's `data`. Rejects with `PiCommandError` when pi
    * refuses it, `PiClosed` when the process goes first, and after `timeoutMs` when one is given.
+   * An abort timeout triggers a forced stop, so keep its reply eligible across host pauses.
    */
   request<T = unknown>(
     command: { type: string } & Record<string, unknown>,
@@ -84,10 +96,9 @@ export class PiRpc {
         command: command.type,
         resolve: (data) => resolve(data as T),
         reject,
-        timer: null,
       }
       if (timeoutMs !== undefined) {
-        pending.timer = setTimeout(() => {
+        const expire = () => {
           if (!this.pending.delete(id)) return
           reject(
             new LocalizedError({
@@ -95,14 +106,23 @@ export class PiRpc {
               params: { command: command.type, seconds: timeoutMs / 1000 },
             }),
           )
-        }, timeoutMs)
-        pending.timer.unref?.()
+        }
+        if (command.type === 'abort') {
+          pending.cancelTimer = responseTimeout(timeoutMs, expire, {
+            deadline: Infinity,
+            unref: true,
+          })
+        } else {
+          const timer = setTimeout(expire, timeoutMs)
+          timer.unref?.()
+          pending.cancelTimer = () => clearTimeout(timer)
+        }
       }
       this.pending.set(id, pending)
       this.handlers.traffic('out', record)
       this.writer.write(record).catch(() => {
         if (!this.pending.delete(id)) return
-        if (pending.timer) clearTimeout(pending.timer)
+        pending.cancelTimer?.()
         reject(new PiClosed())
       })
     })
@@ -132,7 +152,7 @@ export class PiRpc {
     const pending = typeof response.id === 'string' ? this.pending.get(response.id) : undefined
     if (!pending) return
     this.pending.delete(response.id!)
-    if (pending.timer) clearTimeout(pending.timer)
+    pending.cancelTimer?.()
     if (response.success) pending.resolve(response.data)
     else {
       pending.reject(new PiCommandError(pending.command, response.error ?? t('pi.refused')))
@@ -143,7 +163,7 @@ export class PiRpc {
     if (this.ended) return
     this.ended = true
     for (const pending of this.pending.values()) {
-      if (pending.timer) clearTimeout(pending.timer)
+      pending.cancelTimer?.()
       pending.reject(new PiClosed())
     }
     this.pending.clear()

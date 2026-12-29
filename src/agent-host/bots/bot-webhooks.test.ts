@@ -1582,6 +1582,33 @@ describe('Bot webhook entries', () => {
     expect(ledger.some((r) => r.source.deliveryId === 'd-overflow')).toBe(false)
   })
 
+  it('frees exactly one queue place while a local webhook starts in a new slot', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    await manager.update(bot.id, { limits: { maxConcurrent: 1 } })
+    const send = (run: number) => manager.handleWebhookCall(signedCall(webhookId, secret, { run }))
+    for (let i = 0; i <= BOT_QUEUE_MAX; i++) {
+      expect(await send(i)).toEqual({ status: 'accepted' })
+    }
+
+    const create = sessions.bridge.createWorkSession
+    const gate = Promise.withResolvers<void>()
+    const starting = vi.fn(async (...args: Parameters<typeof create>) => {
+      await gate.promise
+      return create(...args)
+    })
+    sessions.bridge.createWorkSession = starting
+    try {
+      await manager.update(bot.id, { limits: { maxConcurrent: 2 } })
+      await vi.waitFor(() => expect(starting).toHaveBeenCalledTimes(1))
+      expect(await send(BOT_QUEUE_MAX + 1)).toEqual({ status: 'accepted' })
+      expect(await send(BOT_QUEUE_MAX + 2)).toEqual({ status: 'rate_limited' })
+      expect(starting).toHaveBeenCalledTimes(1)
+    } finally {
+      gate.resolve()
+      await Promise.all(starting.mock.results.map((result) => result.value))
+    }
+  })
+
   it('refuses a handoff before recording a failed handoff entry when the line is full, and still starts one when a slot is free', async () => {
     const target = await manager.create({
       name: 'Target',

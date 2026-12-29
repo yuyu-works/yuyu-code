@@ -18,6 +18,7 @@ import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
@@ -52057,6 +52058,97 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
 
     return { targets, prompts, closedSessions, deletedSessions, connection, runtime, agents }
   }
+
+  async function stoppingPi() {
+    const harness = makeFakeLifecycleHarness()
+    const started = deferred()
+    const cancelled = deferred()
+    harness.connection.prompt = async () => {
+      started.resolve()
+      await cancelled.promise
+      return { stopReason: 'cancelled', tokens: null, models: [] }
+    }
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await started.promise
+    return { sessions, id, cancelled, closed: harness.closedSessions }
+  }
+
+  it('shows Pi as ready at 10 s without closing it when the queued cancel reply arrives next turn', async () => {
+    const { sessions, id, cancelled, closed } = await stoppingPi()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await sessions.cancel(id)
+      vi.advanceTimersByTime(9_999)
+      expect(sessions.summary(id).status).toBe('running')
+      // The 10 s fallback fires before the host can read Pi's pending prompt result.
+      const read = nextTurn().then(() => cancelled.resolve())
+      vi.advanceTimersByTime(1)
+      expect(sessions.summary(id).status).toBe('ready')
+      await read
+      await nextTurn()
+      await nextTurn()
+      expect(closed).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await sessions.shutdown()
+    }
+  })
+
+  it('shows Pi as ready at 10 s but detaches a silent session only after a fresh wait', async () => {
+    const { sessions, id, cancelled, closed } = await stoppingPi()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const now = performance.now.bind(performance)
+    try {
+      await sessions.cancel(id)
+      vi.spyOn(performance, 'now').mockImplementation(() => now() + 5_000)
+      vi.advanceTimersByTime(10_000)
+      expect(sessions.summary(id).status).toBe('ready')
+      await nextTurn()
+      await nextTurn()
+      vi.advanceTimersByTime(9_999)
+      expect(closed).toEqual([])
+      vi.advanceTimersByTime(1)
+      await nextTurn()
+      await nextTurn()
+      expect(closed).toHaveLength(1)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+      cancelled.resolve()
+      await sessions.shutdown()
+    }
+  })
+
+  it('shows Pi as ready at 10 s without reopening a silent turn Pi started itself', async () => {
+    const harness = makeFakeLifecycleHarness()
+    const { sessions } = manager({}, { agents: harness.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+    await sessions.queue(id, [{ type: 'text', text: 'First' }])
+    await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+    const { session } = await sessions.open(id)
+    const target = harness.targets.get(session.acpSessionId!)!
+    target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
+    expect(sessions.summary(id).status).toBe('running')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      await sessions.cancel(id)
+      vi.advanceTimersByTime(10_000)
+      expect(sessions.summary(id).status).toBe('ready')
+      expect(harness.closedSessions).toEqual([])
+      await nextTurn()
+      await nextTurn()
+      expect(harness.closedSessions).toEqual([session.acpSessionId])
+      expect(sessions.summary(id).status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+      await sessions.shutdown()
+    }
+  })
 
   it("holds a queued prompt of Kettu's until what must come before it finished (#9114)", async () => {
     const turn = deferred()

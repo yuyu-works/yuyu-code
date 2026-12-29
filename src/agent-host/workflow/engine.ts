@@ -221,6 +221,7 @@ import {
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
+  mergeTargetsFor,
   recordStepFiles,
   repoKey,
   repoLabel,
@@ -731,21 +732,6 @@ interface RemoteOutsideFiles extends OutsideFiles {
 
 const MAX_UNCOMMITTED_LISTED = 50
 
-/** Match each repository to its actual source worktree. */
-function mergeTargetsFor(
-  into: WorktreeRecord,
-  source: WorktreeRecord,
-): { path: string; source: string; label: string }[] {
-  if (!isMultiRepoWorktree(into)) return [{ path: into.path, source: source.path, label: '' }]
-  const sourcePaths = isMultiRepoWorktree(source)
-    ? new Map(source.repositories.map((entry) => [repoKey(entry.repo), entry.path]))
-    : null
-  return into.repositories.flatMap((entry) => {
-    const from = sourcePaths === null ? source.path : sourcePaths.get(repoKey(entry.repo))
-    if (from === undefined) return []
-    return [{ path: entry.path, source: from, label: repoLabel(into.path, entry.path) }]
-  })
-}
 interface ReportMetrics {
   docVerifyMs: number
   filesVerifyMs: number
@@ -891,7 +877,8 @@ export class TaskEngine implements TaskSessionHooks {
   private nextRemoteSendToken = 0
   private remoteTargets: HostBridgeTarget[] = []
   private remoteTargetsFetchedAt = 0
-  private remoteTargetsInFlight: Promise<boolean> | null = null
+  private remoteTargetsInFlight:
+    (PromiseWithResolvers<boolean> & { detail: 'workflow' | 'recheck' }) | null = null
   private remoteEventsNeeded = false
   private remoteDeferred = false
   private pendingBootRemoteRefresh = false
@@ -2898,7 +2885,7 @@ export class TaskEngine implements TaskSessionHooks {
     this.armBreakerTimer()
     this.syncRemoteEvents()
     if (needsRefresh) {
-      void this.refreshRemoteTargets(true).then((refreshed) => {
+      void this.refreshRemoteTargets(true, 'recheck').then((refreshed) => {
         if (refreshed && !this.closed) this.recheck()
       })
     }
@@ -4841,7 +4828,10 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /** Refreshes paired remote target snapshot (deduplicated, bounded by timeout). */
-  private async refreshRemoteTargets(force = false): Promise<boolean> {
+  private async refreshRemoteTargets(
+    force = false,
+    detail: 'workflow' | 'recheck' = 'workflow',
+  ): Promise<boolean> {
     const remote = this.deps.remote
     if (!remote || this.closed) return false
     if (
@@ -4851,14 +4841,19 @@ export class TaskEngine implements TaskSessionHooks {
     ) {
       return true
     }
-    if (this.remoteTargetsInFlight) return this.remoteTargetsInFlight
+    const pending = this.remoteTargetsInFlight
+    if (pending && (pending.detail === 'workflow' || detail === 'recheck')) return pending.promise
+    // A recheck may use mirrored agents. An explicit lookup asks again and takes over its waiters.
+    const probe = { ...Promise.withResolvers<boolean>(), detail }
+    this.remoteTargetsInFlight = probe
+    pending?.resolve(probe.promise)
     const task = (async (): Promise<boolean> => {
       try {
         const answer = await this.callRemote(
-          { kind: 'list_targets' },
+          { kind: 'list_targets', detail },
           this.remoteTargetsTimeoutMs(),
         )
-        if (this.closed) return false
+        if (this.closed || this.remoteTargetsInFlight !== probe) return false
         if (answer.ok && Array.isArray(answer.data)) {
           this.remoteTargets = answer.data as HostBridgeTarget[]
           this.remoteTargetsFetchedAt = this.now()
@@ -4876,11 +4871,11 @@ export class TaskEngine implements TaskSessionHooks {
         )
         return false
       } finally {
-        this.remoteTargetsInFlight = null
+        if (this.remoteTargetsInFlight === probe) this.remoteTargetsInFlight = null
       }
     })()
-    this.remoteTargetsInFlight = task
-    return task
+    void task.then(probe.resolve, probe.reject)
+    return probe.promise
   }
 
   /** 根据当前活跃或等待中的远端步骤，通知宿主是否需要持续转发远端事件。 */
@@ -8102,10 +8097,15 @@ export class TaskEngine implements TaskSessionHooks {
     } else {
       const waiting = task.waiting.find((w) => w.stepId === stepId)
       if (!waiting) throw new HostError('conflict', t('tasks.nothingToRetry'))
+      const blocked = waiting.blocked?.kind
+      const step = stepOf(task.workflow, stepId)
       if (
-        waiting.blocked?.kind === 'host_offline' ||
-        waiting.blocked?.kind === 'host_unknown' ||
-        waiting.blocked?.kind === 'project_unknown'
+        blocked === 'host_offline' ||
+        blocked === 'host_unknown' ||
+        blocked === 'project_unknown' ||
+        ((blocked === 'no_agent' || blocked === 'unusable') &&
+          step &&
+          this.isRemoteStep(task, step))
       ) {
         await this.refreshRemoteTargets(true)
       }

@@ -1632,8 +1632,19 @@ export class SessionTools {
         : wholeNumber(o, 'limit', 1, LIST_LIMIT)
     const projectFilter = projectFilterArg(o)
     const remoteHost = await this.resolveRemoteHost(hostArg(o), true, caller)
+    const botId = this.callerBot(caller)
+    // Count the same rows toward the page cutoff that the caller may actually see.
+    const eligible = (session: ToolSession): boolean => {
+      if (remoteHost && session.origin === 'subagent') return false
+      if (!archived && session.archived) return false
+      const visible = botId
+        ? this.listedForBot(caller, botId, session, remoteHost)
+        : session.origin !== 'bot_work' || session.botVisibility === 'project'
+      return visible && (match === '' || folded(titleOf(session)).includes(match))
+    }
 
     let source: ToolSession[]
+    let partial = false
     let showProject = false
     let remoteMeta: { hostId: string | null; hostName: string } | undefined
 
@@ -1641,36 +1652,40 @@ export class SessionTools {
       let resolvedProject: string | undefined
       if (projectFilter && projectFilter !== '*' && projectFilter.toLowerCase() !== 'all') {
         try {
-          const target = await this.deps.dispatcher!.resolveTarget(remoteHost.hostId)
+          const target = await this.deps.dispatcher!.resolveTarget(remoteHost.hostId, 'projects')
           const matched = this.deps.dispatcher!.resolveProject(target, projectFilter, null)
           resolvedProject = matched.path ?? undefined
         } catch (error) {
           mapHostError(error)
         }
       }
-      let summaries: SessionSummary[]
+      const dispatcher = this.deps.dispatcher!
+      const hostId = remoteHost.hostId
+      const projected = new WeakMap<SessionSummary, ToolSession>()
+      const asTool = (summary: SessionSummary): ToolSession => {
+        const known = projected.get(summary)
+        if (known) return known
+        const started = dispatcher.isRemoteStartedBy(ownerId, hostId, summary.id)
+        const session = summaryToToolSession(summary, started, ownerId)
+        projected.set(summary, session)
+        return session
+      }
       try {
-        summaries = await this.deps.dispatcher!.listRemoteSessions(
-          remoteHost.hostId,
-          resolvedProject,
-        )
+        const summaries = await dispatcher.listRemoteSessions(hostId, resolvedProject, {
+          platform: remoteHost.platform,
+          includeArchived: archived,
+          limit,
+          matches: (summary) => eligible(asTool(summary)),
+          onMore: () => {
+            partial = true
+          },
+        })
+        source = summaries.map(asTool)
       } catch (error) {
         mapHostError(error)
       }
-      source = summaries
-        .filter((s) => s.origin !== 'subagent')
-        .map((s) =>
-          summaryToToolSession(
-            s,
-            this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, s.id),
-            ownerId,
-          ),
-        )
       showProject = !resolvedProject
       remoteMeta = { hostId: remoteHost.hostId, hostName: remoteHost.name }
-      const botId = this.callerBot(caller)
-      if (botId) source = source.filter((s) => this.listedForBot(caller, botId, s, remoteHost))
-      else source = source.filter((s) => s.origin !== 'bot_work' || s.botVisibility === 'project')
     } else if (
       projectFilter === '*' ||
       projectFilter?.toLowerCase() === 'all' ||
@@ -1699,17 +1714,7 @@ export class SessionTools {
     } else {
       source = this.deps.list(caller.project)
     }
-    const localBot = remoteMeta ? null : this.callerBot(caller)
-    if (localBot) source = source.filter((s) => this.listedForBot(caller, localBot, s, null))
-    else if (!remoteMeta) {
-      source = source.filter((s) => s.origin !== 'bot_work' || s.botVisibility === 'project')
-    }
-
-    const all = source
-      .filter((session) => archived || !session.archived)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-    const matching =
-      match === '' ? all : all.filter((session) => folded(titleOf(session)).includes(match))
+    const matching = source.filter(eligible).sort((a, b) => b.updatedAt - a.updatedAt)
     const listed = matching.slice(0, limit)
     const activeWorkById = new Map<string, SessionActiveWork>(
       listed.map((session) => [
@@ -1742,9 +1747,11 @@ export class SessionTools {
         ? match === ''
           ? `No sessions${scopeSuffix || ' in this project'} yet.`
           : `No session title${scopeSuffix} matches "${String(o.query)}".`
-        : sessions.length < matching.length
-          ? `${count(matching.length, 'session', 'sessions')}${scopeSuffix}; the newest ${sessions.length} are listed.`
-          : `${count(matching.length, 'session', 'sessions')}${scopeSuffix}, newest first.`
+        : partial
+          ? `Showing the newest ${count(sessions.length, 'session', 'sessions')}${scopeSuffix}.`
+          : sessions.length < matching.length
+            ? `${count(matching.length, 'session', 'sessions')}${scopeSuffix}; the newest ${sessions.length} are listed.`
+            : `${count(matching.length, 'session', 'sessions')}${scopeSuffix}, newest first.`
     const text =
       listed.length === 0
         ? header

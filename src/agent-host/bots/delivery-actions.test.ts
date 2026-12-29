@@ -26,9 +26,10 @@ import { createWorktreeGit } from '../worktrees/git'
 import { fetchSessionWorktreeRepositories } from '../sessions/worktree-records'
 import { isWorktreeExternallyGone } from '../worktrees/held-work'
 import { WorktreeManager } from '../worktrees/manager'
-import { DeliveryActions } from './delivery-actions'
+import { DeliveryActions, type DeliveryActionsHost } from './delivery-actions'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { DELIVERY_SWEEP_EVERY_MS, DELIVERY_WATCH_MS } from './manager-timings'
 
 const PLATFORM = process.platform as Platform
 const GIT_ENV = {
@@ -159,7 +160,9 @@ async function startHost(
     },
   }
 
+  let elapsed = 0
   const sessions: SessionManager = new SessionManager({
+    now: () => Date.now() + elapsed,
     platform: PLATFORM,
     agents: {
       has: (id: AgentId) => id === 'codex',
@@ -348,6 +351,9 @@ async function startHost(
     bot,
     turns,
     inspectSpy,
+    pass: (ms: number) => {
+      elapsed += ms
+    },
     enableGitFetch: () => {
       gitFetchEnabled = true
     },
@@ -786,7 +792,9 @@ describe('fetching repositories before checking merged work', () => {
     fetchProject: (projectPath: string) => Promise<void>
     log?: (level: 'info' | 'warn' | 'error', message: string) => void
   }) {
-    const now = 1_700_000_000_000
+    let now = 1_700_000_000_000
+    const checked: string[] = []
+    const failures: DeliveryActionsHost['deliveryCleanupFailures'] = new Map()
     const requestMap = new Map(options.requests.map((req) => [req.id, req]))
     const actions = new DeliveryActions({
       deps: {
@@ -816,7 +824,7 @@ describe('fetching repositories before checking merged work', () => {
       reportingRequests: new Map(),
       autoArchivingWork: new Set(),
       cleanedUndeliveredWorktrees: new Set(),
-      deliveryCleanupFailures: new Map(),
+      deliveryCleanupFailures: failures,
       goesOn: () => false,
       now: () => now,
       load: async () => {},
@@ -830,14 +838,50 @@ describe('fetching repositories before checking merged work', () => {
       sendDeliveryAction: async () => {},
       syncDeliveryCard: () => {},
       requestHasWorktree: () => true,
-      removeWorkWorktree: async () => 'kept',
+      removeWorkWorktree: async (request: BotRequest) => {
+        checked.push(request.id)
+        return 'kept'
+      },
       recheckProjectDeliveries: async () => {},
       syncRemoteDelivery: async () => {},
       hasOpenChildWork: () => false,
       saveRuntimeSoon: () => {},
     } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
-    return { actions }
+    return { actions, checked, failures, advance: (ms: number) => (now += ms) }
   }
+
+  it('checks unmerged deliveries once across the watch boundary without reviving older work', async () => {
+    const request = (id: string) =>
+      makeDeliveredRequest({ id, projectPath: '/repo', sessionId: id, targetHostId: 'peer' })
+    const older = request('older')
+    older.endedAt = older.endedAt! - DELIVERY_SWEEP_EVERY_MS
+    const archived = request('archived')
+    archived.archivedAt = archived.endedAt
+    const discarded = request('discarded')
+    discarded.delivery!.choice = 'discard'
+    const cleaned = request('cleaned')
+    cleaned.delivery!.cleanedAt = cleaned.updatedAt
+    const { actions, checked, failures, advance } = makeHarness({
+      requests: [older, request('recent'), archived, discarded, cleaned, request('stopped')],
+      fetchProject: async () => {},
+    })
+    failures.set('stopped', { failures: 1, stopped: true, nextRetryAt: Infinity })
+    // The last shared fetch starts 30 seconds before the week runs out.
+    advance(DELIVERY_WATCH_MS - 5_000 - 30_000)
+    await actions.sweepDeliveries()
+    expect(checked).toContain('recent')
+    expect(checked).not.toContain('older')
+    checked.length = 0
+
+    // The remote merges just after that fetch. A slow sweep crosses the deadline.
+    advance(2 * DELIVERY_SWEEP_EVERY_MS + 1)
+    await actions.sweepDeliveries()
+    expect(checked).toEqual(['recent', 'archived'])
+    checked.length = 0
+    advance(DELIVERY_SWEEP_EVERY_MS)
+    await actions.sweepDeliveries()
+    expect(checked).toEqual([])
+  })
 
   it('fetches both repositories of a two-repository project instead of the non-git wrapper folder', async () => {
     const projectPath = '/workspace'
@@ -1223,6 +1267,7 @@ describe(
 
       // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch extra and report gone.
       remote.merge(branch)
+      h.pass(60_000)
       git(extra, 'worktree', 'remove', wtPath)
       fetched.length = 0
       expect(
@@ -1296,6 +1341,7 @@ describe(
       // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch both and report gone.
       remoteApi.merge(branch)
       remoteWeb.merge(branch)
+      h.pass(60_000)
       git(api, 'worktree', 'remove', path.join(wtPath, 'api'))
       git(web, 'worktree', 'remove', path.join(wtPath, 'web'))
       await rm(wtPath, { recursive: true, force: true })

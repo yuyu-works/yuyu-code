@@ -14,6 +14,7 @@ import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { WorktreeRecord } from '../storage'
 import type {
+  DeliveryRefs,
   LinkedWorktreeResolution,
   RecreateWorktreeOptions,
   RemoveWorktreeOptions,
@@ -76,6 +77,11 @@ export class WorktreeManager {
   private readonly written = new Map<string, number>()
 
   constructor(private readonly deps: WorktreeManagerDeps) {}
+
+  /** Without a reliable snapshot the caller inspects the worktree as usual. */
+  async deliveryRefs(repo: string): Promise<DeliveryRefs | null> {
+    return this.deps.git.deliveryRefs?.(repo) ?? null
+  }
 
   settings(projectPath: string): ProjectWorktreeSettings {
     return this.deps.settings(projectPath)

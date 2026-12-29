@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import { usageExport } from '../components/UsageExport';
 import type { UsageFileFormat } from '../components/UsageExport';
 import { shareUsage } from '../components/UsageShare';
@@ -16,6 +17,7 @@ import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageL
 import { formatBytes } from '../state/DeviceCache';
 import type { UsageCacheHost } from '../state/UsageFeed';
 import { usageFilterStrings } from '../theme/UsageFilterStrings';
+import { usageLastRead } from '../yuyu/parity/YuyuUsageText';
 import { effectiveUsageRange, showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
 import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
@@ -50,6 +52,8 @@ export struct UsageTabView {
   @Prop strings: YuyuStrings;
   @Prop originHost: string = '';
   @Prop originAgent: string = '';
+  @Prop openedFromUsage: boolean = false;
+  @Prop originProviderCardId: string = '';
   onBack: () => void = () => {};
   onShowUsage: (hostId: string) => void = () => {};
   @State private finding: boolean = false;
@@ -97,7 +101,9 @@ export struct UsageTabView {
   }
 
   private fromOriginalPlace(card: UsageLimitsCard): boolean {
-    return !card.provider && card.places.some(place =>
+    if (card.provider !== (this.originProviderCardId.length > 0)) return false;
+    if (card.provider && card.id !== this.originProviderCardId) return false;
+    return card.places.some(place =>
       place.hostId === this.originHost && place.agentId === this.originAgent);
   }
 
@@ -258,9 +264,9 @@ export struct UsageTabView {
   }
 
   private hostNotice(host: UsageCacheHost): string {
-    if (host.online && host.error) return host.name + (host.readAt === null ?
+    if (host.online && (host.error || host.cached)) return host.name + (host.readAt === null ?
       this.t(' · usage unavailable', ' · 暂时无法读取用量') :
-      this.t(' · showing usage read ', ' · 显示上次读取的数据 ') + this.readTime(host.readAt));
+      ' · ' + usageLastRead(host.readAt, Date.now(), this.strings.language, i18n.System.is24HourClock(), false));
     if (host.online) return host.name + this.t(' has not answered yet', ' 尚未回应');
     if (host.cacheMiss) {
       const words = usageFilterStrings(this.strings.language);
@@ -271,7 +277,8 @@ export struct UsageTabView {
     }
     if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
     const coverage = host.cachedRange ? ' · ' + UsageFormat.range(host.cachedRange, this.strings.language) : '';
-    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt) + coverage;
+    return host.name + ' · ' +
+      usageLastRead(host.readAt, Date.now(), this.strings.language, i18n.System.is24HourClock(), true) + coverage;
   }
 
   private allHostsValue(state: UsageState): string {
@@ -362,7 +369,7 @@ export struct UsageTabView {
 
   private async exportUsage(format: UsageFileFormat): Promise<void> {
     const page = this.store.usage?.page;
-    if (!page || page.scope !== this.selection.scope || this.exporting) return;
+    if (!page || page.provisional || page.scope !== this.selection.scope || this.exporting) return;
     this.exporting = true;
     try {
       const names = new Map<string, string>();
@@ -447,13 +454,17 @@ export struct UsageTabView {
       now: Date.now(), today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
       onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
+        if (this.openedFromUsage) {
+          this.onShowUsage(this.originHost);
+          return;
+        }
         if (!this.fromAgent()) this.selectHost(host);
         this.change(this.selection.range, this.selection.scope, this.selection.metric, this.fromAgent() ? this.originAgent : agent);
         this.accountOpen = false;
         if (this.fromAgent()) this.onShowUsage(this.originHost);
       },
       onOpenAgent: (host: string, agent: string) => {
-        if (this.fromAgent() && host === this.originHost && agent === this.originAgent) {
+        if (!this.openedFromUsage && this.fromAgent() && host === this.originHost && agent === this.originAgent) {
           this.closeAccount();
           return;
         }
@@ -701,7 +712,8 @@ export struct UsageTabView {
 
   @Builder
   private Notices() {
-    ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
+    ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || host.cached === true || (host.readAt === null && host.error === null) ||
+      this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
       Row({ space: 6 }) {
         YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 }).margin({ top: 3 });
         Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3).layoutWeight(1);
@@ -789,9 +801,11 @@ export struct UsageTabView {
       this.Headline();
       this.Notices();
       this.Limits();
+      this.Filters();
       if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageCacheHost) => host.online || host.cacheMiss !== undefined)) {
-        this.Filters();
-        if (this.store.usage!.page) {
+        if (this.store.usage!.page?.provisional && this.selection.agentId) {
+          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20, reduceMotion: this.store.reduceMotion });
+        } else if (this.store.usage!.page) {
           if (usageNeverCounted(this.store.usage!.page, this.selection.agentId) &&
             showUsageReading(this.store.usage!, this.selection.agentId)) {
             Row({ space: 8 }) {
@@ -810,7 +824,9 @@ export struct UsageTabView {
                 '要纳入终端会话的用量，请在电脑的鱼鱼 Code 设置中打开本机用量。'));
           } else {
             this.Dashboard();
-            this.Exports();
+            if (!this.store.usage!.page!.provisional) {
+              this.Exports();
+            }
           }
           if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
             Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + (this.store.usage!.page?.summary.pricesAsOf ?? '') +

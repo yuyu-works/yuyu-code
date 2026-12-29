@@ -82,10 +82,10 @@ export function releaseSlotRemoval(slot: Slot): void {
 }
 
 /** Tracks an in-flight `refreshAccount` promise on `slot` so folder removal can wait for it. */
-export async function trackAccountRefresh(slot: Slot, run: Promise<void>): Promise<void> {
+export async function trackAccountRefresh<T>(slot: Slot, run: Promise<T>): Promise<T> {
   slot.accountRefreshRuns.add(run)
   try {
-    await run
+    return await run
   } finally {
     slot.accountRefreshRuns.delete(run)
   }

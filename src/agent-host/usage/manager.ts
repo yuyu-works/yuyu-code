@@ -94,8 +94,8 @@ export interface UsageManagerDeps {
   env(agentId: AgentId): Promise<Record<string, string | undefined>>
   /** Whether a folder is one of Kettu's No project folders. */
   isScratch(path: string): boolean
-  /** The project a session's worktree belongs to, so its usage counts there; null for others. */
-  worktreeProject?(path: string): string | null
+  /** A snapshot of worktree owners for one read. Session records can change in place. */
+  worktreeProjectLookup?(): (path: string) => string | null
   /** A plugin's name, for what it asked models; one that was removed has a name too. */
   pluginName?(pluginId: string): string
   /** The threads' turns billed at a provider's own price, a page at a time; null without threads. */
@@ -1028,6 +1028,12 @@ export class UsageManager {
     if (!store || this.unavailable) {
       return empty
     }
+    // Filtering and grouping must agree even if a worktree moves during the database read.
+    let lookup: ((path: string) => string | null) | undefined
+    const projectOf = (folder: string) => {
+      lookup ??= this.deps.worktreeProjectLookup?.()
+      return lookup?.(folder) || folder
+    }
     let dbFilter: DbSummaryFilter | undefined
     if (filter && (filter.model !== undefined || filter.project !== undefined)) {
       dbFilter = {}
@@ -1039,9 +1045,7 @@ export class UsageManager {
             ? stored.filter((raw) => raw === '' || this.deps.isScratch(raw))
             : stored.filter(
                 (raw) =>
-                  raw !== '' &&
-                  !this.deps.isScratch(raw) &&
-                  (this.deps.worktreeProject?.(raw) || raw) === filter.project,
+                  raw !== '' && !this.deps.isScratch(raw) && projectOf(raw) === filter.project,
               )
         if (matched.length === 0) return empty
         dbFilter.projects = matched
@@ -1056,7 +1060,7 @@ export class UsageManager {
         }
         return {
           ...p,
-          project: (p.project !== null && this.deps.worktreeProject?.(p.project)) || p.project,
+          project: p.project === null ? null : projectOf(p.project),
           scratch: p.project !== null && this.deps.isScratch(p.project),
         }
       }),
@@ -1068,15 +1072,21 @@ export class UsageManager {
    * The folders use is stored under, each with the project it counts for: null for a folder of a
    * session without one, and the project itself for a session's worktree.
    */
-  async storedFolders(): Promise<{ folder: string; project: string | null }[]> {
+  async storedFolders(
+    folders?: readonly string[],
+  ): Promise<{ folder: string; project: string | null }[]> {
     const { store } = this.deps
     if (!store || this.unavailable) return []
-    return (await store.projects()).map((folder) => ({ folder, project: this.projectOf(folder) }))
-  }
-
-  projectOf(folder: string): string | null {
-    if (folder === '' || projectPlugin(folder) !== null || this.deps.isScratch(folder)) return null
-    return this.deps.worktreeProject?.(folder) || folder
+    const stored = folders ?? (await store.projects())
+    if (stored.length === 0) return []
+    const lookup = this.deps.worktreeProjectLookup?.()
+    return stored.map((folder) => ({
+      folder,
+      project:
+        folder === '' || projectPlugin(folder) !== null || this.deps.isScratch(folder)
+          ? null
+          : lookup?.(folder) || folder,
+    }))
   }
 
   /** The stored quarter hours of a range, both sources of an agent as they are. */

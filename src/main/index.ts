@@ -2383,9 +2383,7 @@ async function start(): Promise<void> {
     facts['advanced.data-folder'] = app.getPath('userData')
     return facts
   }
-  const hostMedia = new HostMedia((hostId, params) =>
-    hostSessions.call(hostId, 'media.read', params),
-  )
+  const hostMedia = new HostMedia((id, params) => hostSessions.call(id, 'media.read', params))
   const hostSessions: HostSessions = new HostSessions({
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     selectBrowserTab: (hostId, event) => browserTabsReporter.selectTab(hostId, event),
@@ -2530,6 +2528,7 @@ async function start(): Promise<void> {
       deviceId: remoteHost.deviceId,
       ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
+      targetSnapshot: (hostId) => island.targetSnapshot(hostId),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
         const file = settings.get()
@@ -2579,6 +2578,7 @@ async function start(): Promise<void> {
       call,
       ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
+      targetSnapshot: (hostId) => island.targetSnapshot(hostId),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
       remoteDesktopAgentCall: (agentCall) =>

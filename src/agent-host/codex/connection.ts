@@ -244,7 +244,7 @@ import {
   sessionConfig,
   type BuiltSessionConfig,
 } from './resume-mcp'
-import { probeAppServer, readSignIn, statusRead } from './liveness'
+import { probeAppServer, readSignIn, stallTimer, statusRead } from './liveness'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides } from './turn-policy'
 import { isSubagentNotification, unwrapSubagentNotification } from './subagent-notification'
@@ -705,8 +705,7 @@ export class CodexConnection implements AgentConnection {
     let networkTroubleNotified = false
     const arm = (): void => {
       if (settled || this.isClosed || this.unresponsiveReported) return
-      timer = setTimeout(() => {
-        if (timer) this.stallTimers.delete(timer)
+      timer = stallTimer(this.stallTimers, this.rpcStallProbeMs, 'warning', () => {
         timer = null
         if (settled || this.isClosed || this.unresponsiveReported) return
         void this.probeLiveness().then((alive) => {
@@ -721,9 +720,7 @@ export class CodexConnection implements AgentConnection {
           }
           arm()
         })
-      }, this.rpcStallProbeMs)
-      timer.unref?.()
-      this.stallTimers.add(timer)
+      })
     }
     arm()
     try {

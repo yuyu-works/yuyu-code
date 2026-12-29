@@ -3,6 +3,7 @@
 import type {
   AgentAccount,
   AgentProvider,
+  AgentSignInCheck,
   AgentState,
   AgentStatus,
   AgentTask,
@@ -224,7 +225,7 @@ export class Slot {
   /** True while main/daemon is removing this agent's managed folder; blocks starts and refreshes. */
   removing = false
   /** In-flight `refreshAccount` runs for this slot, awaited before trashing its managed folder. */
-  accountRefreshRuns = new Set<Promise<void>>()
+  accountRefreshRuns = new Set<Promise<unknown>>()
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
@@ -272,7 +273,9 @@ export class Slot {
   initRecord: RememberedInit | null = null
   /** The account, limits and capabilities as last remembered, so only a change is written. */
   remembered = ''
-  limitsRun: Promise<void> | null = null
+  limitsRun: Promise<AgentSignInCheck | void> | null = null
+  devEcoQuotaAbort: AbortController | null = null
+  devEcoUnsupportedVersion: string | null = null
   /** The `agy usage` read in flight; `done` settles once its token copies are gone. */
   agyUsageRead: { abort: AbortController; done: Promise<void> } | null = null
   /** Whether the in-flight `limitsRun` already probes Antigravity's plan tier. */

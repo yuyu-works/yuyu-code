@@ -13951,6 +13951,197 @@ describe('cross-project artifact visibility hint (#7382)', () => {
   })
 })
 
+describe('list_sessions remote pagination', () => {
+  const target: HostBridgeTarget = {
+    hostId: 'peer',
+    name: 'Build Box',
+    platform: 'linux',
+    online: true,
+    self: false,
+    projects: [{ path: '/repo', name: 'App' }],
+    agents: [],
+    load: null,
+  }
+
+  function row(id: string, updatedAt: number, fields: Partial<SessionSummary> = {}) {
+    return {
+      id,
+      updatedAt,
+      createdAt: 1,
+      agentId: 'codex',
+      projectPath: '/repo',
+      origin: 'user',
+      title: 'Café work',
+      parentId: null,
+      status: 'ready',
+      permissionCount: 0,
+      archivedAt: 1000,
+      ...fields,
+    } satisfies Partial<SessionSummary>
+  }
+
+  async function list(
+    active: ReturnType<typeof row>[],
+    pages: ReturnType<typeof row>[][],
+    input: Record<string, unknown>,
+    legacy: boolean,
+    bot = false,
+  ) {
+    const calls: unknown[] = []
+    const discovery: string[] = []
+    const dispatcher = new SessionDispatcher({
+      userDataPath: '/tmp/unused',
+      platform: 'linux',
+      hostId: () => 'local',
+      hostName: () => 'Local',
+      projects: () => [],
+      agents: () => [],
+      localWorkingSessions: () => 0,
+      sessionTitle: () => 'Starter',
+      recordDelegation: async () => ({ entryId: 'e1' }),
+      deliverRemoteReport: async () => {},
+      createLocalSession: async () => {
+        throw new Error('unused')
+      },
+      log: () => {},
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          discovery.push(call.hostsOnly ? 'hosts' : (call.detail ?? 'full'))
+          return { ok: true, data: [call.hostsOnly ? { ...target, projects: [] } : target] }
+        }
+        if (call.kind !== 'list_sessions') throw new Error(`Unexpected ${call.kind}`)
+        calls.push({ projectPath: call.projectPath, ...call.page })
+        if (legacy || !call.page) {
+          const data = [...active, ...pages.flat()]
+            .filter((item) => !call.projectPath || item.projectPath === call.projectPath)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+          return { ok: true, data }
+        }
+        const index = call.page.cursor ? Number(call.page.cursor.slice('page-'.length)) : 0
+        const archived = call.page.includeArchived ? pages[index]! : []
+        const more = call.page.includeArchived && index + 1 < pages.length
+        return {
+          ok: true,
+          data: {
+            sessions: [...(index === 0 ? active : []), ...archived],
+            nextCursor: more ? `page-${index + 1}` : null,
+            archiveTailUpdatedAt: archived.at(-1)?.updatedAt ?? null,
+          },
+        }
+      },
+    })
+    const t = new SessionTools({
+      dispatcher,
+      info: () => session('starter', null),
+      botIdOfSession: () => (bot ? 'mine' : null),
+      isOwnerDirectBot: () => bot,
+      botUserSessionLevel: () => 'read',
+    } as unknown as SessionToolsDeps)
+    const out = await t.call(caller, 'list_sessions', { host: 'peer', ...input })
+    expect(out.isError).toBeUndefined()
+    return { out, calls, discovery }
+  }
+
+  it('merges by update time after title, visibility and project filters, stopping at the cutoff', async () => {
+    const active = [
+      row('pinned', 155, { archivedAt: null, pinnedAt: 10 }),
+      row('old', 45, { archivedAt: null }),
+      row('older', 30, { archivedAt: null }),
+    ]
+    const pages = [
+      [
+        row('private', 190, {
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'bot_private' },
+        }),
+        row('non-contiguous', 180, { title: 'Café and work' }),
+        row('external', 170, { agentId: 'external~muse-012345abcdef' }),
+      ],
+      [
+        row('child', 165, { parentId: 'root', archivedAt: null }),
+        row('subagent', 160, { origin: 'subagent' }),
+        row('other-folder', 150, { projectPath: '/extra', projectOwner: '/repo' }),
+      ],
+      [
+        row('visible', 140, {
+          pinnedAt: null,
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'project' },
+        }),
+        row('root', 120),
+        row('different-title', 100, { title: 'Unrelated', description: 'Cafe work' }),
+      ],
+      [row('not-needed', 90)],
+    ]
+    const input = { project: 'App', query: ' CAFE WORK ', limit: 3, include_archived: true }
+    const legacy = await list(active, pages, input, true)
+    const current = await list(active, pages, input, false)
+    expect(legacy.calls).toHaveLength(1)
+    expect(current.discovery).toEqual(['hosts', 'projects'])
+    const page = { projectPath: '/repo', includeArchived: true, limit: 3 }
+    expect(current.calls).toEqual([
+      page,
+      { ...page, cursor: 'page-1' },
+      { ...page, cursor: 'page-2' },
+    ])
+    expect(current.out.structuredContent).toEqual(legacy.out.structuredContent)
+    expect(current.out.structuredContent).toMatchObject({
+      sessions: [
+        { id: 'child', parent_id: 'root' },
+        { id: 'pinned', pinned: true },
+        { id: 'visible', pinned: false, archived: true },
+      ],
+    })
+    const [first] = current.out.structuredContent!.sessions as Record<string, unknown>[]
+    expect(first).not.toHaveProperty('pinned')
+    const [header, ...lines] = text(current.out).split('\n')
+    expect(header).toMatch(/newest 3/i)
+    expect(header).not.toMatch(/^\d+ sessions/)
+    expect(text(legacy.out)).toContain('7 sessions on "Build Box"')
+    expect(lines).toEqual(text(legacy.out).split('\n').slice(1))
+  })
+
+  it('asks only for active sessions by default and preserves the untitled fallback', async () => {
+    const active = [row('untitled', 1, { archivedAt: null, title: null })]
+    const pages = [[row('archived', 2, { title: null })]]
+    const input = { query: 'untitled session', project: '*' }
+    const legacy = await list(active, pages, input, true)
+    const current = await list(active, pages, input, false)
+    expect(current.calls).toEqual([{ includeArchived: false, limit: 50 }])
+    expect(current.out).toEqual(legacy.out)
+    expect(current.out.structuredContent).toMatchObject({
+      sessions: [{ id: 'untitled', title: 'Untitled session' }],
+    })
+  })
+
+  it('counts only a Bot’s own work and permitted sessions before stopping', async () => {
+    const pages = [
+      [row('read-only-user-archive', 30, { title: null })],
+      [
+        row('another-bot', 20, {
+          title: null,
+          origin: 'bot_work',
+          bot: { botId: 'other', role: 'work', visibility: 'project' },
+        }),
+      ],
+      [
+        row('own', 10, {
+          title: null,
+          origin: 'bot_work',
+          bot: { botId: 'mine', role: 'work', visibility: 'bot_private' },
+        }),
+      ],
+      [row('not-needed', 1, { title: null })],
+    ]
+    const input = { limit: 1, query: 'untitled', include_archived: true }
+    const legacy = await list([], pages, input, true, true)
+    const current = await list([], pages, input, false, true)
+    expect(current.calls).toHaveLength(3)
+    expect(current.out.structuredContent).toEqual(legacy.out.structuredContent)
+    expect(current.out.structuredContent).toMatchObject({ sessions: [{ id: 'own' }] })
+  })
+})
+
 describe('pending waiting requests and active work visibility (#8042)', () => {
   const schemaValidator = new AjvJsonSchemaValidator()
   const getValidate = schemaValidator.getValidator(

@@ -972,9 +972,11 @@ describe('the task engine', () => {
   })
 
   it('uses a pin over Auto and holds a step whose pinned agent cannot run', async () => {
+    const remoteCall = vi.fn(async (): Promise<HostBridgeAnswer> => ({ ok: true, data: [] }))
     const h = await harness({
       workflows: { reviewed: REVIEWED },
       agents: [agent('claude-code', ['opus']), agent('codex', ['gpt'], { disabled: true })],
+      remote: { selfHostId: () => 'local', selfHostName: () => 'Local', call: remoteCall },
     })
     const task = await h.start('reviewed')
     await h.engine.pinStep(task.id, 'build', { agentId: 'codex', model: 'gpt', effort: null })
@@ -991,6 +993,8 @@ describe('the task engine', () => {
       }),
     ])
     expect(view.needs).toEqual([expect.objectContaining({ kind: 'blocked', stepId: 'build' })])
+    await h.engine.retry(task.id, 'build', null)
+    expect(remoteCall).not.toHaveBeenCalled()
     const pinned = await h.engine.pinStep(task.id, 'build', {
       agentId: 'claude-code',
       model: 'opus',
@@ -12348,6 +12352,113 @@ steps:
         stuck: { reason: 'session_gone', detail: null },
       })
       fourth.engine.close()
+    },
+  )
+
+  it.each(['workflow', 'recheck'])(
+    'keeps explicit target discovery fresh when %s answers first',
+    async (first) => {
+      const calls: HostBridgeCall[] = []
+      const bridge = makeRemoteBridge(() => [], calls)
+      const background = Promise.withResolvers<HostBridgeAnswer>()
+      const explicit = Promise.withResolvers<HostBridgeAnswer>()
+      let clock = 1_000
+      const h = await harness({
+        workflows: {
+          audit: audit.replace(
+            '      permission:',
+            '      host: mac-mini\n      project: repo\n      permission:',
+          ),
+        },
+        kettuRoles: async () => [],
+        now: () => clock,
+        remote: {
+          ...bridge,
+          call: async (call) => {
+            if (call.kind !== 'list_targets' || clock === 1_000) return bridge.call(call)
+            calls.push(call)
+            return call.detail === 'recheck' ? background.promise : explicit.promise
+          },
+        },
+      })
+      const task = await h.start('audit')
+      expect(h.engine.get(task.id).waiting[0]?.blocked?.kind).toBe('project_unknown')
+      clock += 31_000
+      h.engine.recheck()
+      h.engine.recheck()
+      await h.settle()
+      const check = () => h.engine.checkRoles({ text: ROLE_STEPS })
+      const checks = Promise.all([check(), check()])
+      await h.settle()
+      const stale = () =>
+        background.resolve({
+          ok: true,
+          data: [makeRemoteTarget([{ path: '/old/repo', name: 'repo' }])],
+        })
+      const fresh = () =>
+        explicit.resolve({
+          ok: true,
+          data: [makeRemoteTarget([{ path: '/current/repo', name: 'repo' }])],
+        })
+      const [early, late] = first === 'workflow' ? [fresh, stale] : [stale, fresh]
+      early()
+      await h.settle()
+      late()
+      await checks
+      await h.settle()
+      const probes = calls.filter((call) => call.kind === 'list_targets')
+      expect(probes.map((call) => call.detail)).toEqual(['workflow', 'recheck', 'workflow'])
+      expect(calls.filter((call) => call.kind === 'create_session')).toMatchObject([
+        { params: { projectPath: '/current/repo' } },
+      ])
+      h.engine.close()
+    },
+  )
+
+  it.each(['no_agent', 'unusable'])(
+    'refreshes remote agents on retry after a recheck reported %s',
+    async (reason) => {
+      let clock = 1_000
+      const calls: HostBridgeCall[] = []
+      const projects = [{ path: '/remote/repo', name: 'repo' }]
+      const bridge = makeRemoteBridge(() => (clock === 1_000 ? [] : projects), calls)
+      const h = await harness({
+        workflows: {
+          audit: audit.replace(
+            '      permission:',
+            '      host: mac-mini\n      project: repo\n      permission:',
+          ),
+        },
+        now: () => clock,
+        remote: {
+          ...bridge,
+          call: async (call) => {
+            if (call.kind !== 'list_targets' || call.detail !== 'recheck') return bridge.call(call)
+            calls.push(call)
+            const target = makeRemoteTarget(projects)
+            const agents = [{ ...target.agents[0], ready: false, status: 'needs_sign_in' }]
+            return { ok: true, data: [{ ...target, agents }] }
+          },
+        },
+      })
+      const task = await h.start('audit')
+      if (reason === 'unusable') {
+        await h.engine.pinStep(task.id, 'inspect', { agentId: 'codex', model: 'gpt', effort: null })
+      }
+      expect(h.engine.get(task.id).waiting[0]?.blocked?.kind).toBe('project_unknown')
+      clock += 31_000
+      h.engine.recheck()
+      await h.settle()
+      expect(h.engine.get(task.id).waiting[0]?.blocked?.kind).toBe(reason)
+      await h.engine.retry(task.id, 'inspect', null)
+      await h.settle()
+      const probes = calls.filter((call) => call.kind === 'list_targets')
+      expect(probes.map((call) => call.detail)).toEqual(['workflow', 'recheck', 'workflow'])
+      expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+        state: 'working',
+        hostId: 'host-mini',
+      })
+      h.engine.close()
     },
   )
 

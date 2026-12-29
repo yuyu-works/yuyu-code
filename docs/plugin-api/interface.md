@@ -1,6 +1,6 @@
 # The interface: notices, views, badges, items and going somewhere
 
-Calls that let a script say something to the user or take them somewhere. None needs a permission: they read nothing, and none takes the screen unasked. To add pages and buttons, see [slots](slots.md).
+Calls that let a script say something to the user or take them somewhere. None needs a permission on its own, except `ui.setItem` with `session`, which needs `sessions.summary`: they read nothing, and none takes the screen unasked. To add pages and buttons, see [slots](slots.md).
 
 | Call                                 | When it works            | Answers               |
 | ------------------------------------ | ------------------------ | --------------------- |

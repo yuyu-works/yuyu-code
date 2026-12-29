@@ -3063,6 +3063,14 @@
     "notAccepted": "{{vendor}} 不接受已保存的登录",
     "answered": "{{vendor}} 返回了 {{status}}",
     "replyUnreadable": "读不了 {{vendor}} 返回的用量",
+    "deveco": {
+      "account": "华为账号",
+      "noPort": "没能为 DevEco Code 占用本机端口",
+      "exited": "还没读到额度，DevEco Code 服务就退出了",
+      "refused": "读取 DevEco Code 额度时返回了 {{status}}",
+      "timedOut": "读取 DevEco Code 额度超时",
+      "unavailable": "暂时无法读取 DevEco Code 额度"
+    },
     "kilo": {
       "noPort": "没能占用本机端口",
       "exited": "Kilo 服务在读取资料前就退出了",

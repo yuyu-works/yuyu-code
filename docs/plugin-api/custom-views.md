@@ -135,7 +135,7 @@ What a page said. It needs no permission and no entry under `events`, and it wak
 | `subject` | `object`                 | In a [slot](./slots.md#views-in-slots): the card, file, code block or call of a tool the page is shown for.   |
 | `context` | `object`                 | Only with `sessions.summary`: [the session and project](./views.md#what-a-view-is-shown-beside) it is beside. |
 
-The messages of a page come in the order it sent them, and a listener does not wait for the one before. What a listener returns is ignored; answer with `ui.postMessage`. When it throws, or when nothing listens, its message is shown in a line above the page. It has 115 seconds.
+The messages of a page come in the order it sent them, one at a time: the next message from the same page waits until the listener for the one before finishes or times out (messages from other open pages do not wait for it). What a listener returns is ignored; answer with `ui.postMessage`. When it throws, or when nothing listens, its message is shown in a line above the page. It has 115 seconds.
 
 `subject` comes with every message of the page, a whole file included, so keep a page about a large file from sending one for each move of the mouse. It does not change while the page is open: when the file is saved or the call ends, the page starts over.
 

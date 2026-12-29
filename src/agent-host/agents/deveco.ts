@@ -55,7 +55,6 @@ export const DEVECO: AgentDefinition = {
       replaces: ['opencode-login'],
     },
   ],
-  limitsReason: 'not-yet-supported',
 }
 
 /** Whether the publisher builds a program for the system, whatever its processor. */

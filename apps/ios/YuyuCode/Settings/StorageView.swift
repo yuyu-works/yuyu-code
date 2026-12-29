@@ -49,7 +49,9 @@ enum StoredPart: CaseIterable, Identifiable {
     switch self {
     case .sessions:
       let cache = app.deviceCache
+      let hosts = app.allHosts
       await Task.detached { cache.removeAll() }.value
+      for host in hosts { host.forgetUsage() }
     case .lists:
       let clients = app.allHosts.map(\.client)
       let copies = copies

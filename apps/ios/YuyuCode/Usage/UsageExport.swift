@@ -244,6 +244,7 @@ struct UsageExport {
       ("cacheRead", board.parts.cacheRead), ("cacheWrite", board.parts.cacheWrite), ("input", board.parts.input),
       ("output", board.parts.output), ("reasoning", board.parts.reasoning),
     ]
+    let clock = page.chartClock
     let payload: JSONObject = [
       "schemaVersion": 1, "exportedAt": .string(Date.now.ISO8601Format()),
       "currencies": .array(currencies.map(JSONValue.string)),
@@ -277,7 +278,7 @@ struct UsageExport {
       ],
       "timeOfDay": .array(
         (0..<24).map { hour in
-          let parts = page.summary.clock.filter { $0.hour == hour }.reduce(into: TokenParts()) { $0.add($1.parts) }
+          let parts = clock.filter { $0.hour == hour }.reduce(into: TokenParts()) { $0.add($1.parts) }
           return [
             "hour": .int(hour), "tokens": .int(parts.total), "requests": .int(parts.requests),
             "turns": .int(parts.turns), "estimatedCost": costMap(parts, \.cost),

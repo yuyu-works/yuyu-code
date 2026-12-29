@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OPENCODE } from '../agents/opencode'
@@ -237,6 +238,45 @@ describe('requests', () => {
     expect(events.map((event) => event.type)).toEqual(['server.connected', 'session.renamed'])
   })
 
+  it('keeps reading when a heartbeat is queued at the quiet stream deadline', async () => {
+    const encoder = new TextEncoder()
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    let signal!: AbortSignal
+    const api = httpApi('http://127.0.0.1:1', 'p', (async (_url, init) => {
+      signal = init!.signal!
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+        },
+      })
+      return new Response(body)
+    }) as typeof fetch)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const events: ServerEvent[] = []
+      const reading = api
+        .events((event) => events.push(event), new AbortController().signal)
+        .catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(0)
+      const input = nextTurn().then(() => {
+        if (!signal.aborted) stream.enqueue(encoder.encode(': heartbeat\n\n'))
+      })
+      vi.advanceTimersByTime(45_000)
+      await input
+      await nextTurn()
+      expect(signal.aborted).toBe(false)
+      stream.enqueue(encoder.encode('data: {"type":"session.renamed","data":{}}\n\n'))
+      await vi.advanceTimersByTimeAsync(44_999)
+      expect(events.map((event) => event.type)).toEqual(['session.renamed'])
+      expect(signal.aborted).toBe(false)
+      vi.advanceTimersByTime(1)
+      expect(await reading).toMatchObject({ message: 'The event stream went quiet' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('flushes a trailing SSE event and split UTF-8 bytes when the stream hits abrupt EOF', async () => {
     const payload = new TextEncoder().encode(
       'data: {"type":"session.text.delta","data":{"sessionID":"ses_1","assistantMessageID":"m1","ordinal":0,"delta":"你好世界"}}',
@@ -434,6 +474,22 @@ describe('a server that does not start', () => {
     return { context, child, stopped: () => stopped }
   }
 
+  it('reads an address queued at the OpenCode startup deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response('{"version":"2.5.0"}'),
+    )
+    const { context, child, stopped } = stuckServer()
+    const starting = startServer(context).catch((error: unknown) => error)
+    const input = nextTurn().then(() => child.stdout!.emit('data', URL_LINE))
+    vi.advanceTimersByTime(20_000)
+    await input
+    expect(await starting).toMatchObject({ version: '2.5.0' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(false)
+    expect(child.stdin!.writableEnded).toBe(false)
+  })
+
   it('stops the process and its output reader when the address never comes', async () => {
     vi.useFakeTimers()
     const { context, child, stopped } = stuckServer()
@@ -445,6 +501,37 @@ describe('a server that does not start', () => {
     expect(child.stdin!.writableEnded).toBe(true)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(stopped()).toBe(true)
+  })
+
+  it.each(['queued', 'missing'])('checks a %s version reply before stopping', async (reply) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    // Node's native AbortSignal.timeout uses a timer outside the fake clock.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const deadline = new AbortController()
+      setTimeout(() => deadline.abort(new DOMException('Timed out', 'TimeoutError')), ms)
+      return deadline.signal
+    })
+    const info = Promise.withResolvers<Response>()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const signal = init!.signal!
+      signal.addEventListener('abort', () => info.reject(signal.reason), { once: true })
+      return info.promise
+    })
+    const { context, child, stopped } = stuckServer()
+    const starting = startServer(context).catch((error: unknown) => error)
+    child.stdout!.emit('data', URL_LINE)
+    await vi.advanceTimersByTimeAsync(59_999)
+    expect(child.stdin!.writableEnded).toBe(false)
+    const input = nextTurn().then(() => {
+      if (reply === 'queued') info.resolve(new Response('{"version":"2.5.0"}'))
+    })
+    vi.advanceTimersByTime(1)
+    await input
+    expect(await starting).toMatchObject(
+      reply === 'queued' ? { version: '2.5.0' } : { name: 'TimeoutError' },
+    )
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(reply === 'missing')
   })
 
   it.each([

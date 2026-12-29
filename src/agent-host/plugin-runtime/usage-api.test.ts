@@ -556,12 +556,11 @@ describe('usage.buckets.list', () => {
     const read = vi.fn<(query: BucketQuery) => Promise<BucketPage>>(async () => page)
     const buckets: PluginUsageBuckets = {
       read,
-      folders: async () => [
-        { folder: '/home/me/repo', project: '/home/me/repo' },
-        { folder: '/home/me/worktrees/repo-1', project: '/home/me/repo' },
-        { folder: '/tmp/scratch', project: null },
-      ],
-      projectOf: (folder) => (folder === '' || folder === '/tmp/scratch' ? null : '/home/me/repo'),
+      folders: async (folders = ['/home/me/repo', '/home/me/worktrees/repo-1', '/tmp/scratch']) =>
+        folders.map((folder) => ({
+          folder,
+          project: folder === '' || folder === '/tmp/scratch' ? null : '/home/me/repo',
+        })),
       sources: () => ({ codex: 'kettu' }),
       refs: {
         of: async (folders) =>
@@ -578,8 +577,19 @@ describe('usage.buckets.list', () => {
     })
     const list = async (input: unknown) =>
       (await calls['usage.buckets.list']!.run(CONTEXT, [input])) as PluginUsageBucketsListResult
-    return { read, list, calls }
+    return { read, list, calls, buckets }
   }
+
+  it('resolves project keys once for both filtering and grouping a bucket page', async () => {
+    const { list, buckets } = store({
+      rows: [row(4), row(4, { project: '/home/me/worktrees/repo-1' })],
+      next: null,
+    })
+    const resolve = vi.spyOn(buckets.refs, 'of')
+    const page = await list({ from: 0, to: 9 * Q, projectKey: 'key-repo' })
+    expect(page.buckets).toMatchObject([{ projectKey: 'key-repo', rows: 2 }])
+    expect(resolve).toHaveBeenCalledTimes(1)
+  })
 
   it('needs usage.read and a range, and refuses what it does not know', async () => {
     const { calls, list, read } = store({ rows: [], next: null })

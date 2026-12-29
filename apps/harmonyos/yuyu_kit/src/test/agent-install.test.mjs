@@ -1022,7 +1022,8 @@ test('agent dates precede settings, follow live stops and recovery, and never re
   assert.doesNotMatch(textOn(page), /Stopped |Already stopped|Choose another account/);
   store.report({ ...status, subscription: undefined });
   assert.doesNotMatch(textOn(page), /Set date|Renews automatically/);
-  assert.doesNotMatch(textOn(show(HostAgentDetailPage, paired(stopped))), /Stopped |Open website/);
+  const off = load('pages/HostAgentDetailPage.ets', { ...parts, SUBSCRIPTION_DATES: false });
+  assert.doesNotMatch(textOn(show(off.HostAgentDetailPage, paired(stopped))), /Stopped |Open website/);
 });
 
 test('only a supported device sign-in offers a phone login after expiry', async () => {

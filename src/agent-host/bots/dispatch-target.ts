@@ -29,7 +29,7 @@ export async function authorizeDispatchTarget(options: {
   const { bot, params, source, turnOrigin, targets } = options
   const hostId = params.targetHostId ?? null
   const paths = await targets.targetPaths(hostId, params.projectPath)
-  const allTargets = await targets.discoverAllTargets()
+  const allTargets = await targets.grantTargets(hostId)
   const freshBot = options.currentBot() ?? bot
   const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
 

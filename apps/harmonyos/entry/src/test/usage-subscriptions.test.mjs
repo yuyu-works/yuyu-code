@@ -23,7 +23,7 @@ function setup(list, enabled = true) {
     if (method === 'agents.list') return list(host);
     if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
     return null;
-  }, frame => frames.push(frame), () => now, enabled === null ? undefined : enabled);
+  }, frame => frames.push(frame), () => now, enabled);
   const last = () => frames.at(-1);
   const cards = () => last().limits.cards;
   const status = (status, id = one.id) => feed.receive(id, { type: 'event', event: { type: 'agent.status', status } });
@@ -168,8 +168,8 @@ test('login and safe quota errors without windows are visible, never-signed-in a
   feed.close();
 });
 
-test('the default gate leaves a date-only agent out of the old list and sends no extra requests', async () => {
-  const { feed, cards, requests } = setup(() => [agent()], null);
+test('with the gate off, a date-only agent stays out of the old list and sends no extra requests', async () => {
+  const { feed, cards, requests } = setup(() => [agent()], false);
   feed.open([one]);
   await feed.refresh();
   assert.deepEqual(cards(), []);
@@ -217,6 +217,43 @@ test('saves recheck membership, skip old, offline and other workspaces, and retr
   moved = true;
   await feed.saveSubscription(key, { renews: false }, write, failed);
   assert.equal(calls.length, 2);
+  feed.close();
+});
+
+test('a failed subscription edit survives offline retries and only reaches the original account on reconnect', async () => {
+  const third = { id: 'three', name: 'Away', online: true };
+  let owner = 'original';
+  const { feed, cards } = setup(host => [agent({
+    id: 'claude-code~' + host, account: { ...account, id: host === third.id ? owner : 'original' },
+  })]);
+  feed.open([one, two, third]);
+  await feed.refresh();
+  const key = cards()[0].key;
+  const change = { day: '2027-01-20' };
+  const writes = [];
+  const write = async (host, id, patch) => { writes.push([host, id, patch]); };
+  const failed = await feed.saveSubscription(key, change, async host => {
+    if (host !== one.id) throw Error('offline');
+  });
+  assert.deepEqual(failed.map(place => place.hostId).sort(), ['three', 'two']);
+  feed.updateHosts([one, two, { ...third, online: false }]);
+  const remaining = await feed.saveSubscription(key, change, write, failed);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change]]);
+  assert.deepEqual(remaining.map(place => place.hostId), ['three']);
+  const offline = await feed.saveSubscription(key, change, write, remaining);
+  assert.deepEqual(offline.map(place => place.hostId), ['three']);
+  assert.equal(writes.length, 1);
+
+  owner = 'different';
+  feed.updateHosts([one, two, third]);
+  await feed.saveSubscription(key, change, write, offline);
+  await tick();
+  assert.equal(writes.length, 1);
+  assert.equal(cards().length, 2);
+  owner = 'original';
+  await feed.refresh();
+  assert.deepEqual(await feed.saveSubscription(key, change, write, offline), []);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change], ['three', 'claude-code~three', change]]);
   feed.close();
 });
 

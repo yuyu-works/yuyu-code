@@ -7,11 +7,13 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import { loopbackFetch } from '../network'
+import { responseTimeout } from '../response-timeout'
 import type { ServerEvent, ServerInfo } from './protocol'
 
 const START_TIMEOUT_MS = 20_000
 /** How long a server that failed to start gets to exit by itself before its process is stopped. */
 const FAILED_EXIT_MS = 500
+const INFO_PATH = '/api/info'
 const REQUEST_TIMEOUT_MS = 60_000
 /** OpenCode sends a heartbeat comment every 15 s; a stream quiet for three has stalled. */
 const QUIET_STREAM_MS = 45_000
@@ -159,19 +161,32 @@ export function httpApi(
       body?: unknown,
       signal?: AbortSignal,
     ): Promise<T> {
-      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-      const response = await fetcher(url + path, {
-        method,
-        headers: {
-          authorization,
-          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      })
-      const text = await response.text()
-      if (!response.ok) throw errorOf(response.status, text)
-      return (text === '' ? undefined : JSON.parse(text)) as T
+      // Only the startup version check stops the server when its request times out.
+      const startup = path === INFO_PATH ? new AbortController() : null
+      const cancelTimeout =
+        startup &&
+        responseTimeout(
+          REQUEST_TIMEOUT_MS,
+          () => startup.abort(new DOMException('The operation timed out', 'TimeoutError')),
+          { unref: true },
+        )
+      try {
+        const timeout = startup?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        const response = await fetcher(url + path, {
+          method,
+          headers: {
+            authorization,
+            ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        })
+        const text = await response.text()
+        if (!response.ok) throw errorOf(response.status, text)
+        return (text === '' ? undefined : JSON.parse(text)) as T
+      } finally {
+        cancelTimeout?.()
+      }
     },
 
     async events(onEvent, signal): Promise<void> {
@@ -186,14 +201,14 @@ export function httpApi(
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       const parser = new SseParser()
-      let timer: ReturnType<typeof setTimeout> | null = null
+      let cancelTimeout: (() => void) | undefined
       const watch = (): void => {
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(
-          () => quiet.abort(new Error('The event stream went quiet')),
+        cancelTimeout?.()
+        cancelTimeout = responseTimeout(
           QUIET_STREAM_MS,
+          () => quiet.abort(new Error('The event stream went quiet')),
+          { deadline: Infinity, unref: true },
         )
-        timer.unref?.()
       }
       const emit = (items: readonly string[]): void => {
         for (const data of items) {
@@ -220,7 +235,7 @@ export function httpApi(
           emit(parser.push(decoder.decode(value, { stream: true })))
         }
       } finally {
-        if (timer) clearTimeout(timer)
+        cancelTimeout?.()
       }
     },
   }
@@ -270,12 +285,11 @@ export const startServer: StartServer = async (context, signal) => {
   }
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
-    const timer = setTimeout(
-      () => settle(new Error('OpenCode did not start its server')),
-      START_TIMEOUT_MS,
+    const cancelTimeout = responseTimeout(START_TIMEOUT_MS, () =>
+      settle(new Error('OpenCode did not start its server')),
     )
     const settle = (result: string | Error): void => {
-      clearTimeout(timer)
+      cancelTimeout()
       child.stdout?.off('data', read)
       if (typeof result === 'string') resolve(result)
       else reject(result)
@@ -300,7 +314,7 @@ export const startServer: StartServer = async (context, signal) => {
   child.stdout?.resume()
   const api = httpApi(url, password)
   try {
-    const info = await api.request<ServerInfo>('GET', '/api/info', undefined, signal)
+    const info = await api.request<ServerInfo>('GET', INFO_PATH, undefined, signal)
     if (typeof info?.version !== 'string') throw new Error('OpenCode did not name its version')
     return { api, version: info.version, exited, stop }
   } catch (error) {

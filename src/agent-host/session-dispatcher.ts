@@ -14,7 +14,7 @@ import {
   type RemoteDelegationRecordParams,
   type SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
+import { harnessOf, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotGrantLevel, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -72,6 +72,7 @@ import {
   supersedeAwaitingIdleForOrigin,
 } from './sessions/remote-idle-reports'
 import { RemoteReconcile } from './sessions/remote-reconcile'
+import { listRemoteSessionPages, type RemoteSessionFilter } from './sessions/remote-session-list'
 import { hostsUnanswered, requireReachable, wakeStandbyTarget } from './unreachable-host'
 
 const LEDGER_VERSION = 1
@@ -600,9 +601,10 @@ export class SessionDispatcher {
     return [local, ...remotes]
   }
 
-  private async fetchRemoteTargets(): Promise<HostBridgeTarget[]> {
-    const listed = await this.askTargets({ kind: 'list_targets' })
-    return listed ? this.applyRemoteTargets(listed) : this.degradeCachedRemoteTargets()
+  private async fetchRemoteTargets(detail?: 'projects'): Promise<HostBridgeTarget[]> {
+    const listed = await this.askTargets({ kind: 'list_targets', ...(detail ? { detail } : {}) })
+    if (!listed) return this.degradeCachedRemoteTargets()
+    return detail ? listed : this.applyRemoteTargets(listed)
   }
 
   /** The paired hosts by name, without asking any of them; what was last seen on each is kept. */
@@ -639,10 +641,16 @@ export class SessionDispatcher {
     return this.pickHost(hostRef, [local, ...(await this.remoteHosts())])
   }
 
-  /** `resolveHost` with the computer's projects and agents, which it is asked for. */
-  async resolveTarget(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
+  /** A project lookup never fills the cache that list_targets uses for agents and load. */
+  async resolveTarget(
+    hostRef: string | null | undefined,
+    detail?: 'projects',
+  ): Promise<HostBridgeTarget> {
     if (hostRef === undefined || hostRef === null) return this.localTarget()
-    const picked = this.pickHost(hostRef, await this.listTargets())
+    const listed = detail
+      ? [await this.localTarget(), ...(await this.fetchRemoteTargets(detail))]
+      : await this.listTargets()
+    const picked = this.pickHost(hostRef, listed)
     return wakeStandbyTarget(picked, this.deps.bridge, this.remoteTargetsCache)
   }
 
@@ -816,13 +824,12 @@ export class SessionDispatcher {
     })
   }
 
-  async listRemoteSessions(hostId: string, projectPath?: string): Promise<SessionSummary[]> {
-    const all = await this.callBridge<SessionSummary[]>({
-      kind: 'list_sessions',
-      hostId,
-      ...(projectPath ? { projectPath } : {}),
-    })
-    return all.filter(({ agentId }) => !isExternalAgent(agentId))
+  async listRemoteSessions(
+    hostId: string,
+    projectPath?: string,
+    filter?: RemoteSessionFilter,
+  ): Promise<SessionSummary[]> {
+    return listRemoteSessionPages(hostId, projectPath, filter, (call) => this.callBridge(call))
   }
 
   async inspectRemoteSession(hostId: string, sessionId: string): Promise<RemoteSessionInspect> {

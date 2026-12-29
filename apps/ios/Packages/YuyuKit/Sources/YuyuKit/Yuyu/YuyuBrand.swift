@@ -365,8 +365,8 @@ public enum YuyuBrand {
   public static let CUSTOM_SHARE_CODES = false
   /// Account dates in plan quota and agent settings.
   public static let SUBSCRIPTION_DATES = true
-  /// Expiry alerts and their notification preference follow the host's rollout.
-  public static let SUBSCRIPTION_NOTICES = false
+  /// Subscription expiry alerts and their per-computer switch on supported hosts.
+  public static let SUBSCRIPTION_NOTICES = true
   public static let CLOUD_SYNC = false
   /// Company servers, certificate verification, and team entry points (default off).
   public static let TEAM_INSTANCES = false
