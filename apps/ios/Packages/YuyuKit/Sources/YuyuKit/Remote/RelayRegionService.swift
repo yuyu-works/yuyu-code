@@ -209,7 +209,7 @@ public actor RelayRegionService {
     guard let relay, !relay.token.isEmpty else { return nil }
     return relay
   }
-  private var exchanging: Task<RelayToken?, Never>?
+  private(set) var exchanging: Task<RelayToken?, Never>?
   private var exchangeOwner: PairingAccount?
   private var tokenEpoch: UInt64 = 0
   private var reading: Task<Void, Never>?
@@ -544,6 +544,7 @@ public actor RelayRegionService {
   public func measureAll() async {
     guard foreground else { return }
     if active {
+      retryBackgroundRenewal()
       await readFeatures()
       if features?.contains(Relay.regionsFeature) == true
         || (features == nil && (list != nil || !verifiedForwarded.isEmpty))
@@ -893,15 +894,21 @@ public actor RelayRegionService {
     guard active else { return nil }
     let epoch = tokenEpoch
     let owner = rdAccount?.pairingAccount
-    _ = await renewal().value
+    _ = await renewal()?.value
     guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
     return mainGrant
+  }
+
+  private func retryBackgroundRenewal() {
+    if relay?.hasValidity == true, grants.needsRenewal(main: main, now: now(), within: timing.renew) {
+      renewal(immediate: true)
+    }
   }
 
   /// The exchange for a new relay token under way, or a new one. One for a sign-in that ended is
   /// given up.
   @discardableResult
-  private func renewal() -> Task<RelayToken?, Never> {
+  private func renewal(immediate: Bool = false) -> Task<RelayToken?, Never>? {
     let owner = rdAccount?.pairingAccount
     if let exchanging, exchangeOwner === owner { return exchanging }
     exchanging?.cancel()
@@ -909,16 +916,21 @@ public actor RelayRegionService {
     let exchange = exchange
     let cache = owner?.grants ?? localGrants
     let revision = cache.revision
-    cache.startedRenewal()
+    guard cache.startRenewal(immediate: immediate) else { return nil }
     let task = Task { () -> RelayToken? in
       let fresh: RelayToken?
+      var retryAfter: TimeInterval?
       do {
         fresh = try await exchange()
       } catch {
+        if let refusal = error as? AccountServiceError, refusal.status == 429 {
+          retryAfter = refusal.retryAfter
+        }
         Logger.remote.warning("Could not get a relay token")
         fresh = nil
       }
       guard !Task.isCancelled, self.active, self.tokenEpoch == epoch else { return nil }
+      cache.finishRenewal(revision: revision, succeeded: fresh != nil, retryAfter: retryAfter)
       // Concurrent catalog readers must see the token before any waiter resumes.
       return self.applyRelayToken(fresh, owner: owner, revision: revision)
     }
@@ -1025,6 +1037,7 @@ public actor RelayRegionService {
 
   /// Asks for new tokens because a node had none or did not take it, once a minute at most.
   private func askNodeTokens() {
+    if relay?.hasValidity == true { renewal(); return }
     let at = now()
     if let asked = nodeTokensAskedAt, at.timeIntervalSince(asked) < 60 { return }
     nodeTokensAskedAt = at
@@ -1069,11 +1082,8 @@ public actor RelayRegionService {
       guard epoch == tokenEpoch, owner === relayOwner, owner?.isCurrent != false else { return }
       if let read { features = read }
       featuresAt = now()
-      // The one held is no use anywhere once the main relay takes none.
-      if let read, !read.contains(Relay.relayTokensFeature), active {
-        (owner?.grants ?? localGrants).clear()
-        changed()
-      }
+      // Capability discovery controls use, but does not refuse a specific credential.
+      if let read, !read.contains(Relay.relayTokensFeature), active { changed() }
     }
     readingFeatures = task
     return task
@@ -2554,7 +2564,7 @@ public actor RelayRegionService {
 
   /// Once per network, independent of how many host channels are open.
   public func networkChanged() {
-    if relay != nil, grants.needsRenewal(main: main, now: now(), within: timing.renew) { renewal() }
+    retryBackgroundRenewal()
     clearFailures()
     guard !history.nodes.isEmpty else { return }
     retryOnReturn = true

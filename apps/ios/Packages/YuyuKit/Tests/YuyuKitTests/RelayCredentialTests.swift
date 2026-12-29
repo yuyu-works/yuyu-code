@@ -19,6 +19,8 @@ import Testing
     let blocked = Latch()
     let available = Mutex(true)
     let canExchange = Mutex(true)
+    let advertisesTokens = Mutex(true)
+    let retryAfter = Mutex<TimeInterval?>(nil)
     let calls = Mutex(0)
     let file = RegionVectors.file!
     var now: Date { clock.withLock { $0 } }
@@ -96,13 +98,18 @@ import Testing
             $0 += 1; return $0
           }
           await blocked.pass()
+          if let delay = retryAfter.withLock({ $0 }) {
+            var error = AccountServiceError(unread: "Limited", status: 429)
+            error.retryAfter = delay
+            throw error
+          }
           guard available.withLock({ $0 }), canExchange.withLock({ $0 }) else { throw URLError(.timedOut) }
           return try await answer("kr1.\(number)")
         },
         fetch: { [self] request in
           let url = request.url!
           let info: JSONValue = [
-            "relay": "kettu", "protocol": 1, "regions": [], "features": ["regions", "relay-tokens"],
+            "relay": "kettu", "protocol": 1, "regions": [], "features": advertisesTokens.withLock { $0 } ? ["regions", "relay-tokens"] : ["regions"],
           ]
           let body = url.path == Relay.infoPath ? info : file.regions.signed
           return (
@@ -375,6 +382,94 @@ import Testing
     #expect(saved.current(main: f.main, now: f.now)?.token == "kr1.new")
   }
 
+  @Test func blockedRenewalBacksOffWhileTheGrantIsUsable() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.advance(3000)
+    f.canExchange.withLock { $0 = false }
+    func dial(_ expected: Int) async {
+      #expect(await service.token(refused: nil) == "kr1.1")
+      _ = await service.exchanging?.value
+      #expect(f.calls.withLock { $0 } == expected)
+    }
+    await dial(2)
+    var calls = 2
+    for delay: TimeInterval in [60, 120, 240, 480, 600, 600] {
+      f.advance(delay - 1)
+      await dial(calls)
+      f.advance(1)
+      calls += 1
+      await dial(calls)
+    }
+    await service.networkChanged()
+    _ = await service.exchanging?.value
+    await dial(calls + 1)
+    f.advance(43_200)
+    for n in 2...3 {
+      #expect(await service.token(refused: nil) == "access")
+      #expect(f.calls.withLock { $0 } == calls + n)
+    }
+  }
+
+  @Test func blockedRenewalHonorsRetryAfterAndAnExplicitRefresh() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    try await f.loadList(service)
+    let before = f.calls.withLock { $0 }
+    f.advance(3000)
+    f.retryAfter.withLock { $0 = 240 }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    _ = await service.exchanging?.value
+    f.advance(239)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == before + 1)
+    f.advance(1)
+    f.retryAfter.withLock { $0 = nil }
+    f.canExchange.withLock { $0 = false }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == before + 2)
+    f.canExchange.withLock { $0 = true }
+    await service.setForeground(true)
+    await service.measureAll()
+    _ = await service.exchanging?.value
+    await service.setForeground(false)
+    #expect(f.calls.withLock { $0 } == before + 3)
+    #expect(await service.token(refused: nil) != "kr1.1")
+  }
+
+  @Test func featureDiscoveryIsNotARefusalOfTheStoredGrant() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    let value = try await f.answer("kr1.held")
+    cache.accept(value, main: f.main, now: f.now, revision: cache.revision)
+    f.advertisesTokens.withLock { $0 = false }
+    let service = f.service(account)
+    try await f.loadList(service)
+    #expect(await service.token(refused: nil) == "access")
+    #expect(cache.current(main: f.main, now: f.now)?.token == value.token)
+  }
+
+  @Test func blockedRenewalStartsBeforeTheFirstNodeExpires() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    var value = try await f.answer("kr1.held")
+    value.nodeTokens["hk-1"]?.expiresAt = f.now + 900
+    cache.accept(value, main: f.main, now: f.now, revision: cache.revision)
+    let service = f.service(account)
+    f.advance(299)
+    #expect(await service.token(refused: nil) == value.token)
+    #expect(f.calls.withLock { $0 } == 0)
+    f.advance(1)
+    #expect(await service.token(refused: nil) == value.token)
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == 1)
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())
@@ -583,7 +678,9 @@ import Testing
     let kept = try #require(restored.pairingAccount.grants.current(main: f.main, now: f.now))
     #expect(kept.token.isEmpty)
     #expect(kept.nodeTokens["hk-1"] != nil)
-    #expect(await f.service(restored).token(refused: nil) == nil)
+    let offline = Fixture()
+    offline.available.withLock { $0 = false }
+    #expect(await offline.service(restored).token(refused: nil) == nil)
     f.available.withLock { $0 = true }
     f.blocked.open()
     try await waitFor { await service.token(refused: nil) == "kr1.3" }

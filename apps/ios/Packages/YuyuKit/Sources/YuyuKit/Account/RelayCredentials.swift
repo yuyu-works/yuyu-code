@@ -106,6 +106,9 @@ final class RelayCredentials: Sendable {
     var pending: Set<Data>?
     var retryCleanupAt: TimeInterval = 0
     var revalidatedBoot = false
+    var nextRenewal: TimeInterval = 0
+    var rateLimitedUntil: TimeInterval = 0
+    var failureDelay: TimeInterval = 60
 
     mutating func mark(_ value: Set<Data>?) {
       guard let vault, let binding else { return }
@@ -162,6 +165,9 @@ final class RelayCredentials: Sendable {
       loaded = true
       record = nil
       revalidatedBoot = false
+      nextRenewal = 0
+      rateLimitedUntil = 0
+      failureDelay = 60
       mark([])
       remove()
     }
@@ -252,13 +258,38 @@ final class RelayCredentials: Sendable {
     state.withLock { state in
       guard let held = state.record, held.main == main else { return false }
       let tick = state.uptime()
-      if let receipt = held.receipt, receipt.rebooted(tick), !state.revalidatedBoot { return true }
+      let nodes = held.retainedReceipt ?? held.receipt
+      if !state.revalidatedBoot, held.receipt?.rebooted(tick) == true || nodes?.rebooted(tick) == true { return true }
       let date = held.receipt?.date(at: now, tick: tick) ?? now
-      return held.grant.expiresAt.timeIntervalSince(date) <= window
+      if held.lostMain || held.grant.expiresAt.timeIntervalSince(date) <= window { return true }
+      guard let nodes else { return false }
+      let nodeDate = nodes.date(at: now, tick: tick)
+      return held.grant.nodeTokens.values.contains { $0.expiresAt.timeIntervalSince(nodeDate) <= window }
     }
   }
 
-  func startedRenewal() { state.withLock { $0.revalidatedBoot = true } }
+  /// A foreground dial without a grant and the legacy handshake must never wait on backoff.
+  func startRenewal(immediate: Bool) -> Bool {
+    state.withLock { state in
+      guard !state.ended else { return false }
+      guard state.record?.grant.hasValidity == true else { return true }
+      let now = state.uptime().seconds
+      guard now >= state.rateLimitedUntil, immediate || now >= state.nextRenewal else { return false }
+      state.revalidatedBoot = true
+      state.nextRenewal = now + 60
+      return true
+    }
+  }
+
+  func finishRenewal(revision: UUID, succeeded: Bool, retryAfter: TimeInterval?) {
+    state.withLock { state in
+      guard state.revision == revision, state.record?.grant.hasValidity == true else { return }
+      let now = state.uptime().seconds
+      state.rateLimitedUntil = now + (retryAfter ?? 0)
+      state.nextRenewal = now + (succeeded ? 60 : state.failureDelay)
+      state.failureDelay = succeeded ? 60 : min(state.failureDelay * 2, 600)
+    }
+  }
 
   /// A result that predates a refusal, replacement or explicit reset cannot restore it.
   func accept(_ grant: RelayToken, main: String, now: Date, revision: UUID) {
@@ -313,6 +344,7 @@ final class RelayCredentials: Sendable {
         state.record = nil
       }
       state.revision = UUID()
+      state.nextRenewal = 0
       state.save()
       return true
     }
