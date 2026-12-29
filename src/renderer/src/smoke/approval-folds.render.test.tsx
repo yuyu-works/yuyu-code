@@ -44,7 +44,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import * as platform from '@renderer/lib/platform'
-import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import { findHiddenProtectedEntry, queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -1176,6 +1176,9 @@ describe('Approval fold gate (see everything before allowing)', () => {
     await settle()
 
     // Card is offscreen -> Enter & Confirm only scroll into view, never approve.
+    // yuyu: only simulated time should count toward the reveal pause on a busy test host.
+    const start = performance.now()
+    vi.mocked(performance.now).mockImplementation(() => start + skipped)
     expect(pressKey('enter')).toBe(true)
     expect(pressKey('confirm')).toBe(true)
     await settle()
@@ -1183,9 +1186,13 @@ describe('Approval fold gate (see everything before allowing)', () => {
     expect(scrollSpy).toHaveBeenCalled()
 
     // Scroll card back into viewport -> still paused for 600ms.
+    const anchor = findHiddenProtectedEntry(entry.id)!
+    expect(anchor).toBeTruthy()
     cardTop = 100
-    act(() => void window.dispatchEvent(new Event('scroll')))
+    // yuyu: scroll the actual ancestor so geometry updates even after the initial frames stop.
+    fireEvent.scroll(anchor.parentElement!)
     await settle()
+    expect(findHiddenProtectedEntry(entry.id)).toBeNull()
     later(300)
     expect(pressKey('enter')).toBe(true)
     await settle()
