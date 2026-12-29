@@ -137,7 +137,7 @@ struct MenuSearchBox {
       YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.faint });
       TextInput({ placeholder: this.promptText, text: this.query })
         .layoutWeight(1)
-        .height(36)
+        .constraintSize({ minHeight: 38 })
         .fontSize(15)
         .fontColor(this.palette.ink)
         .placeholderColor(this.palette.faint)
@@ -146,13 +146,20 @@ struct MenuSearchBox {
         .onChange((value: string) => this.onQuery(value));
       if (this.query.length > 0) {
         Row() {
-          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint });
+          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint })
+            .accessibilityLevel('no-hide-descendants');
         }
+        .width(28)
+        .height(28)
+        .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(/[\u4e00-\u9fff]/.test(this.promptText) ? '清除' : 'Clear')
         .onClick(() => this.onQuery(''));
       }
     }
     .width('100%')
-    .height(36)
+    .constraintSize({ minHeight: 40 })
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
     .backgroundColor(this.palette.hover)

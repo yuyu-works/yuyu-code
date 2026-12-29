@@ -1011,13 +1011,16 @@ export struct MediaViewerSheet {
           }
 
           Row() {
-            YuyuIcon({ icon: 'close', iconSize: 18, tint: VIEWER_INK });
+            YuyuIcon({ icon: 'close', iconSize: 18, tint: VIEWER_INK })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(36)
           .height(36)
           .borderRadius(18)
           .backgroundColor('#28FFFFFF')
           .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(sessionStrings(this.lang()).closeLabel)
           .onClick((): void => this.onClose());
         }
@@ -1034,11 +1037,13 @@ export struct MediaViewerSheet {
         if (this.currentItem()?.sourceKind === 'file' && this.currentItem()?.sessionId === undefined &&
           (this.currentItem()?.path ?? '').length > 0) {
           Button(this.zh ? '在文件中查看' : 'Show in Files')
-            .height(34)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
             .fontSize(13)
             .fontColor(VIEWER_INK)
             .backgroundColor('#33FFFFFF')
-            .borderRadius(17)
+            .borderRadius(18)
             .onClick((): void => {
               const p = this.currentItem()?.path ?? '';
               this.onClose();
@@ -1216,7 +1221,9 @@ export struct LocalFilePreviewSheet {
 
         if (this.isMarkdownFile() && this.content?.kind === 'text') {
           Button(this.showMarkdownRendered ? (this.zh ? '源码' : 'Source') : (this.zh ? '阅读' : 'Read'))
-            .height(30)
+            .constraintSize({ minHeight: 34 })
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
             .fontSize(12)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint)
@@ -1225,23 +1232,31 @@ export struct LocalFilePreviewSheet {
         }
 
         Row() {
-          YuyuIcon({ icon: 'copy', iconSize: 16, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'copy', iconSize: 16, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32)
         .height(32)
         .borderRadius(16)
         .backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.zh ? '复制路径' : 'Copy path')
         .onClick((): void => this.copyPath());
 
         Row() {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(32)
         .height(32)
         .borderRadius(16)
         .backgroundColor(this.palette.subtle)
         .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.zh ? '关闭' : 'Close')
         .onClick((): void => this.onClose());
       }
       .width('100%')

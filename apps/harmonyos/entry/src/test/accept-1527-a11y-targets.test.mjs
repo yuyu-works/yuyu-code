@@ -510,3 +510,71 @@ test('ProjectPage, SettingsPage, UsageTabView, and NewSessionPage icon buttons a
     assert.ok(btn.attrs.has('accessibilityText'), `NewSessionPage ${name} missing accessibilityText`);
   }
 });
+
+test('BotApprovalViews pager buttons are 48x48 and labeled', () => {
+  const src = readEts('components/BotApprovalViews.ets');
+  for (const [icon, stepArg] of [["'chevron-left'", 'this.step(-1)'], ["'chevron-right'", 'this.step(1)']]) {
+    const matches = [...components(src, 'Stack')].filter(
+      n => n.children.includes(icon) && (n.attrs.get('onClick') ?? '').includes(stepArg),
+    );
+    assert.equal(matches.length, 2, `Expected 2 ${icon} pager buttons in BotApprovalViews`);
+    for (const btn of matches) {
+      assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `BotApprovalViews ${icon} L${btn.line} < 48`);
+      assert.ok(btn.attrs.has('accessibilityText'), `BotApprovalViews ${icon} L${btn.line} missing accessibilityText`);
+    }
+  }
+});
+
+test('SessionWorkbenchSheet, SideChatSheet, WorkflowSheet, MediaViewerSheet, and ModelMenuCard controls are accessible', () => {
+  const wb = readEts('components/SessionWorkbenchSheet.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'activeTarget = null', 'back'],
+    ["'close'", 'this.onClose()', 'close'],
+  ]) {
+    const btn = [...components(wb, 'Row|Stack|Button')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `SessionWorkbenchSheet ${name}`);
+  }
+
+  const side = readEts('components/SideChatSheet.ets');
+  for (const [icon, clickNeedle, name] of [
+    ["'stop'", 'handleStopSide', 'stop'],
+    ["'send-up'", 'sendQuestion', 'send'],
+  ]) {
+    const btn = [...components(side, 'Row|Stack|Button')].find(
+      n => n.children.includes(icon) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `SideChatSheet ${name}`);
+  }
+
+  const wf = readEts('components/WorkflowSheet.ets');
+  const wfClear = [...components(wf, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('onClearWorkflow'),
+  );
+  assert.ok(wfClear && hitDim(wfClear.attrs, 'width') >= 48 && hitDim(wfClear.attrs, 'height') >= 48 && wfClear.attrs.has('accessibilityText'));
+
+  const mv = readEts('components/MediaViewerSheet.ets');
+  for (const [icon, clickNeedle, name] of [
+    ["'copy'", 'copyPath', 'copy path'],
+    ["'close'", 'this.onClose()', 'close'],
+  ]) {
+    const btn = [...components(mv, 'Row|Stack|Button')].find(
+      n => n.children.includes(icon) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `MediaViewerSheet ${name}`);
+  }
+  const mdBtn = [...components(mv, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes('showMarkdownRendered'));
+  assert.ok(mdBtn && !mdBtn.attrs.has('height'), 'MediaViewerSheet Source/Read button should use minHeight instead of fixed height(30)');
+
+  const mm = readEts('components/ModelMenuCard.ets');
+  const searchInput = [...components(mm, 'TextInput')].find(n => n.args.includes('this.promptText'));
+  assert.ok(searchInput && !searchInput.attrs.has('height'), 'ModelMenuCard search TextInput should not clip at fixed height(36)');
+  const clearBtn = [...components(mm, 'Row|Stack|Button')].find(
+    n => n.children.includes("'x-circle'") && (n.attrs.get('onClick') ?? '').includes("this.onQuery('')"),
+  );
+  assert.ok(clearBtn && hitDim(clearBtn.attrs, 'width') >= 48 && hitDim(clearBtn.attrs, 'height') >= 48 && clearBtn.attrs.has('accessibilityText'));
+});
