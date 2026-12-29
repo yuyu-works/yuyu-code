@@ -221,7 +221,10 @@ describe('Bot prepared slash command fallback', () => {
 
     // 1. Initial prepareChat returns commandsHash, but sessions.preparedCommands fails.
     await prepareBotChat(target)
-    await vi.waitFor(() => expect(preparedCommandsCalls).toBe(1))
+    await vi.waitFor(() => {
+      expect(preparedCommandsCalls).toBe(1)
+      expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(false)
+    })
     expect(useBotCommandsStore.getState().byKey[key]?.commands).toEqual([])
 
     // Typing / retries preparedCommands, fails again, and must fall back to bots.listCommands.
@@ -243,7 +246,10 @@ describe('Bot prepared slash command fallback', () => {
     prepareReply = async () => ({ preparedId: 'prep-2' })
     failListCommands = true
     await prepareBotChat({ ...target, model: 'gpt-5' })
-    await vi.waitFor(() => expect(listCommandsCalls).toBe(1))
+    await vi.waitFor(() => {
+      expect(listCommandsCalls).toBe(1)
+      expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(false)
+    })
 
     failListCommands = false
     const callsBeforeSlash = preparedCommandsCalls
@@ -253,5 +259,81 @@ describe('Bot prepared slash command fallback', () => {
     expect(useBotCommandsStore.getState().byKey[key]?.commands).toEqual([
       { name: 'fallback', description: 'Fallback command' },
     ])
+  })
+
+  it('recovers on slash after both prepared retry and listCommands fail', async () => {
+    let preparedCommandsCalls = 0
+    let listCommandsCalls = 0
+    let failListCommands = true
+
+    vi.stubGlobal('window', {
+      kettu: {
+        agents: {
+          request: () => Promise.resolve(undefined),
+        },
+        hosts: {
+          request: (_hostId: string, method: string) => {
+            if (method === 'bots.prepareChat') {
+              return Promise.resolve({ preparedId: 'prep-1', commandsHash: HASH })
+            }
+            if (method === 'sessions.preparedCommands') {
+              preparedCommandsCalls += 1
+              return Promise.reject(new Error('prepared commands offline'))
+            }
+            if (method === 'bots.listCommands') {
+              listCommandsCalls += 1
+              if (failListCommands) return Promise.reject(new Error('list commands offline'))
+              return Promise.resolve({
+                commands: [{ name: 'recovered', description: 'Recovered command' }],
+              })
+            }
+            return Promise.resolve(undefined)
+          },
+        },
+      },
+    })
+
+    const target = {
+      hostId: HOST_B,
+      botId: 'bot-1',
+      chatId: null,
+      agentId: 'codex' as const,
+      model: null,
+      effort: null,
+      mode: null,
+      level: 'read' as const,
+    }
+    const key = botCommandsKey(HOST_B, 'bot-1', 'codex')
+
+    await prepareBotChat(target)
+    await vi.waitFor(() => {
+      expect(preparedCommandsCalls).toBe(1)
+      expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+        commands: [],
+        loaded: false,
+        loading: false,
+      })
+    })
+
+    // First slash: preparedCommands retry fails, fallback bots.listCommands also fails.
+    await refreshBotCommandsForSlash(HOST_B, 'bot-1', 'codex', null)
+    expect(preparedCommandsCalls).toBe(2)
+    expect(listCommandsCalls).toBe(1)
+    expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+      commands: [],
+      loaded: false,
+      loading: false,
+    })
+
+    // Network recovers: typing / again goes straight to bots.listCommands and loads commands.
+    failListCommands = false
+    await refreshBotCommandsForSlash(HOST_B, 'bot-1', 'codex', null)
+    expect(preparedCommandsCalls).toBe(2)
+    expect(listCommandsCalls).toBe(2)
+    expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+      commands: [{ name: 'recovered', description: 'Recovered command' }],
+      loaded: true,
+      loading: false,
+    })
   })
 })

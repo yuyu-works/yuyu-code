@@ -99,7 +99,7 @@ export function loadBotCommands(
             ...s.byKey,
             [key]: {
               commands: commands ?? prev?.commands ?? NONE,
-              loaded: true,
+              loaded: commands !== null || prev?.loaded === true,
               loading: false,
             },
           },
@@ -219,8 +219,14 @@ export function refreshBotCommandsForSlash(
   agentId: AgentId,
   model?: string | null,
 ): Promise<void> {
-  return retryBotPreparedCommands(hostId, botId, agentId).then((hasPreparedRef) => {
-    if (hasPreparedRef) return
+  const key = botCommandsKey(hostId, botId, agentId)
+  const epoch = epochOf(hostId)
+  const retry = retryBotPreparedCommands(hostId, botId, agentId)
+  const seqAfterStart = requestSeq.get(key) ?? 0
+  return retry.then((loadedPrepared) => {
+    if (loadedPrepared || epochOf(hostId) !== epoch) return
+    if ((requestSeq.get(key) ?? 0) !== seqAfterStart) return
+    clearBotPreparedCommandsRef(hostId, botId, agentId)
     return loadBotCommands(hostId, botId, agentId, model)
   })
 }

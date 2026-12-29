@@ -20811,13 +20811,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useBotCommandsStore.getState().byKey[remoteKey]).toBeUndefined()
       expect(useBotCommandsStore.getState().byKey[localKey]?.commands).toEqual(localAgentCommands)
 
-      // Older hosts that reject bots.listCommands settle loaded=true, loading=false without throwing.
+      // Older hosts or failed bots.listCommands settle loaded=false, loading=false without throwing.
       hostAtMock.mockRejectedValueOnce(new Error('Unknown method: bots.listCommands'))
       await loadBotCommands(REMOTE_HOST, REMOTE_BOT_KEY, 'codex', null)
       const fallbackKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'codex')
       expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
         commands: [],
-        loaded: true,
+        loaded: false,
         loading: false,
       })
     })
