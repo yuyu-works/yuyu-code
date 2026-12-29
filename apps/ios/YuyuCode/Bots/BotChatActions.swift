@@ -5,6 +5,7 @@ import YuyuKit
 /// computer confirms it and prevent a simultaneous first send from racing the removal.
 @Observable final class BotChatChanges {
   static let shared = BotChatChanges()
+  let recordings = BotVoiceDrafts()
   var removing: [BotFirstMessageTarget: HostBot] = [:]
   var sending: [BotFirstMessageTarget: PendingSend] = [:]
   var creating: Set<BotNewChatTarget> = []
@@ -108,6 +109,8 @@ struct BotChatTarget {
     let changes = BotChatChanges.shared
     guard changes.removing[key] == nil, changes.sending[key] == nil else { return nil }
     let empty = sessionId?.isEmpty != false
+    // Batch actions also come here. Once removing is set, the draft writer must refuse edits.
+    if empty && !permanently { changes.recordings.beforeArchive(key) }
     let removingMain = empty && chat.id == "main"
     if removingMain, !host.removingEmptyMainChats.insert(bot.id).inserted { return nil }
     changes.removing[key] = live.item
@@ -435,7 +438,7 @@ struct BotChatAsked: Equatable {
 
   var prompting: Bool { renaming != nil || deleting != nil || failure != nil }
 
-  func items(for target: BotChatTarget, in app: AppModel, beforeArchive: @escaping () -> Void = {}) -> [PopItem] {
+  func items(for target: BotChatTarget, in app: AppModel) -> [PopItem] {
     let host = target.host
     let chat = target.chat
     let offline = target.current == nil || busy
@@ -472,7 +475,6 @@ struct BotChatAsked: Equatable {
       if choices.archive {
         items.append(
           .row(String(localized: "Archive"), icon: .archiveBox, disabled: offline) {
-            beforeArchive()
             self.remove(target, permanently: false, in: app)
           })
       } else if chat.archived {
@@ -516,6 +518,10 @@ struct BotChatAsked: Equatable {
   }
 
   func remove(_ target: BotChatTarget, permanently: Bool, in app: AppModel) {
+    // Retire a pending Send tap synchronously, before run schedules the request.
+    if !permanently, !busy, target.sessionId?.isEmpty != false, target.current != nil {
+      BotChatChanges.shared.recordings.beforeArchive(target.key)
+    }
     run(target) { live in
       let wasMain = live.bot.isDefaultChat(live.chat)
       let title = live.title

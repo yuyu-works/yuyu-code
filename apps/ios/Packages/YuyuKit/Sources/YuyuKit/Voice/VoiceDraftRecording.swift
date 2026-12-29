@@ -11,7 +11,7 @@ public final class VoiceDraftRecording {
   }
 
   private var partial = ""
-  private let target: Target
+  fileprivate let target: Target
   private let current: @MainActor () -> Target?
   private var keep: (@MainActor (String) -> Void)?
 
@@ -53,5 +53,32 @@ public final class VoiceDraftRecording {
   public func cancel() {
     partial = ""
     keep = nil
+  }
+}
+
+/// A sidebar can archive an empty chat without dismissing its visible composer.
+/// Stop only that chat's recording before the archive takes its undo snapshot.
+@MainActor
+public final class BotVoiceDrafts {
+  private struct Active {
+    weak var recording: VoiceDraftRecording?
+    let stop: @MainActor (VoiceDraftRecording) -> Void
+  }
+
+  private var active: [BotFirstMessageTarget: Active] = [:]
+
+  public init() {}
+
+  public func track(_ recording: VoiceDraftRecording, stop: @escaping @MainActor (VoiceDraftRecording) -> Void) {
+    guard case .bot(let chat) = recording.target else { return }
+    active = active.filter { $0.value.recording != nil }
+    active[chat] = Active(recording: recording, stop: stop)
+  }
+
+  public func beforeArchive(_ chat: BotFirstMessageTarget) {
+    guard let entry = active.removeValue(forKey: chat), let recording = entry.recording, recording.isCurrent else {
+      return
+    }
+    entry.stop(recording)
   }
 }

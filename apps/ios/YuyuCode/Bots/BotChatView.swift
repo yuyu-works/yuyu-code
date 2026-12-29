@@ -805,7 +805,7 @@ struct BotChatView: View {
     }
     if let chat {
       let target = BotChatTarget(item: HostBot(host: host, bot: bot), chat: chat, sessionId: resolvedSessionId)
-      items += chatActions.items(for: target, in: app, beforeArchive: firstVoice.leavePage)
+      items += chatActions.items(for: target, in: app)
     }
     return items
   }
@@ -1283,6 +1283,12 @@ struct BotChatView: View {
         }
       })
     firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    if firstVoice.recording === recording {
+      BotChatChanges.shared.recordings.track(recording) { [weak voice = firstVoice] attempt in
+        guard let voice, voice.recording === attempt else { return }
+        voice.leavePage()
+      }
+    }
   }
 
   private func insertFirstVoice(_ text: String) {

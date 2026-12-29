@@ -8,6 +8,48 @@ struct VoiceDraftRecordingTests {
   private let main = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "main")
   private let other = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "new")
 
+  @Test func anArchiveFromTheSidebarCapturesDictationBeforeUndoTakesItsSnapshot() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let recordings = BotVoiceDrafts()
+    let chat = other
+    let recording = VoiceDraftRecording(target: .bot(chat), current: { .bot(chat) }) { text in
+      let saved = store.saveFirstDraft(SessionDraft(text: text), for: chat, replacing: SessionDraft(text: ""))
+      #expect(saved)
+    }
+    recordings.track(recording) { $0.interrupt("") }
+    recording.recognized("still speaking")
+    recordings.beforeArchive(main)
+    #expect(recording.isCurrent)
+    recordings.beforeArchive(chat)
+    let original = try #require(store.draft(chat.draftKey, on: chat.hostId))
+    #expect(original.text == "still speaking")
+    recordings.beforeArchive(chat)
+    recording.finish("late", using: { _ in Issue.record("Archived recording sent a message") })
+    store.flushNow()
+    let reopened = BotFirstMessageTarget(hostId: chat.hostId, botId: chat.botId, chatId: "reopened")
+    #expect(store.moveDraft(from: chat.draftKey, to: reopened.draftKey, on: chat.hostId, matching: original))
+    let restored = DraftStore(folder: folder, inbox: nil).draft(reopened.draftKey, on: chat.hostId)
+    #expect(restored?.text == "still speaking")
+  }
+
+  @Test func archivingACancelledOrDifferentChatCannotStopTheNextRecording() {
+    let recordings = BotVoiceDrafts()
+    let editor = Editor(.bot(main))
+    let old = editor.record()
+    recordings.track(old) { _ in Issue.record("Cancelled recording was reactivated") }
+    old.cancel()
+    editor.target = .bot(other)
+    let next = editor.record()
+    recordings.track(next) { $0.interrupt("wrong chat") }
+    recordings.beforeArchive(main)
+    recordings.beforeArchive(BotFirstMessageTarget(hostId: "second", botId: other.botId, chatId: other.chatId))
+    next.finish("next", using: editor.send)
+    #expect(editor.sent == ["next"])
+    #expect(editor.drafts.isEmpty)
+  }
+
   @Test func switchingEmptyChatsKeepsWordsInTheFirstDraftBeforeTheNextSend() {
     let editor = Editor(.bot(main))
     let first = editor.record()
