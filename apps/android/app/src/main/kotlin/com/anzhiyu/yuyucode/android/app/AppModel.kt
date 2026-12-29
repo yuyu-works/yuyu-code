@@ -558,6 +558,8 @@ class AppModel(val context: Context) {
                 .putString("subscriptionAlertShown", shown)
                 .apply()
         },
+        // Only a replacement needs a disk barrier before the system notification changes.
+        saveBeforeReplace = { _, shown -> prefs.edit().putString("subscriptionAlertShown", shown).commit() },
         restoredSeen = runCatching { prefs.getString("subscriptionAlertReceipts", null) }.getOrNull(),
         saveSeen = { prefs.edit().putString("subscriptionAlertReceipts", it).apply() },
         update = notifications::updateSubscription,

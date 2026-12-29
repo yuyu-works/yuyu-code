@@ -35,6 +35,7 @@ internal class SubscriptionAlerts(
     restoredSeen: String? = null,
     private val saveSeen: (String?) -> Unit = {},
     private val epochDay: () -> Long = { TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()) },
+    private val saveBeforeReplace: (Set<String>, String?) -> Unit = save,
     private val update: (String, PushPresentation?) -> Boolean,
 ) {
     private data class Receipt(val host: String, val day: Long)
@@ -143,11 +144,14 @@ internal class SubscriptionAlerts(
         update(hostId, null)
     }
 
-    private fun remember(tags: Map<String, String>) {
+    private fun remember(
+        tags: Map<String, String>,
+        write: (Set<String>, String?) -> Unit = save,
+    ) {
         issued = tags
         val rows = shown.entries.associate { (id, keys) -> "$id:${tags.getValue(id)}" to keys.toList() }
         val saved = if (rows.isEmpty()) null else jsonObj("version" to 1, receiptScope to rows).toString()
-        runCatching { save(tags.map { (id, tag) -> "$id:$tag" }.toSet(), saved) }
+        runCatching { write(tags.map { (id, tag) -> "$id:$tag" }.toSet(), saved) }
     }
 
     // The generation is process-local. Rotate the saved nonce on logout or re-pairing, even
@@ -256,7 +260,16 @@ internal class SubscriptionAlerts(
         )
         val away = notice["away"] == JsonPrimitive(true)
         val alert = PushPresentation.subscription(content, prefs, away) ?: return
-        if (!update(hostId, alert)) return
+        // A failed save after notify must not leave the previous members attached to the new notice.
+        val previous = shown.remove(hostId)
+        if (previous != null) remember(issued, saveBeforeReplace)
+        if (!update(hostId, alert)) {
+            if (previous != null) {
+                shown[hostId] = previous
+                remember(issued)
+            }
+            return
+        }
         shown[hostId] = fresh
         remember(issued + (hostId to content.tag))
         val receipt = Receipt(hostId, epochDay())

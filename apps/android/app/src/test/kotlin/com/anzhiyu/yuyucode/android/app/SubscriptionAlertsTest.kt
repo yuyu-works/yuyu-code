@@ -277,11 +277,11 @@ class SubscriptionAlertsTest {
 
     private var issued = emptySet<String>()
     private var members: String? = null
-    private fun reopen(writable: Boolean = true) = SubscriptionAlerts(
+    private fun reopen(writable: Boolean = true, failWrite: (String?) -> Boolean = { false }) = SubscriptionAlerts(
         restored = issued,
         restoredShown = members,
         save = { tags, shown ->
-            check(writable)
+            check(writable && !failWrite(shown))
             issued = tags
             members = shown
         },
@@ -292,6 +292,28 @@ class SubscriptionAlertsTest {
         },
         epochDay = { today },
     ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(login) }
+
+    @Test
+    fun `a failed replacement write cannot make a renewal withdraw the new notice after restart`() = runBlocking {
+        val awayOnly = NotificationChoices(subscriptionExpiry = true, onlyAway = true)
+        val awayBatch = jsonObj(
+            "type" to "attention",
+            "attention" to JsonObject(batch.jsonObject.getValue("attention").jsonObject + jsonObj("away" to true)),
+        )
+        reopen().receive(first.id, presence(true), { awayOnly }) { paired }
+        var failed = false
+        val receiver = reopen { shown ->
+            val reject = shown != null && !failed
+            if (reject) failed = true
+            reject
+        }
+        receiver.receive(first.id, awayBatch, { awayOnly }) { paired }
+        assertTrue(failed)
+        assertEquals(2, actions.size)
+        assertTrue(actions.last().second != null)
+        reopen().receive(first.id, soon, { awayOnly }) { paired }
+        assertEquals(2, actions.size)
+    }
 
     @Test
     fun `a renewal after restart withdraws the old batch once and invalidates its tap`() = runBlocking {
