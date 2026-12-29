@@ -25,8 +25,8 @@ const ALLOW = [
   [/^src\/agent-host\/plugin-runtime\/closed-places\.ts$/, /'Kettu(?: Dev| Daemon)?'/g],
   // X-Kettu-Key is a retained wire protocol header name.
   [/^src\/renderer\/src\/features\/bots\/webhook-setup\.tsx$/, /X-Kettu-Key/g],
-  // Shared test fixture for built-in tool display names; includes a negative shell command case.
-  [/^src\/shared\/yuyu\/tool-name-samples\.json$/, /kettu browser_tabs --help/g],
+  // Shared cross-platform test fixture verifying that plain shell commands stay unbranded.
+  [/^src\/shared\/yuyu\/tool-name-samples\.json$/, /"kettu browser_tabs --help"/g],
 ]
 
 function swiftKey(key) {
