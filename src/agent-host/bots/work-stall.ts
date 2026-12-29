@@ -203,6 +203,7 @@ export class WorkStall {
         deliveryReportedAt: options?.deliveryReported ? now : null,
         paused: false,
         stallNoticed: false,
+        selfStallNoticed: false,
         noticeTimer: null,
         noticeDueAt: 0,
         noticeThresholdMs: 0,
@@ -261,12 +262,15 @@ export class WorkStall {
     }
 
     const noticeThresholdMs = this.noticeThresholdMs(idleBackgroundOnly)
+    const isSelfHandoffNotice =
+      idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
+    const alreadyNoticed = monitor.stallNoticed || (isSelfHandoffNotice && monitor.selfStallNoticed)
     const hasPostWorkSignal =
       idleBackgroundOnly ||
       (snapshot?.hasFinalReply ?? false) ||
       monitor.deliveryReportedAt !== null
     if (
-      !monitor.stallNoticed &&
+      !alreadyNoticed &&
       hasPostWorkSignal &&
       Number.isFinite(noticeThresholdMs) &&
       noticeThresholdMs > 0
@@ -370,13 +374,16 @@ export class WorkStall {
       return
     }
 
+    const notifySelf =
+      idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
+    if (notifySelf && monitor.selfStallNoticed) return
+
     // Mark noticed synchronously before async I/O to prevent duplicate notices on concurrent wakes.
     const firingEpoch = monitor.activityEpoch
     monitor.stallNoticed = true
+    if (notifySelf) monitor.selfStallNoticed = true
     const signal: 'reply' | 'delivery' | 'reply_and_delivery' =
       hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
-    const notifySelf =
-      idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
     const replyPreview = notifySelf
       ? null
       : await this.host.readWorkReply(request).catch(() => null)

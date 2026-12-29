@@ -8714,8 +8714,8 @@ export class SessionManager {
         waitingCards: this.deps.cards?.waiting(live.id) ?? 0,
         folderAsk: Boolean(
           live.record.archivedAt === undefined &&
-            !live.prepared &&
-            this.folderQuestions.asks(live.id),
+          !live.prepared &&
+          this.folderQuestions.asks(live.id),
         ),
       })
     }

@@ -76,6 +76,7 @@ export function workStallNoticeText(
         ...(taskList ? [`Active background command(s): ${taskList}`] : []),
         '',
         'If these commands are no longer needed, stop them so this work can be delivered back to the caller. If they are still doing required work (such as a long build or test suite), let them finish.',
+        'Important: your reply in this turn will replace your earlier reply as the final result delivered back to the caller. After stopping unneeded commands (or deciding to let required ones finish), repeat your full final result instead of only noting what you stopped.',
       ]
       return lines.join('\n')
     }

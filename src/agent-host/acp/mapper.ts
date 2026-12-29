@@ -554,16 +554,17 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
   })
 }
 
-/**
- * Whether a tool call leaves work running once it ends: Claude Code's command with
- * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
- * when such work ends only to clients it renders terminals or AIR's async tasks for.
- */
+/** Whether an ACP tool call carries Claude Code adapter metadata (so the agent reports back). */
 function hasClaudeCodeMeta(update: acp.ToolCallUpdate): boolean {
   const meta = update._meta as { claudeCode?: unknown } | null | undefined
   return typeof meta?.claudeCode === 'object' && meta.claudeCode !== null
 }
 
+/**
+ * Whether a tool call leaves work running once it ends: Claude Code's command with
+ * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
+ * when such work ends only to clients it renders terminals or AIR's async tasks for.
+ */
 function startsBackgroundWork(update: acp.ToolCallUpdate, status?: string): boolean {
   const metaRecord = update._meta as Record<string, unknown> | null | undefined
   const effective =
