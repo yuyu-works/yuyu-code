@@ -532,18 +532,26 @@ private struct VoiceSettingsForm: View {
     }
   }
 
+  @available(iOS 26.0, *)
+  private func canUseSpeechAnalyzer(for locale: Locale) async -> Bool {
+    guard SpeechTranscriber.isAvailable,
+      let resolved = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+    else { return false }
+    // Without downloads, support for a language only helps if its model is already installed.
+    if app.account.pairingAccount.allowsCloudVoice { return true }
+    let transcriber = SpeechTranscriber(locale: resolved, preset: .progressiveTranscription)
+    if case .installed = await AssetInventory.status(forModules: [transcriber]) { return true }
+    return false
+  }
+
   private func refreshSystemStatus() async {
     let locale = VoiceLanguageResolver.recognitionLocale(appLanguage: app.language)
-    if #available(iOS 26.0, *) {
-      if SpeechTranscriber.isAvailable,
-        await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil
-      {
-        systemStatusLine = String(
-          localized: "On-device SpeechAnalyzer is available for the current app language. Audio stays on this device.",
-          table: "Yuyu"
-        )
-        return
-      }
+    if #available(iOS 26.0, *), await canUseSpeechAnalyzer(for: locale) {
+      systemStatusLine = String(
+        localized: "On-device SpeechAnalyzer is available for the current app language. Audio stays on this device.",
+        table: "Yuyu"
+      )
+      return
     }
     if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
       systemStatusLine = String(

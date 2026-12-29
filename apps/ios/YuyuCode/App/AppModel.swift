@@ -627,6 +627,10 @@ final class AppModel {
   ) {
     let previousInstance = activeInstance
     let previousAccount = account
+    // A background notification may share the personal sign-in. Only switching servers ends its cloud speech.
+    if teamInstancesEnabled && (previousInstance.isPrivate || next.isPrivate) {
+      previousAccount.pairingAccount.endCloudVoice()
+    }
     let previousHosts = allHosts
     let previousCache = deviceCache
     let previousDrafts = draftStore
