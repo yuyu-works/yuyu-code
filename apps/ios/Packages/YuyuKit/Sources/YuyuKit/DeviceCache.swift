@@ -570,7 +570,7 @@ public final class DeviceCache: Sendable {
 
     // Kept outside the usage directory so a file left behind by a failed delete
     // cannot be mistaken for a current reading, even after restarting.
-    private var receipt: URL { cache.hostFolder(host).appending(path: "usage-current") }
+    private var receipt: URL { cache.usageReceipt(for: cache.hostFolder(host)) }
 
     public var isCurrent: Bool {
       cache.state.withLock {
@@ -639,8 +639,12 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  private func invalidateUsage(in folder: URL) {
-    let receipt = folder.appending(path: "usage-current")
+  private func usageReceipt(for host: URL) -> URL {
+    folder.appending(path: "usage-receipts/\(host.lastPathComponent)")
+  }
+
+  private func invalidateUsage(in host: URL) {
+    let receipt = usageReceipt(for: host)
     do {
       try FileManager.default.removeItem(at: receipt)
     } catch {

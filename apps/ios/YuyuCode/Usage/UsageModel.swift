@@ -566,7 +566,12 @@ final class UsagePageModel {
     savedDates = savedDates.filter { readings[$0.key] != nil }
     if let latest, readings[latest] == nil { self.latest = nil }
     for host in hosts where readings[host.id] == nil {
-      if let saved = saved(on: host) { display(saved, on: host) }
+      if let saved = saved(on: host) {
+        display(saved, on: host)
+      } else if ask.plain, ask.span == nil, host.deviceCache != nil {
+        // The first open may have asked for a different range while offline.
+        Task { await restore(host) }
+      }
     }
     for host in hosts where host.state.isConnected { read(host) }
     show()
