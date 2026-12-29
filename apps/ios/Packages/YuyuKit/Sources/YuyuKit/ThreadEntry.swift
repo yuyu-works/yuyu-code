@@ -181,6 +181,7 @@ public enum FromYuyuEvent: Hashable, Sendable {
   case fileAccessReopened
   case fileAccessAllowed(label: String)
   case workAsks(ask: String, label: String)
+  case workStall(minutes: Int)
   case decisionAnswer(
     decisionId: String, answer: DecisionAnswerKind, optionId: String?, optionLabel: String?, note: String?)
   case decisionUndo(decisionId: String, title: String?)
@@ -198,6 +199,14 @@ public enum FromYuyuEvent: Hashable, Sendable {
     default:
       return false
     }
+  }
+
+  /// A stall has a duration to show; an unrecognized notice must not reveal the prompt or its wire name.
+  public var noticeText: String {
+    if case .workStall(let minutes) = self {
+      return ty("is still running, with no activity for \(minutes) minutes")
+    }
+    return ty("Yuyu Code sent this session a message")
   }
 
   public init?(json: JSONValue) {
@@ -219,6 +228,12 @@ public enum FromYuyuEvent: Hashable, Sendable {
       self = .workAsks(
         ask: json["ask"]?.stringValue ?? "",
         label: json["label"]?.stringValue ?? "")
+    case "work_stall":
+      guard let minutes = json["minutes"]?.intValue, (1...9_007_199_254_740_991).contains(minutes) else {
+        self = .other(kind: kind)
+        return
+      }
+      self = .workStall(minutes: minutes)
     case "decision_answer":
       let rawKind = json["answer"]?.stringValue ?? "pick"
       let answer = DecisionAnswerKind(rawValue: rawKind) ?? .pick
@@ -243,6 +258,21 @@ public enum FromYuyuEvent: Hashable, Sendable {
     default:
       self = .other(kind: kind)
     }
+  }
+}
+
+extension FromSession {
+  /// An empty ID means this notice was sent to the work itself.
+  public var workSessionId: String? { sessionId.isEmpty ? nil : sessionId }
+
+  public func workTitle(current: String?) -> String {
+    func nonblank(_ value: String?) -> String? {
+      guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+      return value
+    }
+    let name = nonblank(current) ?? nonblank(title) ?? ty("Work session")
+    guard let host = nonblank(hostName) else { return name }
+    return "\(host) · \(name)"
   }
 }
 

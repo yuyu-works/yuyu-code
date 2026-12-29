@@ -676,7 +676,11 @@ private fun PermissionRequestBody(
 ) {
     val colors = Palette.colors
     val tool = request.tool
-    val options = request.permission.options
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
+    val clippedEdit = request.isClippedEdit(presentation)
+    val options = remember(request.permission.options, clippedEdit) {
+        request.permission.options.filterNot { clippedEdit && it.kind == PermissionKind.ALLOW_ALWAYS }
+    }
 
     val diffs = remember(tool) {
         tool.content.filterIsInstance<ToolContent.Diff>()
@@ -695,7 +699,6 @@ private fun PermissionRequestBody(
     val risk = remember(request.permission, tool.toolKind) {
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
-    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val folds = LocalRequestFolds.current
     val folded = folds?.sectionsFolded == true
     val allowStep = allowStep(presentation, inOwnSession, folded = folded)
@@ -704,7 +707,9 @@ private fun PermissionRequestBody(
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
             .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
     }
-    var unseenAllow by remember(request.id, tool.commandInput, tool.rawInput) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    var unseenAllow by remember(request.answerKey, tool.commandInput, tool.rawInput, clippedEdit) {
+        mutableStateOf<Pair<String, Map<String, Any?>>?>(null)
+    }
     val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
         when {
             folds?.interceptAllow(true) == true -> Unit
@@ -813,7 +818,7 @@ private fun PermissionRequestBody(
                 )
             }
             if (orderedOptions.isEmpty()) {
-                if (allowStep == AllowStep.OPEN || mustShowAll) {
+                if (allowStep == AllowStep.OPEN || mustShowAll || clippedEdit) {
                     PermissionActionCardButton(
                         label = YuyuStrings.t("Deny"),
                         description = null,

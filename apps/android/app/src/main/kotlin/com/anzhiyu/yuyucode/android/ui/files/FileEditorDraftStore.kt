@@ -270,7 +270,7 @@ internal class FileEditorDraftStore(
 
     /**
      * Reads the persisted draft for [draftId] only when it belongs to ([hostId], [projectPath],
-     * [filePath]) and is not expired. Corrupt unreadable files are removed quietly.
+     * [filePath]) and is not expired. A failed read does not imply a corrupt draft.
      */
     fun readMatching(
         draftId: String,
@@ -288,9 +288,8 @@ internal class FileEditorDraftStore(
                 file.delete()
                 return@synchronized null
             }
-            val parsed = runCatching {
-                draftJson.decodeFromString<FileEditorDraft>(file.readText(Charsets.UTF_8))
-            }.getOrNull()
+            val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@synchronized null
+            val parsed = runCatching { draftJson.decodeFromString<FileEditorDraft>(text) }.getOrNull()
             if (parsed == null || parsed.version != FileEditorDraft.FORMAT_VERSION) {
                 file.delete()
                 return@synchronized null
@@ -352,9 +351,8 @@ internal class FileEditorDraftStore(
                     file.delete()
                     continue
                 }
-                val parsed = runCatching {
-                    draftJson.decodeFromString<FileEditorDraft>(file.readText(Charsets.UTF_8))
-                }.getOrNull()
+                val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                val parsed = runCatching { draftJson.decodeFromString<FileEditorDraft>(text) }.getOrNull()
                 if (parsed == null ||
                     parsed.version != FileEditorDraft.FORMAT_VERSION ||
                     nowMs - parsed.updatedAtMs > maxAgeMs

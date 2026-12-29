@@ -16,6 +16,74 @@ struct PendingShareTests {
     return url
   }
 
+  @Test(arguments: [false, true])
+  func anUnsentExtensionHandoffSurvivesAnUpgradeOnlyOnce(offline: Bool) throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingShareStore(folder: root)
+    let id = UUID()
+    let folder = root.appending(path: id.uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    // The previous extension wrote a name and action, but no delivery status or progress.
+    var raw: JSONObject = [
+      "id": .string(id.uuidString), "sharedAt": 1234, "action": "send_now", "accountId": "one",
+      "destination": ["bot": ["hostId": "host", "botId": "bot", "botName": "Helper"]],
+      "text": "Unsent", "files": [],
+    ]
+    if offline { raw["queuedOffline"] = true }
+    let record = folder.appending(path: "share.json")
+    try JSONEncoder().encode(raw).write(to: record)
+    var dispatches = 0
+    for account in ["other", "one", "one"] {
+      let item = try #require(store.pendingEntries().first)
+      guard item.progressReadable, item.share.belongs(to: account), item.share.shouldSend(retrying: nil) else {
+        continue
+      }
+      #expect(account == "one")
+      var sending = try #require(store.entry(id)?.share)
+      #expect(sending == item.share && !sending.isFailed)
+      sending.deliveryStatus = .sending
+      try #require(store.updateIfPresent(sending))
+      dispatches += 1
+    }
+    #expect(dispatches == 1)
+    let interrupted = store.recoverInterruptedSending(inFlightIds: [], uncertainMessage: "Unknown")
+    #expect(interrupted.first?.mayHaveArrived == true)
+    #expect(store.entry(id)?.share.shouldSend(retrying: nil) == false)
+
+    for (key, value): (String, JSONValue) in [
+      ("deliveryStatus", nil), ("deliveryStatus", "failed"), ("deliveryStatus", "unknown"),
+      ("uncertainDelivery", true), ("uncertainDelivery", false), ("lastError", "Lost"), ("accountId", nil),
+    ] {
+      var damaged = raw
+      damaged[key] = value
+      try JSONEncoder().encode(damaged).write(to: record)
+      #expect(store.entry(id)?.share.isAutoRetryable == false)
+    }
+    try JSONEncoder().encode(raw).write(to: record)
+    let progress = folder.appending(path: "progress.json")
+    try JSONEncoder().encode(PendingShareProgress(opened: true)).write(to: progress)
+    #expect(store.entry(id)?.share.isAutoRetryable == false)
+    try Data("broken".utf8).write(to: progress)
+    #expect(store.entry(id) == nil && store.pendingEntries().first?.progressReadable == false)
+  }
+
+  @Test func aLocalExtensionHandoffRequiresTheOriginalAttachment() throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingShareStore(folder: root.appending(path: "Shares"))
+    let source = try writeFile("notes", named: "notes.txt", in: root)
+    let share = PendingShare(
+      destination: .bot(hostId: "host", botId: "bot", botName: "Helper"), text: "",
+      files: [.init(name: "notes.txt", kind: .file)], action: .sendNow)
+    try store.add(share, copying: [source])
+    let item = try #require(store.entry(share.id))
+    #expect(item.share.isAutoRetryable && item.share.belongs(to: nil))
+    #expect(!item.share.belongs(to: "another"))
+    try FileManager.default.removeItem(at: item.fileURLs[0])
+    #expect(store.entry(share.id)?.share.isAutoRetryable == false)
+  }
+
   @Test func aFailedDraftWriteDoesNotConfirmPlacement() async throws {
     let root = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: root) }
