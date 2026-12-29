@@ -1834,8 +1834,13 @@ fun SessionScreen(
                                         } else if (kettuEv != null) {
                                             YuyuEventLine(
                                                 entry = entry.entry,
-                                                onOpenSession = { targetSid ->
-                                                    onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                                currentHostId = host.id,
+                                                onOpenSession = { ref ->
+                                                    if (ref.hostId == host.id || app.hostById(ref.hostId) != null) {
+                                                        onNavigate(AppRoute.Session(ref))
+                                                    } else {
+                                                        app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                                                    }
                                                 },
                                             )
                                         } else {
