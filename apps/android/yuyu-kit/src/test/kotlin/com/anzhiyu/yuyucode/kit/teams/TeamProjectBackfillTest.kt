@@ -130,8 +130,8 @@ class TeamProjectBackfillTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = [false, true])
-    fun leavingResumesFullSlotsAfterTheLoginWindowRefills(signInAgain: Boolean) = runTest {
+    @ValueSource(strings = ["leave", "signInAgain", "revoke"])
+    fun leavingResumesFullSlotsAfterTheLoginWindowRefills(action: String) = runTest {
         val peers = List(10) { WorldPhone(world, Person("Peer $it"), File(folder, "peer-$it")) }
         replace(colleagues = peers)
         team.demand("restore")
@@ -144,29 +144,42 @@ class TeamProjectBackfillTest {
             team.senders[Triple(project.id, epoch, replacement.gear.hex)] =
                 peers.take(3).mapTo(mutableSetOf()) { it.person.account }
         }
-        holder.file(team, TeamSession.STATE).writeBytes(stored().copy(conflicts = full).encoded())
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, stored().copy(conflicts = full).encoded())
         holder.restart()
         holder.app.load()
         world.asked.clear()
         suspend fun leave() = holder.app.confirmLeave(holder.app.checkLeave(team.id) as TeamLeave.Confirmation)
+        suspend fun revoke() = holder.app.revoke(team.id, TeamIds.text(holder.gear.id))
         fun posts() = world.asked.count { it.endsWith("/projects/${project.id}/envelopes") }
-        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        if (action == "revoke") {
+            assertEquals(TeamTrouble.TOO_OFTEN, revoke())
+            assertTrue(!team.isRevoked(holder.gear))
+        } else assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
         assertTrue(posts() in 1..11)
         assertEquals(full, stored().conflicts)
         assertTrue(stored().handed[recipient].isNullOrEmpty())
         assertTrue(world.asked.none { it.endsWith("/leave/confirm") })
         assertTrue(world.asked.size <= 120)
-        if (signInAgain) {
+        if (action == "signInAgain") {
             // Even the same account must start a new pass when the login changes.
             holder.signIn.session = YuyuAccount.Session(1)
             world.asked.clear()
             world.now += 61_000
             assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
         }
+        // A generation not reached in the first window can still be delivered.
+        val last = Triple(project.id, epochs.last, replacement.gear.hex)
+        team.senders.getValue(last).clear()
         world.now += 61_000
-        assertEquals(TeamLeave.Left(false), leave())
+        if (action == "revoke") {
+            assertEquals(null, revoke())
+            assertTrue(team.isRevoked(holder.gear))
+        } else {
+            assertEquals(TeamLeave.Left(false), leave())
+            assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        }
+        assertTrue(holder.person.account in team.senders.getValue(last))
         assertEquals(12, posts())
-        assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
     }
 
     @ParameterizedTest
@@ -177,7 +190,7 @@ class TeamProjectBackfillTest {
         val before = stored()
         val slot = "$recipient/4"
         val full = before.copy(conflicts = mapOf(slot to 3), handed = before.handed - recipient)
-        holder.file(team, TeamSession.STATE).writeBytes(full.encoded())
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, full.encoded())
         holder.restart()
         holder.app.load()
         world.asked.clear()
