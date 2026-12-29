@@ -648,6 +648,11 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   /// the note is all there is to read, and Approve and Send back still answer it.
   public var isNoteOnlyReview: Bool { state == .reviewing && document == nil }
 
+  /// The host checks unresolved comments as part of the review. Local counts can be stale.
+  public func needsSendBackReason(note: String?) -> Bool {
+    document == nil && note == nil
+  }
+
   /// The files and links it handed over that this version can list.
   public var handedFiles: [TaskDeliveryEntry.Deliverable] {
     (deliverables ?? []).compactMap { try? $0.decode(as: TaskDeliveryEntry.Deliverable.self) }

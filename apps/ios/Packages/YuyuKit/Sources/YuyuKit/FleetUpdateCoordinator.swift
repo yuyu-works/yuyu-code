@@ -187,6 +187,11 @@ public enum FleetUpdateCoordinator {
   ) -> FleetHostSnapshot {
     var snapshot = deriveHostCore(input, fleetLatestVersion: fleetLatestVersion, now: now)
     snapshot.inBatch = input.inBatch
+    // The download can be cancelled before the first progress event replaces "available".
+    if input.inBatch, input.tracker.pendingAction == .downloading, snapshot.phase == .available {
+      snapshot.phase = .downloading(percent: 0)
+      snapshot.canTrigger = false
+    }
     return snapshot
   }
 

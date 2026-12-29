@@ -1014,11 +1014,10 @@ struct SessionScreen: View {
           .padding(.horizontal, 10)
       }
       Group {
+        let replyingToRequest = model.replyingInstead && (model.dockRequest != nil || waitingDecision != nil)
         // A sub-agent takes no messages; its requests are answered on their cards.
         if session.origin == .subagent {
           SubagentBar(model: model, session: session)
-        } else if let project = model.host.archivedProject(for: summary) {
-          ArchivedProjectBar(host: model.host, project: project)
         } else if model.host.isArchived(model.id) {
           ArchivedBar(model: model)
         } else if let summary, summary.goneWorktreeHidesComposer {
@@ -1059,10 +1058,14 @@ struct SessionScreen: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
           StepWaitDock(session: model, step: step) {
-            ComposerArea(
-              model: model, session: session, botContext: botHeader, keyboard: keyboard,
-              isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
-              openBoard: { openWorkbench(.board) })
+            if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
+              ArchivedProjectBar(host: model.host, project: project)
+            } else {
+              ComposerArea(
+                model: model, session: session, botContext: botHeader, keyboard: keyboard,
+                isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+                openBoard: { openWorkbench(.board) })
+            }
           }
         }
       }

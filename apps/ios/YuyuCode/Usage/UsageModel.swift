@@ -231,7 +231,7 @@ final class UsagePageModel {
     late = []
     loading = false
     let hostIdsChanged = self.hosts.map(\.id) != hosts.map(\.id)
-    let hostScopeChanged = !self.hosts.isEmpty && hostIdsChanged
+    let hostScopeChanged = !self.hosts.isEmpty && Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))
     if hostIdsChanged {
       board = nil
       tile = nil

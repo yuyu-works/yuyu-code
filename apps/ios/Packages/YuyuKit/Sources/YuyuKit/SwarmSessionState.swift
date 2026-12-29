@@ -190,6 +190,15 @@ public struct SwarmApprovalRequestState: Sendable {
     buckets[sessionId]
   }
 
+  /// A loaded thread may still show just the request we answered before the latest fetch.
+  public func waitingEntries(sessionId: String, thread: [ThreadEntry]) -> [ThreadEntry] {
+    func unanswered(_ entry: ThreadEntry) -> Bool {
+      !isOptimisticallyAnswered(SwarmApprovalKey(sessionId: sessionId, entryId: entry.id))
+    }
+    let live = thread.filter(unanswered)
+    return live.isEmpty ? (buckets[sessionId]?.entries.filter(unanswered) ?? []) : live
+  }
+
   public func needsPrune(waitingSessionIds: Set<String>) -> Bool {
     buckets.keys.contains { !waitingSessionIds.contains($0) }
       || inFlight.keys.contains { !waitingSessionIds.contains($0) }

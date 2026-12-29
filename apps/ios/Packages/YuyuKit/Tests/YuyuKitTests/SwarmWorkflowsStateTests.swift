@@ -226,6 +226,22 @@ private final class DummySwarmModel {
     #expect(!committedAfterPrune)
   }
 
+  @Test func answeredThreadDoesNotHideANewMemberRequest() throws {
+    var state = SwarmApprovalRequestState()
+    let old = makeToolEntry(id: "answered")
+    let next = makeToolEntry(id: "next")
+    let sid = "worker"
+    let started = state.beginFetch(sessionId: sid, signature: "new")
+    let token = try #require(started)
+    state.recordSuccess(sessionId: sid, signature: "new", token: token, entries: [next], askedAt: [:])
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).map(\.id) == [old.id])
+    state.markOptimisticallyAnswered(SwarmApprovalKey(sessionId: sid, entryId: old.id))
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).map(\.id) == [next.id])
+    state.markOptimisticallyAnswered(SwarmApprovalKey(sessionId: sid, entryId: next.id))
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).isEmpty)
+    #expect(!state.shouldSynthesizePendingPlaceholder(sessionId: sid, addedCount: 0, skippedOptimistic: false))
+  }
+
   @Test func optimisticAnswerSuppressesPhantomPendingBeforeAndAfterEmptyRefresh() {
     var state = SwarmApprovalRequestState()
     let sid = "host:worker-1"
@@ -417,6 +433,38 @@ private final class DummySwarmModel {
         }),
     ]
     return try json.decode()
+  }
+
+  @Test func failedAgentSaveDoesNotSuppressAnEarlierSuccess() throws {
+    let a = try makeSettings(suggest: true, agents: [("a", false, true), ("b", true, true)])
+    let both = try makeSettings(suggest: true, agents: [("a", false, true), ("b", false, true)])
+    for failFirst in [false, true] {
+      var state = WorkflowSettingsState()
+      state.selectHost("host")
+      let first = state.beginAgentChange(for: "host")!
+      let second = state.beginAgentChange(for: "host")!
+      let returning = state.beginPageLoad(for: "host")
+      #expect(returning == nil && state.savingAgents)
+      if failFirst { state.finishAgentChange(second, updated: nil) }
+      state.finishAgentChange(first, updated: a)
+      if !failFirst { state.finishAgentChange(second, updated: nil) }
+      #expect(state.settings(for: "host") == a)
+      #expect(!state.savingAgents)
+
+      let old = state.beginAgentChange(for: "host")!
+      let new = state.beginAgentChange(for: "host")!
+      state.finishAgentChange(new, updated: both)
+      state.finishAgentChange(old, updated: a)
+      #expect(state.settings(for: "host") == both)
+      let late = state.beginAgentChange(for: "host")!
+      state.selectHost("other")
+      state.selectHost("host")
+      state.finishAgentChange(late, updated: a)
+      #expect(state.settings(for: "host") == nil)
+      #expect(!state.savingAgents)
+      let reloaded = state.beginPageLoad(for: "host")
+      #expect(reloaded != nil)
+    }
   }
 
   @Test func switchingHostsRejectsLateLoadAndSaveFromPreviousHost() throws {

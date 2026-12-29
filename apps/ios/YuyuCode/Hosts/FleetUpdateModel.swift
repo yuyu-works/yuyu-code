@@ -149,10 +149,11 @@ final class FleetUpdateModel {
 
   /// Skips a single computer (for example, when unsaved files block automatic restart).
   func skip(host: HostModel) async {
+    // Cancellation can be announced before its reply, allowing a new batch to start.
+    batch.skip(hostId: host.id)
     if let conf = host.admin.updates?.confirmation {
       _ = try? await host.admin.confirmUpdate(requestId: conf.requestId, action: .cancel)
     }
-    batch.skip(hostId: host.id)
   }
 
   /// Cancels every non-restarting computer that belongs to the active batch.

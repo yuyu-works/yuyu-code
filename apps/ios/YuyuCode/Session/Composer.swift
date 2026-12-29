@@ -60,12 +60,6 @@ struct ComposerArea: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var running: Bool { session.isActivelyRunning }
-  private var turnBusy: Bool {
-    ComposerStagedSwitchRouting.isTurnBusy(
-      isActivelyRunning: session.isActivelyRunning,
-      isWaitingBackground: session.isWaitingBackground
-    )
-  }
   private var displayedQueue: [QueuedPrompt] { model.displayedQueue(for: session.queue) }
   private var steersByDefault: Bool {
     runningSendMode.effectiveMode(supportsSteering: model.supportsSteering) == .steer
@@ -270,11 +264,11 @@ struct ComposerArea: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuAddFiles)) { _ in
-      guard isActiveScreen, connected, model.attachments.canAttach else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected, model.attachments.canAttach else { return }
       choosingFiles = true
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuOpenAttachMenu)) { _ in
-      guard isActiveScreen, connected else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected else { return }
       attachDialogOpen = true
     }
     .confirmationDialog("Attach", isPresented: $attachDialogOpen, titleVisibility: .hidden) {
@@ -739,7 +733,7 @@ struct ComposerArea: View {
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .drawer(isPresented: $modelSheetOpen) {
         AgentPanel(
-          host: model.host, agentId: agentId, options: options, running: turnBusy, activeProvider: activeProvider,
+          host: model.host, agentId: agentId, options: options, running: running, activeProvider: activeProvider,
           baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
           hasTurns: switchingOtherAgent ? false : model.hasTurns, set: setOption,
           pickProvider: { model.selectProvider($0) },
@@ -1124,7 +1118,7 @@ struct ComposerArea: View {
         : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
     return ModeMenu.items(
-      mode, agentId: agentId, running: turnBusy,
+      mode, agentId: agentId, running: running,
       isDisabled: ceiling == .full
         ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
       limits: limits

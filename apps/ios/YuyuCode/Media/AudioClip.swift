@@ -264,8 +264,9 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
   }
 
   private func handleRouteOldDeviceUnavailable() {
-    guard playing else { return }
+    // Headphones can disappear while a phone call has already paused playback.
     interruptedOrigin = nil
+    guard playing else { return }
     player?.pause()
     playing = false
     MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)

@@ -246,7 +246,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   }
 
   /// The parent's own sub-agent that asks, whose request shows on the parent's row.
-  public var askingSubagent: SessionSummary? { subagents.first(where: \.waits) }
+  public var askingSubagent: SessionSummary? { allSubagents.first(where: \.waits) }
 
   /// What waits for the user here or below: what puts the row in Needs you.
   public var needsYou: Bool { ownWaits || askingSubagent != nil || children.contains(where: \.waits) }
@@ -275,7 +275,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
       if case .step = child.kind { return child.session?.waits == false && child.waits }
       return child.waits
     }
-    count += subagents.count(where: \.waits)
+    count += allSubagents.count(where: \.waits)
     switch kind {
     case .session(let summary):
       if summary.origin != .botWork && summary.waits { count += 1 }
@@ -304,7 +304,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
         agents += task.steps.filter { $0.state == .needsYou }.compactMap(\.agentId)
       }
     }
-    agents += subagents.filter(\.waits).map(\.agentId)
+    agents += allSubagents.filter(\.waits).map(\.agentId)
     agents += children.compactMap { $0.asking?.agentId }
     return agents
   }
@@ -319,7 +319,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
         agents += task.steps.filter { $0.state == .running || $0.state == .needsYou }.compactMap(\.agentId)
       }
     }
-    agents += subagents.filter(\.working).map(\.agentId)
+    agents += allSubagents.filter(\.working).map(\.agentId)
     agents += children.filter(\.running).compactMap(\.agentId)
     return agents
   }

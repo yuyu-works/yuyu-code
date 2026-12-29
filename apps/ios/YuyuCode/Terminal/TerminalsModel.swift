@@ -82,6 +82,9 @@ final class TerminalsModel {
       let back = state == .connected && connection != .connected && everConnected
       connection = state
       guard state == .connected else { return }
+      defer {
+        if back, let shownId, !stale.contains(shownId) { sessions[shownId]?.shown() }
+      }
       if resuming {
         resuming = false
         return
@@ -557,7 +560,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     pendingResize = (cols, rows)
     guard resizeSendTask == nil else { return }
     resizeSendTask = Task { [weak self, client, id] in
-      while let self, let target = self.pendingResize {
+      while !Task.isCancelled, let self, let target = self.pendingResize {
         self.pendingResize = nil
         guard self.model?.shownId == id else { break }
         if self.sentSize?.cols == target.cols, self.sentSize?.rows == target.rows { continue }
@@ -565,8 +568,10 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
           try await client.resize(id, cols: target.cols, rows: target.rows)
           self.sentSize = target
         } catch {
+          // A timed-out resize may have landed. Drain any newer size, even a return to the
+          // previously acknowledged dimensions, without retrying the failed request in a loop.
+          self.sentSize = nil
           self.model?.failed(error, quietly: true)
-          break
         }
       }
       self?.resizeSendTask = nil

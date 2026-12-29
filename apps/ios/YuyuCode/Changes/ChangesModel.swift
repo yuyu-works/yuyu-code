@@ -282,7 +282,7 @@ final class ChangesModel {
   private(set) var commits: [String: CommitDetails] = [:]
   /// The files left out of the next commit; every other file is ticked, a new one included.
   var unticked: Set<String> = []
-  @ObservationIgnored private var refreshSequence: UInt64 = 0
+  @ObservationIgnored private var refreshOrder = GitRefreshOrder()
 
   private struct Saved {
     var status: GitStatus
@@ -358,9 +358,11 @@ final class ChangesModel {
   }
 
   private func load(reportRefreshFailure: Bool) async {
+    let seq = refreshOrder.begin()
     do {
-      try await show(watch.status())
+      try await show(watch.status(), sequence: seq)
     } catch {
+      guard refreshOrder.canApply(seq) else { return }
       if status == nil, let words = host.words(for: error) {
         failure = words
       } else if reportRefreshFailure || refreshFailure != nil, let words = host.words(for: error) {
@@ -370,18 +372,14 @@ final class ChangesModel {
     if tools == nil { tools = try? await host.client.gitTools() }
   }
 
-  private func beginRefresh() -> UInt64 {
-    refreshSequence &+= 1
-    return refreshSequence
-  }
-
-  private func show(_ status: GitStatus, sequence: UInt64? = nil) async throws {
-    let seq = sequence ?? beginRefresh()
+  private func show(_ status: GitStatus, sequence seq: UInt64) async throws {
+    guard refreshOrder.canApply(seq) else { return }
     async let pullRequest = host.client.currentPullRequest(projectPath)
     let files = status.repo == nil ? [] : try await host.client.gitChanges(projectPath)
     // The pull request needs the GitHub CLI, which the rest does not.
     let pr = status.repo == nil ? nil : (try? await pullRequest) ?? nil
-    guard refreshSequence == seq else { return }
+    guard refreshOrder.canApply(seq) else { return }
+    refreshOrder.applied(seq)
     self.pullRequest = pr
     self.status = status
     failure = nil
@@ -406,12 +404,13 @@ final class ChangesModel {
   /// Applies the status returned by a landed Git write and refreshes the changed files list; a
   /// refresh failure records `refreshFailure` without falsely reporting the landed write as failed.
   private func finishWrite(_ action: GitMove, next: GitStatus) async {
-    let seq = beginRefresh()
+    let seq = refreshOrder.begin()
+    refreshOrder.applied(seq)
+    applyStatusWithoutFiles(next)
     do {
       try await show(next, sequence: seq)
     } catch {
-      guard refreshSequence == seq else { return }
-      applyStatusWithoutFiles(next)
+      guard refreshOrder.canApply(seq) else { return }
       if let words = host.words(for: error) {
         refreshFailure = RefreshFailure(action: action, message: words)
       }
@@ -535,10 +534,12 @@ final class ChangesModel {
         if path == projectPath { self.pullRequest = pullRequest }
         continue
       }
+      let seq = refreshOrder.begin()
       do {
         guard let status = try await watch.status(after: update) else { continue }
-        try await show(status)
+        try await show(status, sequence: seq)
       } catch {
+        guard refreshOrder.canApply(seq) else { continue }
         if status == nil, let words = host.words(for: error) { failure = words }
       }
     }

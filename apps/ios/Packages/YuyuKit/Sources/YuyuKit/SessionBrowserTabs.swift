@@ -406,6 +406,12 @@ public final class SessionBrowserTabs {
     apply(tabs, for: sessionId)
   }
 
+  /// A read started before the control action cannot confirm its result. Keep the visible
+  /// tabs and let the next read start immediately, even without a matching host event.
+  public func controlChanged(for sessionId: String) {
+    inFlight.removeValue(forKey: sessionId)?.task.cancel()
+  }
+
   /// Applies a raw host event JSON when it is `browser.tabs`; returns true if handled.
   @discardableResult
   public func handleEvent(_ json: JSONValue) -> Bool {

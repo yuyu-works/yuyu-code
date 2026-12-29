@@ -388,6 +388,33 @@ import Testing
     #expect(DraftMentionPlanner.inferredPath(fromMention: "@notes.md") == nil)
   }
 
+  @Test func restoredMentionsOnlyReuseFilesFromTheSameProject() throws {
+    let json = #"{"attachment":{"id":"a","type":"image","name":"icon.png","mimeType":"image/png","size":1},"mention":"@res/icon.png"}"#
+    let decoder = JSONDecoder()
+    var draft = try decoder.decode(SessionDraft.Item.self, from: Data(json.utf8))
+    let old = DraftMentionPlanner.ExistingMention(
+      id: UUID(), projectPath: draft.mentionProjectPath,
+      path: DraftMentionPlanner.inferredPath(fromMention: draft.mention), token: draft.mention,
+      name: draft.attachment.name, isFolder: false)
+    draft.mentionProjectPath = "/first"
+    draft.mentionPath = "res/icon.png"
+    let saved = try decoder.decode(SessionDraft.Item.self, from: JSONEncoder().encode(draft))
+    var first = old
+    first.projectPath = saved.mentionProjectPath
+    first.path = saved.mentionPath
+    #expect(
+      DraftMentionPlanner.matchingActiveMention(
+        projectPath: "/first", path: "res/icon.png", folder: false, existing: [first])?.id == old.id)
+    for other in [old, first] {
+      let match = DraftMentionPlanner.matchingActiveMention(
+        projectPath: "/second", path: "res/icon.png", folder: false, existing: [other])
+      #expect(match == nil)
+      let name = DraftMentionPlanner.insertName(path: "res/icon.png", folder: false, peerPaths: [], existing: [other])
+      let tokens = [(id: old.id, token: "@res/icon.png"), (id: UUID(), token: "@" + name)]
+      #expect(DraftMentionPlanner.idsToRemove(mentions: tokens, in: "@" + name) == [old.id])
+    }
+  }
+
   @Test func deduplicatesSameFileMentionAndPrunesLegacyDuplicateTokenByCount() {
     let id1 = UUID()
     let id2 = UUID()

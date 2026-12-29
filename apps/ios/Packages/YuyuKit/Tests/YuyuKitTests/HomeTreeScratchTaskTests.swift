@@ -134,6 +134,23 @@ private func makeProject(
 }
 
 @Suite struct HomeTreeScratchTaskTests {
+  @Test func nestedSubagentRequestsReachTheTopLevelSession() throws {
+    let root = try makeSession(id: "root", projectPath: "/p", scratch: false)
+    let middle = try makeSession(
+      id: "middle", projectPath: "/p", scratch: false, status: .closed, parentId: "root", origin: .subagent)
+    let leaf = try makeSession(
+      id: "leaf", projectPath: "/p", scratch: false, status: .awaitingPermission,
+      attention: .permission, permissionCount: 1, parentId: "middle", origin: .subagent)
+    let tree = HomeTreeBuilder.build(
+      summaries: [root.id: root, middle.id: middle, leaf.id: leaf], tasks: [:],
+      projects: [makeProject(path: "/p", name: "Project")])
+    let parent = try #require(tree.nodes.first { $0.id == root.id })
+    #expect(parent.needsYou && parent.askingSubagent?.id == leaf.id)
+    #expect(parent.requests == 1)
+    #expect(parent.requestAgents == [leaf.agentId])
+    #expect(parent.runningAgents.contains(leaf.agentId) == leaf.working)
+  }
+
   @Test func sourceIdentityAndReturnStateDependOnlyOnHostRecords() throws {
     var source = try makeSession(id: "source", projectPath: "/sample", scratch: false, title: "Notes")
     var run = try makeTask(

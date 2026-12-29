@@ -871,8 +871,8 @@ struct HostUpdatesPage: View {
           Button("Retry") { retry(row) }.rowCapsule()
           Button("View log") { log = row.status.id }.rowCapsule()
         }
-      case .waiting(let count):
-        Button("Now") { askNow(row, count: count) }.rowCapsule()
+      case .waiting:
+        Button("Now") { askNow(row) }.rowCapsule()
           .disabled(actionBusy || !host.state.isConnected)
       case .skipped:
         Button("Undo") { run { try await host.client.unskipAgentUpdate(row.status.id) } }.rowCapsule()
@@ -942,7 +942,9 @@ struct HostUpdatesPage: View {
     }
   }
 
-  private func askNow(_ row: ProgramRow, count: Int) {
+  private func askNow(_ row: ProgramRow) {
+    let sessions = queue.running(row.status.id).map(\.id)
+    let count = sessions.count
     let name = row.offer?.name ?? row.status.name
     confirm = Confirmation(
       title: Inflected.text("Stop \(name)’s ^[\(count) running session](inflect: true)?"),
@@ -953,13 +955,7 @@ struct HostUpdatesPage: View {
       busy = true
       Task {
         defer { busy = false }
-        do {
-          try await queue.updateNow(row.status.id)
-        } catch {
-          failure = String(
-            localized:
-              "Couldn’t stop \(name)’s running sessions. The update will keep waiting: \(error.localizedDescription)")
-        }
+        await queue.updateNow(row.status.id, sessions: sessions)
       }
     }
   }

@@ -218,7 +218,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     swarm = try container.decodeIfPresent(SwarmBadgeSummary.self, forKey: .swarm)
     stillRunning = try container.decodeIfPresent(StillRunning.self, forKey: .stillRunning)
     interrupted = try container.decodeIfPresent(SessionInterruption.self, forKey: .interrupted)
-    autoArchived = try container.decodeIfPresent(SessionAutoArchived.self, forKey: .autoArchived)
+    autoArchived = try? container.decodeIfPresent(SessionAutoArchived.self, forKey: .autoArchived)
   }
 }
 
@@ -336,7 +336,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     reason = try c.decode(Reason.self, forKey: .reason)
-    failureReason = try c.decodeIfPresent(String.self, forKey: .failureReason)
+    failureReason = try? c.decodeIfPresent(String.self, forKey: .failureReason)
     endedAt = try c.decode(Double.self, forKey: .endedAt)
     workedMs = try c.decodeIfPresent(Double.self, forKey: .workedMs)
     changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
@@ -346,19 +346,19 @@ public struct LastTurn: Codable, Hashable, Sendable {
     errorTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .errorTemplate)
     switchAgentNoticeId = try c.decodeIfPresent(String.self, forKey: .switchAgentNoticeId)
     limit = try c.decodeIfPresent(Limit.self, forKey: .limit)
-    retryAt = try c.decodeIfPresent(Double.self, forKey: .retryAt)
+    retryAt = try? c.decodeIfPresent(Double.self, forKey: .retryAt)
     if c.contains(.continuesAt) {
       if try c.decodeNil(forKey: .continuesAt) {
         continueSchedule = .stopped
-      } else if let ms = try c.decodeIfPresent(Double.self, forKey: .continuesAt), ms.isFinite {
+      } else if let ms = try? c.decode(Double.self, forKey: .continuesAt), ms.isFinite {
         continueSchedule = .at(ms)
       } else {
-        continueSchedule = .stopped
+        continueSchedule = nil
       }
     } else {
       continueSchedule = nil
     }
-    continuesBy = try c.decodeIfPresent(String.self, forKey: .continuesBy)
+    continuesBy = try? c.decodeIfPresent(String.self, forKey: .continuesBy)
   }
 
   public func encode(to encoder: any Encoder) throws {

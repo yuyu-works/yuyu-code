@@ -100,43 +100,14 @@ final class HarnessUpdates {
     Task { await drain() }
   }
 
-  /// Stops the harness's running turns, then updates it at once only once every stop succeeds.
-  /// If stopping a running session fails, keeps the update waiting and throws the error instead
-  /// of forcing an immediate update over a live session.
-  func updateNow(_ agentId: String) async throws {
+  /// Stop only the sessions covered by the confirmation. The update may already have started
+  /// by the time the last acknowledgement arrives.
+  func updateNow(_ agentId: String, sessions: [String]) async {
     guard let host else { return }
-    let wasWaiting = waiting.contains(agentId)
-    var cancelled: Set<String> = []
-    while !Task.isCancelled {
-      let pending = running(agentId).filter { !cancelled.contains($0.id) }
-      guard !pending.isEmpty else { break }
-      for session in pending {
-        do {
-          try await host.client.cancel(session.id)
-          cancelled.insert(session.id)
-        } catch {
-          if !wasWaiting || waiting.contains(agentId) {
-            keepWaiting(agentId)
-          }
-          throw error
-        }
-        if wasWaiting && !waiting.contains(agentId) { return }
-      }
-    }
-    try Task.checkCancellation()
-    guard !wasWaiting || waiting.contains(agentId) else { return }
-    request([agentId], now: true)
-  }
-
-  /// Keeps an agent in `waiting` (never forced/queued immediately) after a failed stop and watches
-  /// for its running sessions to finish on their own.
-  private func keepWaiting(_ agentId: String) {
-    forced.remove(agentId)
-    guard agentId != installing, !queued.contains(agentId) else { return }
-    if !waiting.contains(agentId) {
-      waiting.append(agentId)
-    }
-    watch()
+    let ready = await HarnessUpdateStops.finish(
+      sessions, isWaiting: { self.waiting.contains(agentId) },
+      cancel: { try await host.client.cancel($0) })
+    if ready { request([agentId], now: true) }
   }
 
   /// Retries a failed update the way it ran.

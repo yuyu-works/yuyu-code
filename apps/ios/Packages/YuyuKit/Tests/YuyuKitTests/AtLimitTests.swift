@@ -65,6 +65,19 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(!full.continuesAfterReset("opencode"))
   }
 
+  @Test func malformedAgentRulesDoNotDiscardHostSettings() throws {
+    var object = baseSettingsObject
+    object["atLimit"] = [
+      "codex": ["mode": "wait"], "bad": nil, "empty": [:], "wrong": ["mode": 3],
+      "future": ["mode": "later", "delay": 1],
+    ]
+    let settings = try JSONValue.object(object).decode(as: HostSettings.self)
+    #expect(settings.supportsAtLimit)
+    #expect(settings.atLimit?.count == 2)
+    #expect(settings.atLimit?["codex"]?.mode == .wait)
+    #expect(settings.atLimit?["future"] == AtLimitRule(mode: .other("later"), extras: ["delay": 1]))
+  }
+
   @Test func preservesUnknownModeAndUnknownFieldsOnRoundTrip() throws {
     let futureRuleJSON: JSONValue = [
       "mode": "queue_for_later",
@@ -165,6 +178,17 @@ private let baseSettingsObject: [String: JSONValue] = [
       "origin": "user",
       "missing": false,
     ]
+
+    var damaged = baseSummary
+    damaged["autoArchived"] = [:]
+    damaged["lastTurn"] = [
+      "reason": "limit", "endedAt": 1_700_000_100_000,
+      "continuesAt": "later", "continuesBy": false, "retryAt": "unknown", "failureReason": 7,
+    ]
+    let restored = try JSONValue.object(damaged).decode(as: SessionSummary.self)
+    #expect(restored.id == "s1" && restored.autoArchived == nil)
+    #expect(restored.lastTurn?.isQuotaLimit == true)
+    #expect(restored.lastTurn?.continueSchedule == nil && restored.lastTurn?.continuesBy == nil)
 
     // Waiting with continuesBy and session home.
     var waitingObj = baseSummary

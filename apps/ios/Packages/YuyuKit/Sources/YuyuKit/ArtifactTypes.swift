@@ -69,8 +69,8 @@ public struct ArtifactSummary: Codable, Hashable, Sendable, Identifiable {
     // Older hosts leave both out.
     canvas = try c.decodeIfPresent(Bool.self, forKey: .canvas) ?? false
     type = try c.decodeIfPresent(String.self, forKey: .type)
-    projectFile = try c.decodeIfPresent(String.self, forKey: .projectFile)
-    projectFilePending = try c.decodeIfPresent(ArtifactProjectFilePending.self, forKey: .projectFilePending)
+    projectFile = try? c.decodeIfPresent(String.self, forKey: .projectFile)
+    projectFilePending = try? c.decodeIfPresent(ArtifactProjectFilePending.self, forKey: .projectFilePending)
   }
 
   public var isCanvas: Bool { canvas || pages >= 2 }

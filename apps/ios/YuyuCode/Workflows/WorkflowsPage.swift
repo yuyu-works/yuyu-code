@@ -60,8 +60,8 @@ struct WorkflowsPage: View {
         settingsState.clear(for: targetHostId)
         return
       }
-      let token = settingsState.beginRequest(for: targetHostId, clearExisting: true)
       host.admin.start()
+      guard let token = settingsState.beginPageLoad(for: targetHostId) else { return }
       do {
         let loaded = try await host.client.workflowSettings()
         settingsState.apply(loaded, for: token, isCancelled: Task.isCancelled)
@@ -212,9 +212,7 @@ struct WorkflowsPage: View {
         }
         if let currentSettings, !currentSettings.agents.isEmpty {
           NavigationLink {
-            StepAgentsPage(host: host, initialSettings: currentSettings) { updated in
-              settingsState.applyExternalUpdate(updated, forHostId: host.id)
-            }
+            StepAgentsPage(host: host, settingsState: $settingsState)
           } label: {
             LabeledContent {
               Text(verbatim: names(currentSettings.agents.filter(\.allowed).map(\.agentId), host)).lineLimit(1)
@@ -270,20 +268,11 @@ struct WorkflowsPage: View {
 /// Which agents Auto may give a step to.
 private struct StepAgentsPage: View {
   let host: HostModel
-  let onUpdate: (WorkflowSettings) -> Void
-  @State private var settings: WorkflowSettings
+  @Binding var settingsState: WorkflowSettingsState
   @State private var failure: String?
-  @State private var inFlightCount = 0
-  @State private var requestGeneration: UInt64 = 0
-
-  init(host: HostModel, initialSettings: WorkflowSettings, onUpdate: @escaping (WorkflowSettings) -> Void) {
-    self.host = host
-    self.onUpdate = onUpdate
-    _settings = State(initialValue: initialSettings)
-  }
 
   var body: some View {
-    let agents = settings.agents
+    let agents = settingsState.settings(for: host.id)?.agents ?? []
     Form {
       Section {
         ForEach(agents, id: \.agentId) { agent in
@@ -306,7 +295,7 @@ private struct StepAgentsPage: View {
             let changed = agents.filter { $0.allowed != $0.byDefault }.map { ($0.agentId, Bool?.none) }
             change(Dictionary(uniqueKeysWithValues: changed))
           }
-          .disabled(inFlightCount > 0)
+          .disabled(settingsState.savingAgents)
         }
       } footer: {
         FormFootnoteMark {
@@ -320,20 +309,15 @@ private struct StepAgentsPage: View {
   }
 
   private func change(_ picks: [String: Bool?]) {
-    requestGeneration &+= 1
-    let generation = requestGeneration
-    inFlightCount += 1
+    guard let token = settingsState.beginAgentChange(for: host.id) else { return }
     Task {
-      defer { inFlightCount = max(0, inFlightCount - 1) }
       do {
         let updated = try await host.client.setWorkflowSettings(autoPick: picks)
-        guard !Task.isCancelled, requestGeneration == generation else { return }
-        settings = updated
-        onUpdate(updated)
-      } catch is CancellationError {
-        return
+        settingsState.finishAgentChange(token, updated: Task.isCancelled ? nil : updated)
       } catch {
-        guard !Task.isCancelled, requestGeneration == generation else { return }
+        guard settingsState.finishAgentChange(token, updated: nil),
+          !Task.isCancelled, !(error is CancellationError)
+        else { return }
         failure = error.localizedDescription
       }
     }

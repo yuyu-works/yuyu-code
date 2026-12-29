@@ -163,6 +163,7 @@ final class ArtifactViewerModel {
 
   /// Re-register before reloading so the page's consent prompts reach this viewer.
   private func reconnected(resumed: Bool) async {
+    let visit = visitNumber
     if !resumed {
       handler.connectionChanged()
       watchedOnConnection = false
@@ -173,12 +174,17 @@ final class ArtifactViewerModel {
     do {
       try await watch()
     } catch let error as HostRequestError where error.code == "not_found" {
+      guard visit == visitNumber, viewing, !Task.isCancelled else { return }
       failure = .notFound
       return
     } catch {
-      return
+      // As on first open, hosts without watch support can still serve the page.
     }
-    guard watchedOnConnection, viewing, !Task.isCancelled else { return }
+    guard visit == visitNumber, viewing, host.state.isConnected, !Task.isCancelled else { return }
+    if waitingForHost {
+      waitingForHost = false
+      reloads += 1
+    }
     if !resumed || shown == nil {
       await refreshSummary(forceRefresh: true)
       if picked == nil || shown == nil { await read() }
@@ -186,11 +192,6 @@ final class ArtifactViewerModel {
       await loadComments()
       hostPublishes = await ArtifactsModel.publishes(host)
       if hostPublishes { await sharing.prefetch() }
-    }
-    guard viewing, !Task.isCancelled else { return }
-    if waitingForHost {
-      waitingForHost = false
-      reloads += 1
     }
   }
 
@@ -298,7 +299,9 @@ final class ArtifactViewerModel {
       case .resumed:
         await reconnected(resumed: true)
       case .foreground:
-        break
+        if host.state.isConnected && (waitingForHost || !watchedOnConnection) {
+          await reconnected(resumed: true)
+        }
       case .event(let json):
         await handleEvent(json)
       }
