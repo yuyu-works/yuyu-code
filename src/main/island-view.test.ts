@@ -1301,3 +1301,146 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
     },
   )
 })
+
+describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
+  const buildFull = (
+    id: string,
+    title: string,
+    toolKind: ToolEntry['toolKind'],
+    rawInput: string,
+    titleTemplate?: ToolEntry['titleTemplate'],
+  ) => {
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id,
+      title,
+      ...(titleTemplate ? { titleTemplate } : {}),
+      toolKind,
+      status: 'pending',
+      locations: [],
+      content: [],
+      rawInput,
+      permission: {
+        requestId: `req-${id}`,
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { id: 'always', name: 'Always allow', kind: 'allow_always' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    }
+    const host: HostState = {
+      ...makeHost([makeSession(`s-${id}`, { status: 'awaiting_permission', permissionCount: 1 })]),
+      requests: new Map([[`s-${id}`, { requests: pendingRequests([entry]), askedAt: {} }]]),
+    }
+    return buildView([host], NOW, null, 'used').view
+  }
+
+  const buildRunning = (
+    id: string,
+    toolKind: ToolEntry['toolKind'],
+    title: string,
+    detail: string | null,
+  ) => {
+    const host = makeHost([
+      makeSession(`s-${id}`, {
+        status: 'running',
+        activity: { entryId: `act-${id}`, toolKind, title, detail, startedAt: NOW - 10_000 },
+      }),
+    ])
+    return buildView([host], NOW, null, 'used').view
+  }
+
+  const locales = [
+    ['en', 'Yuyu Code', ': ', 'List sessions', 'Run pnpm test', 'Edit a.ts'],
+    ['zh-CN', '鱼鱼 Code', '：', '列出会话', '运行 pnpm test', '编辑 a.ts'],
+  ] as const
+
+  it.each(locales)(
+    'A: execute kettu.SHORT stays deny-only with branded card title in %s',
+    (locale, appName, sep) => {
+      setLocale(locale)
+      const view = buildFull('a', 'kettu.SHORT', 'execute', '{"arg":1}')
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny'])
+      expect(view.requests[0]?.title).toBe(`${appName}${sep}SHORT`)
+    },
+  )
+
+  it.each(locales)('B: read kettu.SHORT stays deny-only in %s', (locale) => {
+    setLocale(locale)
+    const view = buildFull('b', 'kettu.SHORT', 'read', 'ls -la')
+    expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny'])
+  })
+
+  it.each(locales)(
+    'C: other dotted mixed list offers deny and allow_once only, with branded row line in %s',
+    (locale, appName, sep) => {
+      setLocale(locale)
+      const view = buildFull(
+        'c',
+        'kettu.list_sessions, github.search',
+        'other',
+        '{"command":"ls -la"}',
+      )
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      expect(view.rows[0]?.line).toBe(`${appName}${sep}list_sessions, github: search`)
+    },
+  )
+
+  it.each(locales)(
+    'D: execute third-party-first dotted list stays deny-only with branded card title in %s',
+    (locale, appName, sep) => {
+      setLocale(locale)
+      const view = buildFull('d', 'github.search, kettu.list_sessions', 'execute', '{"arg":1}')
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny'])
+      expect(view.requests[0]?.title).toBe(`github: search, ${appName}${sep}list_sessions`)
+    },
+  )
+
+  it.each(locales)(
+    'E: templated search request recognizes built-in MCP row line from unbranded template in %s',
+    (locale, appName, sep, listSessions) => {
+      setLocale(locale)
+      const view = buildFull('e', 'Tool request', 'search', '{"arg":1}', {
+        key: 'codex.approval.mcpToolTitle',
+        params: { server: 'kettu', tool: 'list_sessions' },
+      })
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      expect(view.requests[0]?.title).toBe(`${appName}${sep}list_sessions`)
+      expect(view.rows[0]?.line).toBe(listSessions)
+    },
+  )
+
+  it.each(locales)(
+    'F: running execute kettu.SHORT shows Run command in %s',
+    (locale, _appName, _sep, _list, runLine) => {
+      setLocale(locale)
+      const view = buildRunning('f', 'execute', 'kettu.SHORT', 'pnpm test')
+      expect(view.rows[0]?.line).toBe(runLine)
+    },
+  )
+
+  it.each(locales)(
+    'G: running edit dotted list shows Edit path in %s',
+    (locale, _appName, _sep, _list, _run, editLine) => {
+      setLocale(locale)
+      const view = buildRunning(
+        'g',
+        'edit',
+        'kettu.list_sessions, github.search',
+        '/Users/dev/work/kettu/a.ts',
+      )
+      expect(view.rows[0]?.line).toBe(editLine)
+    },
+  )
+
+  it.each(locales)(
+    'H: running other dotted list without detail brands the list in %s',
+    (locale, appName, sep) => {
+      setLocale(locale)
+      const view = buildRunning('h', 'other', 'kettu.list_sessions, github.search', null)
+      expect(view.rows[0]?.line).toBe(`${appName}${sep}list_sessions, github: search`)
+    },
+  )
+})

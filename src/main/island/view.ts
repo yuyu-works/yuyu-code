@@ -49,7 +49,12 @@ import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
 import { templateText, unbrandedTemplateText } from '@shared/template-text'
-import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
+import {
+  builtinToolName,
+  displayNamedTools,
+  displayServerName,
+  displayToolTitle,
+} from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { fitsCard, fitsTitle } from './card-text'
@@ -355,8 +360,10 @@ function mcpName(title: string, mcpTool?: { server: string; tool: string } | nul
       ? { server: mcpTool.server, tool: mcpTool.tool }
       : mcpCallOf(title)
   if (!call) {
-    const display = displayToolTitle(title, locale())
-    return display === title ? null : display
+    // Recognize MCP calls with mainline's per-segment parser (excluding dotted script lists)
+    // so display branding never reclassifies commands or mixed lists or alters approval buttons.
+    const display = displayNamedTools(title, locale())
+    return display === null || display === title ? null : display
   }
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
@@ -437,10 +444,12 @@ function formatInputLines(
 
 /** A call as one line: "Run pnpm test", "Edit src/app.ts", or its title. */
 function toolLine(
-  tool: { toolKind: ToolKind; title: string; detail: string | null },
+  tool: { toolKind: ToolKind; title: string; shown?: string; detail: string | null },
   projectPath: string,
   mcpTool?: { server: string; tool: string } | null,
 ): string {
+  // Classify MCP tools from the unbranded title so branded display text never changes tool
+  // recognition; brand only the rendered fallback line according to toolKind.
   const mcp = mcpName(tool.title, mcpTool)
   if (mcp) return tool.detail ? `${mcp} · ${clip(tool.detail)}` : mcp
   const { toolKind, detail } = tool
@@ -454,7 +463,7 @@ function toolLine(
   if ((toolKind === 'search' || toolKind === 'fetch') && detail) {
     return islandT(`line.${toolKind}`, { text: clip(detail) })
   }
-  return clip(tool.title)
+  return clip(tool.shown ?? displayToolTitle(tool.title, locale(), { toolKind }))
 }
 
 function protectedCommand(tool: PendingTool, permission: PendingPermission): string | undefined {
@@ -484,7 +493,13 @@ function pendingToolLine(
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath, mcpTool)
+  // Pass rawTitleOf for MCP recognition so branded display names never change classification,
+  // while keeping titleOf for the rendered fallback line.
+  return toolLine(
+    { toolKind: tool.toolKind, title: rawTitleOf(tool), shown: titleOf(tool), detail },
+    projectPath,
+    mcpTool,
+  )
 }
 
 /** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
@@ -493,7 +508,10 @@ function worded(text: string, template: MessageTemplate | null | undefined): str
 }
 
 function titleOf(tool: PendingTool): string {
-  return worded(tool.title, tool.titleTemplate)
+  return (
+    templateText(tool.titleTemplate, locale()) ??
+    displayToolTitle(tool.title, locale(), { toolKind: tool.toolKind, rawInput: tool.rawInput })
+  )
 }
 
 /** The request title filled in `locale` with server/tool params left unbranded, as mainline measures. */
