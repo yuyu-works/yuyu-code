@@ -40,6 +40,36 @@ import com.anzhiyu.yuyucode.kit.model.SessionMcpRunState
 class HostClientMarketMcpTest {
 
     @Test
+    fun `changing a skill switch retains its project scope and host fields`() = runTest {
+        val settings = """
+            {"marketplace":{"skills":[{
+                "id":"local:12345678-1234-1234-1234-1234567890ab","source":"local","origin":"/work/demo",
+                "name":"demo","displayName":"Demo skill","description":"Example","version":null,
+                "on":true,"agents":"all","projects":{"mode":"only","paths":["/work/app"]},"future":true
+            }]}}
+        """.trimIndent()
+        val channel = FixtureChannel()
+            .respondJson("settings.get", settings)
+            .handle("settings.update") { params ->
+                val patch = params["patch"]!!.jsonObject["marketplace"]!!.jsonObject
+                val items = patch["skillsEdit"]!!.jsonObject["put"]!!.jsonArray
+                val row = items.single().jsonObject
+                assertEquals(false, row.bool("on"))
+                assertEquals("Demo skill", row.str("displayName"))
+                val projects = row["projects"]!!.jsonObject
+                assertEquals("only", projects.str("mode"))
+                assertEquals(JsonPrimitive("/work/app"), projects["paths"]!!.jsonArray.single())
+                assertEquals(true, row.bool("future"))
+                buildJsonObject { put("marketplace", buildJsonObject { put("skills", items) }) }
+            }
+        val client = HostClient(channel)
+        val skill = client.marketplace().skills.single()
+        val updated = client.editMarketSkills(put = listOf(skill.copy(on = false)))
+        assertFalse(updated.skills.single().on)
+        assertEquals(listOf("settings.get", "settings.update"), channel.recorded.map { it.method })
+    }
+
+    @Test
     fun `skill changes send just the requested ids and keep new entries on older hosts`() = runTest {
         val other = """{"id":"other","name":"other","source":"local","future":true}"""
         val skill = MarketSkill("one", "one", source = "local")
