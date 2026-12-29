@@ -23,6 +23,11 @@ export class UnreadFileError extends Error {
   }
 }
 
+/** Strips a single leading UTF-8 BOM (U+FEFF) written by editors such as Windows Notepad. */
+export function stripUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
 /**
  * Reads and parses a JSON file. A missing file is not an error; a malformed one is reported. A
  * read that fails, as while another program holds the file, is tried again for about a second.
@@ -41,7 +46,7 @@ export async function readJsonFile(path: string): Promise<JsonReadResult> {
     }
   }
   try {
-    const value = JSON.parse(text) as unknown
+    const value = JSON.parse(stripUtf8Bom(text)) as unknown
     // yuyu: the next write must carry a later stamp, or config sync takes the file for a backup.
     noteStamp(path, value)
     return { kind: 'ok', value }
