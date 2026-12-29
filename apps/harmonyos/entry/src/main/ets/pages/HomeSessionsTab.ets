@@ -336,7 +336,7 @@ class HomeSnapshotCache {
 
 @Component
 export struct HomeSessionsTab {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('checkEditTarget') store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -378,6 +378,13 @@ export struct HomeSessionsTab {
   @StorageLink(HOME_PINNED_COLLAPSED_KEY) pinnedCollapsed: boolean = false;
   @State pinTarget: PinTarget | null = null;
   @State editTarget: EditProjectTarget | null = null;
+
+  private checkEditTarget(): void {
+    const allowed = this.editTarget?.canSubmit;
+    if (allowed !== undefined && !allowed()) {
+      this.editTarget = null;
+    }
+  }
   @State importTarget: ImportProjectTarget | null = null;
   @State worktreeTarget: WorktreeSettingsTarget | null = null;
   @State subSessionParentId: string = '';

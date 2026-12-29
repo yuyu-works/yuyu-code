@@ -23,7 +23,7 @@ import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { securityLock } from '../state/SecurityLockStore';
-import { discoveredRepositories, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
+import { discoveredRepositories, projectChangedText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
 import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
@@ -191,9 +191,20 @@ export struct EditProjectSheet {
     return discoveredRepositories(this.project, this.discoveredRepos, this.foldersDraft, this.ignoredDraft);
   }
 
+  private rejectStale(): boolean {
+    const allowed = this.canSubmit;
+    if (!allowed || allowed()) return false;
+    const message = projectChangedText(this.lang() === 'zh-CN');
+    this.errorMessage = message;
+    this.store.showToast(message);
+    this.onDismiss();
+    return true;
+  }
+
   private async rescan(): Promise<void> {
     const current = this.canSubmit;
-    if (this.rescanning || !this.hostOnline() || (current && !current())) return;
+    if (this.rescanning || !this.hostOnline()) return;
+    if (this.rejectStale()) return;
     this.rescanning = true;
     this.errorMessage = '';
     const params: ProjectRescanParams = { path: this.project.path };
@@ -264,7 +275,8 @@ export struct EditProjectSheet {
 
   private async save(): Promise<void> {
     const allowed = this.canSubmit;
-    if (this.saving || !this.hostOnline() || (allowed && !allowed())) return;
+    if (this.saving || !this.hostOnline()) return;
+    if (this.rejectStale()) return;
     this.saving = true;
     this.errorMessage = '';
     // Only what was changed here goes out, so the rest stays as it is on the computer.
@@ -295,7 +307,7 @@ export struct EditProjectSheet {
             withEdits(this.openedIgnored, this.ignoredDraft, base.ignoreRepositories ?? []);
         }
       }
-      if (allowed && !allowed()) return;
+      if (this.rejectStale()) return;
       if (!current()) throw new Error('');
       await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
       await this.store.refreshHostProjects(hostId);
@@ -701,7 +713,10 @@ export struct EditProjectSheet {
               .fontColor(this.palette.dangerStrong)
               .backgroundColor(this.palette.dangerTint)
               .onClick((): void => {
-                if (this.canSubmit && !this.canSubmit()) return;
+                if (this.canSubmit && !this.canSubmit()) {
+                  if (this.hostOnline()) this.rejectStale();
+                  return;
+                }
                 this.onDismiss();
                 this.onRequestRemove();
               });

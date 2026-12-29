@@ -11,6 +11,7 @@ import { blockActions, homeCan, homeTarget, homeView, lineActions } from '../mai
 import * as homeModel from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as listModel from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
+import * as projectModel from '../main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { fixture, host, helper, summary, project } from './home-route-fixture.mjs';
 import { workflowParts } from './workflow-parts.mjs';
 
@@ -679,7 +680,7 @@ function homeProjectEditor() {
   };
   tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
   textOn(tab);
-  const { EditProjectSheet } = load('components/EditProjectSheet.ets', parts);
+  const { EditProjectSheet } = load('components/EditProjectSheet.ets', { ...parts, ...projectModel });
   const form = open(EditProjectSheet, view.editor);
   form.nameDraft = 'Changed';
   return { ...setup, client, requests, form };
@@ -725,4 +726,38 @@ test('Home project editor keeps the original owner, connection and project throu
     }
     await saving;
   }
+});
+
+
+test('#2334: Home closes stale project editor on reconnect and rejects stale save with notice', async () => {
+  const setup = homeTab({ sessions: [summary('a', 'notes')] });
+  const { tab, store, parts, view } = setup;
+  tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
+  textOn(tab);
+  assert.notEqual(tab.editTarget, null);
+  store.hostConnectionGeneration = () => 2;
+  textOn(tab);
+  assert.equal(tab.editTarget, null);
+
+  // Even if EditProjectSheet is still open when its guard expires while online, save reports & dismisses.
+  const editorSetup = homeProjectEditor();
+  const toasts = [];
+  let dismissed = false;
+  editorSetup.store.showToast = (message) => toasts.push(message);
+  const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
+    ...editorSetup.parts,
+    ...projectModel,
+    ...load('theme/HomeNewSessionStrings.ets', editorSetup.parts),
+  });
+  const form = open(EditProjectSheet, {
+    ...editorSetup.view.editor,
+    onDismiss: () => { dismissed = true; },
+  });
+  form.nameDraft = 'Renamed';
+  editorSetup.scope.generation++;
+  await form.save();
+  assert.equal(editorSetup.requests.length, 0);
+  assert.equal(form.errorMessage, projectModel.projectChangedText(false));
+  assert.deepEqual(toasts, [projectModel.projectChangedText(false)]);
+  assert.equal(dismissed, true);
 });
