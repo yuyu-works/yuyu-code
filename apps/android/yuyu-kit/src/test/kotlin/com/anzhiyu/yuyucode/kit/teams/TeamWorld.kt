@@ -88,6 +88,10 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
     /** What clients said did not pass. */
     val alarms = ArrayList<JsonObject>()
 
+    /** Directory changes may precede the corresponding signed records. */
+    var disabledAccount: String? = null
+    var revokedDevice: String? = null
+
     /** What was sent to be written, as it came. */
     val sent = ArrayList<String>()
 
@@ -256,7 +260,7 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                         member.name?.let { put("displayName", it) }
                         put("role", "member")
                         put("status", "active")
-                        put("accountStatus", "active")
+                        put("accountStatus", if (member.account == disabledAccount) "disabled" else "active")
                     }
                 }
             }
@@ -273,6 +277,9 @@ internal class TeamWorld(private val mode: Int = 2) : AccountHttpFetcher {
                 putJsonArray("devices") {
                     for (gear in team.gear.values) addJsonObject {
                         put("deviceId", TeamIds.text(gear.id))
+                        put("accountId", gear.person.account)
+                        put("kind", gear.kind)
+                        if (gear.hex == revokedDevice) put("revokedAt", timeOf(now))
                         gear.model?.let { put("deviceModel", it) }
                     }
                 }

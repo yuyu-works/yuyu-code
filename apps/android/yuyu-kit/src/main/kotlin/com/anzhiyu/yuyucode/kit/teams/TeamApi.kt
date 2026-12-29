@@ -130,11 +130,24 @@ internal data class TeamPlace(val team: String, val project: String? = null) {
 
 internal data class TeamRow(val id: String, val name: String, val role: String, val isRestoring: Boolean)
 
-internal data class MemberRow(val accountId: String, val name: String?, val isSuspended: Boolean, val isRemoved: Boolean)
+internal data class MemberRow(
+    val accountId: String,
+    val name: String?,
+    val isSuspended: Boolean,
+    val isRemoved: Boolean,
+    val active: Boolean,
+)
 
 internal data class ProjectRow(val id: String, val code: String, val role: String)
 
-internal data class DeviceRow(val deviceId: String, val name: String?, val model: String?)
+internal data class DeviceRow(
+    val deviceId: String,
+    val name: String?,
+    val model: String?,
+    val account: String?,
+    val kind: Long?,
+    val revoked: Boolean,
+)
 
 internal class CommitRow(val seq: Long, val record: SignedRecord, val receipt: ByteArray)
 
@@ -261,7 +274,7 @@ internal class DeviceRequestAnswer(
     }
 }
 
-/** All reads count against the login's limit. Neither leave request is queued or replayed. */
+/** Reads and writes share the login's limit. Sensitive writes must be prepared again after a wait. */
 internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMillis) {
     private val recent = ArrayDeque<Long>()
     private var retryAt = 0L
@@ -284,7 +297,7 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
         retryAt = maxOf(retryAt, until ?: (now + (fallbackMs ?: 60_000L)))
     }
 
-    fun beforeLeave() = synchronized(recent) {
+    fun beforeWrite() = synchronized(recent) {
         val now = nowMs()
         if (now < retryAt || recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
             throw TeamCallException.Spent()
@@ -310,6 +323,13 @@ internal class TeamApi(
     private val window: TeamRequestWindow = TeamRequestWindow(),
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
+
+    val currentLogin get() = signIn.session
+
+    fun beforeDelivery(login: YuyuAccount.Session) {
+        window.beforeWrite()
+        if (!isCurrent(login)) throw TeamCallException.Spent()
+    }
 
     /**
      * The same service for one reading of all teams. It stops short of the 120 requests that a sign-in has in a
@@ -356,6 +376,7 @@ internal class TeamApi(
                 name = row.name("displayName"),
                 isSuspended = status == "suspended" || row.textOrNull("accountStatus") == "disabled",
                 isRemoved = status == "removed",
+                active = status == "active" && (row["accountStatus"] == null || row.textOrNull("accountStatus") == "active"),
             )
         }
     }
@@ -426,7 +447,7 @@ internal class TeamApi(
         read: (JsonObject) -> T,
     ): T {
         checkLogin(login)
-        window.beforeLeave()
+        window.beforeWrite()
         val access = signIn.token() ?: throw noToken()
         currentCoroutineContext().ensureActive()
         checkLogin(login)
@@ -483,7 +504,14 @@ internal class TeamApi(
 
     suspend fun devices(team: String): List<DeviceRow> = get("${TeamPlace(team).path}/devices") { answer ->
         answer.rows("devices").map { row ->
-            DeviceRow(deviceId = row.id("deviceId"), name = row.name("deviceName"), model = row.name("deviceModel"))
+            DeviceRow(
+                deviceId = row.id("deviceId"),
+                name = row.name("deviceName"),
+                model = row.name("deviceModel"),
+                account = row.textOrNull("accountId"),
+                kind = (row["kind"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull,
+                revoked = listOf("revokedSeq", "revokedAt").any { row[it] != null && row[it] !is JsonNull },
+            )
         }
     }
 
@@ -658,12 +686,15 @@ internal class TeamApi(
     }
 
     /** Hands over keys that [sender] has. The service leaves out what is there already. */
-    suspend fun handOver(place: TeamPlace, sender: String, keys: List<SealedKey>) {
+    suspend fun handOver(place: TeamPlace, sender: String, keys: List<SealedKey>, login: YuyuAccount.Session? = null) {
         val body = buildJsonObject {
             put("senderDeviceId", JsonPrimitive(sender))
             put("envelopes", keys.asJson())
         }
-        call("${place.path}/envelopes", "POST", body) { }
+        call("${place.path}/envelopes", "POST", body, login = login) {
+            // A repeated submission can store zero items. An unreadable receipt cannot settle a batch.
+            if (it.number("stored") > keys.size) throw NotTheServiceException()
+        }
     }
 
     /** What waits for a record with a new key, the oldest first. */
@@ -812,15 +843,20 @@ internal class TeamApi(
         method: String,
         body: JsonObject?,
         headers: Map<String, String> = emptyMap(),
+        login: YuyuAccount.Session? = null,
         read: (JsonObject) -> T,
     ): T {
         val token = signIn.token() ?: throw noToken()
+        if (login != null) beforeDelivery(login)
         var response = send(path, method, body, headers, token)
         if (response.statusCode == 401) {
             val renewed = signIn.token(refused = token) ?: throw noToken()
+            if (login != null) beforeDelivery(login)
             response = send(path, method, body, headers, renewed)
         }
         val answer = response.answer()
+        // A limit on the last membership read also applies to a write on the next refresh.
+        if (response.statusCode == 429) window.retryAfter(response.retryAfterHeader, retryAfterMs(response, answer))
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {

@@ -24,7 +24,7 @@ internal class TeamUpkeep(
 ) {
     private val team = session.id
 
-    /** The devices that this phone let in and that are still in. No other one gives them the keys that no record brought. */
+    /** The devices this phone admitted. Only their approver also owes them earlier team keys. */
     val letIn: Map<String, ChainDevice>
         get() = session.ledger!!.state!!.devices.filterValues {
             !it.revoked && it.kind <= TeamLedger.MAX_PERSONAL_KIND && isByThisPhone(it.added)
@@ -119,12 +119,17 @@ internal class TeamUpkeep(
             val since = scopeState.members.getValue(person).epoch
             val handed = session.saved.handed[handedName(project, device)].orEmpty()
             return (since..ledger.epochBefore(added)).reversed().filter { it !in handed }.mapNotNull { epoch ->
-                val key = session.keys.of(project)[epoch] ?: return@mapNotNull null
-                val check = TeamSuite.keyCheck(ledger.scope, epoch, key)
-                if (!check.contentEquals(ledger.checkOf(epoch))) return@mapNotNull null
-                val context = EnvelopeContext(ledger.scope, epoch, TeamIds.bytes(device), check)
-                SealedKey(device, TeamEnvelope.sealEnvelope(context, keys.kem, key), epoch)
+                seal(ledger, session.keys.of(project), device, keys, epoch)
             }
+        }
+
+        /** Never pass on a cached key unless it matches the verified rotation. */
+        fun seal(ledger: TeamLedger, held: Map<Long, ByteArray>, device: String, keys: DeviceKeys, epoch: Long): SealedKey? {
+            val key = held[epoch] ?: return null
+            val check = TeamSuite.keyCheck(ledger.scope, epoch, key)
+            if (!check.contentEquals(ledger.checkOf(epoch))) return null
+            val context = EnvelopeContext(ledger.scope, epoch, TeamIds.bytes(device), check)
+            return SealedKey(device, TeamEnvelope.sealEnvelope(context, keys.kem, key), epoch)
         }
     }
 }

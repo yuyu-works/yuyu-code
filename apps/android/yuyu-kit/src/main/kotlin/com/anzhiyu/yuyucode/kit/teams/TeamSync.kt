@@ -107,6 +107,7 @@ internal class TeamSync(
     private val team = session.id
     private val me = TeamIds.hex(account)
     private val reader = RecordReader(server)
+    private val login = api.currentLogin
     private var rejected = 0
     private var isFilling = false
 
@@ -200,7 +201,7 @@ internal class TeamSync(
             }
             view = view.copy(standing = TeamStanding.APPROVED, ending = null)
         }
-        readPeople(ledger, state)
+        val roster = readPeople(ledger, state)
         val projects = api.projects(team).map { it.id }.distinct()
         // A missing grant alone cannot settle a lost reply. Keep that project isolated until
         // this account is listed again outside a restore.
@@ -210,8 +211,7 @@ internal class TeamSync(
         view = view.copy(projectCount = projects.size)
         onProgress()
         if (view.standing == TeamStanding.APPROVED) {
-            readContent(state, projects, skipped, onProgress)
-            readTasks()
+            readContent(state, projects, skipped, roster, onProgress)
         }
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
         return Outcome.Read
@@ -249,7 +249,13 @@ internal class TeamSync(
         return if (removal?.reason in SUSPENSIONS) TeamEnding.SUSPENDED else TeamEnding.REMOVED
     }
 
-    private suspend fun readContent(state: ChainState, listed: List<String>, skipped: Set<String>, onProgress: () -> Unit) {
+    private suspend fun readContent(
+        state: ChainState,
+        listed: List<String>,
+        skipped: Set<String>,
+        roster: DeliveryRoster,
+        onProgress: () -> Unit,
+    ) {
         view = view.copy(access = takeKeys(null))
         untouched.addAll(skipped)
         untouched.addAll(saved.leavingProjects)
@@ -270,6 +276,13 @@ internal class TeamSync(
                 known.values.filter { it.id !in listed && it.id in kept },
         )
         onProgress()
+        // Check pending removals after reading the grants. On a large team, listing resources
+        // first can consume every pass's request budget before a replacement ever gets a key.
+        readTasks()
+        if (login != null && former == null && !isRestoring && saved.clearingProject == null && api.isCurrent(login)) {
+            val current = listed.toHashSet()
+            TeamProjectBackfill(account, session, api, store, login, roster).run { it in current && it !in untouched }
+        }
         val before = view.resources.groupBy { it.project }
         val shown = (listOf(null) + view.projects.map { it.id }).flatMap { project ->
             val kept = before[project].orEmpty()
@@ -366,24 +379,28 @@ internal class TeamSync(
 
     private fun nameOf(hexAccount: String): String? = saved.names[TeamIds.textOfHex(hexAccount)]
 
-    private suspend fun readPeople(ledger: TeamLedger, state: ChainState) {
-        val rows = api.members(team).filterNot { it.isRemoved }
+    private suspend fun readPeople(ledger: TeamLedger, state: ChainState): DeliveryRoster {
+        val people = api.members(team)
+        val rows = people.filterNot { it.isRemoved }
         // A name that is missing once is still the last one heard.
         val heard = rows.mapNotNull { row -> row.name?.let { row.accountId to it } }
         saved = saved.copy(names = saved.names + heard)
         val role = roleOf(state, me)
+        val counts = state.devices.values.asSequence().filter { !it.revoked && it.isPersonal() }
+            .groupingBy { it.account }.eachCount()
         val members = rows.map { row ->
             val id = TeamIds.hex(row.accountId)
             TeamMemberView(
                 account = row.accountId,
                 name = nameOf(id),
                 role = roleOf(state, id),
-                deviceCount = state.devices.values.count { !it.revoked && it.isPersonal() && it.account == id },
+                deviceCount = counts[id] ?: 0,
                 isSuspended = row.isSuspended,
                 isMe = id == me,
             )
         }
-        val models = api.devices(team).associate { it.deviceId to (it.model ?: it.name) }
+        val listed = api.devices(team)
+        val models = listed.associate { it.deviceId to (it.model ?: it.name) }
         val devices = ownDevices(ledger, state, models)
         val gone = if (session.device == null && devices.isNotEmpty()) shutOut(api.keyTasks(team)) else emptySet()
         view = view.copy(
@@ -393,6 +410,7 @@ internal class TeamSync(
             notices = notices(ledger, state),
         )
         rejected += TeamWaiting(account, session, api).read(rows)
+        return DeliveryRoster(people, listed)
     }
 
     private fun ownDevices(ledger: TeamLedger, state: ChainState, models: Map<String, String?>): List<TeamDeviceView> {

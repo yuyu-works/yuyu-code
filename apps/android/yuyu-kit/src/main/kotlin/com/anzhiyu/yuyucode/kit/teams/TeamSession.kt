@@ -119,8 +119,10 @@ internal data class SavedTeam(
      * the ids of projects, and [WHOLE_TEAM].
      */
     val unwrapped: Set<String> = emptySet(),
-    /** The generations of keys that each device has which this phone let in, by [handedName]. */
+    /** Acknowledged generations for our approvals and partial project deliveries, by [handedName]. */
     val handed: Map<String, Set<Long>> = emptyMap(),
+    /** Local progress only. Old caches start by checking the verified history once. */
+    val backfill: Map<String, ProjectBackfill> = emptyMap(),
     /** This phone was turned down, or has nothing to tell a scanned code by. Its next requests go by digits only. */
     val isDigitsOnly: Boolean = false,
     /** The devices that this phone was or asked to be, whose keys it has deleted. The records may still have one. */
@@ -255,6 +257,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
             checks = saved.checks - requests,
             dismissed = saved.dismissed - requests,
             handed = saved.handed.ofOthers(),
+            backfill = saved.backfill - project,
             unwrapped = saved.unwrapped - project,
             // A sync has already set the count from its fresh list, including any new projects.
             view = saved.view.withoutProjects(setOf(project), recount = saved.clearingProject == project),

@@ -1,0 +1,207 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.io.IOException
+
+class TeamProjectBackfillTest {
+    @TempDir
+    lateinit var folder: File
+
+    private val world = TeamWorld()
+    private val owner = Gear(Person("Owner"))
+    private val admin = Gear(Person("Admin"))
+    private val old = Gear(Person("Member"))
+    private val team = world.team("Payments", owner)
+    private lateinit var holder: WorldPhone
+    private lateinit var replacement: WorldPhone
+    private lateinit var project: WorldProject
+
+    // Only a project colleague has the earlier keys. The admin who approved the new
+    // phone has no access to this project and the member has no other device left.
+    private fun replace() {
+        holder = WorldPhone(world, Person("Colleague"), File(folder, "holder"))
+        holder.identify(team)
+        replacement = WorldPhone(world, old.person, File(folder, "replacement"))
+        replacement.identify(team)
+        team.admit(admin)
+        team.promote(admin.person)
+        team.admit(holder.gear)
+        team.admit(old)
+        project = team.project("Shared")
+        project.place(holder.person)
+        project.place(old.person)
+        team.project("Other").place(holder.person)
+        team.revoke(old)
+        val peer = Gear(Person("Peer"))
+        team.admit(peer)
+        project.place(peer.person)
+        team.admit(replacement.gear, by = admin)
+    }
+
+    private val expected get() = listOf(4L, 3L).map { Triple(project.id, it, replacement.gear.hex) }
+
+    @Test
+    fun aProjectMemberDeliversOnlyEligibleGenerationsOnce() = runTest {
+        replace()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        replacement.app.refresh()
+        val keys = replacement.keys(team)!!.of(project.id)
+        assertEquals(setOf(3L, 4L), keys.keys)
+        for ((epoch, key) in keys) assertTrue(key.contentEquals(project.records.keys.getValue(epoch)))
+        world.asked.clear()
+        holder.app.refresh()
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun aLaterRotationAlreadyCoversTheNewDevice() = runTest {
+        replace()
+        val next = Gear(Person("Another member"))
+        team.admit(next)
+        project.place(next.person)
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        replacement.app.refresh()
+        assertEquals(setOf(3L, 4L, 5L), replacement.keys(team)!!.of(project.id).keys)
+    }
+
+    @Test
+    fun aRotationAndNetworkFailuresDeferDeliveryUntilAFreshRead() = runTest {
+        replace()
+        team.demand("restore", project)
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        team.tasks.clear()
+        world.instead = { if (it.endsWith("/envelopes")) throw IOException("Offline") else null }
+        holder.app.refresh()
+        world.instead = { if (it.endsWith("/envelopes")) TeamWorld.refusal(429, "rate_limited") else null }
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(2, world.asked.count { it.endsWith("/envelopes") })
+        assertTrue(team.handedOver.isEmpty())
+        world.now += 120_000
+        world.instead = { null }
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun aRateLimitOnTheFinalReadDefersTheWriteForTheRequestedTime() = runTest {
+        replace()
+        var reads = 0
+        world.instead = { if (it.endsWith("/rekey") && ++reads == 2) TeamWorld.tooMany(90) else null }
+        holder.app.refresh()
+        assertEquals(2, reads)
+        world.now += 89_000
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        world.now += 1_000
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
+    fun directoryStatusOnlyNarrowsTheSignedMembership() = runTest {
+        replace()
+        world.disabledAccount = old.person.account
+        holder.app.refresh()
+        world.disabledAccount = null
+        world.revokedDevice = replacement.gear.hex
+        holder.app.refresh()
+        world.revokedDevice = holder.gear.hex
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        world.revokedDevice = null
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
+    fun missingOlderKeysAreRetriedWithoutResendingTheNewest() = runTest {
+        replace()
+        val earlier = 3L to holder.gear.hex
+        val missing = project.records.envelopes.remove(earlier)!!
+        holder.app.refresh()
+        assertEquals(expected.take(1), team.handedOver)
+        holder.restart()
+        project.records.envelopes[earlier] = missing
+        holder.app.refresh()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
+    fun aLostReplyCanBeSettledByAnAlreadyStoredBatch() = runTest {
+        replace()
+        world.losesAnswer = { _, path -> path.endsWith("/envelopes") }
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        world.losesAnswer = { _, _ -> false }
+        world.instead = { if (it.endsWith("/envelopes")) TeamWorld.answer { put("stored", 0) } else null }
+        holder.restart()
+        holder.app.refresh()
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(2, world.asked.count { it.endsWith("/envelopes") })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun aNewHeadBeforeDeliveryDefersTheBatchAndHonorsRevocation() = runTest {
+        replace()
+        var checks = 0
+        world.waits = { _, path ->
+            if (path.startsWith("/teams/${team.id}/chain/from/") && ++checks == 2) team.revoke(replacement.gear)
+        }
+        holder.app.refresh()
+        assertEquals(2, checks)
+        holder.restart()
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun changingLoginDuringTheFinalCheckCancelsTheWrite() = runTest {
+        replace()
+        var checks = 0
+        world.waits = { _, path ->
+            if (path.endsWith("/rekey") && ++checks == 2) holder.signIn.session = YuyuAccount.Session(1)
+        }
+        holder.app.refresh()
+        assertEquals(2, checks)
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+    }
+
+    @Test
+    fun aPendingTransferDoesNotOutliveTheProjectGrant() = runTest {
+        replace()
+        world.instead = { if (it.endsWith("/envelopes")) throw IOException("Offline") else null }
+        holder.app.refresh()
+        assertEquals(1, world.asked.count { it.endsWith("/envelopes") })
+        world.asked.clear()
+        world.instead = { null }
+        project.remove(old.person)
+        project.place(old.person)
+        holder.restart()
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        replacement.app.refresh()
+        assertEquals(setOf(6L), replacement.keys(team)!!.of(project.id).keys)
+        assertTrue(world.alarms.isEmpty())
+    }
+}
