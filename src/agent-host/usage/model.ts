@@ -158,6 +158,10 @@ export interface LogReader {
     extraPaths?: readonly string[],
     excludePaths?: readonly string[],
   ): string[]
+  /** Accounts whose logs a shared reader can read back after clearing them. */
+  readableAccounts?(
+    context: Pick<ScanContext, 'env' | 'home' | 'platform' | 'extraPaths'>,
+  ): Promise<ReadonlySet<AgentId>>
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
   /** Creates an independent reader bound to an added instance of this harness. */

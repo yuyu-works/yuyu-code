@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -525,6 +534,56 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       await manager.close()
     }
   })
+
+  it('keeps offline Antigravity accounts while refreshing readable directories', async () => {
+    const { home, work, old, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
+    try {
+      await store.ready
+      await manager.sync()
+      renameSync(work.home, path.join(home, 'offline'))
+      write(home, 1, 110)
+      write(old.home, 3, 330)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 200, [old.agentId]: 330 })
+
+      renameSync(path.join(home, '.gemini'), path.join(home, 'default-offline'))
+      renameSync(path.join(home, 'offline'), work.home)
+      write(work.home, 2, 220)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 330 })
+
+      renameSync(work.home, path.join(home, 'offline'))
+      renameSync(old.home, path.join(home, 'another-offline'))
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 330 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'preserves Antigravity history when an account directory denies access',
+    async () => {
+      const { home, work, write, store, manager, inputs } = antigravityAccounts()
+      write(home, 1, 100)
+      write(work.home, 2, 200)
+      const brain = path.join(work.home, '.gemini', 'antigravity-cli', 'brain')
+      try {
+        await store.ready
+        await manager.sync()
+        chmodSync(brain, 0o000)
+        write(home, 1, 110)
+        await manager.reimport('antigravity')
+        expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 200 })
+      } finally {
+        chmodSync(brain, 0o700)
+        await manager.close()
+      }
+    },
+  )
 
   it('falls back to transcript.jsonl when session .db exists with zero usage rows and scans T3 Code paths', async () => {
     const root = tempDir('kettu-agy-fallback-')
