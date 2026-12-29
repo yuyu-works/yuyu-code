@@ -12,6 +12,8 @@ export interface BotStop {
   guard: NonNullable<BotRequest['pendingRemoteStop']>
   /** A dispatch may have timed out before returning a session id. */
   ignoredRemoteSessionIds?: string[]
+  /** Do not resolve by request id until we know which session the next dispatch created. */
+  awaitingReplacement?: true
 }
 
 export const STOP_LIFETIME = 30 * 86_400_000
@@ -32,6 +34,7 @@ function validStop(value: unknown): value is BotStop {
     id(stop.targetHostId) &&
     (stop.sessionId === null || id(stop.sessionId)) &&
     time(stop.since) &&
+    (stop.awaitingReplacement === undefined || stop.awaitingReplacement === true) &&
     time(stop.guard?.resumedAt) &&
     (stop.guard?.turnEndedAt === null || time(stop.guard?.turnEndedAt)) &&
     (stop.ignoredRemoteSessionIds === undefined ||

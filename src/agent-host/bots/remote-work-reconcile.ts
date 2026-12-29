@@ -3,6 +3,7 @@
 import { isRecordDamaged } from '@shared/agent-host'
 import {
   BOT_TERMINAL_STATUSES,
+  appendIgnoredRemoteSessionId,
   isBotRequestWaitingLimit,
   normalizeIgnoredRemoteSessionIds,
   type BotRemoteAnswer,
@@ -518,9 +519,10 @@ export class RemoteWorkReconciler {
         if (request.sessionId === stop.sessionId && request.status === 'cancelled') {
           if ((request.remoteResumedAt ?? 0) !== stop.guard.resumedAt) continue
           request.pendingRemoteStop = stop.guard
-        } else if (!stop.sessionId && (request.sessionId || request.remoteDispatchPending)) {
-          // The same request has dispatched another attempt. Its id alone no longer proves ownership.
-          continue
+        } else if (!stop.sessionId && request.sessionId) {
+          this.excludeReplacement(stop, request.sessionId)
+        } else if (!stop.sessionId && request.remoteDispatchPending) {
+          stop.awaitingReplacement = true
         }
       }
       this.stops.add(stop)
@@ -595,11 +597,21 @@ export class RemoteWorkReconciler {
     }
   }
 
-  /** Once dispatch starts, a lookup by request id could find the replacement itself. */
-  beforeDispatch(request: BotRequest): void {
+  private excludeReplacement(stop: BotStop, sessionId: string): void {
+    stop.ignoredRemoteSessionIds = appendIgnoredRemoteSessionId(stop.ignoredRemoteSessionIds, sessionId)
+    delete stop.awaitingReplacement
+  }
+
+  /** Pause lookups across a new dispatch until its session can be excluded on older peers too. */
+  replacement(request: BotRequest): void {
+    let changed = false
     for (const stop of this.stops) {
-      if (stop.id === request.id && !stop.sessionId) void this.finishStop(stop, false)
+      if (stop.id !== request.id || stop.sessionId || this.attached(stop)) continue
+      if (request.sessionId) this.excludeReplacement(stop, request.sessionId)
+      else stop.awaitingReplacement = true
+      changed = true
     }
+    if (changed) void this.saveStops()
   }
 
   private async bind(stop: BotStop, sessionId: string): Promise<void> {
@@ -619,7 +631,7 @@ export class RemoteWorkReconciler {
     for (const stop of this.stops) {
       if (stop.id !== id || stop.botId !== botId || stop.targetHostId !== hostId) continue
       if (stop.sessionId === sessionId) return true
-      if (stop.sessionId || stop.ignoredRemoteSessionIds?.includes(sessionId)) continue
+      if (stop.sessionId || stop.awaitingReplacement || stop.ignoredRemoteSessionIds?.includes(sessionId)) continue
       await this.bind(stop, sessionId)
       await this.sendStop(stop, 0)
       return true
@@ -656,6 +668,7 @@ export class RemoteWorkReconciler {
     if (!this.stops.has(record) || this.host.disposed()) return
     const settle = (stopped: boolean) => this.finishStop(record, stopped, retry !== undefined)
     if (this.host.now() - record.since > STOP_LIFETIME) return settle(false)
+    if (record.awaitingReplacement) return
     if (this.stopping.has(record)) {
       this.stopAgain.add(record)
       return
@@ -664,7 +677,7 @@ export class RemoteWorkReconciler {
     clearTimeout(this.stopTimers.get(record))
     this.stopTimers.delete(record)
     const current = () => {
-      if (this.host.disposed() || !this.stops.has(record) || record.sessionId !== sessionId) return false
+      if (this.host.disposed() || !this.stops.has(record) || record.awaitingReplacement || record.sessionId !== sessionId) return false
       const request = this.attached(record)
       return !request || (request.remoteResumedAt ?? 0) === entry.resumedAt
     }
@@ -694,6 +707,7 @@ export class RemoteWorkReconciler {
           if (found.kind !== 'offline') later()
           return
         }
+        if (record.ignoredRemoteSessionIds?.includes(found.match.sessionId)) return later()
         sessionId = found.match.sessionId
         await this.bind(record, sessionId)
         if (!current()) return

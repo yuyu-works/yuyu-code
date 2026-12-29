@@ -14037,6 +14037,7 @@ export class BotManager {
       extraFolder: request.extraFolder,
     })
     request.sessionId = match.sessionId
+    this.remoteReconciler.replacement(request)
     delete request.remoteDispatchPending
     this.lastWaitingProbeFailure.delete(request.id)
     request.branch = typeof match.branch === 'string' ? match.branch : null
@@ -14299,7 +14300,7 @@ export class BotManager {
         ) {
           return this.cancelWork(request, 'unsent')
         }
-        this.remoteReconciler.beforeDispatch(request)
+        this.remoteReconciler.replacement(request)
         this.dispatchingRemote.add(request.id)
         request.remoteDispatchPending = true
         this.observedRemoteDispatches.delete(request.id)
@@ -14405,6 +14406,7 @@ export class BotManager {
             missingTools?: string[]
           }
           request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
+          this.remoteReconciler.replacement(request)
           if (data?.missingTools?.length) request.missingTools = data.missingTools
           else delete request.missingTools
           request.branch = typeof data?.branch === 'string' ? data.branch : null

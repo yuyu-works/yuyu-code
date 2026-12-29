@@ -919,6 +919,43 @@ describe('remote stops outlive the cancelled attempt', () => {
     expect(await manager.workOf(botId)).toEqual([])
   })
 
+  it('stops a timed-out attempt identified only after its replacement started', async () => {
+    let attempts = 0
+    const host = {
+      online: true,
+      dispatch: async (): Promise<BotRemoteAnswer> =>
+        ++attempts === 1
+          ? { ok: false, code: 'timeout', message: 'Timed out.' }
+          : { ok: true, data: { sessionId: 'replacement', branch: null, worktree: false } },
+    }
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (!host.online) return { ok: false, code: 'offline', message: 'Offline.' }
+      if (call.kind === 'session_state') return { ok: true, data: { status: 'running' } }
+      return { ok: true, data: null }
+    }, host)
+    const { botId, request } = await dispatchRemoteWork(manager)
+    host.online = false
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: connected.hostId })
+    await manager.cancelRequest(request.id)
+    expect((await manager.retryPending(request.id)).status).toBe('waiting_host')
+    host.online = true
+    await manager.onRemoteEvent(connected)
+    const current = () => manager.workOf(botId, request.id)
+    expect((await current())[0]?.sessionId).toBe('replacement')
+    for (const sessionId of ['replacement', 'original']) {
+      await manager.onLateRemoteDispatchResult({
+        hostId: connected.hostId,
+        botId,
+        requestId: request.id,
+        data: { sessionId },
+      })
+    }
+    expect(remoteCalls.filter((call) => call.kind === 'stop_session')).toMatchObject([
+      { sessionId: 'original' },
+    ])
+    expect((await current())[0]?.sessionId).toBe('replacement')
+  })
+
   it.each(['unpaired', 'expired'])('retires a stop when %s', async (reason) => {
     const { manager, host, stopped } = await cancelOffline()
     if (reason === 'unpaired') {
