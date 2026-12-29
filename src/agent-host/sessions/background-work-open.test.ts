@@ -777,6 +777,11 @@ async function createBotAndSessionStack(options?: {
     sessionHoldReason: (sessionId) => sessions.sessionHoldReason(sessionId),
     archiveSession: (sessionId) => sessions.archive(sessionId, true),
     deleteBotWorkSession: (sessionId) => sessions.deleteBotWorkSession(sessionId),
+    deleteSession: async () => {},
+    countBotWorkSessions: () => 0,
+    upsertReceiptJob: () => {},
+    addHandoffEntry: () => null,
+    updateHandoffEntry: () => {},
     readLatestReply: async (sessionId) => sessions.lastReply(sessionId),
     workState: (sessionId) => {
       if (!sessions.has(sessionId)) return null
