@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /** Process-local external-link egress hook kept in sync with the active server instance policy. */
@@ -610,9 +611,13 @@ class InstanceManager(
     }
 
     /** Saves a company server, or what has changed about a saved one. */
+    @Synchronized
     fun save(server: ServerInstance): ServerInstance {
-        // Removed and added again, it starts anew.
-        if (server.key in registry.currentState.removedKeys) destroyCompanyInstanceStorage(server.key)
+        // A delayed sign-out can also be clearing this scope. Never let it race the new registration.
+        if (server.key in registry.currentState.removedKeys) {
+            if (!destroyCompanyInstanceStorage(server.key)) throw IOException("Company storage cleanup is pending")
+            registry.forgetRemoved(server.key)
+        }
         return registry.upsert(server)
     }
 
@@ -620,14 +625,23 @@ class InstanceManager(
      * Destroys the isolated Keystore key, prefs, and disk directories of a removed company server,
      * unless it has been added again. True when nothing is left.
      */
+    @Synchronized
     fun destroyCompanyInstanceStorage(instanceKey: String): Boolean {
         if (instanceKey == ServerInstance.OFFICIAL_KEY || registry.findByKey(instanceKey) != null) return false
         val layout = layoutFor(instanceKey)
-        storesByServer.remove(instanceKey)?.stopWriting()
-        teamsByServer.remove(instanceKey)?.close()
-        vaultFactory.destroyVault(layout)
-        runCatching { context.deleteSharedPreferences(layout.prefsName) }
-        return layout.deleteCompanyData()
+        // Keep the writer available for a retry if closing it failed.
+        try {
+            storesByServer[instanceKey]?.stopWriting()
+            storesByServer.remove(instanceKey)
+            teamsByServer[instanceKey]?.close()
+            teamsByServer.remove(instanceKey)
+        } catch (_: Exception) {
+            return false
+        }
+        val vaultsCleared = runCatching { vaultFactory.destroyVault(layout) }.isSuccess
+        val prefsCleared = runCatching { context.deleteSharedPreferences(layout.prefsName) }.getOrDefault(false)
+        val filesCleared = layout.deleteCompanyData()
+        return vaultsCleared && prefsCleared && filesCleared
     }
 
     companion object {

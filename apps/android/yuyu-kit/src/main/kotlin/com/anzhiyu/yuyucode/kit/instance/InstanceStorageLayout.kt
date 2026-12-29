@@ -65,8 +65,14 @@ data class InstanceStorageLayout(
             "Refusing to delete built-in official storage roots"
         }
         val roots = listOf(filesRoot, cacheRoot, noBackupRoot)
-        roots.forEach { root -> runCatching { root.deleteRecursively() } }
-        return roots.none { it.exists() }
+        var cleared = true
+        for (root in roots) {
+            // A failed stat is not evidence that an inaccessible directory is gone.
+            if (!runCatching { root.deleteRecursively() && Files.notExists(root.toPath()) }.getOrDefault(false)) {
+                cleared = false
+            }
+        }
+        return cleared
     }
 
     companion object {
@@ -255,6 +261,7 @@ class InstanceRegistryStore(
             "Invalid instance storage key: ${instance.key}"
         }
         val current = _state.value
+        check(instance.key !in current.removedKeys) { "Company storage cleanup is pending" }
         val existingByOrigin = current.instances.firstOrNull { it.origin == instance.origin }
         if (existingByOrigin != null && !existingByOrigin.isOfficial && existingByOrigin.instanceId != instance.instanceId) {
             throw InstanceIdentityMismatchException(
@@ -297,7 +304,7 @@ class InstanceRegistryStore(
                 activeKey = nextActiveKey,
                 instances = updatedList,
                 recoveryBlocked = if (clearRecovery) false else current.recoveryBlocked,
-                removedKeys = current.removedKeys - merged.key,
+                removedKeys = current.removedKeys,
             ),
             diskCorrupt = false,
         )

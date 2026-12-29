@@ -89,6 +89,8 @@ class InstanceManagerTest {
 
     /** A device whose folders outlive the app process, as they do across a restart. */
     private class DeviceContext(private val root: File) : ContextWrapper(null) {
+        var deletePrefs: (String) -> Boolean = { true }
+        override fun deleteSharedPreferences(name: String): Boolean = deletePrefs(name)
         override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
         override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
         override fun getNoBackupFilesDir(): File = File(root, "no_backup").apply { mkdirs() }
@@ -96,6 +98,7 @@ class InstanceManagerTest {
 
     /** Stands in for the Keystore: one secret store per vault name, kept across restarts. */
     private class Vaults(context: Context) : AndroidInstanceSecretStoreFactory(context) {
+        var unavailable = false
         val byName = HashMap<String, MemorySecretStore>()
         var decorate: ((InstanceStorageLayout, SecretStore) -> SecretStore)? = null
 
@@ -111,6 +114,7 @@ class InstanceManagerTest {
         override fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = store(layout, layout.teamVaultName)
 
         override fun destroyVault(layout: InstanceStorageLayout) {
+            if (unavailable) throw IOException("Vault unavailable")
             byName -= setOf(layout.secureVaultName, layout.teamVaultName)
         }
     }
@@ -664,6 +668,47 @@ class InstanceManagerTest {
         val left = restarted.layoutFor(kept.key)
         assertEquals(foldersOf(left), foldersOf(left).filter { File(it, "data").isFile })
         assertTrue(left.secureVaultName in vaults.byName)
+    }
+
+    @Test
+    fun `an official-only start has no company cleanup`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val deletions = mutableListOf<String>()
+        context.deletePrefs = { deletions.add(it) }
+        val manager = startApp(context, vaults)
+        assertTrue(manager.registry.activeInstance.isOfficial)
+        assertTrue(deletions.isEmpty())
+        assertFalse(File(context.filesDir, InstanceManager.REGISTRY_FILENAME).exists())
+    }
+
+    @Test
+    fun `company cleanup must finish before the same storage can be used again`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val server = manager.save(company(InstancePolicyDocument()))
+        val layout = manager.layoutFor(server.key)
+        vaults.secretStoreFor(layout).write(signIn(server), AccountStore.ITEM_KEY)
+        manager.registry.remove(server.key)
+        context.deletePrefs = { false }
+        assertFalse(manager.destroyCompanyInstanceStorage(server.key))
+        assertThrows(IOException::class.java) { manager.save(server) }
+        assertNull(manager.registry.findByKey(server.key))
+        assertEquals(listOf(server.key), manager.registry.currentState.removedKeys)
+
+        context.deletePrefs = { throw IOException("Unavailable") }
+        val restarted = startApp(context, vaults)
+        assertThrows(IOException::class.java) { restarted.save(server) }
+        assertTrue(server.key in restarted.registry.currentState.removedKeys)
+        context.deletePrefs = { true }
+        vaults.unavailable = true
+        assertThrows(IOException::class.java) { restarted.save(server) }
+        assertTrue(server.key in restarted.registry.currentState.removedKeys)
+        vaults.unavailable = false
+        assertEquals(server.key, restarted.save(server).key)
+        assertNull(vaults.secretStoreFor(layout).read(AccountStore.ITEM_KEY))
+        assertTrue(startApp(context, vaults).registry.currentState.removedKeys.isEmpty())
     }
 
     @Test

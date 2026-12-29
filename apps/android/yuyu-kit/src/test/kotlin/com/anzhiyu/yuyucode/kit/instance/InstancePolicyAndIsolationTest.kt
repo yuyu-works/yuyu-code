@@ -801,6 +801,9 @@ class InstancePolicyAndIsolationTest {
         assertTrue(damaged.activeInstance.isRecoveryBlocked, "removing another server ended the recovery state")
         assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked, "a restart ended the recovery state")
 
+        assertThrows(IllegalStateException::class.java) { damaged.upsert(alpha) }
+        assertTrue(alpha.key in InstanceRegistryStore(file).currentState.removedKeys)
+        damaged.forgetRemoved(alpha.key)
         damaged.upsert(alpha)
         assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked)
 
