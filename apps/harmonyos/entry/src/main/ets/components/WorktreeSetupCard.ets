@@ -48,6 +48,7 @@ export struct WorktreeSetupCard {
   private output: SetupOutput = new SetupOutput();
   private scroller: Scroller = new Scroller();
   private follow: boolean = true;
+  private pendingScroll: boolean = false;
   private asking: boolean = false;
   private boundId: string = '';
   private tree?: SessionWorktree;
@@ -79,6 +80,7 @@ export struct WorktreeSetupCard {
     if (!keepOutput) {
       this.expanded = false;
       this.follow = true;
+      this.pendingScroll = false;
       this.output.update('');
     }
   }
@@ -110,17 +112,20 @@ export struct WorktreeSetupCard {
     const newRun = keepOutput && this.phase === 'setup-failed';
     this.problem = sameTree ? (this.pending ? 'unconfirmed' : this.problem) : '';
     this.reset(keepOutput);
-    if (newRun) this.follow = true;
+    if (newRun) {
+      this.follow = true;
+      this.pendingScroll = true;
+    }
     this.boundId = this.sessionId;
     this.connection = connection;
     this.phase = phase;
     this.load = online ? 'loading' : 'offline';
     this.fallback = (tree?.failure?.message ?? '').trimEnd().split(/\r?\n/).slice(-6).join('\n').slice(-2000);
     if (!keepOutput || newRun || this.preview.length === 0) this.preview = this.fallback;
-    if (connection >= 0 && (phase === 'setup' || phase === 'setup-failed')) void this.read(newRun);
+    if (connection >= 0 && (phase === 'setup' || phase === 'setup-failed')) void this.read();
   }
 
-  private async read(newRun: boolean = false): Promise<void> {
+  private async read(): Promise<void> {
     // Reopening the sheet can start another read within the same setup generation.
     const id = ++this.readId;
     clearTimeout(this.poll);
@@ -129,15 +134,18 @@ export struct WorktreeSetupCard {
       const read = await this.store.worktreeSetupLog(this.sessionId);
       if (id !== this.readId) return;
       if (read === null) {
+        this.pendingScroll = false;
         this.load = 'unsupported';
         return;
       }
       this.load = 'ready';
       // The host only clears the last command's log after local files have been copied.
       const changed = this.output.update(this.tree?.failure?.stage === 'copy' ? this.tree.failure.message : read);
+      const shouldScroll = changed || this.pendingScroll;
+      this.pendingScroll = false;
       this.showEmpty = this.output.totalCount() === 0;
       this.preview = this.output.tail(this.phase === 'setup' ? 1 : 6) || this.fallback;
-      if ((changed || newRun) && this.expanded && this.follow && !this.showEmpty) {
+      if (shouldScroll && this.expanded && this.follow && !this.showEmpty) {
         this.scroller.scrollToIndex(this.output.totalCount() - 1, false, ScrollAlign.END);
       }
       if (this.phase === 'setup') this.poll = setTimeout((): void => { void this.read(); }, 2000);
@@ -247,6 +255,7 @@ export struct WorktreeSetupCard {
       .onDidScroll((offset: number, state: ScrollState): void => {
         if (state !== ScrollState.Idle) this.follow = this.scroller.isAtEnd();
         else if (offset < 0) this.follow = false;
+        if (!this.follow) this.pendingScroll = false;
       });
     }.width('100%').height('100%').padding(16).backgroundColor(this.palette.card);
   }
