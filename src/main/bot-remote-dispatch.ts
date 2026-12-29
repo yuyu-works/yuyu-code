@@ -845,6 +845,7 @@ function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),
     ...(summary.botResumedAt !== undefined ? { resumedAt: summary.botResumedAt } : {}),
     ...(summary.lastTurn?.botTurnId ? { lastTurnId: summary.lastTurn.botTurnId } : {}),
     lastTurnReason: summary.lastTurn?.reason ?? null,
