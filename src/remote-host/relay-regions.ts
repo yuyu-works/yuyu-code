@@ -67,6 +67,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 import { parseRelayHistory, type SavedRelayHistory } from '@shared/remote/relay-rest'
 import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
+import { relayRemaining } from '@shared/remote/relay-time'
 import { JsonFile, type LogFn } from '../agent-host/storage'
 import { jsonOf, relayRequest } from './relay-net'
 
@@ -464,7 +465,9 @@ export class RemoteRegions {
     }
     const id = this.source.regionByUrl(url)?.id
     const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
-    return own && own.expiresAt > this.now() ? own.token : null
+    if (!own) return null
+    const tick = Number(process.hrtime.bigint()) / 1e6
+    return relayRemaining(own, this.now(), tick) > 0 ? own.token : null
   }
 
   /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */
