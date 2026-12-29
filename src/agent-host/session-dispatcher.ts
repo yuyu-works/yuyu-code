@@ -148,6 +148,7 @@ export interface SessionDispatcherDeps {
   turnCeiling?(sessionId: string): BotGrantLevel | null | undefined
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
+  childWorkSettled?(sessionId: string): void
   /** Delivers a remote completion or failure report to the local origin session, waking it. */
   deliverRemoteReport(params: {
     originSessionId: string
@@ -227,6 +228,8 @@ export class SessionDispatcher {
   /** yuyu: Keeps a ledger that did not all read as it was, before it is written again. */
   private readonly ledgerOriginal: DamagedOriginal
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
+  /** Reports being prepared after settlement, before the local queue can account for them. */
+  private readonly pendingReports = new Map<string, number>()
   /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
   private readonly recentSummaries = new Map<
     string,
@@ -326,6 +329,7 @@ export class SessionDispatcher {
 
   /** Routines only wait for dispatches that can wake the parent with a report. */
   hasOpenDispatchFrom(originSessionId: string, scope: 'all' | 'reporting' = 'all'): boolean {
+    if (this.pendingReports.has(originSessionId)) return true
     for (const item of this.dispatches.values()) {
       if (item.settled || item.originSessionId !== originSessionId) continue
       if (scope === 'all' || (item.kind === 'agent' && item.report)) return true
@@ -2052,8 +2056,13 @@ export class SessionDispatcher {
   private commitSettleDispatch(
     item: PersistedRemoteDispatch,
     outcome: 'completed' | 'failed' | 'stopped',
+    deliverReport = true,
   ): boolean {
     if (item.settled) return false
+    if (deliverReport && item.kind === 'agent' && item.report) {
+      const id = item.originSessionId
+      this.pendingReports.set(id, (this.pendingReports.get(id) ?? 0) + 1)
+    }
     item.settled = true
     item.settledAt = this.now()
     item.status = outcome === 'failed' ? 'failed' : 'ready'
@@ -2070,7 +2079,7 @@ export class SessionDispatcher {
     errorText: string | null,
     options?: { deliverReport?: boolean },
   ): Promise<void> {
-    if (!this.commitSettleDispatch(item, outcome)) return
+    if (!this.commitSettleDispatch(item, outcome, options?.deliverReport)) return
     this.pruneAndPersist()
     this.syncEventsNeeded()
     await this.notifySettledDispatch(item, outcome, stopReason, errorText, {
@@ -2080,6 +2089,26 @@ export class SessionDispatcher {
   }
 
   private async notifySettledDispatch(
+    ...args: Parameters<SessionDispatcher['sendDispatchReport']>
+  ): Promise<void> {
+    const [item, , , , options] = args
+    const tracked = options?.deliverReport !== false && item.kind === 'agent' && item.report
+    try {
+      await this.sendDispatchReport(...args)
+    } finally {
+      if (tracked) {
+        const id = item.originSessionId
+        const left = (this.pendingReports.get(id) ?? 1) - 1
+        if (left) this.pendingReports.set(id, left)
+        else {
+          this.pendingReports.delete(id)
+          this.deps.childWorkSettled?.(id)
+        }
+      }
+    }
+  }
+
+  private async sendDispatchReport(
     item: PersistedRemoteDispatch,
     outcome: 'completed' | 'failed' | 'stopped',
     stopReason: StopReason | null,

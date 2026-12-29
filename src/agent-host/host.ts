@@ -3144,6 +3144,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      childWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
