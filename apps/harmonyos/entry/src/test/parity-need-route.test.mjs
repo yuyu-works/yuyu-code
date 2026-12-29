@@ -2010,6 +2010,37 @@ test('a closed detail records its receipt without navigating away from the new s
   assert.deepEqual(navigation, []);
 });
 
+test('approval undo targets the submitted turn even if its receipt came after the request disappeared', async t => {
+  for (const change of ['same turn', 'next turn', 'recreated', 'legacy']) {
+    const need = request('a');
+    let session = { id: need.sessionId, hostId: 'a', createdAt: 10, startedAt: change === 'legacy' ? undefined : 100 };
+    let undo;
+    const records = [], notes = [], rows = [need];
+    const gate = Promise.withResolvers();
+    const { page } = mount(t, {
+      globalNeedItems: () => rows, findSession: () => session,
+      resolvePermissionOutcome: () => gate.promise, markRequestAnsweredOptimistically() {},
+      recordOverviewResolved: row => records.push(row),
+      showToast: (_msg, _label, action) => { if (action) undo = action; },
+      deliverOverviewDecisionNote: async (...args) => { notes.push(args); return { delivered: true }; },
+    });
+    const detail = detailFor(t, page, need);
+    const permission = need.request.entry.permission;
+    detail.openedKey = kit.permissionOpenKey(permission);
+    const sending = detail.submitPlainPermission(detail.view.item, need, permission, permission.options[0]);
+    rows.length = 0;
+    if (change === 'next turn') session = { ...session, startedAt: 200 };
+    gate.resolve({ status: 'answered' });
+    await sending;
+    assert.equal(records.length, 1);
+    if (change === 'recreated') session = { ...session, createdAt: 20 };
+    undo?.();
+    undo?.();
+    await tick();
+    assert.equal(notes.length, change === 'same turn' || change === 'legacy' ? 1 : 0, change);
+  }
+});
+
 test('a late decision note cannot create an undo toast in a replacement account', async t => {
   const gate = Promise.withResolvers();
   const need = request('a');

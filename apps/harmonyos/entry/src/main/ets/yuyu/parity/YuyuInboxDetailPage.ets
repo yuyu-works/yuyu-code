@@ -776,7 +776,10 @@ export struct YuyuInboxDetailPage {
       this.retryingNote || this.submitting || this.pendingNote === null) return;
     const pending = this.pendingNote;
     const visible = this.linkPage();
-    if (!pending.current()) return;
+    if (!pending.current()) {
+      this.store.showToast(overviewStrings(this.lang).detailItemChanged, '', undefined, 'alert');
+      return;
+    }
     this.retryingNote = true;
     try {
       const result: OverviewDecisionNoteResult = await this.store.deliverOverviewDecisionNote(
@@ -845,6 +848,21 @@ export struct YuyuInboxDetailPage {
     }
   }
 
+  // Notes and undo are separate writes to the session. The original request may already be gone.
+  private decisionTurn(sessionId: string, current: () => boolean): () => boolean {
+    const store = this.store;
+    const before = store.findSession(sessionId);
+    const created = before?.createdAt;
+    const started = before?.startedAt;
+    return (): boolean => {
+      if (!current()) return false;
+      if (!before) return true;
+      const live = store.findSession(sessionId);
+      return !!live && live.createdAt === created &&
+        (started === undefined || live.startedAt === undefined || live.startedAt === started);
+    };
+  }
+
   private undoApprovalAction(sessionId: string, s: OverviewStrings, current: () => boolean): () => void {
     let used = false;
     return (): void => {
@@ -888,6 +906,7 @@ export struct YuyuInboxDetailPage {
     const onDelivered = this.submittedNote(item, note);
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
+    const turn = this.decisionTurn(need.sessionId, current);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -916,7 +935,7 @@ export struct YuyuInboxDetailPage {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
-        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny, undefined, undefined, current)
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny, undefined, undefined, turn)
         : undefined;
       if (!current()) return;
       if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
@@ -941,7 +960,7 @@ export struct YuyuInboxDetailPage {
       });
 
       const targetSessionId = need.sessionId;
-      const undoAction = !isDeny ? this.undoApprovalAction(targetSessionId, s, current) : undefined;
+      const undoAction = !isDeny && turn() ? this.undoApprovalAction(targetSessionId, s, turn) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -954,13 +973,13 @@ export struct YuyuInboxDetailPage {
           isDeny ? 'denied' : 'allowed',
           this.noteFailureDetail(noteResult.error, item.hostName),
           answerLabel,
-          !isDeny ? s.detailUndo : '',
+          undoAction ? s.detailUndo : '',
           onDelivered,
-          current,
+          turn,
           undoAction,
         );
       } else {
-        this.store.showToast(answerLabel, !isDeny ? s.detailUndo : '', undoAction, 'check-circle', 4);
+        this.store.showToast(answerLabel, undoAction ? s.detailUndo : '', undoAction, 'check-circle', 4);
       }
       this.advanceAfterResolve(item.key);
     } catch (err) {
@@ -1001,6 +1020,7 @@ export struct YuyuInboxDetailPage {
     const onDelivered = this.submittedNote(item, note);
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
+    const turn = this.decisionTurn(need.sessionId, current);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -1029,7 +1049,7 @@ export struct YuyuInboxDetailPage {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
-        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve, undefined, undefined, current)
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve, undefined, undefined, turn)
         : undefined;
       if (!current()) return;
       if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
@@ -1051,7 +1071,7 @@ export struct YuyuInboxDetailPage {
         note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
       const sid = need.sessionId;
-      const undoAction = approve ? this.undoApprovalAction(sid, s, current) : undefined;
+      const undoAction = approve && turn() ? this.undoApprovalAction(sid, s, turn) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -1064,13 +1084,13 @@ export struct YuyuInboxDetailPage {
           'plan',
           this.noteFailureDetail(noteResult.error, item.hostName),
           label,
-          approve ? s.detailUndo : '',
+          undoAction ? s.detailUndo : '',
           onDelivered,
-          current,
+          turn,
           undoAction,
         );
       } else {
-        this.store.showToast(label, approve ? s.detailUndo : '', undoAction, 'check-circle', 4);
+        this.store.showToast(label, undoAction ? s.detailUndo : '', undoAction, 'check-circle', 4);
       }
       this.advanceAfterResolve(item.key);
     } catch (err) {
