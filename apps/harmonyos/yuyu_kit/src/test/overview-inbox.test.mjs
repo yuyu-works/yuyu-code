@@ -55,6 +55,12 @@ test('archivedMessagesSessionsAndTasksAreHiddenConsistentlyAcrossThreadsAndTabDo
   const threads = kit.inboxSenderThreads(list, undefined, archived, archivedTask, (_, id) => id === 'child' ? 't' : undefined);
   assert.deepEqual(threads, []);
   assert.equal(kit.inboxTabDot(threads), 'none');
+  const mixed = kit.inboxSenderThreads([
+    scoped('h1', { id: 'older', unread: false }),
+    scoped('h1', { id: 'newer', createdAt: 200, status: 'done', done: { answer: 'archive', label: 'Archived' } }),
+  ]);
+  assert.equal(mixed[0].latest.id, 'older');
+  assert.equal(kit.inboxTabDot(mixed), 'none');
   for (const label of ['Superseded', 'Resolved', 'Cancelled', 'Handled in session', 'Retried']) {
     assert.equal(kit.isArchivedInInbox({ ...item, status: 'done', done: { answer: 'archive', label } }), false);
   }
@@ -154,10 +160,25 @@ test('legacyUnarchiveFallbackBoundaries', () => {
 });
 
 test('inboxRequestRowsIncludeVisualDecisionsAsNonBatchable', () => {
-  const visual = { kind: 'decision', id: 'd1', entryId: 'd1', entry: { kind: 'decision' } };
-  assert.equal(kit.inboxNeedCategoryOf(visual), 'other');
-  assert.equal(kit.canBatchSelectRequest(visual, true), false);
-  assert.equal(kit.canBatchSelectRequest({ asks: visual }, true), false);
+  const visual = {
+    kind: 'decision', id: 'dec-1', createdAt: 120000,
+    decision: { status: 'waiting', title: 'Pick header layout', options: [{ id: 'a', label: 'A' }] },
+  };
+  const permission = risk => ({
+    id: 'perm-' + risk, kind: 'permission', createdAt: 110000,
+    permission: {
+      requestId: risk, sessionId: 's1', title: 'Review', summary: '', actionKind: 'execute',
+      toolKind: 'execute', command: 'git status', risk,
+      options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+    },
+  });
+  const rows = kit.waitingOpenRequests([visual, permission('safe'), permission('destructive')]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].kind, 'decision');
+  assert.equal(rows[0].entry.decision.title, 'Pick header layout');
+  assert.equal(kit.inboxNeedCategoryOf(rows[0]), 'other');
+  assert.deepEqual(rows.map(row => kit.canBatchSelectRequest(row, true)), [false, true, false]);
+  assert.equal(kit.canBatchSelectRequest({ asks: rows[0] }, true), false);
 });
 
 test('ordersBlockingItemsWithDeferredAtEndAndSortsRunningNow', () => {

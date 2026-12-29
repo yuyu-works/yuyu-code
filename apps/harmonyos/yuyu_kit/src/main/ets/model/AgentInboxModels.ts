@@ -1,6 +1,5 @@
-// Non-blocking Agent inbox protocol types, wire codecs, multi-host state reducer,
-// three-tier Overview decision grouping, pending Bot worktree delivery detection,
-// smart default tab resolution, and calendar-day resolved history grouping.
+// Non-blocking agent inbox wire data, sender capabilities, reply selection,
+// multi-host state and pending Bot worktree deliveries.
 // Mirrors Kettu desktop (`src/shared/agent-inbox.ts`, `src/shared/home-inbox.ts`,
 // `src/shared/bot-delivery.ts`).
 // Pure ArkTS-strict TypeScript (no any/unknown-cast shortcuts, no object spread on interfaces,

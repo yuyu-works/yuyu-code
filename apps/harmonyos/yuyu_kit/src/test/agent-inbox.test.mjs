@@ -470,6 +470,7 @@ test('LiveSessions & HostSessions encode all 8 agentInbox.* RPCs and dispatch li
   );
 
   const listRes = await client.call(client.wire.listAgentInbox('all'));
+  assert.deepEqual(sent[0].params, { status: 'all', finished: true });
   assert.equal(listRes.agentInboxItems?.length, 1);
   assert.equal(listRes.agentInboxItems?.[0].id, 'ibx-10');
 
@@ -509,10 +510,12 @@ test('LiveSessions & HostSessions encode all 8 agentInbox.* RPCs and dispatch li
   published.length = 0;
   client.receive({
     type: 'event',
-    event: { type: 'agentInbox.changed', item: makeRawItem({ id: 'ibx-live', title: 'Live update' }) },
+    event: { type: 'agentInbox.changed', muted: [{ kind: 'bot', id: 'quiet' }],
+      item: makeRawItem({ id: 'ibx-live', title: 'Live update' }) },
   });
   assert.equal(published.length, 1);
   assert.equal(published[0].agentInboxEvent?.item?.id, 'ibx-live');
+  assert.deepEqual(published[0].agentInboxEvent?.muted, [{ kind: 'bot', id: 'quiet' }]);
 
   // Verify standalone LiveSessions state helper compatibility
   const wire = new LiveSessions('host-b', 'Linux Box');

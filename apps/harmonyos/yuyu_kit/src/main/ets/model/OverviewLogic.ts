@@ -1,3 +1,4 @@
+import type { SessionSummary } from './DomainModels';
 import type { HomeChild, HomeNode } from './HomeTree';
 import type { StepState, TaskStepSummary } from './WorkflowModels';
 
@@ -114,7 +115,9 @@ export function followTaskState(
       r.waits && r.isTask && r.hostId === node.hostId && r.itemId === task.id);
     if (!row && !node.ownWaits) {
       const child = node.children.find((c: HomeChild): boolean => c.waits);
-      const id = child?.session?.id ?? child?.sessionId;
+      const waits = (s: SessionSummary): boolean => s.phase === 'needs_you' || s.pendingRequestCount > 0;
+      const asking = child?.session && waits(child.session) ? child.session : child?.subagents.find(waits);
+      const id = asking?.id ?? child?.sessionId;
       row = waiting.find((r: FollowTaskWaitingRow): boolean => r.waits && !r.isTask &&
         r.hostId === node.hostId && (r.itemId === id || r.hostId + '/' + r.itemId === id));
     }

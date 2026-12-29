@@ -215,6 +215,11 @@ test('asking-only task with waiting step subagent is listed and counted once', (
   assert.equal(groups.needsYou[0].requests, 1);
   assert.equal(groups.totalNeedsYou, 1);
 
+  const follow = followTaskState(groups.needsYou[0], [{
+    hostId: 'h1', itemId: 's-sub', isTask: false, waits: true, line: 'Subagent', ask: 'Run tests',
+  }]);
+  assert.equal(follow.line, 'Run tests');
+  assert.equal(follow.count, 1);
   const items = globalNeeds([task], [idleStep], [waitingSub]);
   assert.equal(items.length, 1);
   assert.equal(items[0].kind, 'session');
