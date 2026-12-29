@@ -35,12 +35,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-function samplePairingLink(): string {
+function samplePairingLink(host = '192.168.1.20'): string {
   return pairingLink({
     version: PAIRING_VERSION,
     hostKey: new Uint8Array(32).fill(7),
     secret: new Uint8Array(32).fill(5),
-    addresses: [{ host: '192.168.1.20', port: 4567 }],
+    addresses: [{ host, port: 4567 }],
     relay: {
       id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
       urls: ['https://relay.kettu.sh'],
@@ -870,7 +870,11 @@ describe('kettu pair and the 8-character code', () => {
       addresses: [{ host, port: 4567 }],
     })
 
-  async function changingNetwork(options: Parameters<typeof pairDevice>[3] = {}) {
+  async function changingNetwork(
+    options: Parameters<typeof pairDevice>[3] = {},
+    ask: Parameters<typeof pairDevice>[1]['ask'] = async () => null,
+    expectedExit = 130,
+  ) {
     let connection: ControlConnection | undefined
     const waiting = (link: string) =>
       connection?.notify({
@@ -878,9 +882,12 @@ describe('kettu pair and the 8-character code', () => {
         codeId: 7,
         pairing: { state: 'waiting', link, expiresAt: 300_000 },
       })
-    const first = directLink('192.168.1.20')
-    const second = directLink('192.168.2.20')
+    const linkFor = options.watchDiscovery ? samplePairingLink : directLink
+    const first = linkFor('192.168.1.20')
+    const second = linkFor('192.168.2.20')
     const socketPath = await startControl({
+      'requests.subscribe': async () => null,
+      'requests.answer': async () => null,
       'pair.open': async (_, conn) => {
         connection = conn
         waiting(first)
@@ -891,17 +898,25 @@ describe('kettu pair and the 8-character code', () => {
     const stop = new AbortController()
     const done = pairDevice(
       await connectControl(socketPath),
-      { ...AT_TERMINAL, write: (text) => written.push(text), ask: async () => null },
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask },
       stop.signal,
       { now: () => 0, ...options },
     )
     const close = async () => {
       if (stop.signal.aborted) return
       stop.abort()
-      expect(await done).toBe(130)
+      expect(await done).toBe(expectedExit)
     }
     cleanups.push(close)
-    return { first, second, waiting, output: () => written.join(''), close }
+    return {
+      first,
+      second,
+      waiting,
+      output: () => written.join(''),
+      close,
+      done,
+      connection: () => connection!,
+    }
   }
 
   it('redraws a direct pairing QR only when the waiting link changes', async () => {
@@ -931,6 +946,97 @@ describe('kettu pair and the 8-character code', () => {
     expect(output().split('ABCD-EFGH')).toHaveLength(2)
     expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
   })
+
+  it.each(['rejected', 'cancelled', 'withdrawn', 'added', 'expired', 'expires while minting'])(
+    'restores only a live replacement link after a discovery interruption (%s)',
+    async (end) => {
+      let now = 0
+      const pending = Promise.withResolvers<string>()
+      const retry = Promise.withResolvers<string>()
+      const createShortCode = vi
+        .fn(async () => retry.promise)
+        .mockResolvedValueOnce('ABCD-EFGH')
+        .mockReturnValueOnce(pending.promise)
+      const revokeShortCode = vi.fn(async () => {})
+      const approved = end === 'added' || end === 'cancelled'
+      const { first, second, waiting, output, connection, done } = await changingNetwork(
+        {
+          now: () => now,
+          watchDiscovery: true,
+          discoverable: true,
+          yes: approved,
+          createShortCode,
+          revokeShortCode,
+        },
+        async () => {
+          if (end === 'withdrawn') return new Promise<string>(() => {})
+          if (end === 'expired') now = 300_000
+          return 'n'
+        },
+        end === 'added' ? 0 : 130,
+      )
+      await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+      waiting(second)
+      await vi.waitFor(() => expect(createShortCode).toHaveBeenCalledTimes(2))
+      connection().notify({
+        type: 'discovery',
+        event: {
+          requestId: 9,
+          request: {
+            state: 'confirm',
+            device: sampleDevice(),
+            code: '314159',
+            startedAt: 0,
+            expiresAt: 120_000,
+            deviceConfirmed: false,
+            transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+          },
+        },
+      })
+      if (approved || end === 'withdrawn') {
+        const prompt = approved ? 'Approved' : 'Verification code:'
+        await vi.waitFor(() => expect(output()).toContain(prompt))
+        expect(createShortCode).toHaveBeenCalledTimes(2)
+        connection().notify({
+          type: 'discovery',
+          event: {
+            requestId: 9,
+            request: { state: 'closed', reason: end === 'added' ? 'added' : 'cancelled' },
+          },
+        })
+        if (end === 'added') expect(await done).toBe(0)
+      } else {
+        await vi.waitFor(() => expect(output()).toContain('Turned down'))
+      }
+      pending.resolve('LATE-CODE')
+      await vi.waitFor(() => expect(revokeShortCode).toHaveBeenCalledWith('LATE-CODE'))
+      expect(revokeShortCode).toHaveBeenCalledWith('ABCD-EFGH')
+      expect(output()).not.toContain('LATE-CODE')
+      expect(output()).not.toContain(second)
+      if (end === 'expired' || end === 'added') {
+        expect(createShortCode).toHaveBeenCalledTimes(2)
+        return
+      }
+      await vi.waitFor(() =>
+        expect(createShortCode.mock.calls).toEqual([
+          [first, 300_000],
+          [second, 300_000],
+          [second, 300_000],
+        ]),
+      )
+      if (end === 'expires while minting') now = 300_000
+      retry.resolve('WXYZ-1234')
+      if (now === 300_000) {
+        await vi.waitFor(() => expect(revokeShortCode).toHaveBeenCalledWith('WXYZ-1234'))
+        expect(output()).not.toContain(second)
+        expect(output()).not.toContain('WXYZ-1234')
+        return
+      }
+      await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+      expect(output().split(terminalQr(second))).toHaveLength(2)
+      expect(output().split(second)).toHaveLength(2)
+    },
+  )
 
   it('discards a late short code after the direct pairing address changes', async () => {
     const pending = Promise.withResolvers<string>()
