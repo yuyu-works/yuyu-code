@@ -3745,7 +3745,7 @@ export class AgentHost {
         return { ...resolved, [AGY_EXTRA_HOMES_ENV]: JSON.stringify(extraHomes) }
       },
       isScratch: (folder) => this.scratch.contains(folder),
-      worktreeProject: (folder) => this.sessions.worktreeProject(folder),
+      worktreeProjectLookup: () => this.sessions.worktreeProjectLookup(),
       billedTurns: (after) => this.threads?.billedTurns(after) ?? null,
       pluginName: (pluginId) =>
         this.plugins.titleOf(pluginId, this.settings.locale) ?? t('plugins.removed'),
