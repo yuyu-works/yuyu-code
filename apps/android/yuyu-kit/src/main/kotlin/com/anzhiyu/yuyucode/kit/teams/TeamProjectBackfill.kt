@@ -92,6 +92,7 @@ internal class TeamProjectBackfill(
         api.beforeDelivery(login)
         val state = project.state!!
         val batch = ArrayList<SealedKey>()
+        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(session.id, id))
         val remaining = progress.pending.toMutableSet()
         val completed = HashSet<String>()
         for (hex in progress.pending) {
@@ -114,6 +115,10 @@ internal class TeamProjectBackfill(
             var more = false
             for (epoch in project.epochBefore(device.added) downTo first) {
                 if (epoch in sent) continue
+                if (delivery.deferred(recipient, epoch)) {
+                    more = true
+                    continue
+                }
                 if (batch.size == TeamUpkeep.MAX_KEYS) {
                     more = true
                     break
@@ -128,30 +133,15 @@ internal class TeamProjectBackfill(
             if (batch.size == TeamUpkeep.MAX_KEYS) break
         }
         if (batch.isEmpty() && remaining == progress.pending) return
-        if (batch.isNotEmpty()) {
-            val place = TeamPlace(session.id, id)
-            if (!matches(TeamPlace(session.id), team) || !matches(place, project)) return
-            if (api.keyTasks(session.id).any { it.project == null || it.project == id }) return
-            api.handOver(place, TeamIds.text(ownId), batch, login)
-        }
+        if (batch.isNotEmpty() && !delivery.send(batch, recheck = true)) return
         // Once a recipient is complete the cursor prevents rediscovery. Only partial batches
         // need a record of the exact epochs that have already been accepted.
         val handed = session.saved.handed.toMutableMap()
-        for ((recipient, keys) in batch.groupBy { it.deviceId }) {
-            val name = SavedTeam.handedName(id, recipient)
-            if (name !in completed) handed[name] = handed[name].orEmpty() + keys.map { it.epoch!! }
-        }
         handed.keys.removeAll(completed)
         session.saved = session.saved.copy(
             backfill = session.saved.backfill + (id to progress.copy(pending = remaining)),
             handed = handed,
         )
         if (batch.isNotEmpty()) session.save(store, account)
-    }
-
-    /** A concurrent update must be read and verified before sending a different batch. */
-    private suspend fun matches(place: TeamPlace, ledger: TeamLedger): Boolean {
-        val page = api.chain(place, ledger.size)
-        return !page.hasMore && page.commits.isEmpty() && page.head == ledger.head
     }
 }

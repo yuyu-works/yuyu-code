@@ -634,6 +634,7 @@ internal class WorldTeam(
 
     /** Every key that was handed over apart from a record: where, which generation and to whom. */
     val handedOver = ArrayList<Triple<String?, Long, String>>()
+    val senders = mutableMapOf<Triple<String?, Long, String>, MutableSet<String>>()
 
     /** Stands for the codes kept on paper: the owner's, and the company's where the team has one. */
     private val paper = List(recovery) { TeamSuite.generateDevice() }

@@ -23,6 +23,7 @@ internal class TeamUpkeep(
     private val sync: TeamSync,
 ) {
     private val team = session.id
+    private val loginAtStart = api.currentLogin
 
     /** The devices this phone admitted. Only their approver also owes them earlier team keys. */
     val letIn: Map<String, ChainDevice>
@@ -54,15 +55,17 @@ internal class TeamUpkeep(
     private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
         // The approver and a peer must wait for the same grant review to finish.
         if (project != null && sync.writesPaused(project)) return
-        val name = handedName(project, id)
         val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
-        if (sealed.isNotEmpty() && isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
-        for (part in sealed.chunked(MAX_KEYS)) {
-            api.handOver(TeamPlace(team, project), TeamIds.text(session.deviceId!!), part)
-            val handed = session.saved.handed[name].orEmpty() + part.map { it.epoch!! }
-            session.saved = session.saved.copy(handed = session.saved.handed + (name to handed))
-            session.saveState(store, account)
+        if (sealed.isEmpty()) return
+        if (isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
+        val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
+        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project))
+        val ready = sealed.filterNot { delivery.deferred(id, it.epoch!!) }
+        var complete = ready.size == sealed.size
+        for (part in ready.chunked(MAX_KEYS)) {
+            if (!delivery.send(part, recheck = false)) complete = false
         }
+        if (!complete) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
     }
 
     private suspend fun wrapAgain() {

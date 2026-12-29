@@ -25,7 +25,7 @@ class TeamProjectBackfillTest {
 
     // Only a project colleague has the earlier keys. The admin who approved the new
     // phone has no access to this project and the member has no other device left.
-    private fun replace(approvedHere: Boolean = false) {
+    private fun replace(approvedHere: Boolean = false, colleagues: List<WorldPhone> = emptyList()) {
         holder = WorldPhone(world, Person("Colleague"), File(folder, "holder"))
         holder.identify(team)
         replacement = WorldPhone(world, old.person, File(folder, "replacement"))
@@ -43,10 +43,102 @@ class TeamProjectBackfillTest {
         val peer = Gear(Person("Peer"))
         team.admit(peer)
         project.place(peer.person)
+        for (colleague in colleagues) {
+            colleague.identify(team)
+            team.admit(colleague.gear)
+            project.place(colleague.person)
+        }
         team.admit(replacement.gear, by = if (approvedHere) holder.gear else admin)
     }
 
     private val expected get() = listOf(4L, 3L).map { Triple(project.id, it, replacement.gear.hex) }
+
+    @Test
+    fun aFourthSenderCanStillGiveTheMemberTheOlderKeys() = runTest { fourthSender(approvedHere = false) }
+
+    @Test
+    fun anApproverCanAlsoBeTheFourthSender() = runTest { fourthSender(approvedHere = true) }
+
+    private suspend fun fourthSender(approvedHere: Boolean) {
+        val colleagues = List(3) { WorldPhone(world, Person("Peer $it"), File(folder, "peer-$it")) }
+        replace(approvedHere, colleagues)
+        for (peer in colleagues) peer.app.refresh()
+        val latest = Triple<String?, Long, String>(project.id, 7L, replacement.gear.hex)
+        assertEquals(3, team.handedOver.count { it == latest })
+        team.handedOver.clear()
+        holder.app.refresh()
+        val arrived = (6L downTo 3L).map { Triple(project.id, it, replacement.gear.hex) }
+        assertEquals(arrived, team.handedOver.filter { it.first == project.id })
+        assertEquals(3, team.senders.getValue(latest).size)
+        assertTrue(holder.person.account !in team.senders.getValue(latest))
+        repeat(4) {
+            holder.restart()
+            holder.app.refresh()
+        }
+        val attempts = world.asked.count { it.endsWith("/projects/${project.id}/envelopes") }
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(attempts, world.asked.count { it.endsWith("/projects/${project.id}/envelopes") })
+        assertEquals(arrived, team.handedOver.filter { it.first == project.id })
+        replacement.app.refresh()
+        assertEquals((3L..7L).toSet(), replacement.keys(team)!!.of(project.id).keys)
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun aSplitBatchSavesTheAcceptedPartBeforeTheNextRequest() = runTest {
+        replace()
+        var calls = 0
+        world.instead = { path ->
+            if (!path.endsWith("/envelopes")) null else when (++calls) {
+                1 -> TeamWorld.refusal(409, TeamCallException.CONFLICT)
+                3 -> throw IOException("Interrupted")
+                else -> null
+            }
+        }
+        holder.app.refresh()
+        assertEquals(expected.take(1), team.handedOver)
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+        assertEquals(4, calls)
+    }
+
+    @Test
+    fun aConflictDoesNotBypassANewRotationTask() = runTest {
+        replace()
+        var calls = 0
+        world.instead = { path ->
+            if (path.endsWith("/envelopes") && ++calls == 1) {
+                team.demand("restore", project)
+                TeamWorld.refusal(409, TeamCallException.CONFLICT)
+            } else null
+        }
+        holder.app.refresh()
+        assertEquals(1, calls)
+        assertTrue(team.handedOver.isEmpty())
+        team.tasks.clear()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
+    fun aSingleBadCachedEpochIsFetchedAgainWithoutBlockingOtherEpochs() = runTest {
+        replace()
+        team.demand("restore", project)
+        holder.app.refresh()
+        val keys = holder.keys(team)!!
+        holder.store.saveKeys(holder.person.account, team.id, keys.with(project.id, mapOf(4L to ByteArray(32))))
+        val missing = project.records.envelopes.remove(4L to holder.gear.hex)!!
+        team.tasks.clear()
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected.drop(1), team.handedOver)
+        project.records.envelopes[4L to holder.gear.hex] = missing
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected.reversed(), team.handedOver)
+    }
 
     @Test
     fun aPeerWaitsForProjectWritesToResume() = runTest { pauseAndResume(approvedHere = false) }

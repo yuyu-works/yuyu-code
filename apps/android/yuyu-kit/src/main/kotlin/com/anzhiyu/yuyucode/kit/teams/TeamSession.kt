@@ -123,6 +123,8 @@ internal data class SavedTeam(
     val unwrapped: Set<String> = emptySet(),
     /** Acknowledged generations for our approvals and partial project deliveries, by [handedName]. */
     val handed: Map<String, Set<Long>> = emptyMap(),
+    /** Isolated conflicts, by scope, device and epoch. Never treated as receipts. */
+    val conflicts: Map<String, Int> = emptyMap(),
     /** Local progress only. Old caches start by checking the verified history once. */
     val backfill: Map<String, ProjectBackfill> = emptyMap(),
     /** This phone was turned down, or has nothing to tell a scanned code by. Its next requests go by digits only. */
@@ -259,6 +261,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
             checks = saved.checks - requests,
             dismissed = saved.dismissed - requests,
             handed = saved.handed.ofOthers(),
+            conflicts = saved.conflicts.ofOthers(),
             backfill = saved.backfill - project,
             unwrapped = saved.unwrapped - project,
             // A sync has already set the count from its fresh list, including any new projects.
