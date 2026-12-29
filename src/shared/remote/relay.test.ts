@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { RelayRefusals } from './relay-refusals'
 import { FakeSocket } from './fake-relay'
 import { dialRelay } from './relay-device'
 import { parseKnownHost } from './hosts'
@@ -39,6 +40,41 @@ import {
 const bytes = (text: string): Uint8Array => decodeRelayBytes(text)!
 
 describe('the relay protocol', () => {
+  it('remembers multiple refused grants independently until expiry or sign-out', () => {
+    let tick = 0
+    const refused = new RelayRefusals(() => tick)
+    refused.add('hk', 'a')
+    expect(refused.rejected('hk', 'b')).toBe(false)
+    refused.add('hk', 'c')
+    expect(refused.rejected('hk', 'a')).toBe(true)
+    expect(refused.rejected('hk', 'c')).toBe(true)
+    expect(refused.rejected('other', 'a')).toBe(false)
+    tick += 86_400_000
+    expect(refused.rejected('hk', 'a')).toBe(false)
+    refused.add('hk', 'b')
+    refused.clear()
+    expect(refused.rejected('hk', 'b')).toBe(false)
+  })
+
+  it('does not report an authorization that failed to write', async () => {
+    const socket = new FakeSocket('https://relay.example.com')
+    const refused: string[] = []
+    socket.send = () => { throw new Error('closed') }
+    const result = dialRelay({
+      id: vectors.key.id,
+      relays: [socket.url],
+      token: 'a',
+      tokenFor: () => 'a',
+      openSocket: () => socket as unknown as WebSocket,
+      refused: (url) => refused.push(url),
+      timeoutMs: 1000,
+    })
+    socket.opened()
+    socket.closed(4401)
+    await result
+    expect(refused).toEqual([])
+  })
+
   it.each(['rotated', null])(
     'rechecks the credential when the socket opens (%s)',
     async (fresh) => {

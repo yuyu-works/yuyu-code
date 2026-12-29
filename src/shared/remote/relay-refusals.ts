@@ -5,9 +5,15 @@ function fingerprint(token: string): string {
   return bytesToHex(sha256(utf8ToBytes(token)))
 }
 
-/** A renewal can race a refusal. Remember only a digest per node, with '' for main. */
+const MAX_PER_NODE = 16
+const MAX_NODES = 64
+const LIFETIME = 24 * 3_600_000
+
+/** Late refusals may arrive out of order. Keep only bounded, login-scoped fingerprints. */
 export class RelayRefusals {
-  private readonly refused = new Map<string, string>()
+  private readonly refused = new Map<string, Map<string, number>>()
+
+  constructor(private readonly now = () => performance.now()) {}
 
   get size(): number {
     return this.refused.size
@@ -18,14 +24,22 @@ export class RelayRefusals {
   }
 
   add(id: string, token: string): void {
-    this.refused.set(id, fingerprint(token))
+    const entries = this.refused.get(id) ?? new Map<string, number>()
+    const key = fingerprint(token)
+    entries.delete(key)
+    entries.set(key, this.now() + LIFETIME)
+    if (entries.size > MAX_PER_NODE) entries.delete(entries.keys().next().value!)
+    this.refused.delete(id)
+    this.refused.set(id, entries)
+    if (this.refused.size > MAX_NODES) this.refused.delete(this.refused.keys().next().value!)
   }
 
   rejected(id: string, token: string): boolean {
-    const previous = this.refused.get(id)
-    if (!previous) return false
-    if (previous === fingerprint(token)) return true
-    this.refused.delete(id)
-    return false
+    const entries = this.refused.get(id)
+    if (!entries) return false
+    const now = this.now()
+    for (const [key, deadline] of entries) if (deadline <= now) entries.delete(key)
+    if (!entries.size) this.refused.delete(id)
+    return entries.has(fingerprint(token))
   }
 }

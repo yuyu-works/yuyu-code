@@ -21,6 +21,7 @@ import {
   REGIONS_FEATURE,
   REPORTS_FEATURE,
   hostOwnRelays,
+  nodeOfToken,
   parseAccountRelayGroups,
   parseRelayInfo,
   regionsPath,
@@ -178,6 +179,7 @@ export class HostedRelay {
       // The main relay alone hears who asks, to order the list for the account's plan.
       fetchList: async (url, etag) => {
         const accountId = this.account.accountId
+        const epoch = this.relayEpoch
         const relayToken = url === `${this.main}${regionsPath()}` ? this.cachedRelayToken() : null
         const headers: Record<string, string> = {}
         if (relayToken) headers.authorization = `Bearer ${relayToken}`
@@ -190,7 +192,8 @@ export class HostedRelay {
           if (relayToken) throw new Error('Could not read relay regions')
           throw error
         })
-        if (response.status === 401 && relayToken) this.refused(this.main, relayToken)
+        if (response.status === 401 && relayToken && epoch === this.relayEpoch)
+          this.refused(this.main, relayToken)
         return {
           status: response.status,
           etag: response.headers.get('etag'),
@@ -475,10 +478,11 @@ export class HostedRelay {
   }
 
   refused(url: string, token: string): void {
-    if (url !== this.main && this.nodes !== undefined) {
-      const id = Object.keys(this.nodes).find((id) => this.nodes?.[id]?.token === token)
+    if (url !== this.main && nodeOfToken(token)) {
+      const id = nodeOfToken(token)
       if (!id) return
       this.refusals.add(id, token)
+      if (this.nodes?.[id]?.token !== token) return
       const nodes = { ...this.nodes }
       delete nodes[id]
       this.nodes = nodes
@@ -486,6 +490,7 @@ export class HostedRelay {
       this.refusals.add('', token)
       this.relay = null
     } else {
+      this.refusals.add('', token)
       this.account.refuseAccess?.(token)
       return
     }
@@ -1103,6 +1108,7 @@ export class HostedRelay {
     const token = await this.token()
     if (!token || token !== this.cachedRelayToken() || !this.features?.includes(REPORTS_FEATURE))
       return
+    const epoch = this.relayEpoch
     const body = this.stats?.due('web')
     if (!body) return
     try {
@@ -1112,7 +1118,7 @@ export class HostedRelay {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })
-      if (response.status === 401) this.refused(this.main, token)
+      if (response.status === 401 && epoch === this.relayEpoch) this.refused(this.main, token)
       if (response.status < 500 && response.status !== 401 && response.status !== 429) {
         this.stats?.sent(body.day)
       }

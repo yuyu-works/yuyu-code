@@ -84,6 +84,27 @@ describe('the tokens the remote host holds', () => {
     tokens.stop()
   })
 
+  it('keeps the independent short grant if only ordinary access needs a retry', async () => {
+    const send = vi.fn()
+    let token = 'first'
+    const tokens = new RelayToken({
+      current: async () => ({ token, expiresAt: HOUR }),
+      exchange: async () => ({ token: 'short', expiresAt: HOUR }),
+      ordinary: async (_, _current, invalidate) => {
+        invalidate(true, token)
+        token = 'next'
+        return { token: 'ordinary', expiresAt: HOUR, validUntil: 12 * HOUR }
+      },
+      signedIn: () => true,
+      needed: () => true,
+      send,
+    })
+    await tokens.ready()
+    expect(send.mock.lastCall?.slice(0, 2)).toEqual(['next', 'short'])
+    expect(send.mock.lastCall?.[5]?.token).toBe('ordinary')
+    tokens.stop()
+  })
+
   it('gives the relays a relay token once the main relay takes them, renewed 10 minutes early', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()

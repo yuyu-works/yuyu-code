@@ -357,7 +357,10 @@ export class HostedAccount {
         if (epoch !== this.epoch || check !== this.checkSequence) return this.status()
         // An access token the service no longer takes, as once the client was signed out from the
         // account page: a refresh then says why, or gets a new one.
-        if (isRelaySignInError(error)) this.refuseAccess(token)
+        if (isRelaySignInError(error)) {
+          if (this.access?.token !== token) return this.status()
+          this.refuseAccess(token)
+        }
         if (error instanceof AccountServiceError && error.status === 401 && tries === 0) {
           refused = token
           this.invalidateRelay()

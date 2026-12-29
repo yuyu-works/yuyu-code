@@ -125,7 +125,10 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
     return {
       status: response.status,
       header: (name) => response.headers.get(name),
-      text: await response.text(),
+      text: await response.text().catch((error: unknown) => {
+        if (response.status === 401) return ''
+        throw error
+      }),
     }
   }
   const target = new URL(url)
@@ -141,6 +144,12 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
         timeout: timeoutMs,
       },
       (res) => {
+        if (res.statusCode === 401) {
+          resolve({ status: 401, header: (name) => res.headersDistinct[name.toLowerCase()]?.[0] ?? null, text: '' })
+          res.on('error', () => {})
+          res.resume()
+          return
+        }
         const chunks: Buffer[] = []
         let size = 0
         res.on('data', (chunk: Buffer) => {
@@ -280,6 +289,12 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
         parsed,
         { method, headers, agent: agentFor(parsed, pin) },
         (res) => {
+          if (res.statusCode === 401) {
+            settleResolve(new Response(null, { status: 401 }))
+            res.on('error', () => {})
+            res.resume()
+            return
+          }
           const chunks: Buffer[] = []
           res.on('data', (chunk: Buffer) => chunks.push(chunk))
           res.on('end', () => {

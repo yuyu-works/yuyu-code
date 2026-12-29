@@ -508,7 +508,7 @@ export function startRemoteHost(
   const anyCloudActive = (): boolean => officialPoolActive() || communityPoolActive()
   /** Tells the parent when a cloud relay refuses the current credential (4401). */
   const reportRelayUnauthorized = (token: string): void => {
-    if (token !== relayCredential() || !credentials.refuseMain(token)) return
+    if (!credentials.refuseMain(token)) return
     send({ type: 'remote-host:relay-unauthorized', token })
   }
   /** This host's signed-in client id (`token_family.id`), from its current relay token. */

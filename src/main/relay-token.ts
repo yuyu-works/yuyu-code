@@ -210,6 +210,7 @@ export class RelayToken {
   private unauthorizedStreak = 0
   /** A clock correction must neither skip nor extend a server-requested wait. */
   private rateLimitedUntil = 0
+  private ordinaryLimited = false
   /** Consecutive 429 responses from the account service. */
   private rateLimitStreak = 0
 
@@ -254,6 +255,7 @@ export class RelayToken {
     this.lastUnauthorizedAt = -Infinity
     this.unauthorizedStreak = 0
     this.rateLimitedUntil = 0
+    this.ordinaryLimited = false
     this.rateLimitStreak = 0
     if (!this.stopped) this.send(null)
   }
@@ -307,21 +309,18 @@ export class RelayToken {
   unauthorized(refusedToken?: string): void {
     if (!this.active()) return
     if (this.prune(this.now())) this.send(this.access)
-    const refused = this.ordinary?.token ?? this.relay?.token ?? this.access
-    if (
-      !refused ||
-      refused === this.refusedAccess ||
-      (refusedToken !== undefined && refusedToken !== refused)
-    )
-      return
-    if (this.ordinary?.token || this.relay?.token) {
-      this.refused.add('', refused)
-      if (this.ordinary?.token === refused) this.ordinary.token = null
-      if (this.relay?.token === refused) this.relay.token = null
+    const refused = refusedToken ?? this.ordinary?.token ?? this.relay?.token ?? this.access
+    if (!refused || this.refused.rejected('', refused)) return
+    this.refused.add('', refused)
+    const ordinary = this.ordinary?.token === refused
+    const short = this.relay?.token === refused
+    if (!ordinary && !short && refused !== this.access) return
+    if (ordinary && this.ordinary) {
+      this.ordinary.token = null
       if (!this.unsupported) this.ordinaryDue = null
-    } else {
-      this.refusedAccess = refused
     }
+    if (short && this.relay) this.relay.token = null
+    if (this.access === refused) this.refusedAccess = refused
     this.send(this.access)
     if (this.reading) return
     const now = performance.now()
@@ -362,28 +361,26 @@ export class RelayToken {
    * between two as after a refusal. The relay token in use stays good until they come.
    */
   nodeTokensMissing(refused?: { id: string; token: string }): void {
-    if ((!this.relay && !this.ordinary) || !this.active()) return
+    if (!this.active()) return
+    let renewShort = true
     if (refused !== undefined) {
-      const nodes = this.ordinary?.nodeTokens?.[refused.id] ? this.ordinary.nodeTokens : this.relay?.nodeTokens
-      if (
-        !nodes ||
-        typeof refused?.id !== 'string' ||
-        typeof refused.token !== 'string' ||
-        nodes[refused.id]?.token !== refused.token
-      ) {
-        return
-      }
-      this.refused.add(refused.id, refused.token)
+      if (typeof refused?.id !== 'string' || typeof refused.token !== 'string') return
+      const { id, token } = refused
+      this.refused.add(id, token)
+      renewShort = this.relay?.nodeTokens?.[id]?.token === token
+      const ordinary = this.ordinary?.nodeTokens?.[id]?.token === token
+      if (!renewShort && !ordinary) return
+      if (ordinary && !this.unsupported) this.ordinaryDue = null
       this.prune(this.now())
       this.send(this.access)
-    }
+    } else if (!this.relay && !this.ordinary) return
     if (this.reading) return
     const now = performance.now()
     if (now < this.rateLimitedUntil) return
     const elapsed = now - this.lastUnauthorizedAt
     if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) return
     this.lastUnauthorizedAt = now
-    void this.read(false, true)
+    void this.read(false, renewShort)
   }
 
   /** A final account refusal also invalidates any pending exchange for this login. */
@@ -473,8 +470,7 @@ export class RelayToken {
       let failed = false
       const invalidate = (recovering = false, attempted = access?.token) => {
         if (!isCurrent() || rejected) return
-        this.relay = this.ordinary = null
-        this.ordinaryDue = null
+        // A recoverable access challenge does not revoke the independent grant.
         this.suspended = recovering
         this.refusedAccess = attempted
         rejected = !recovering
@@ -490,7 +486,8 @@ export class RelayToken {
       const existingFresh =
         !renew &&
         // Retry a rate-limited node renewal even if the main token is still fresh.
-        this.rateLimitedUntil === 0 &&
+        (this.rateLimitedUntil === 0 || this.ordinaryLimited) &&
+        !this.suspended &&
         this.relay?.token &&
         relayRemaining(this.relay.deadline, this.now(), relayTick()) > RELAY_TOKEN_RENEW_MS
       if (access && this.options.exchange && !existingFresh) {
@@ -530,6 +527,7 @@ export class RelayToken {
             failed = true
             const delayMs = rateLimitDelayMs(error, this.rateLimitStreak + 1)
             if (delayMs !== null) {
+              this.ordinaryLimited = false
               this.rateLimitStreak++
               this.rateLimitedUntil = performance.now() + delayMs
             }
@@ -545,6 +543,7 @@ export class RelayToken {
         this.options.ordinary &&
         !rejected &&
         !failed &&
+        performance.now() >= this.rateLimitedUntil &&
         this.relay &&
         (due <= 0 || ((renew || missing) && !this.unsupported))
       ) {
@@ -559,6 +558,9 @@ export class RelayToken {
             if (!isCurrent()) return
           }
           const now = this.now()
+          this.ordinaryLimited = false
+          this.rateLimitedUntil = 0
+          this.rateLimitStreak = 0
           const extended = grant && (grant.validUntil ?? 0) > grant.expiresAt
           this.unsupported = !extended
           let wait = PROBE_INTERVAL
@@ -575,6 +577,7 @@ export class RelayToken {
           rejected ||= signInEnded(error)
           const delay = rateLimitDelayMs(error, this.rateLimitStreak + 1)
           if (delay !== null) {
+            this.ordinaryLimited = true
             this.rateLimitStreak++
             this.rateLimitedUntil = performance.now() + delay
           }
@@ -622,6 +625,7 @@ export class RelayToken {
     const relay = this.relay
     // A refused access token still identifies the account for other nodes and push.
     const standalone = !this.ordinary && !relay?.token && !Object.keys(relay?.nodeTokens ?? {}).length
+    if (access && this.refused.rejected('', access)) this.refusedAccess = access
     this.access = standalone && access === this.refusedAccess ? null : access
     if (!this.access) return this.options.send(null, null)
     const args: Parameters<RelayTokenOptions['send']> = [

@@ -173,7 +173,7 @@ export function parseNodeTokens(
 }
 
 /** The node a `kr2.` token names, or null when it is no such token. */
-function nodeOfToken(token: string): string | null {
+export function nodeOfToken(token: string): string | null {
   const n = nodeClaims(token)?.n
   return typeof n === 'string' ? n : null
 }

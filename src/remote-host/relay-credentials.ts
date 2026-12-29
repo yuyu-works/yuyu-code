@@ -1,4 +1,5 @@
 import {
+  nodeOfToken,
   parseNodeTokens,
   relayTokenGroups,
   type NodeTokens,
@@ -28,7 +29,8 @@ export class RelayCredentials {
     ordinary?: RelayGrant,
   ): void {
     if (access !== this.access) this.accessRefused = false
-    if (accessRefused === true) this.accessRefused = true
+    if (accessRefused === true || (access && this.refused.rejected('', access)))
+      this.accessRefused = true
     this.access = typeof access === 'string' && access.length > 0 ? access : null
     if (!this.access) this.refused.clear()
     this.main = this.access && typeof relay === 'string' && relay.length > 0 ? relay : null
@@ -104,22 +106,28 @@ export class RelayCredentials {
   }
 
   refuseMain(token: string): boolean {
-    if (token === this.relay) {
-      this.refused.add('', token)
+    if (!this.access || this.refused.rejected('', token)) return false
+    this.refused.add('', token)
+    if (token === this.relay || token === this.main) {
       if (this.main === token) this.main = null
       if (this.ordinary?.token === token) this.ordinary.token = null
     } else if (token === this.access && !this.accessRefused) this.accessRefused = true
-    else return false
     return true
   }
 
   /** Match the actual token sent, even if the node list changed while dialing. */
   refuseNode(token: string): string | null {
-    const id = Object.keys(this.nodes).find((id) => this.nodes[id]?.token === token)
-    if (!id) return null
+    const id = nodeOfToken(token)
+    if (!this.access || !id || this.refused.rejected(id, token)) return null
     this.refused.add(id, token)
-    if (this.ordinary?.nodeTokens?.[id]?.token === token) delete this.ordinary.nodeTokens[id]
-    if (this.rdNodes[id]?.token === token) delete this.rdNodes[id]
+    const drop = (nodes: NodeTokens) => {
+      if (nodes[id]?.token !== token) return nodes
+      const next = { ...nodes }
+      delete next[id]
+      return next
+    }
+    if (this.ordinary?.nodeTokens) this.ordinary.nodeTokens = drop(this.ordinary.nodeTokens)
+    this.rdNodes = drop(this.rdNodes)
     return id
   }
 }

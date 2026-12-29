@@ -24,6 +24,8 @@ import type { BetaVerificationStatus, BetaVoteInput } from '@shared/updates'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
 import { listenLoopback, type Loopback } from './loopback'
+import { NotSignedIn, RelayAccess } from './relay-access'
+export { NotSignedIn } from './relay-access'
 import {
   AccountNetworkError,
   AccountServiceError,
@@ -216,14 +218,6 @@ type DiskWriteCheck =
   | { kind: 'external'; account: StoredAccount }
   | { kind: 'stale' }
 
-/** A call that needs the Kettu account found the client signed out, or the service ended it. */
-export class NotSignedIn extends Error {
-  constructor() {
-    super('Not signed in to a Yuyu Code account')
-    this.name = 'NotSignedIn'
-  }
-}
-
 interface AvatarState {
   source: number
   id: string
@@ -275,7 +269,7 @@ export class Account {
   private checkSequence = 0
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
-  private rejectedRelayAccess?: string
+  private readonly relayAccess = new RelayAccess(() => this.access?.token)
 
   /** Distinguish replacing a login from rotating access for the same login. */
   relayLogin(): string | null {
@@ -515,7 +509,12 @@ export class Account {
     const check = ++this.checkSequence
     let forceAvatar = false
     try {
-      const me = await this.withToken((token) => this.options.api.me(token))
+      const me = await this.relayAccess.check(
+        (refused) => this.accessToken(refused),
+        (token) => this.options.api.me(token),
+        () => generation === this.generation && check === this.checkSequence,
+        this.options.relayAccessRejected,
+      )
       if (generation === this.generation && check === this.checkSequence) {
         const recovered = this.lastCheckFailed || this.refreshProblem !== null
         const avatarChanged = this.stored?.profile.avatarUrl !== me.account.avatarUrl
@@ -758,9 +757,11 @@ export class Account {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const generation = this.generation
     try {
-      const blocked = consumer === 'relay' ? this.rejectedRelayAccess : undefined
-      const token = await this.accessToken(blocked ?? refused ?? null)
-      if (consumer === 'relay' && token === this.rejectedRelayAccess) return null
+      const blocked = consumer === 'relay' ? this.relayAccess.blocked : undefined
+      const token = await this.accessToken(
+        blocked && blocked === this.access?.token ? blocked : (refused ?? null),
+      )
+      if (consumer === 'relay' && token === this.relayAccess.blocked) return null
       const access = this.access
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
@@ -777,29 +778,11 @@ export class Account {
     rd = SPONSOR_NODES,
   ): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
-    let attempted: string | undefined
-    let retried = false
-    const result = await this.withAccessToken(
-      (token) => {
-        if (generation !== this.generation) throw new NotSignedIn()
-        if (token === this.rejectedRelayAccess) throw new NotSignedIn()
-        attempted = token
-        return this.options.api.relayToken(token, rd)
-      },
-      (error) => {
-        if (generation !== this.generation) return false
-        const retry =
-          error instanceof AccountServiceError &&
-          error.status === 401 &&
-          error.code === 'invalid_token'
-        if (isRelaySignInError(error)) {
-          if ((!retry || retried) && attempted === this.access?.token)
-            this.rejectedRelayAccess = attempted
-          invalidate?.(retry && !retried, attempted)
-        }
-        retried = true
-        return retry
-      },
+    const result = await this.relayAccess.exchange(
+      (call, retry) => this.withAccessToken(call, retry),
+      (token) => this.options.api.relayToken(token, rd),
+      () => generation === this.generation,
+      invalidate,
     )
     if (generation === this.generation && this.stored) {
       const nextGroups =
@@ -980,7 +963,7 @@ export class Account {
           return
         }
         this.generation++
-        this.rejectedRelayAccess = undefined
+        this.relayAccess.blocked = undefined
         this.stored = stored
         this.lastPersistedToken = stored?.token ?? null
         this.clearPendingPersist()
@@ -1207,7 +1190,7 @@ export class Account {
         return null
       }
       this.generation++
-      this.rejectedRelayAccess = undefined
+      this.relayAccess.blocked = undefined
       this.stored = stored
       this.lastPersistedToken = stored.token
       this.clearPendingPersist()
@@ -1421,37 +1404,6 @@ export class Account {
       (token) => this.options.api.betaVote(token, input),
       isBetaAuthRefused,
     )
-  }
-
-  /** Runs `call` with an access token, refreshing it once more if the service refused it. */
-  private async withToken<T>(call: (token: string) => Promise<T>): Promise<T> {
-    const generation = this.generation
-    let token = await this.accessToken(null)
-    try {
-      try {
-        return await call(token)
-      } catch (error) {
-        if (
-          generation !== this.generation ||
-          !(error instanceof AccountServiceError) ||
-          error.status !== 401 ||
-          error.code !== 'invalid_token'
-        ) throw error
-        token = await this.accessToken(token)
-        if (generation !== this.generation) throw new NotSignedIn()
-        return await call(token)
-      }
-    } catch (error) {
-      if (
-        generation === this.generation &&
-        this.access?.token === token &&
-        isRelaySignInError(error)
-      ) {
-        this.rejectedRelayAccess = token
-        this.options.relayAccessRejected?.(token)
-      }
-      throw error
-    }
   }
 
   /** The access token, refreshed when it expired or is the one the service just refused. */
@@ -1994,7 +1946,7 @@ export class Account {
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
-    this.rejectedRelayAccess = undefined
+    this.relayAccess.blocked = undefined
     this.endedSignIns++
     this.stored = null
     // The next sign-in must not join a refresh of this one.

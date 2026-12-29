@@ -69,6 +69,7 @@ describe("the Kettu account with Kettu's services off", () => {
       cloud: () => cloud,
       changed: () => {},
       relayAccessRejected: rejected,
+      refreshRetryDelaysMs: [],
       log: silent,
     })
 

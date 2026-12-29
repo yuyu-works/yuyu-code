@@ -461,8 +461,10 @@ export class RdRelay {
       socket.addEventListener('close', (event) => stop(refusal(event.code), event.code))
       socket.addEventListener('open', () => {
         if (host || stopped) return
-        if (this.catalog.suspended?.() || !matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
+        const current = this.catalog.rdCurrent(grant.id)
+        if (this.catalog.suspended?.() || !matches(grant, current) || !valid(grant))
           return stop('unavailable')
+        grant = current
         signed = true
         socket.send(JSON.stringify(connectMessage(grant.token)))
       })
@@ -484,10 +486,12 @@ export class RdRelay {
             .then(() => signInMessage(host.key, grant.url, id, msg.nonce, grant.token))
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
-              if (this.catalog.suspended?.() || !matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
+              const current = this.catalog.rdCurrent(grant.id)
+              if (this.catalog.suspended?.() || !matches(grant, current) || !valid(grant))
                 return stop('unavailable')
+              grant = current
               signed = true
-              socket.send(JSON.stringify(message))
+              socket.send(JSON.stringify({ ...message, token: current.token }))
             })
             .catch((error) => stop(error instanceof RdRelayFailure ? error.reason : 'failed'))
         } else if (msg?.type === 'ready') joined()

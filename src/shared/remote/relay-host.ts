@@ -248,8 +248,7 @@ class Control {
     const { token } = this
     if (!token || token === this.sentToken) return
     if (this.connection.state === 'connected') {
-      this.sentToken = token
-      this.sendJson({ type: 'token', token })
+      if (this.sendJson({ type: 'token', token })) this.sentToken = token
     } else if (!this.socket && this.connection.state !== 'conflict') {
       this.retry()
     }
@@ -420,7 +419,7 @@ class Control {
     })
     socket.addEventListener('close', (event) => {
       if (this.socket !== socket) return
-      const refusedToken = this.sentToken ?? this.token
+      const refusedToken = this.sentToken
       this.socket = null
       this.listsHosts = null
       this.sentProfile = null
@@ -501,8 +500,7 @@ class Control {
         // The signature covers the challenge, not the credential, which may have rotated.
         const current = this.token
         if (!current) return this.dropped(socket, 'closed')
-        this.sentToken = current
-        this.sendJson({ ...message, token: current })
+        if (this.sendJson({ ...message, token: current })) this.sentToken = current
       }
     } catch (error) {
       this.options.log('error', `Cannot sign in to the relay: ${(error as Error).message}`)
@@ -546,6 +544,7 @@ class Control {
     if (this.leaving) return this.host.left(this)
     // A newer token arrived while this attempt was in flight: retry immediately without counting a failure.
     if (code === RELAY_CLOSE.unauthorized && refusedToken && this.token !== refusedToken) {
+      this.options.unauthorized?.(this.region, refusedToken)
       return this.retry()
     }
     if (!wasReady) this.attemptFailed(error)
@@ -660,13 +659,20 @@ class Control {
     this.timer = null
   }
 
-  private sendJson(message: object): void {
-    this.sendText(JSON.stringify(message))
+  private sendJson(message: object): boolean {
+    return this.sendText(JSON.stringify(message))
   }
 
-  private sendText(text: string): void {
+  private sendText(text: string): boolean {
     const socket = this.socket
-    if (socket?.readyState === socket?.OPEN) socket!.send(text)
+    if (!socket || socket.readyState !== socket.OPEN) return false
+    try {
+      socket.send(text)
+      return true
+    } catch {
+      this.dropped(socket, 'closed')
+      return false
+    }
   }
 
   private set(connection: RelayConnection): void {

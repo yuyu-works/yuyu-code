@@ -196,9 +196,14 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
           withdrawn = true
           return close(socket)
         }
-        opened = true
-        sent = endpointToken ?? undefined
-        socket.send(JSON.stringify(connectMessage(endpointToken)))
+        if (socket.readyState !== socket.OPEN) return close(socket)
+        try {
+          socket.send(JSON.stringify(connectMessage(endpointToken)))
+          sent = endpointToken ?? undefined
+          opened = true
+        } catch {
+          close(socket)
+        }
       }
       const onClose = (event: CloseEvent): void => {
         cleanup()
