@@ -194,11 +194,15 @@ public actor RelayRegionService {
   private let localGrants = RelayCredentials()
   private var grants: RelayCredentials { relayOwner?.grants ?? localGrants }
 
+  // A failed legacy renewal retires this revision for dialing without deleting the saved item.
+  private var lapsedLegacy: UUID?
   private var relay: RelayToken? {
     guard active, features?.contains(Relay.relayTokensFeature) != false else { return nil }
     let owner = relayOwner
     guard isOfThisSignIn(owner) else { return nil }
-    return (owner?.grants ?? localGrants).current(main: main, now: now())
+    let cache = owner?.grants ?? localGrants
+    guard lapsedLegacy != cache.revision else { return nil }
+    return cache.current(main: main, now: now())
   }
 
   private var mainGrant: RelayToken? {
@@ -845,15 +849,12 @@ public actor RelayRegionService {
     return owner === rdAccount.pairingAccount && owner.isCurrent
   }
 
-  /// Keep the short pre-expiry wait for old relays unless it would hold up a longer-lived node.
+  /// A legacy relay needs enough time to complete the handshake. Extended grants use the signed deadline.
   private func relayTokenInHand() -> RelayToken? {
-    guard let relay = mainGrant else { return nil }
-    let cutoff = now().addingTimeInterval(timing.retryGap)
-    guard
-      relay.deadline > relay.expiresAt || relay.expiresAt > cutoff
-        || relay.nodeTokens.values.contains(where: { $0.deadline > cutoff })
+    guard let held = mainGrant,
+      held.hasValidity || held.expiresAt.timeIntervalSince(now()) > timing.retryGap
     else { return nil }
-    return relay
+    return held
   }
 
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
@@ -912,6 +913,9 @@ public actor RelayRegionService {
       let cache = owner?.grants ?? localGrants
       let save = { cache.accept(fresh, main: self.main, now: self.now(), revision: revision) }
       if let owner { _ = owner.commit(save) } else { save() }
+    } else if let previous, !previous.hasValidity,
+      previous.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
+      lapsedLegacy = revision
     }
     let current = relay
     if previous?.relayGroups != current?.relayGroups || previous?.nodeTokens.keys != current?.nodeTokens.keys {

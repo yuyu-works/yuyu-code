@@ -2,6 +2,10 @@ import CryptoKit
 import Foundation
 import Synchronization
 
+extension RelayToken {
+  var hasValidity: Bool { validUntil != nil || nodeTokens.values.contains { $0.validUntil != nil } }
+}
+
 /// The foreground and a cold notification can use the same sign-in at the same time.
 /// Keep their grants and rejection history together. Only the account owns the lifetime.
 final class RelayCredentials: Sendable {

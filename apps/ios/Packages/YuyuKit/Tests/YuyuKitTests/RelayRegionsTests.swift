@@ -727,6 +727,32 @@ private final class TokenAsk: Sendable {
     relays.main.open()
   }
 
+  @Test func aLegacyGrantFallsBackToAccessWhenOpeningCrossesExpiry() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = relays.service()
+    await service.setActive(true)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    relays.clock.withLock { $0 += 3599 }
+    relays.state.withLock { $0.exchangeFails = true }
+    let sockets = FakeRelays()
+    let setup = await Setup(addresses: [])
+    let id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    sockets.accept("access")
+    sockets.online(id, host: setup.host)
+    let result = try await Relay.dial(
+      relays: [RelayEndpoint(origin: file.regions.main)], id: id, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service,
+      open: { url, pin in
+        relays.clock.withLock { $0 += 2 }
+        return try sockets.open(url, pin)
+      })
+    guard case .joined(let socket, _) = result else { Issue.record("Expected access fallback"); return }
+    socket.close()
+    #expect(sockets.connects.map(\.token) == ["access"])
+    #expect(relays.exchanges == 2)
+  }
+
   @Test func aLoneSponsorWaitsFromRenewalEvenWithANodeTokenInThePlan() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)
