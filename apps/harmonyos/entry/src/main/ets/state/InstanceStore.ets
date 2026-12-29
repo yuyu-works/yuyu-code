@@ -267,6 +267,23 @@ function fileExistsSync(path: string): boolean {
   }
 }
 
+// Preferences can return an empty cache after failing to load an existing file.
+// Only a new file, an empty store or the old choice marker alone proves absence.
+function registryAbsent(dir: string, prefs: preferences.Preferences): boolean {
+  if (!dir) return false;
+  const files = fileIo.listFileSync(dir);
+  if (files.some((name: string): boolean => name.startsWith(PREFS_NAME + '.') && name !== PREFS_NAME + '.lock')) {
+    return false;
+  }
+  if (!files.includes(PREFS_NAME)) return true;
+  const path = dir + '/' + PREFS_NAME;
+  if (fileIo.statSync(path).size > 256) return false;
+  const xml = fileIo.readTextSync(path).trim().replace(/^<\?xml version="1\.0" encoding="UTF-8"\?>\s*/, '');
+  if (/^<preferences version="1\.0"\s*\/>$/.test(xml)) return true;
+  const marker = /^<preferences version="1\.0">\s*<boolean key="serverChosen" value="(true|false)"\s*\/>\s*<\/preferences>$/.exec(xml);
+  return marker !== null && prefs.getSync(KEY_SERVER_CHOSEN, '') === (marker[1] === 'true');
+}
+
 export class InstanceStore {
   /** Hook attached by AppStore to tear down old hosts/UI state and restore the newly active instance. */
   onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
@@ -427,10 +444,13 @@ export class InstanceStore {
     if (this.registryContext === undefined) return false;
     const recovering = this.registry.isRecoveryPending();
     try {
+      if (recovering && this.prefs !== undefined) {
+        preferences.removePreferencesFromCacheSync(this.registryContext, PREFS_NAME);
+      }
       const prefs = preferences.getPreferencesSync(this.registryContext, { name: PREFS_NAME });
       this.prefs = prefs;
       if (!prefs.hasSync(KEY_REGISTRY_JSON)) {
-        this.registryReadable = !recovering;
+        this.registryReadable = registryAbsent(this.registryContext.preferencesDir, prefs);
       } else {
         const saved = prefs.getSync(KEY_REGISTRY_JSON, '');
         if (typeof saved === 'string') {

@@ -1083,17 +1083,23 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     Date: clock,
     TEAM_INSTANCES,
     preferences: {
+      removePreferencesFromCacheSync: () => {},
       getPreferencesSync: () => {
         if (wired.prefsUnreadable) throw new Error('unreadable');
         return {
-          hasSync: (k) => wired.prefs.has(k),
-          getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
+          hasSync: k => !wired.missingRegistry && wired.prefs.has(k),
+          getSync: (k, def) => !wired.missingRegistry && wired.prefs.has(k) ? wired.prefs.get(k) : def,
           putSync: (k, v) => { wired.prefs.set(k, v); },
           flush: async () => {},
         };
       },
     },
-    fileIo: { accessSync: fs.existsSync },
+    fileIo: {
+      accessSync: fs.existsSync,
+      listFileSync: fs.readdirSync,
+      statSync: fs.statSync,
+      readTextSync: path => fs.readFileSync(path, 'utf8'),
+    },
     pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
       const request = { origin, fp: cert.fingerprintSha256, method, path, headers, body };
       wired.pinnedRequests.push(request);
@@ -1210,7 +1216,7 @@ async function wiredWithCompany(t, prefix) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const wired = createWiredInstances();
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   wired.account.initializeAccount(dir);
   const probe = await companyProbe(dir, prefix, COMPANY_A_ORIGIN, COMPANY_A_ID);
   const company = await addCompany(wired, store, probe, COMPANY_A_ORIGIN);
@@ -1606,7 +1612,7 @@ test('a changed certificate holds up a renewed sign-in, which goes on once the c
 /** Starts the app again over the same stored data. */
 function restart(wired, dir, managed = null) {
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, managed);
+  store.initialize({ preferencesDir: dir }, dir, managed);
   return store;
 }
 
@@ -1846,6 +1852,46 @@ test('re-adding a server waits for its cleanup and cannot reopen it after a fail
   await addCompany(wired, store, probe, COMPANY_A_ORIGIN);
   assert.equal(teams.files.find('/record.json').length, 1);
   assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('a cold preferences miss cannot replace a pending removal with an empty registry', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-cold-miss-');
+  store.onServerRemoved = async () => { throw new Error('locked'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  const saved = wired.prefs.get('registryJson');
+  fs.writeFileSync(join(dir, 'yuyu-instances'),
+    '<preferences version="1.0"><string key="registryJson">' + saved + '</string></preferences>');
+  wired.missingRegistry = true;
+  const again = restart(wired, dir);
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  assert.equal(wired.prefs.get('registryJson'), saved);
+  wired.missingRegistry = false;
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [company.id]);
+  const cleared = [];
+  again.onServerRemoved = async scope => { cleared.push(scope); };
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+});
+
+test('only an empty store or the legacy choice can start without a registry, including after retry', t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-first-choice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances();
+  wired.prefsUnreadable = true;
+  const fresh = restart(wired, dir);
+  wired.prefsUnreadable = false;
+  assert.equal(fresh.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  wired.prefs.clear();
+  const path = join(dir, 'yuyu-instances');
+  fs.writeFileSync(path, '<?xml version="1.0" encoding="UTF-8"?>\n<preferences version="1.0"/>');
+  assert.equal(restart(wired, dir).isOnboardingPending(), true);
+  wired.prefs.set('serverChosen', true);
+  fs.writeFileSync(path, '<preferences version="1.0"><boolean key="serverChosen" value="true"/></preferences>');
+  assert.equal(restart(wired, dir).isOnboardingPending(), false);
+  fs.writeFileSync(path + '.bak', 'unreadable');
+  assert.equal(restart(wired, dir).switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  assert.equal(wired.prefs.has('registryJson'), false);
 });
 
 test('a failed registry flush does not discard a server or start deleting its files', async (t) => {
@@ -2101,7 +2147,7 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   const old = '{"version":1,"pendingRemovals":["inst_aaaaaaaaaaaaaaaaaaaaaaaa"]}';
   wired.prefs.set('registryJson', old);
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   wired.account.initializeAccount(dir);
   wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
   const teams = wireTeams(wired, store, { TEAM_INSTANCES: false });
@@ -2421,7 +2467,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
 
   const store = new InstanceStore();
   // Initialize InstanceStore BEFORE initializeAccount (mirroring EntryAbility order) — must NOT emit transient 'storage' error!
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   assert.notEqual(acctMod.accountSession.state.error, 'storage', 'init before initializeAccount must not emit transient storage error');
   acctMod.initializeAccount(dir);
 
@@ -2533,7 +2579,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   // 5. Cold-start managed lock on fresh device + legacy official vault -> stays locked out of Official (zero public egress)
   fs.writeFileSync(join(dir, 'account-v1.sealed'), 'legacy-official-vault');
   const managedStore = new InstanceStore();
-  managedStore.initialize({}, dir, {
+  managedStore.initialize({ preferencesDir: dir }, dir, {
     kind: 'valid',
     policy: { policyVersion: 1, lockedInstanceOrigin: COMPANY_A_ORIGIN },
     reason: '',
@@ -2546,7 +2592,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
 
   // 6. Corrupted read-only managed config fails closed on cold start (zero public egress, blocks probe/switch)
   const corruptedStore = new InstanceStore();
-  corruptedStore.initialize({}, dir, { kind: 'corrupted', policy: null, reason: 'invalid_managed_policy' });
+  corruptedStore.initialize({ preferencesDir: dir }, dir, { kind: 'corrupted', policy: null, reason: 'invalid_managed_policy' });
   assert.equal(corruptedStore.isManagedCorrupted(), true);
   assert.equal(corruptedStore.activePolicy().policyBlocked, true);
   assert.equal(corruptedStore.activePolicy().allowOfficialAccount, false);
@@ -2556,7 +2602,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   // 7. Corrupted stored registry on cold start with legacy official vault -> enters recovery lock (zero public egress)
   wired.prefs = new Map([['registryJson', '{"version":1,"activeId":"inst_missing","instances":[]}'], ['serverChosen', true]]);
   const recoveryStore = new InstanceStore();
-  recoveryStore.initialize({}, dir, null);
+  recoveryStore.initialize({ preferencesDir: dir }, dir, null);
   assert.equal(recoveryStore.isRegistryRecoveryPending(), true);
   assert.equal(recoveryStore.activePolicy().policyBlocked, true);
   assert.equal(recoveryStore.activePolicy().allowOfficialRelay, false);
