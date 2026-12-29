@@ -351,9 +351,12 @@ test('long link confirmation clips displayed URL while keeping full URL for copy
   const view = open(LinkConfirmationOverlay, { pendingUrl: longUrl, blockedPublic: false, palette: {}, language: 'en', getUIContext: () => ({ getHostContext: () => ({}) }) });
   const urlText = textNodes(view).find(node => node.set.copyOption !== undefined);
   assert.ok(urlText, 'expected URL Text node');
-  assert.equal(urlText.set.maxLines?.[0], 6);
-  assert.deepEqual(urlText.set.textOverflow?.[0], { overflow: 'TextOverflow.Ellipsis' });
+  assert.equal(urlText.set.maxLines, undefined);
+  assert.equal(urlText.set.textOverflow, undefined);
   assert.equal(urlText.set.wordBreak?.[0], 'WordBreak.BREAK_ALL');
+  const titleText = textNodes(view).find(node => node.text === 'docs.example.org');
+  assert.equal(titleText?.set.maxLines?.[0], 1);
+  assert.equal(titleText?.set.ellipsisMode?.[0], 'EllipsisMode.CENTER');
   const rendered = textOn(view);
   assert.ok(rendered.includes('docs.example.org'), rendered);
   assert.ok(rendered.includes('…'), rendered);
@@ -379,4 +382,124 @@ test('long link confirmation clips displayed URL while keeping full URL for copy
   assert.ok(warnNode.text.length <= 120, warnNode.text);
   controls(spoofView).find(c => c.label === 'Open').press();
   assert.equal(opened[1], spoofUrl);
+});
+
+test('link confirmation keeps the real domain tail visible across title, URL, and warning for subdomains, userinfo, ports, and IPv6', () => {
+  const storage = new Map();
+  const copied = [];
+  const opened = [];
+  const parts = {
+    COMPACT_SPLIT_MIN_VP: 600,
+    BOTTOM_INSET_KEY: 'bottomInset',
+    WINDOW_WIDTH_KEY: 'windowWidth',
+    MONO_FONT_FAMILY: 'mono',
+    scaledFont: size => size,
+    AppStorage: {
+      setOrCreate: (k, v) => storage.set(k, v),
+      get: k => storage.get(k),
+    },
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      createData: (_, text) => text,
+      getSystemPasteboard: () => ({ setData: async text => { copied.push(text); } }),
+    },
+    openGuardedExternalLink: (_ctx, targetUrl) => { opened.push(targetUrl); },
+    showAppToast() {},
+    yuyuInstanceCopy: () => ({ publicLinkBlockedToast: 'Blocked', actionCopyLink: 'Copy link', actionCopied: 'Copied' }),
+    systemTabletStrings: () => ({
+      linkConfirmTitle: 'Open external link?',
+      linkCopied: 'Copied',
+      linkCopyUrl: 'Copy URL',
+      linkLookalikeWarning: 'Opens {site}, not {lookalike}',
+      linkCancelAction: 'Cancel',
+      linkOpenAction: 'Open',
+    }),
+  };
+  const sheet = load('components/LinkConfirmationSheet.ets', parts);
+  const { LinkConfirmationOverlay, parseLinkConfirmation, displayLinkHost, displayLinkWarningSite } = sheet;
+  const openSheet = (targetUrl) => open(LinkConfirmationOverlay, {
+    pendingUrl: targetUrl,
+    blockedPublic: false,
+    palette: {},
+    language: 'en',
+    getUIContext: () => ({ getHostContext: () => ({}) }),
+  });
+
+  // 1. Long deceptive subdomain + real domain tail (both <= 253 chars and > 253 chars).
+  for (const padLen of [160, 260]) {
+    const host = 'www.google.com.' + 'a'.repeat(padLen) + '.evil.com';
+    const fullUrl = 'https://login.google.com@' + host + '/path?' + 'q'.repeat(2500);
+    const parsed = parseLinkConfirmation(fullUrl);
+    const view = openSheet(fullUrl);
+    const nodes = textNodes(view);
+    const titleNode = nodes[0];
+    const urlNode = nodes.find(node => node.set.copyOption !== undefined);
+    const warnNode = nodes.find(node => node.text.startsWith('Opens '));
+
+    // Title uses center ellipsis and ends with the real domain tail.
+    assert.equal(titleNode.set.maxLines?.[0], 1);
+    assert.equal(titleNode.set.ellipsisMode?.[0], 'EllipsisMode.CENTER');
+    assert.ok(titleNode.text.endsWith('.evil.com'), titleNode.text);
+
+    // URL block has no maxLines cap; hosts <= 253 stay full, hosts > 253 keep 40 head + … + 200 tail.
+    assert.equal(urlNode?.set.maxLines, undefined);
+    assert.equal(urlNode?.set.textOverflow, undefined);
+    const shownHost = displayLinkHost(parsed);
+    if (host.length <= 253) {
+      assert.equal(shownHost, host);
+    } else {
+      assert.equal(shownHost.length, 241);
+      assert.equal(shownHost.slice(0, 40), host.slice(0, 40));
+      assert.equal(shownHost[40], '…');
+      assert.equal(shownHost.slice(41), host.slice(-200));
+    }
+    assert.ok(shownHost.endsWith('.evil.com'), shownHost);
+    assert.ok(textOn(view).includes(shownHost));
+
+    // Warning middle-clips {site} (20 head + … + 40 tail) so the real domain tail and trailing clause stay visible.
+    assert.ok(warnNode, 'expected lookalike warning');
+    const warnSite = displayLinkWarningSite(parsed);
+    assert.equal(warnSite.length, 61);
+    assert.ok(warnSite.includes('…') && warnSite.endsWith('.evil.com'), warnSite);
+    assert.ok(warnNode.text.includes(warnSite), warnNode.text);
+    assert.ok(warnNode.text.includes('not login.google.com'), warnNode.text);
+
+    const copyBtn = all(view, 'Stack').find(set => set.accessibilityText?.[0] === 'Copy URL');
+    copyBtn.onClick[0]();
+    assert.equal(copied.at(-1), fullUrl);
+    controls(view).find(c => c.label === 'Open').press();
+    assert.equal(opened.at(-1), fullUrl);
+  }
+
+  // 2. Link with userinfo.
+  const userUrl = 'https://account.bank.example:secret@phish.target.example/login?next=' + 'x'.repeat(2200);
+  const userView = openSheet(userUrl);
+  const userNodes = textNodes(userView);
+  assert.ok(userNodes[0].text.endsWith('phish.target.example'));
+  assert.ok(textOn(userView).includes('phish.target.example'));
+  const userWarn = userNodes.find(node => node.text.startsWith('Opens '));
+  assert.ok(userWarn?.text.includes('phish.target.example') && userWarn?.text.includes('account.bank.example'));
+  controls(userView).find(c => c.label === 'Open').press();
+  assert.equal(opened.at(-1), userUrl);
+
+  // 3. Link with explicit port.
+  const portUrl = 'https://www.google.com.' + 'b'.repeat(120) + '.evil.com:8443/checkout?token=' + 'y'.repeat(2200);
+  const portView = openSheet(portUrl);
+  assert.ok(textNodes(portView)[0].text.endsWith('.evil.com'));
+  assert.ok(textOn(portView).includes('.evil.com'));
+  assert.ok(textOn(portView).includes(':8443'));
+  controls(portView).find(c => c.label === 'Open').press();
+  assert.equal(opened.at(-1), portUrl);
+
+  // 4. Link with IPv6 literal and port.
+  const ipv6Url = 'https://[2001:db8:85a3::8a2e:370:7334]:8443/status?q=' + 'z'.repeat(2200);
+  const ipv6View = openSheet(ipv6Url);
+  assert.equal(textNodes(ipv6View)[0].text, '[2001:db8:85a3::8a2e:370:7334]');
+  assert.ok(textOn(ipv6View).includes('[2001:db8:85a3::8a2e:370:7334]'));
+  assert.ok(textOn(ipv6View).includes(':8443'));
+  const ipv6Copy = all(ipv6View, 'Stack').find(set => set.accessibilityText?.[0] === 'Copy URL');
+  ipv6Copy.onClick[0]();
+  assert.equal(copied.at(-1), ipv6Url);
+  controls(ipv6View).find(c => c.label === 'Open').press();
+  assert.equal(opened.at(-1), ipv6Url);
 });

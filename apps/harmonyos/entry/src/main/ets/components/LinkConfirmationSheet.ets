@@ -22,7 +22,17 @@ export const LINK_CONFIRM_BLOCKED_KEY: string = 'kettu.pendingLinkBlocked';
 
 const MAX_LINK_DISPLAY_CHARS: number = 280;
 const MAX_LINK_PREFIX_CHARS: number = 64;
+const MAX_LINK_HOST_CHARS: number = 253;
+const LINK_HOST_HEAD_CHARS: number = 40;
+const LINK_HOST_TAIL_CHARS: number = 200;
+const LINK_WARNING_SITE_HEAD_CHARS: number = 20;
+const LINK_WARNING_SITE_TAIL_CHARS: number = 40;
 const MAX_LOOKALIKE_DISPLAY_CHARS: number = 64;
+
+function clipMiddle(value: string, head: number, tail: number, limit: number = head + tail + 1): string {
+  if (value.length <= limit) return value;
+  return value.substring(0, head) + '…' + value.substring(value.length - tail);
+}
 
 export function displayLinkPrefix(info: ParsedLinkInfo): string {
   if (info.prefix.length <= MAX_LINK_PREFIX_CHARS) return info.prefix;
@@ -34,16 +44,28 @@ export function displayLinkPrefix(info: ParsedLinkInfo): string {
   return info.prefix.substring(0, MAX_LINK_PREFIX_CHARS - 1) + '…';
 }
 
+export function displayLinkHost(info: ParsedLinkInfo): string {
+  return clipMiddle(info.host, LINK_HOST_HEAD_CHARS, LINK_HOST_TAIL_CHARS, MAX_LINK_HOST_CHARS);
+}
+
+export function displayLinkSite(info: ParsedLinkInfo): string {
+  return clipMiddle(info.site, LINK_HOST_HEAD_CHARS, LINK_HOST_TAIL_CHARS, MAX_LINK_HOST_CHARS);
+}
+
+export function displayLinkWarningSite(info: ParsedLinkInfo): string {
+  return clipMiddle(info.site, LINK_WARNING_SITE_HEAD_CHARS, LINK_WARNING_SITE_TAIL_CHARS);
+}
+
 export function displayLinkSuffix(info: ParsedLinkInfo): string {
   const prefixLen = displayLinkPrefix(info).length;
-  const budget = Math.max(24, MAX_LINK_DISPLAY_CHARS - prefixLen - info.host.length);
+  const hostLen = displayLinkHost(info).length;
+  const budget = Math.max(24, MAX_LINK_DISPLAY_CHARS - prefixLen - hostLen);
   if (info.suffix.length <= budget) return info.suffix;
   return info.suffix.substring(0, budget - 1) + '…';
 }
 
 export function displayLinkLookalike(info: ParsedLinkInfo): string {
-  if (info.lookalike.length <= MAX_LOOKALIKE_DISPLAY_CHARS) return info.lookalike;
-  return info.lookalike.substring(0, MAX_LOOKALIKE_DISPLAY_CHARS - 1) + '…';
+  return clipMiddle(info.lookalike, LINK_WARNING_SITE_HEAD_CHARS, LINK_WARNING_SITE_TAIL_CHARS, MAX_LOOKALIKE_DISPLAY_CHARS);
 }
 
 export interface ParsedLinkInfo {
@@ -207,12 +229,13 @@ export struct LinkConfirmationOverlay {
         .backgroundColor(this.palette.codeBlock);
 
         Column({ space: 2 }) {
-          Text(info.site)
+          Text(displayLinkSite(info))
             .fontSize(scaledFont(19, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
             .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .ellipsisMode(EllipsisMode.CENTER);
           Text(
             this.blockedPublic
               ? yuyuInstanceCopy(this.language).publicLinkBlockedToast
@@ -243,14 +266,12 @@ export struct LinkConfirmationOverlay {
 
       Text() {
         Span(displayLinkPrefix(info)).fontColor(this.palette.ink2);
-        Span(info.host).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
+        Span(displayLinkHost(info)).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
         Span(displayLinkSuffix(info)).fontColor(this.palette.ink2);
       }
       .fontSize(scaledFont(12.5, this.textSizeIndex))
       .fontFamily(MONO_FONT_FAMILY)
       .lineHeight(scaledFont(18, this.textSizeIndex))
-      .maxLines(6)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
       .wordBreak(WordBreak.BREAK_ALL)
       .copyOption(CopyOptions.LocalDevice)
       .width('100%')
@@ -264,7 +285,7 @@ export struct LinkConfirmationOverlay {
           YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.warning });
           Text(
             this.st().linkLookalikeWarning
-              .replace('{site}', info.site)
+              .replace('{site}', displayLinkWarningSite(info))
               .replace('{lookalike}', displayLinkLookalike(info)),
           )
             .fontSize(scaledFont(13, this.textSizeIndex))
