@@ -381,7 +381,7 @@ export class SshSecretsStore {
     return { byId: copy, plainText: this.plainText }
   }
 
-  private cleanSecret(secret: SshCredentialSecret): SshCredentialSecret {
+  async set(id: string, secret: SshCredentialSecret): Promise<void> {
     this.assertWritable()
     if (secret.privateKey && Buffer.byteLength(secret.privateKey, 'utf8') > MAX_KEY_BYTES) {
       throw new Error('Private key exceeds size limit.')
@@ -397,11 +397,6 @@ export class SshSecretsStore {
     if (secret.passphrase) clean.passphrase = secret.passphrase
     if (secret.password) clean.password = secret.password
 
-    return clean
-  }
-
-  async set(id: string, secret: SshCredentialSecret): Promise<void> {
-    const clean = this.cleanSecret(secret)
     const hadPrev = id in this.secrets
     const prev = hadPrev ? this.secrets[id] : undefined
     const clearing = !clean.privateKey && !clean.passphrase && !clean.password
@@ -421,14 +416,6 @@ export class SshSecretsStore {
       throw error
     }
     this.onChanged(this.pushPayload())
-  }
-
-  /** Detect a concurrent edit even before its queued write has started. */
-  checkLogin(id: string): () => void {
-    const entry = this.secrets[id]
-    return () => {
-      if (this.secrets[id] !== entry) throw new Error('The SSH login changed during the edit.')
-    }
   }
 
   /** Retire only the entry that was current when the vault started writing its metadata. */
@@ -490,93 +477,33 @@ export class SshSecretsStore {
     return this.landed
   }
 
-  /**
-   * Keep the old login usable until the server edit is durable. Neither the live map nor
-   * subscribers see the intermediate file containing both keys. The vault holds its own
-   * write queue while this operation holds the secrets queue.
-   */
-  replaceLogin(options: {
-    id: string
-    secret?: SshCredentialSecret
-    retireId?: string
-    check: () => void
-    save: () => Promise<void>
-    restore: () => Promise<void>
-    commit: (notify: () => void) => void
-  }): Promise<void> {
-    const { id, retireId } = options
-    const next = options.secret && this.cleanSecret(options.secret)
-    const previous = retireId && this.secrets[retireId]
-    const write = this.writeQueue.then(async () => {
-      options.check()
-      const before = { ...this.secrets }
-      const staged = { ...before }
-      if (next) {
-        staged[id] = next
-        await this.writeEntries(staged)
-      }
-      let saved = false
-      let retired = false
-      try {
-        options.check()
-        await options.save()
-        saved = true
-        options.check()
-        if (retireId && previous) {
-          delete staged[retireId]
-          await this.writeEntries(staged)
-          retired = true
-        }
-        options.check()
-      } catch (error) {
-        // Restore a removed key before pointing back to it, and discard the staged key last.
-        if (retired && retireId && previous) {
-          staged[retireId] = previous
-          await this.writeEntries(staged)
-        }
-        if (saved) await options.restore()
-        if (next) await this.writeEntries(before)
-        throw error
-      }
-      if (next) this.secrets[id] = next
-      if (retireId && retired) delete this.secrets[retireId]
-      options.commit(() => {
-        if (next || retired) this.onChanged(this.pushPayload())
-      })
-    })
-    this.writeQueue = write.catch(() => {})
-    return write
-  }
-
-  private async writeEntries(entries: Record<string, SshCredentialSecret>): Promise<void> {
-    if (this.readOnlyReasonValue || (this.cipher && !(await canProtectSecrets(this.cipher)))) {
-      throw new Error('System keyring unavailable')
-    }
-    this.landed = false
-    const data: SecretsFile = this.cipher
-      ? {
-          version: VERSION,
-          encrypted: true,
-          plainText: false,
-          payload: (await this.cipher.encrypt(JSON.stringify(entries))).toString('base64'),
-        }
-      : {
-          version: VERSION,
-          encrypted: false,
-          plainText: true,
-          payload: entries,
-        }
-    await writeFileAtomic(
-      this.file,
-      `${JSON.stringify(stamped(this.file, data), null, 2)}\n`,
-      FILE_MODE,
-    )
-    this.plainText = data.plainText
-    this.landed = true
-  }
-
   private persist(): Promise<void> {
-    const write = this.writeQueue.then(() => this.writeEntries(this.secrets))
+    const write = this.writeQueue.then(async () => {
+      if (this.readOnlyReasonValue || (this.cipher && !(await canProtectSecrets(this.cipher)))) {
+        throw new Error('System keyring unavailable')
+      }
+      this.landed = false
+      const data: SecretsFile = this.cipher
+        ? {
+            version: VERSION,
+            encrypted: true,
+            plainText: false,
+            payload: (await this.cipher.encrypt(JSON.stringify(this.secrets))).toString('base64'),
+          }
+        : {
+            version: VERSION,
+            encrypted: false,
+            plainText: true,
+            payload: this.secrets,
+          }
+      await writeFileAtomic(
+        this.file,
+        `${JSON.stringify(stamped(this.file, data), null, 2)}\n`,
+        FILE_MODE,
+      )
+      this.plainText = data.plainText
+      this.landed = true
+    })
     // A failed write must not stop the next one, which holds its change too.
     this.writeQueue = write.catch(() => {})
     return write

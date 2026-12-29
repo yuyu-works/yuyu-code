@@ -1726,22 +1726,17 @@ export class HostAdmin {
         if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
         return this.deps.sshVault.setEnabled(enabled)
       }
-      case 'sshVault.upsertCredential':
       case 'sshVault.upsertServer': {
         if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         const { input } = fields(params)
         if (typeof input !== 'object' || input === null || Array.isArray(input)) {
           throw invalid('input must be an object')
         }
+        const raw = input as SshServerUpsertInput
+        const sanitized = raw.configFile === null ? raw : { ...raw, configFile: undefined }
         try {
-          if (method === 'sshVault.upsertCredential') {
-            return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
-          }
-          const raw = input as SshServerUpsertInput
-          const sanitized = raw.configFile === null ? raw : { ...raw, configFile: undefined }
           return await this.deps.sshVault.upsertServer(sanitized)
         } catch (error) {
-          if (error instanceof SshSecretsError) throw error
           throw invalid(error instanceof Error ? error.message : String(error))
         }
       }
@@ -1789,6 +1784,19 @@ export class HostAdmin {
           throw invalid('entries must be a list of host key records')
         }
         return this.deps.sshVault.trustHostKeys(entries as SshTrustHostKeyEntry[])
+      }
+      case 'sshVault.upsertCredential': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { input } = fields(params)
+        if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+          throw invalid('input must be an object')
+        }
+        try {
+          return await this.deps.sshVault.upsertCredential(input as SshCredentialUpsertInput)
+        } catch (error) {
+          if (error instanceof SshSecretsError) throw error
+          throw invalid(error instanceof Error ? error.message : String(error))
+        }
       }
       case 'sshVault.deleteCredential': {
         if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')

@@ -37,7 +37,6 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { hostSshOf, useSshVaultStore } from '@renderer/stores/ssh-vault'
 import { CopyAction } from '../controls'
 import { SshDeleteConfirm } from './ssh-delete-confirm'
 import {
@@ -272,12 +271,7 @@ function SshEditDialogBody({
     const api = scope.api.sshVault
     let created: string | undefined
     try {
-      const { snapshot } = hostSshOf(useSshVaultStore.getState(), scope.hostId)
-      const applied = await applySshLoginChange(
-        api,
-        change,
-        snapshot?.supportsLoginSwap === true ? currentCred : undefined,
-      )
+      const applied = await applySshLoginChange(api, change)
       created = applied.created
       const toConfig = fromConfig && login.method === 'ssh_config' && !login.savedId
       const input: SshServerUpsertInput = {
@@ -291,9 +285,6 @@ function SshEditDialogBody({
         tier: production ? 'production' : 'standard',
         jumpServerId: jumpServerId || null,
         note: server.note,
-        ...(applied.replaceLogin
-          ? { signIn: 'credential' as const, replaceLogin: applied.replaceLogin }
-          : {}),
         ...(toConfig
           ? { signIn: 'ssh_config' as const, credentialId: null }
           : applied.credentialId
