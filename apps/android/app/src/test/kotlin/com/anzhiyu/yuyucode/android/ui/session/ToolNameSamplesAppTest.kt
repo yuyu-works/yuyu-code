@@ -187,6 +187,55 @@ class ToolNameSamplesAppTest {
     }
 
     @Test
+    fun `collapsed SSH rows show the localized action and the requested target`() {
+        inBothLanguages { chinese, _ ->
+            fun checkRow(tool: String, input: String, target: String, english: String, translated: String) {
+                for (prefix in listOf("mcp_kettu_", "kettu_", "mcp__kettu__", "kettu: ")) {
+                    val entry = ToolEntry(id = "ssh", title = prefix + tool, rawInput = input)
+                    assertEquals(target, toolTargetSummary(entry, projectFolder = "/work"), entry.title)
+                    assertEquals(if (chinese) translated else english, humanizeToolTitle(entry), entry.title)
+                }
+            }
+
+            checkRow(
+                "ssh_list_servers", """{"group":"build"}""", "build",
+                "List managed SSH servers", "列出托管 SSH 服务器",
+            )
+            checkRow(
+                "ssh_request_access", """{"servers":["alpha","beta"]}""", "alpha, beta",
+                "Request SSH access", "申请 SSH 访问授权",
+            )
+            checkRow(
+                "ssh_read_file", """{"path":"/srv/config.json"}""", "/srv/config.json",
+                "Read remote SSH file", "读取远程 SSH 文件",
+            )
+            checkRow(
+                "ssh_exec", """{"command":"ls /srv"}""", "ls /srv",
+                "Run SSH command", "执行 SSH 命令",
+            )
+        }
+    }
+
+    @Test
+    fun `collapsed rows show wrapped tool names and input summaries`() {
+        inBothLanguages { chinese, appName ->
+            val separator = if (chinese) "：" else ": "
+            val input = """{"title":"Report"}"""
+            val artifact = ToolEntry(id = "artifact", title = "mcp_kettu_create_artifact", rawInput = input)
+            assertEquals("$appName${separator}create_artifact", humanizeToolTitle(artifact))
+            assertEquals(input, toolTargetSummary(artifact, projectFolder = "/work"))
+
+            val wrapped = artifact.copy(title = "mcp__kettu_create_artifact")
+            assertEquals("$appName${separator}create_artifact", wrapped.displayTitle)
+            assertEquals(input, toolTargetSummary(wrapped, projectFolder = "/work"))
+
+            val other = artifact.copy(title = "mcp_kettu_notes_add")
+            assertEquals(other.title, humanizeToolTitle(other))
+            assertEquals(other.title, other.displayTitle)
+        }
+    }
+
+    @Test
     fun `explicit server names keep their tool row targets`() {
         val others = loadSamples().getValue("others").jsonArray.map { it.jsonObject.getValue("title").jsonPrimitive.content }
         assertTrue("mcp__kettu_notes__add" in others)

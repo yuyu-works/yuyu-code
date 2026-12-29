@@ -310,7 +310,7 @@ internal object ToolNames {
                 return ToolDisplayName(raw, null, mono = false, icon = YuyuIcon.Mcp)
             }
             if (parts.size == 1 && joined in YUYU_OWN_TOOLS && part.trimStart().startsWith("mcp_")) {
-                return ToolDisplayName(McpCall.builtinTitle(joined), null, mono = false, icon = YuyuIcon.Mcp)
+                return null
             }
             "kettu_$joined"
         }.joinToString(",")
