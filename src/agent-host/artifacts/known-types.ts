@@ -67,7 +67,10 @@ export async function fileForCaller(
 }
 
 /** A web viewer must not cache a compatibility copy under the stored file's hash. */
-export function contentForCaller(read: ArtifactContent, device: PortDevice | null): ArtifactContent {
+export function contentForCaller(
+  read: ArtifactContent,
+  device: PortDevice | null,
+): ArtifactContent {
   if (read.type?.name !== 'sheet' || !needsLegacySheet(device)) return read
   return {
     ...read,
