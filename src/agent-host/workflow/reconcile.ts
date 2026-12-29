@@ -3,6 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { StuckReason } from '@shared/workflow'
+import { limiter } from '../map-limit'
 import type { WorktreeRecord } from '../storage'
 import type { TaskWorktreeRemoval } from './branch-worktrees'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
@@ -16,16 +17,9 @@ export interface AbandonedRoundFinding {
   markLaneRemoved?: boolean
 }
 
-export interface AbandonedRoundCandidate {
-  taskId: string
-  roundId: string
-  sessionId: string | null
-  laneId: string
-  finding: AbandonedRoundFinding
-}
-
 export interface RoundSessionReader {
   has(sessionId: string): boolean
+  mayBeDamaged?(sessionId: string): boolean
   summary?(sessionId: string): SessionSummary | null
 }
 
@@ -101,80 +95,6 @@ export function inspectLocalRoundSession(
     reason: round.state === 'picking' ? 'no_pick' : 'no_report',
     detail: summary.error ?? summary.lastTurn?.error ?? 'Step session failed.',
   }
-}
-
-/** Checks disk existence once per unique lane worktree across active local working/picking rounds. */
-export async function findMissingLaneWorktrees(
-  tasks: Iterable<TaskRecord>,
-  worktrees: Pick<TaskWorktreeRemoval, 'folderExists'> | null,
-): Promise<Set<string>> {
-  const missing = new Set<string>()
-  const check = worktrees?.folderExists
-  if (!check) return missing
-  const checked = new Map<string, boolean>()
-  for (const task of tasks) {
-    if (task.status !== 'running' || task.circuitBreaker?.tripped) continue
-    for (const round of task.rounds) {
-      if (round.hostId || round.pausedByCircuitBreaker) continue
-      if (round.state !== 'working' && round.state !== 'picking') continue
-      const lane = task.lanes.find((entry) => entry.id === round.lane)
-      const worktree = lane?.worktree
-      if (!lane || !worktree) continue
-      if (lane.state === 'removed') continue
-      let exists = checked.get(worktree.path)
-      if (exists === undefined) {
-        exists = await check(worktree).catch(() => true)
-        checked.set(worktree.path, exists)
-      }
-      if (!exists) missing.add(worktree.path)
-    }
-  }
-  return missing
-}
-
-/** Scans running tasks for local `working`/`picking` rounds whose session or worktree is abandoned. */
-export async function findAbandonedLocalRounds(
-  tasks: Iterable<TaskRecord>,
-  deps: {
-    sessions: RoundSessionReader
-    worktrees: Pick<TaskWorktreeRemoval, 'folderExists'> | null
-    now: () => number
-  },
-): Promise<AbandonedRoundCandidate[]> {
-  const snapshot = [...tasks]
-  const missingWorktrees = await findMissingLaneWorktrees(snapshot, deps.worktrees)
-  const now = deps.now()
-  const out: AbandonedRoundCandidate[] = []
-  for (const task of snapshot) {
-    if (task.status !== 'running' || task.circuitBreaker?.tripped) continue
-    for (const round of task.rounds) {
-      if (round.hostId || round.pausedByCircuitBreaker) continue
-      if (round.state !== 'working' && round.state !== 'picking') continue
-      const lane = task.lanes.find((entry) => entry.id === round.lane)
-      const canInspectSession = deps.sessions.summary !== undefined
-      const sessionExists = !canInspectSession
-        ? true
-        : round.sessionId !== null && deps.sessions.has(round.sessionId)
-      const summary =
-        canInspectSession && sessionExists && round.sessionId
-          ? (deps.sessions.summary!(round.sessionId) ?? null)
-          : null
-      const finding = inspectLocalRoundSession(round, summary, sessionExists, now, {
-        worktreeGone: lane?.state === 'removed',
-        folderMissing: lane?.worktree != null && missingWorktrees.has(lane.worktree.path),
-        onlyFatal: Boolean(round.limited),
-      })
-      if (!finding) continue
-      out.push({
-        taskId: task.id,
-        roundId: round.id,
-        sessionId: round.sessionId,
-        laneId: round.lane,
-        finding,
-      })
-    }
-  }
-  return out
 }
 
 export interface ReconcileRoundHost {
@@ -257,12 +177,12 @@ export function applyStepSessionRemovedOrArchived(
   return changed || kind === 'gone'
 }
 
-/** Evaluates a local `working`/`picking` round on boot; returns true if already settled as abandoned. */
-export function reconcileBootLocalRound(
+/** Inspects the current session even when an earlier disk check prompted this call. */
+export function reconcileLocalRound(
   host: ReconcileRoundHost,
   task: TaskRecord,
   round: RoundRecord,
-  deps: { sessions: RoundSessionReader; missingWorktrees: ReadonlySet<string> },
+  deps: { sessions: RoundSessionReader; folderMissing?: boolean },
 ): boolean {
   if (round.hostId) return false
   const lane = task.lanes.find((entry) => entry.id === round.lane)
@@ -270,52 +190,111 @@ export function reconcileBootLocalRound(
   const sessionExists = !canInspectSession
     ? true
     : round.sessionId !== null && deps.sessions.has(round.sessionId)
+  // A temporarily unreadable record still belongs to the step.
+  if (!sessionExists && round.sessionId && deps.sessions.mayBeDamaged?.(round.sessionId)) {
+    return false
+  }
   const summary =
     canInspectSession && sessionExists && round.sessionId
       ? (deps.sessions.summary!(round.sessionId) ?? null)
       : null
   const finding = inspectLocalRoundSession(round, summary, sessionExists, host.now(), {
     worktreeGone: lane?.state === 'removed',
-    folderMissing: lane?.worktree != null && deps.missingWorktrees.has(lane.worktree.path),
+    folderMissing: deps.folderMissing === true,
     onlyFatal: Boolean(round.limited),
   })
   if (!finding) return false
   return applyAbandonedLocalRound(host, task, round, finding)
 }
 
-/** Runs an out-of-lock scan and settles any abandoned local rounds under `locked`. */
-export async function reconcileAbandonedRoundsInEngine(engine: {
-  closed: boolean
+interface ReconcileEngine {
+  signal: AbortSignal
   tasks: ReadonlyMap<string, TaskRecord>
   sessions: RoundSessionReader
   worktrees: Pick<TaskWorktreeRemoval, 'folderExists'> | null
   host: ReconcileRoundHost
   locked<T>(fn: () => T | Promise<T>): Promise<T>
-  roundOf(taskId: string, roundId: string): { task: TaskRecord; round: RoundRecord } | null
   save(task: TaskRecord): void
   pump(): void
-}): Promise<boolean> {
-  if (engine.closed) return false
-  const candidates = await findAbandonedLocalRounds(engine.tasks.values(), {
-    sessions: engine.sessions,
-    worktrees: engine.worktrees,
-    now: () => engine.host.now(),
-  })
-  if (engine.closed || candidates.length === 0) return false
-  return engine.locked(() => {
-    if (engine.closed) return false
-    const touched = new Set<TaskRecord>()
-    for (const item of candidates) {
-      const found = engine.roundOf(item.taskId, item.roundId)
-      if (!found || found.round.sessionId !== item.sessionId) continue
-      if (applyAbandonedLocalRound(engine.host, found.task, found.round, item.finding)) {
-        touched.add(found.task)
+  warn(message: string): void
+}
+
+interface WorktreeCheck {
+  worktree: WorktreeRecord
+  targets: {
+    task: TaskRecord
+    round: RoundRecord
+    sessionId: string | null
+    lane: string
+    state: RoundRecord['state']
+  }[]
+}
+
+/** Reconcile session changes immediately. Slow volumes share one background check per path. */
+export class AbandonedRoundChecks {
+  private readonly pending = new Set<string>()
+  private readonly limit = limiter(4)
+
+  async reconcile(engine: ReconcileEngine): Promise<void> {
+    const check = engine.worktrees?.folderExists
+    const checks = await engine.locked(() => {
+      const paths = new Map<string, WorktreeCheck>()
+      if (engine.signal.aborted) return paths
+      const touched = new Set<TaskRecord>()
+      for (const task of engine.tasks.values()) {
+        if (task.status !== 'running' || task.circuitBreaker?.tripped) continue
+        for (const round of task.rounds) {
+          if (round.hostId || round.pausedByCircuitBreaker) continue
+          if (round.state !== 'working' && round.state !== 'picking') continue
+          if (reconcileLocalRound(engine.host, task, round, engine)) {
+            touched.add(task)
+            continue
+          }
+          if (!check) continue
+          const { sessionId, lane, state } = round
+          const worktree = task.lanes.find((entry) => entry.id === lane)?.worktree
+          if (!worktree || this.pending.has(worktree.path)) continue
+          const group: WorktreeCheck = paths.get(worktree.path) ?? {
+            worktree: { ...worktree },
+            targets: [],
+          }
+          group.targets.push({ task, round, sessionId, lane, state })
+          paths.set(worktree.path, group)
+        }
       }
+      for (const task of touched) engine.save(task)
+      if (touched.size) engine.pump()
+      return paths
+    })
+    if (!check || engine.signal.aborted) return
+    for (const [path, { worktree, targets }] of checks) {
+      if (this.pending.has(path)) continue
+      this.pending.add(path)
+      const probe = this.limit(async () => {
+        if (engine.signal.aborted) return
+        const exists = await check(worktree).catch(() => true)
+        if (exists || engine.signal.aborted) return
+        await engine.locked(() => {
+          if (engine.signal.aborted) return
+          const touched = new Set<TaskRecord>()
+          for (const { task, round, sessionId, lane, state } of targets) {
+            if (engine.tasks.get(task.id) !== task || !task.rounds.includes(round)) continue
+            if (round.sessionId !== sessionId || round.lane !== lane || round.state !== state) {
+              continue
+            }
+            if (task.lanes.find((entry) => entry.id === lane)?.worktree?.path !== path) continue
+            const deps = { sessions: engine.sessions, folderMissing: true }
+            if (reconcileLocalRound(engine.host, task, round, deps)) touched.add(task)
+          }
+          for (const task of touched) engine.save(task)
+          if (touched.size) engine.pump()
+        })
+      })
+      void probe
+        .catch((error: unknown) => engine.warn(`Could not check a step worktree: ${String(error)}`))
+        .finally(() => this.pending.delete(path))
     }
-    for (const task of touched) engine.save(task)
-    if (touched.size > 0) engine.pump()
-    return touched.size > 0
-  })
+  }
 }
 
 /** Restores a stuck round back into an active state and clears its frozen `endedAt` timestamp. */

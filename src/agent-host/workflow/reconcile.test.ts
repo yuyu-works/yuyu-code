@@ -102,6 +102,7 @@ async function createEngineHarness(options?: {
   summaries?: Map<string, SessionSummary>
   liveSessions?: Set<string>
   existingWorktrees?: Set<string>
+  folderExists?: (record: WorktreeRecord) => Promise<boolean>
   onSend?: TaskSessions['send']
   createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
   load?: boolean
@@ -221,7 +222,7 @@ async function createEngineHarness(options?: {
         existingWorktrees.delete(record.path)
         return { removed: true }
       },
-      folderExists: async (record) => existingWorktrees.has(record.path),
+      folderExists: options?.folderExists ?? (async (record) => existingWorktrees.has(record.path)),
     },
     git,
     documents: {
@@ -293,6 +294,7 @@ describe('worktree availability while a step runs', () => {
       })
       h.existingWorktrees.delete(folder)
       await h.engine.reconcileAbandonedRounds()
+      await h.settle()
       h.existingWorktrees.add(folder)
       expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', sessionId: sid })
       expect(h.store.get(task.id)!.lanes[0]!.state).toBe('open')
@@ -313,6 +315,7 @@ describe('worktree availability while a step runs', () => {
     h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
     h.existingWorktrees.delete(folder)
     await h.engine.reconcileAbandonedRounds()
+    await h.settle()
     expect(h.engine.get(task.id).rounds[0]?.state).toBe('stuck')
     h.existingWorktrees.add(folder)
     await h.engine.retry(task.id, 'build', null)
@@ -320,6 +323,91 @@ describe('worktree availability while a step runs', () => {
     const view = h.engine.get(task.id)
     expect(view.worktreePath).toBe(folder)
     expect(view.rounds.at(-1)?.state).toBe('working')
+  })
+})
+
+describe('background worktree reconciliation', () => {
+  it('shares one slow probe without delaying reads of another task', async () => {
+    const gate = Promise.withResolvers<boolean>()
+    let slowPath = ''
+    let probes = 0
+    const h = await createEngineHarness({
+      folderExists: async (record) => {
+        if (record.path !== slowPath) return true
+        probes++
+        return gate.promise
+      },
+    })
+    const slow = await startBuild(h)
+    const other = await startBuild(h)
+    slowPath = slow.lanes[0]!.worktree!.path
+    const seen: string[] = []
+    const read = async () => {
+      await h.engine.syncCircuitBreakers()
+      seen.push(h.engine.get(other.id).id)
+    }
+    const reads = Promise.all([read(), read()])
+    try {
+      await h.settle()
+      expect(seen).toEqual([other.id, other.id])
+      expect(probes).toBe(1)
+    } finally {
+      gate.resolve(true)
+      await reads
+      await h.settle()
+    }
+  })
+
+  it('finishes boot while a worktree probe is still pending', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    h.engine.close()
+    const gate = Promise.withResolvers<boolean>()
+    const again = await createEngineHarness({
+      storeInitial: [task],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      folderExists: () => gate.promise,
+      load: false,
+    })
+    let loaded = false
+    const load = again.engine.load().then(() => {
+      loaded = true
+    })
+    try {
+      await again.settle()
+      expect(loaded).toBe(true)
+    } finally {
+      gate.resolve(true)
+      await load
+      await again.settle()
+    }
+  })
+
+  it('does not apply a delayed disk result to a replacement session', async () => {
+    const gate = Promise.withResolvers<boolean>()
+    const entered = Promise.withResolvers<void>()
+    let slow = false
+    const h = await createEngineHarness({
+      folderExists: async () => {
+        if (!slow) return true
+        entered.resolve()
+        return gate.promise
+      },
+    })
+    const task = await startBuild(h)
+    slow = true
+    const scan = h.engine.reconcileAbandonedRounds()
+    await entered.promise
+    const live = (h.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(task.id)!
+    const summary = h.summaries.get(live.rounds[0]!.sessionId!)!
+    live.rounds[0]!.sessionId = 'replacement'
+    h.sessions.add('replacement')
+    h.summaries.set('replacement', { ...summary, id: 'replacement', status: 'closed' })
+    gate.resolve(false)
+    await scan
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('working')
   })
 })
 

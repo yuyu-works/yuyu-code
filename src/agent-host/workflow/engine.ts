@@ -229,10 +229,9 @@ import {
   type WorktreePathMapping,
 } from './worktree-paths'
 import {
+  AbandonedRoundChecks,
   applyStepSessionRemovedOrArchived,
-  findMissingLaneWorktrees,
-  reconcileAbandonedRoundsInEngine,
-  reconcileBootLocalRound,
+  reconcileLocalRound,
   repairMissingLaneWorktree,
   resumeStuckRoundState,
   type ReconcileRoundHost,
@@ -884,6 +883,7 @@ export class TaskEngine implements TaskSessionHooks {
   private remoteDeferred = false
   private pendingBootRemoteRefresh = false
   private pendingBootReconcile: { taskId: string; roundId: string }[] = []
+  private readonly roundChecks = new AbandonedRoundChecks()
   /**
    * Remote rounds marked stuck because their host was unreachable on boot or could not read their
    * session's record; auto-recovered on reconnect.
@@ -999,10 +999,6 @@ export class TaskEngine implements TaskSessionHooks {
     }
     await this.remoteStops.load()
     this.remoteDeferred = options?.deferRemote === true
-    const missingWorktrees = await findMissingLaneWorktrees(
-      this.tasks.values(),
-      this.deps.worktrees,
-    )
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
       const reconcileHost = this.reconcileHost()
@@ -1057,9 +1053,8 @@ export class TaskEngine implements TaskSessionHooks {
             }
             if (
               !round.hostId &&
-              reconcileBootLocalRound(reconcileHost, task, round, {
+              reconcileLocalRound(reconcileHost, task, round, {
                 sessions: this.deps.sessions,
-                missingWorktrees,
               })
             ) {
               changed = true
@@ -1133,6 +1128,7 @@ export class TaskEngine implements TaskSessionHooks {
     })
     this.pendingBootRemoteRefresh = hasRemoteWork
     this.pendingBootReconcile = toReconcile
+    void this.reconcileAbandonedRounds()
     // Reads the disk, which may be slow, so the start does not wait for it.
     void this.branches.reconcile().catch((error: unknown) => {
       this.deps.log('warn', `Could not check the tasks' worktrees: ${(error as Error).message}`)
@@ -4723,23 +4719,17 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   reconcileAbandonedRounds(): Promise<void> {
-    return reconcileAbandonedRoundsInEngine({
-      closed: this.closed,
+    return this.roundChecks.reconcile({
+      signal: this.closeController.signal,
       tasks: this.tasks,
       sessions: this.deps.sessions,
       worktrees: this.deps.worktrees,
       host: this.reconcileHost(),
       locked: (fn) => this.locked(fn),
-      roundOf: (taskId, roundId) => {
-        const found = this.roundOf(taskId, roundId)
-        const id = found?.round.sessionId
-        // A temporarily unreadable record still belongs to the step.
-        if (id && !this.deps.sessions.has(id) && this.deps.sessions.mayBeDamaged?.(id)) return null
-        return found
-      },
       save: (task) => this.save(task),
       pump: () => this.pump(),
-    }).then(() => undefined)
+      warn: (message) => this.deps.log('warn', message),
+    })
   }
 
   // 跨主机步骤调度与远端会话事件追踪。
@@ -9111,7 +9101,7 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** Settles any overdue duration breakers and abandoned local rounds before returning task snapshots. */
+  /** Settle in-memory changes before reads. A worktree probe can finish after the response. */
   async syncCircuitBreakers(): Promise<void> {
     if (this.closed) return
     await this.reconcileAbandonedRounds()
