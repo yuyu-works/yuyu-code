@@ -152,6 +152,8 @@ class TeamDirectory internal constructor(
                 readRequest(session)
                 if (!isApproved()) return if (session.saved.stops.isEmpty()) TeamTrouble.FAILED else TeamTrouble.STOPPED
             }
+            // The first word of a decline may have come just now, even during withdrawal.
+            if (invite != null && session.request == null) session.saveInvitation(invite)
         }
         return if (isApproved()) null else asking.ask(TeamSession.scope(server.get(), session.id), invite)
     }
@@ -234,7 +236,7 @@ class TeamDirectory internal constructor(
             if (!guarded(session) { clear(session, TeamEnding.REMOVED) }) return@doing TeamTrouble.STORAGE
             session = begin(preview, invited)
         }
-        note(session, invited, taken.isIn)
+        note(session, invited, taken.isIn, taken.proof)
         publish()
         try {
             about(session) { askAnew(it, taken.proof) }?.let { log("Nothing was asked after an invitation was taken up: $it") }
@@ -302,10 +304,23 @@ class TeamDirectory internal constructor(
     }
 
     /** Keeps that the account came to a team with an invitation. */
-    private fun note(session: TeamSession, invited: SavedInvite, isIn: Boolean) {
+    private fun note(session: TeamSession, invited: SavedInvite, isIn: Boolean, proof: InviteProof? = null) {
         session.open(store, account)
-        session.saved = session.saved.copy(invited = invited.copy(isClaimed = true, isPending = !isIn))
-        session.saveState(store, account)
+        val saved = session.saved
+        val retryId = saved.invited?.retryId?.takeIf { saved.view.lastRequest?.reason == RequestEnd.DECLINED }
+        session.saved = saved.copy(invited = invited.copy(isClaimed = true, isPending = !isIn, retryId = retryId))
+        session.saveInvitation(proof)
+    }
+
+    /** Only a receipt for a different invitation ends a retry. The phone still cannot show a scan code. */
+    private fun TeamSession.saveInvitation(proof: InviteProof?) {
+        val invited = saved.invited
+        if (proof != null && invited != null && request == null && saved.view.lastRequest?.reason == RequestEnd.DECLINED &&
+            TeamIds.text(proof.id) != invited.retryId
+        ) {
+            saved = saved.copy(invited = invited.copy(retryId = null), view = saved.view.copy(lastRequest = null))
+        }
+        saveState(store, account)
     }
 
     // Letting others in. [tend] hands them what they lack after that, and [look] shows how things are then.
