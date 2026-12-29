@@ -2108,3 +2108,34 @@ test('a panel link opens just its settings, survives retry and reports a removed
     assert.doesNotMatch(textOn(page), /Linear|Show summary/);
   }
 });
+
+
+test('#2334: ModelProvidersPage returns to list and closes sheets when selected provider disappears on reconnect', async () => {
+  const mac = paired({
+    'providers.list': [PROVIDER],
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'en');
+  page.openDetail(page.providers[0]);
+  page.syncSheetOpen = true;
+  page.addModelSheetOpen = true;
+  page.contextSheetOpen = true;
+  page.removeConfirmOpen = true;
+
+  mac.handlers['providers.list'] = [];
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+
+  assert.equal(page.viewMode, 'list');
+  assert.equal(page.selectedId, '');
+  assert.equal(page.syncSheetOpen, false);
+  assert.equal(page.addModelSheetOpen, false);
+  assert.equal(page.contextSheetOpen, false);
+  assert.equal(page.removeConfirmOpen, false);
+  const pt = parts.providersThemesStrings('en');
+  assert.ok(textOn(page).includes(pt.providersEmptyTitle));
+});
+
