@@ -4,7 +4,7 @@ import * as vault from '../main/ets/state/SshVaultProtocol.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 function host(alias, extra = {}) {
@@ -210,4 +210,91 @@ test('SSH lists every name returned in skipped even when the host changes its ca
   model.toggle(0);
   assert.equal(await model.submit(rpc, () => {}), false);
   assert.deepEqual(model.skipped, [{ alias: 'web', reason: 'invalid' }]);
+});
+
+test('SSH import times out out of sending when importServers stalls before or after write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { SshConfigImport } = load('state/SshConfigImport.ets', {
+    ...kit, ...vault, isUnknownMethodError, HostRequestNotStarted, isUnsentHostRequest,
+  });
+  const candidates = [host('web')];
+  let mode = 'queue';
+  let refreshReplies = false;
+  const expired = [];
+  const client = new HostSessions('host', 'Mac', async (raw, _upload, _rawResp, canSend) => {
+    const req = JSON.parse(raw);
+    const reply = result => client.receive({ id: req.id, type: 'response', result });
+    if (req.method === 'sshVault.discoverConfig') {
+      canSend?.(false, true);
+      reply({ state: 'ok', candidates, nonAsciiHosts: [] });
+      return;
+    }
+    if (req.method === 'sshVault.get') {
+      canSend?.(false, true);
+      if (refreshReplies || mode !== 'stalled-refresh') {
+        reply({ enabled: true, servers: refreshReplies ? [host('web', { id: '1' })] : [], credentials: [] });
+      }
+      return;
+    }
+    if (req.method === 'sshVault.importServers') {
+      if (mode === 'queue') {
+        canSend?.(false, false);
+        return;
+      }
+      canSend?.(false, true);
+      mode = 'stalled-refresh';
+    }
+  }, () => {}, id => expired.push(id));
+  client.setConnected(false);
+  t.after(() => client.close());
+  const rpc = async (method, params) => {
+    const update = await client.call(client.wire.request(method, params ?? {}));
+    return update.result ?? null;
+  };
+  const drain = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const model = new SshConfigImport();
+  await model.load(rpc);
+  model.toggle(0);
+
+  // Case 1: stalled before write -> times out as notSent and keeps selection for retry.
+  let firstDone = false;
+  const first = model.submit(rpc, () => {}).then(v => { firstDone = true; return v; });
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(59999);
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(1);
+  await drain();
+  assert.equal(firstDone, true);
+  assert.equal(await first, false);
+  assert.equal(model.phase, 'ready');
+  assert.equal(model.notSent, true);
+  assert.equal(model.uncertain, false);
+  assert.deepEqual(model.selected, [0]);
+  assert.equal(expired.length, 1);
+
+  // Case 2: stalled after write + stalled refresh -> exits sending/refreshing into refreshFailed and can retry.
+  mode = 'sent';
+  let secondDone = false;
+  const second = model.submit(rpc, () => {}).then(v => { secondDone = true; return v; });
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(60000);
+  await drain();
+  assert.equal(model.uncertain, true);
+  assert.equal(model.phase, 'refreshing');
+  t.mock.timers.tick(60000);
+  await drain();
+  assert.equal(secondDone, true);
+  assert.equal(await second, false);
+  assert.equal(model.phase, 'refreshFailed');
+  assert.equal(model.busy(), false);
+  assert.equal(expired.length, 3);
+
+  refreshReplies = true;
+  assert.equal(await model.retry(rpc, () => {}), false);
+  assert.equal(model.phase, 'ready');
+  assert.equal(model.uncertain, true);
+  assert.ok(model.added(0));
 });

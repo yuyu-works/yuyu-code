@@ -43,6 +43,9 @@ const REQUEST_TIMEOUT_MS: Map<string, number> = new Map<string, number>([
   ['worktrees.retrySetup', 60000],
   ['worktrees.skipSetup', 60000],
   ['roles.*', 60000],
+  ['sshVault.discoverConfig', 60000],
+  ['sshVault.get', 60000],
+  ['sshVault.importServers', 60000],
 ]);
 
 /** The answers given on this phone, on any page and to any computer. */
