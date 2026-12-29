@@ -99,6 +99,7 @@ export interface InstanceRegistrySnapshot {
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
   pendingRemovals?: string[];
+  removalInstallations?: Record<string, string>;
 }
 
 export type OriginParseError =
@@ -199,6 +200,7 @@ interface SerializedInstanceRegistry {
   managedOrigin?: string | null;
   instances: SavedInstanceRecord[];
   pendingRemovals?: string[];
+  removalInstallations?: Record<string, string>;
 }
 
 export interface InstanceSwitchTransition {
@@ -1135,6 +1137,7 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
 export class InstanceRegistry {
   private instances: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
   private readonly removed = new Set<string>();
+  private readonly removalOwners = new Map<string, string>();
   private activeId: string = OFFICIAL_INSTANCE_ID;
   private managedInstanceId: string | null = null;
   private managedOrigin: string | null = null;
@@ -1170,16 +1173,26 @@ export class InstanceRegistry {
       managedOrigin: this.managedOrigin,
       instances: list,
       pendingRemovals: this.pendingRemovals(),
+      removalInstallations: this.removalInstallations(),
     };
   }
 
   /** Only an explicit removal can authorize cleanup. A hidden server still owns its files. */
-  pendingRemovals(): string[] {
-    return Array.from(this.removed);
+  pendingRemovals(record?: SavedInstanceRecord): string[] {
+    if (record === undefined) return Array.from(this.removed);
+    return Array.from(this.removed).filter((scope: string): boolean =>
+      scope === record.id || this.removalOwners.get(scope) === record.instanceId);
+  }
+
+  private removalInstallations(): Record<string, string> {
+    const owners: Record<string, string> = {};
+    for (const [scope, installation] of this.removalOwners) owners[scope] = installation;
+    return owners;
   }
 
   finishRemoval(scope: string): void {
     this.removed.delete(scope);
+    this.removalOwners.delete(scope);
   }
 
   activeInstance(): SavedInstanceRecord {
@@ -1277,18 +1290,18 @@ export class InstanceRegistry {
     return !this.isManagedLocked() || this.matchesManagedLock(target);
   }
 
-  canRemove(id: string): boolean {
-    if (id === OFFICIAL_INSTANCE_ID) {
-      return false;
-    }
+  /** Each verified address has its own vault, even when several belong to the same installation. */
+  installationScopes(id: string): string[] {
     const target = this.findById(id);
-    if (target === null) {
-      return false;
-    }
-    if (this.isManagedLocked() && this.matchesManagedLock(target)) {
-      return false;
-    }
-    return true;
+    if (target === null || target.mode !== 'self-hosted') return [];
+    return this.instances.filter((item: SavedInstanceRecord): boolean =>
+      item.mode === 'self-hosted' && item.instanceId === target.instanceId).map(storageScopeKeyForInstance);
+  }
+
+  canRemove(id: string): boolean {
+    const scopes = this.installationScopes(id);
+    return scopes.length > 0 && (!this.isManagedLocked() || !this.instances.some((item: SavedInstanceRecord): boolean =>
+      scopes.includes(item.id) && this.matchesManagedLock(item)));
   }
 
   /**
@@ -1305,7 +1318,7 @@ export class InstanceRegistry {
       return { ok: false, error: 'managed_locked' };
     }
     // A confirmation page can predate the removal or a previous cleanup attempt.
-    if (this.removed.has(storageScopeKeyForInstance(record))) {
+    if (this.pendingRemovals(record).length > 0) {
       return { ok: false, error: 'cleanup_pending' };
     }
     let existingByOriginIdx = -1;
@@ -1391,15 +1404,20 @@ export class InstanceRegistry {
       return { removed: false, removedScope: '', transition: null };
     }
     const removedScope = storageScopeKeyForInstance(target);
-    const wasActive = this.activeId === id;
+    const scopes = this.installationScopes(id);
+    const wasActive = scopes.includes(this.activeId);
+    const previousId = this.activeId;
     const nextList: SavedInstanceRecord[] = [];
     for (let i = 0; i < this.instances.length; i++) {
-      if (this.instances[i].id !== id) {
+      if (!scopes.includes(this.instances[i].id)) {
         nextList.push(this.instances[i]);
       }
     }
     this.instances = nextList;
-    this.removed.add(removedScope);
+    for (const scope of scopes) {
+      this.removed.add(scope);
+      this.removalOwners.set(scope, target.instanceId);
+    }
     if (wasActive) {
       this.activeId = OFFICIAL_INSTANCE_ID;
       const official = this.activeInstance();
@@ -1409,9 +1427,9 @@ export class InstanceRegistry {
         transition: {
           ok: true,
           error: '',
-          previousId: target.id,
+          previousId,
           nextId: official.id,
-          previousScope: removedScope,
+          previousScope: previousId,
           nextScope: storageScopeKeyForInstance(official),
         },
       };
@@ -1462,6 +1480,7 @@ export class InstanceRegistry {
       instances: this.instances,
     };
     if (this.removed.size > 0) payload.pendingRemovals = this.pendingRemovals();
+    if (this.removalOwners.size > 0) payload.removalInstallations = this.removalInstallations();
     return JSON.stringify(payload);
   }
 
@@ -1548,14 +1567,32 @@ export class InstanceRegistry {
     }
 
     const pending: string[] = [];
+    let unreadable = false;
     const removed = parsed['pendingRemovals'];
     if (removed !== undefined) {
       if (!Array.isArray(removed)) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
       for (let i = 0; i < removed.length; i++) {
         const scope = removed[i] as Object;
         // A malformed record or an older registry may also name a saved or managed server.
-        if (typeof scope !== 'string' || !/^inst_[0-9a-f]{24}$/.test(scope)) continue;
-        if (!savedIds.has(scope)) pending.push(scope);
+        if (typeof scope !== 'string' || !/^inst_[0-9a-f]{24}$/.test(scope) || savedIds.has(scope)) {
+          unreadable = true;
+          continue;
+        }
+        pending.push(scope);
+      }
+    }
+    // Earlier releases only stored individual scopes. Never discard a damaged list or its address bindings.
+    const owners: Record<string, string> = {};
+    if (parsed['removalInstallations'] !== undefined) {
+      const raw = asObj(parsed['removalInstallations']);
+      if (raw === null) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      for (const scope of Object.keys(raw)) {
+        const owner = raw[scope];
+        if (!pending.includes(scope) || typeof owner !== 'string' || !UUID_RE.test(owner)) {
+          unreadable = true;
+          continue;
+        }
+        owners[scope] = owner;
       }
     }
     const loaded: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
@@ -1567,9 +1604,11 @@ export class InstanceRegistry {
       managedInstanceId: rawManaged && rawManaged.length > 0 ? rawManaged : null,
       managedOrigin: rawManagedOrigin && rawManagedOrigin.length > 0 ? rawManagedOrigin : null,
       instances: loaded,
-      pendingRemovals: pending,
+      pendingRemovals: unreadable ? [] : pending,
+      removalInstallations: owners,
     });
 
+    if (unreadable) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
     if (this.recoveryPending || (rawActive !== OFFICIAL_INSTANCE_ID && this.activeId !== rawActive)) {
       return { ok: false, error: 'active_instance_lost', lostActiveId: rawActive };
     }
@@ -1592,8 +1631,12 @@ export class InstanceRegistry {
     }
     this.instances = next;
     this.removed.clear();
+    this.removalOwners.clear();
     for (const scope of snap.pendingRemovals ?? []) {
-      if (/^inst_[0-9a-f]{24}$/.test(scope) && this.findById(scope) === null) this.removed.add(scope);
+      if (!/^inst_[0-9a-f]{24}$/.test(scope) || this.findById(scope) !== null) continue;
+      this.removed.add(scope);
+      const owner = snap.removalInstallations?.[scope];
+      if (owner !== undefined) this.removalOwners.set(scope, owner);
     }
     let restoredOrigin: string | null = null;
     if (snap.managedOrigin !== undefined && snap.managedOrigin !== null && snap.managedOrigin.trim().length > 0) {

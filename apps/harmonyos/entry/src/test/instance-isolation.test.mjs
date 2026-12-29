@@ -1086,6 +1086,7 @@ function createWiredInstances(TEAM_INSTANCES = true) {
       getPreferencesSync: () => {
         if (wired.prefsUnreadable) throw new Error('unreadable');
         return {
+          hasSync: (k) => wired.prefs.has(k),
           getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
           putSync: (k, v) => { wired.prefs.set(k, v); },
           flush: async () => {},
@@ -1788,6 +1789,101 @@ test('a persisted removal cannot be undone by a switch during revocation or a fa
   assert.deepEqual(saved().pendingRemovals ?? [], []);
 });
 
+test('a cold start cannot overwrite an unreadable removal list and retries it once readable', async (t) => {
+  const { wired, dir, store, company, probe } = await wiredWithCompany(t, 'yuyu-remove-read-');
+  wired.probeQueue.push(() => probe);
+  const stale = await store.probeCompanyServer(COMPANY_A_ORIGIN);
+  store.onServerRemoved = async () => { throw new Error('busy'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  const saved = wired.prefs.get('registryJson');
+  assert.deepEqual(JSON.parse(saved).pendingRemovals, [company.id]);
+  for (const raw of [saved.slice(0, -2), false, JSON.stringify({ ...JSON.parse(saved), pendingRemovals: {} }),
+    JSON.stringify({ ...JSON.parse(saved), pendingRemovals: [company.id, 123] })]) {
+    wired.prefs.set('registryJson', raw);
+    const damaged = restart(wired, dir);
+    damaged.markServerChosen();
+    assert.equal(damaged.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+    assert.equal(damaged.confirmAndSelectCompanyServer(stale, probe.certificate.fingerprintSha256).ok, false);
+    assert.equal((await damaged.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'cleanup_pending');
+    await damaged.retryRemovals();
+    assert.equal(wired.prefs.get('registryJson'), raw);
+  }
+  wired.prefs.set('registryJson', saved);
+  wired.prefsUnreadable = true;
+  const again = restart(wired, dir);
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  wired.prefsUnreadable = false;
+  const cleared = [];
+  let locked = true;
+  again.onServerRemoved = async (scope) => {
+    cleared.push(scope);
+    if (locked) throw new Error('busy');
+  };
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [company.id]);
+  assert.equal(again.confirmAndSelectCompanyServer(stale, probe.certificate.fingerprintSha256).ok, false);
+  wired.probeQueue.push(() => probe);
+  assert.equal((await again.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'cleanup_pending');
+  locked = false;
+  assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
+  assert.deepEqual(cleared, [company.id, company.id]);
+});
+
+test('removing one installation clears all its addresses before reuse while keeping code and other accounts', async (t) => {
+  const { wired, dir, store, company, probe } = await wiredWithCompany(t, 'yuyu-remove-moved-');
+  const movedOrigin = 'https://moved.shanque.example';
+  const movedProbe = await companyProbe(dir, 'moved', movedOrigin, COMPANY_A_ID);
+  const moved = await addCompany(wired, store, movedProbe, movedOrigin);
+  const otherProbe = await companyProbe(dir, 'unrelated', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const other = await addCompany(wired, store, otherProbe, COMPANY_B_ORIGIN);
+  const current = restart(wired, dir);
+  assert.equal(current.switchInstance(company.id).ok, true);
+  const leaving = [];
+  const removed = [];
+  current.onServerLeaving = async (scope) => { leaving.push(scope); };
+  current.onServerRemoved = async (scope) => {
+    removed.push(scope);
+    if (scope === company.id) throw new Error('still busy');
+  };
+  const folder = (id) => join(dir, 'instances', id);
+  for (const id of [company.id, moved.id, other.id]) {
+    fs.mkdirSync(join(folder(id), 'checkout'), { recursive: true });
+    fs.writeFileSync(join(folder(id), 'checkout', 'main.ts'), id);
+    fs.writeFileSync(join(folder(id), 'account-v1.sealed.tmp'), id);
+  }
+  assert.equal(await current.removeCompanyServer(moved.id), true);
+  assert.deepEqual([...leaving], [company.id]);
+  assert.deepEqual(new Set(removed), new Set([company.id, moved.id]));
+  assert.deepEqual(current.listInstances().map((item) => item.id), [kit.OFFICIAL_INSTANCE_ID, other.id]);
+  assert.equal(current.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [company.id]);
+  for (const id of [company.id, moved.id, other.id]) {
+    assert.equal(fs.readFileSync(join(folder(id), 'checkout', 'main.ts'), 'utf8'), id);
+    assert.equal(fs.existsSync(join(folder(id), 'account-v1.sealed.tmp')), id === other.id);
+  }
+  const again = restart(wired, dir);
+  let locked = true;
+  again.onServerRemoved = async (scope) => {
+    removed.push(scope);
+    if (locked) throw new Error('still busy');
+  };
+  wired.probeQueue.push(() => movedProbe);
+  assert.equal((await again.probeCompanyServer(movedOrigin)).error, 'cleanup_pending');
+  locked = false;
+  assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
+  assert.deepEqual(removed.slice(2), [company.id, company.id]);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('a managed address protects its installation even when another address is removable by itself', async (t) => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-managed-');
+  const origin = 'https://moved.shanque.example';
+  const moved = await addCompany(wired, store, await companyProbe(dir, 'moved', origin, COMPANY_A_ID), origin);
+  assert.equal(store.registry.setManagedLock(null, moved.origin), true);
+  assert.equal(await store.removeCompanyServer(company.id), false);
+  assert.equal(store.listInstances().length, 3);
+});
+
 test('a saved server hidden by policy and the personal service never authorize cleanup', async (t) => {
   const { wired, dir, company } = await wiredWithCompany(t, 'yuyu-remove-hidden-');
   const saved = JSON.parse(wired.prefs.get('registryJson'));
@@ -1882,6 +1978,8 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-teams-off-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const wired = createWiredInstances(false);
+  const old = '{"version":1,"pendingRemovals":["inst_aaaaaaaaaaaaaaaaaaaaaaaa"]}';
+  wired.prefs.set('registryJson', old);
   const store = new wired.InstanceStore();
   store.initialize({}, dir, null);
   wired.account.initializeAccount(dir);
@@ -1895,6 +1993,10 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   assert.equal(session.state.status, 'signedIn');
   // Going back to the computers is about servers as well, and works without teams.
   assert.equal(teams.backToMyComputers(), true);
+  await store.retryRemovals();
+  assert.deepEqual([...wired.prefs], [['registryJson', old]]);
+  assert.deepEqual(wired.pinnedRequests, []);
+  assert.equal(store.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
   assert.deepEqual([teams.desk, wired.hostedRequests.filter(aboutTeams), steps, [...teams.told]], [null, [], [], []]);
 });
 
