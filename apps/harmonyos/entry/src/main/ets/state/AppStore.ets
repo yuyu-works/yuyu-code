@@ -13780,7 +13780,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.deviceCache?.selectUsageOwner?.(this.workflowOwner());
     }
     return this.subscriptionInbox?.selectOwner(
-      shareAccountOf(accountSession.state).known ? this.workflowOwner() : undefined) ?? false;
+      shareAccountOf(accountSession.state).known ? this.workflowOwner() : undefined, this.hosts.map(h => h.id)) ?? false;
   }
 
   accountChanged(): void {
@@ -13789,10 +13789,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     const changed = account !== this.signedInAccount;
-    const unreadable = accountSession.state.status === 'signedOut' && accountSession.state.error === 'storage';
-    if (changed && this.signedInAccount !== undefined && !unreadable) {
-      this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
-    }
     if (changed) this.signedInAccount = account;
     this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.
@@ -14601,6 +14597,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.refreshHostPlugins(hostId);
     }
     if (visibleNotificationHost && update.notificationsState !== undefined) {
+      // Older releases stored the preference before they could send reminders.
+      // Hide it from both individual switches and the choices copied between computers.
+      if (update.notificationsState.choices.subscriptionExpiry !== undefined && this.predatesExpiryNotices(hostId)) {
+        update.notificationsState.choices.subscriptionExpiry = undefined;
+      }
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       const replay = this.subscriptionInbox?.confirmed(hostId, update.ack?.requestId);
       if (replay) this.publishHostEvent(hostId, replay);
@@ -20101,6 +20102,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Per-host Notification Choices
+  private predatesExpiryNotices(hostId: string): boolean {
+    // Development builds (0.0.0) and unversioned hosts can advertise the choice themselves.
+    const match = /^v?0\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$/i.exec(this.hostVersionKey(hostId));
+    if (!match) return false;
+    const minor = Number(match[1]);
+    const patch = Number(match[2]);
+    return (minor > 0 || patch > 0) && (minor < 2 || (minor === 2 && patch < 18));
+  }
+
   private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
     const client = this.clients.get(hostId);
     return allowsNotificationKind(this.hostNotificationsByHost[hostId]?.choices, kind, SUBSCRIPTION_DATES,
@@ -20192,6 +20202,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
     source: 'settings' | 'pairing' = 'settings',
   ): Promise<HostNotificationsState | undefined> {
+    if (patch.subscriptionExpiry !== undefined && (!SUBSCRIPTION_DATES || this.predatesExpiryNotices(hostId) ||
+      this.hostNotificationsByHost[hostId]?.choices.subscriptionExpiry === undefined)) return undefined;
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
     const key = hostId + '/notifications';

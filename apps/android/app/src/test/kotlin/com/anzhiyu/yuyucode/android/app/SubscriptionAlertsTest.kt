@@ -35,6 +35,15 @@ class SubscriptionAlertsTest {
         """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
            "key":"05665aa0d3cd7e41c1174681f424e0ac","title":"","body":"","items":[]}}""",
     ).jsonObject
+    private val batch = YuyuJson.parseToJsonElement(
+        """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
+           "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
+           "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
+           "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
+                    {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                     "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
+           "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
+    )
     private val first = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = ByteArray(32) { 2 })
     private val second = KnownHost("Studio", ByteArray(32) { 3 }, signingKey = ByteArray(32) { 4 })
     private val paired = PushHosts.fromKnownHosts(listOf(first, second))
@@ -182,7 +191,7 @@ class SubscriptionAlertsTest {
     fun `a quiet sighting renews only that item once a day and keeps its original computer`() = runBlocking {
         val original = restart()
         original.receive(first.id, stopped, { choices }) { paired }
-        original.receive(first.id, reminder(7), { choices }) { paired }
+        original.receive(first.id, batch, { choices }) { paired }
         today += 13
         original.receive(second.id, presence(false), { choices.copy(onlyAway = true) }) { paired }
         assertEquals(3, receiptWrites)
@@ -374,16 +383,6 @@ class SubscriptionAlertsTest {
         assertNull(alerts.target(tap, paired))
     }
 
-    private val batch = YuyuJson.parseToJsonElement(
-        """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
-           "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
-           "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
-           "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
-                    {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
-                     "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
-           "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
-    )
-
     @Test
     fun `a paired batch renews existing keys before disconnect without claiming the new one`() = runBlocking {
         restart().receive(first.id, stopped, { choices }) { paired }
@@ -456,6 +455,25 @@ class SubscriptionAlertsTest {
         alerts.receive(second.id, stopped, { choices }) { paired }
         assertEquals(first.id, actions.single().first)
         assertNull(requireNotNull(actions.single().second).notice.agentId)
+    }
+
+    @Test
+    fun `renewing the stopped account withdraws the batch without alerting again for the remaining account`() = runBlocking {
+        val soon = YuyuJson.parseToJsonElement(
+            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
+               "key":"fcaede3c79b0bcf9f50a755c2b0e4918","agentId":"claude-code",
+               "title":"An agent expires in 5 days","body":"The subscription ends on January 2.",
+               "items":[{"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}]}}""",
+        )
+        repeat(2) { alerts.receive(first.id, batch, { choices }) { paired } }
+        val shown = requireNotNull(actions.single().second)
+        assertTrue(shown.immediate)
+        assertEquals(first.id, alerts.target(shown.notice, paired))
+
+        repeat(2) { alerts.receive(first.id, soon, { choices }) { paired } }
+        assertEquals(listOf(first.id to shown, first.id to null), actions)
+        assertNull(alerts.target(shown.notice, paired))
     }
 
     @Test

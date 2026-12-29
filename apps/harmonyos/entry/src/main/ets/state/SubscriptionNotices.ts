@@ -69,7 +69,7 @@ interface WaitingSubscription {
 }
 
 export interface SubscriptionDelivery {
-  selectSubscriptionOwner(owner: string): void;
+  selectSubscriptionOwner(owner: string, hosts?: string[]): void;
   observeSubscriptions(keys?: Set<string>): void;
   forgetSubscriptions(hostId?: string, hosts?: string[]): void;
 }
@@ -86,11 +86,11 @@ export class SubscriptionInbox {
     this.delivery = delivery;
   }
 
-  selectOwner(owner?: string): boolean {
+  selectOwner(owner?: string, hosts?: string[]): boolean {
     const pending = this.readingOwner;
     this.readingOwner = owner === undefined;
     if (owner === undefined) return false;
-    this.delivery.selectSubscriptionOwner(owner);
+    this.delivery.selectSubscriptionOwner(owner, hosts);
     for (const id of this.removed) this.delivery.forgetSubscriptions(id);
     this.removed.clear();
     return pending;
@@ -203,6 +203,10 @@ export class SubscriptionReceipts {
     if (this.delivered.size > RECEIPT_LIMIT) {
       for (const key of Array.from(this.delivered.keys()).slice(0, -RECEIPT_LIMIT)) this.delivered.delete(key);
     }
+  }
+
+  senders(): Set<string> {
+    return new Set<string>(Array.from(this.delivered.values()).map((receipt: SubscriptionReceipt) => receipt.sender));
   }
 
   forget(sender?: string): void {

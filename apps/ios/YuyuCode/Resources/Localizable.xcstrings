@@ -116406,6 +116406,16 @@
           }
         }
       }
+    },
+    "Offline · Last read %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已离线 · 上次读取 %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

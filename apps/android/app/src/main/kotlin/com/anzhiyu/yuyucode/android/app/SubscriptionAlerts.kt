@@ -39,6 +39,7 @@ internal class SubscriptionAlerts(
     private var login: SubscriptionLogin? = null
     private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
     private val pending = mutableMapOf<String, Any>()
+    private val shown = mutableMapOf<String, Set<String>>()
     private var pendingRestore = restoredSeen
     private var receiptScope = ""
     private val seen = linkedMapOf<String, Receipt>()
@@ -101,6 +102,7 @@ internal class SubscriptionAlerts(
     fun clear() {
         pending.clear()
         pendingRestore = null
+        shown.clear()
         seen.clear()
         persistReceipts()
         val hosts = issued.keys
@@ -115,6 +117,7 @@ internal class SubscriptionAlerts(
     }
 
     private fun withdraw(hostId: String) {
+        shown.remove(hostId)
         if (hostId in issued) remember(issued - hostId)
         update(hostId, null)
     }
@@ -205,10 +208,15 @@ internal class SubscriptionAlerts(
 
         // The first preferences read may also have supplied the signing key.
         if (!verified) observeReceipts(keys)
-        val remaining = keys.count { it !in seen }
+        // A renewal can shrink a batch to accounts already reported. Remove the
+        // stale notification even if deduplication suppresses its replacement.
+        val active = keys.toSet()
+        if (shown[hostId]?.any { it !in active } == true) withdraw(hostId)
+        val fresh = active - seen.keys
+        val remaining = fresh.size
         if (remaining == 0) return
         val mixed = remaining < keys.size
-        val newStop = mixed && items.indices.any { keys[it] !in seen && items[it].obj("soon") == null }
+        val newStop = mixed && items.indices.any { keys[it] in fresh && items[it].obj("soon") == null }
         val displayLevel = if (!mixed) level else if (newStop) "stopped" else "soon"
 
         // The live event has no canonical account binding. Its tap opens this computer's Usage page.
@@ -226,9 +234,10 @@ internal class SubscriptionAlerts(
         val away = notice["away"] == JsonPrimitive(true)
         val alert = PushPresentation.subscription(content, prefs, away) ?: return
         if (!update(hostId, alert)) return
+        shown[hostId] = fresh
         remember(issued + (hostId to content.tag))
         val receipt = Receipt(hostId, epochDay())
-        for (item in keys) seen.putIfAbsent(item, receipt)
+        for (item in fresh) seen[item] = receipt
         trimReceipts()
         persistReceipts()
     }

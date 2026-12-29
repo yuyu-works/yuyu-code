@@ -61,7 +61,7 @@ async function readAll(url, onText) {
 }
 ```
 
-It takes the options of `network.fetch`, with a `body` of about 1 MB and a `timeoutMs` that counts for the headers alone: 60,000 by default, 300,000 at most. The body may then take as long as it likes, and may be as large as it likes.
+It takes the options of `network.fetch`, with a `body` of at most 1,000,000 bytes (a kept file as large as it is) and a `timeoutMs` that counts for the headers alone: 60,000 by default, 300,000 at most. The body may then take as long as it likes, and may be as large as it likes.
 
 `network.read(handle, { encoding })` gives `{ data, done }`.
 

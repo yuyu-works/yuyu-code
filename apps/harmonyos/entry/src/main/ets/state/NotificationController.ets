@@ -191,6 +191,7 @@ class NotificationController implements SubscriptionDelivery {
   private expiryEvents?: SubscriptionReceipts;
   private expiryInbox?: SubscriptionInbox;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
+  private shownExpiry: Map<number, string[]> = new Map();
   private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
@@ -718,12 +719,12 @@ class NotificationController implements SubscriptionDelivery {
     return this.expiryInbox;
   }
 
-  selectSubscriptionOwner(owner: string): void {
+  selectSubscriptionOwner(owner: string, hosts?: string[]): void {
     const fingerprint = this.subscriptionFingerprint(owner);
     if (this.expiryEvents?.owner === fingerprint) return;
     if (this.expiryEvents) {
-      this.pendingExpiry.clear();
       this.expiryInbox?.disconnect();
+      this.forgetSubscriptions(undefined, hosts);
     }
     const saved = this.readText(KEY_EXPIRY);
     this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
@@ -752,14 +753,30 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
-    for (const host of hostId === undefined ? hosts : [hostId]) {
-      const id = stableNotificationId('subscription/' + host);
-      this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
+    const receipts = this.subscriptionReceipts();
+    const ids: Set<number> = new Set();
+    if (hostId !== undefined) {
+      ids.add(stableNotificationId('subscription/' + hostId));
+    } else {
+      // Receipts can outlive the process that displayed a notification.
+      const senders = receipts.senders();
+      for (const host of hosts) {
+        if (senders.has(this.subscriptionFingerprint(host))) ids.add(stableNotificationId('subscription/' + host));
+      }
     }
+    // An in-flight publish can add a displayed id before this turn in the queue.
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      if (hostId === undefined) {
+        for (const id of this.shownExpiry.keys()) ids.add(id);
+      }
+      for (const id of ids) {
+        this.shownExpiry.delete(id);
+        await this.cancelById(id);
+      }
+    });
     for (const pending of this.pendingExpiry) {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
     }
-    const receipts = this.subscriptionReceipts();
     receipts.forget(hostId === undefined ? undefined : this.subscriptionFingerprint(hostId));
     this.writeText(KEY_EXPIRY, receipts.encode());
   }
@@ -778,11 +795,16 @@ class NotificationController implements SubscriptionDelivery {
             this.pendingExpiry.delete(pending);
           }
         }
-      }
-      if (active?.size === 0) {
-        // Cancel after any publish already handed to the system, before a replacement can post.
-        this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
-        return false;
+        // Check after an in-flight publish. A smaller set may be entirely deduplicated,
+        // leaving no replacement for a notification that still lists a renewed account.
+        this.expirySync = this.expirySync.then(async (): Promise<void> => {
+          const shown = this.shownExpiry.get(id);
+          if (active.size === 0 || shown?.some((key: string): boolean => !active.has(key))) {
+            this.shownExpiry.delete(id);
+            await this.cancelById(id);
+          }
+        });
+        if (active.size === 0) return false;
       }
       if (!this.enabled || this.expiryInbox?.readingOwner) return false;
       const seen = this.subscriptionReceipts().seen();
@@ -823,6 +845,7 @@ class NotificationController implements SubscriptionDelivery {
       if (!current()) return;
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (sent) this.shownExpiry.set(id, notice.keys);
       if (!this.pendingExpiry.delete(notice) || !sent) return;
       const receipts = this.subscriptionReceipts();
       receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));

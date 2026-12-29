@@ -477,7 +477,7 @@ function liveConnection(t, dates = true) {
   store.connections.set('one', link);
   const connect = async ({ resumed = link.connectionGeneration > 0, route = 'direct' } = {}) => {
     link.connectionGeneration++;
-    store.connected({ id: 'one', name: 'Studio', version: '0.1.70', platform: 'darwin', route, addresses: [] },
+    store.connected({ id: 'one', name: 'Studio', version: '0.2.18', platform: 'darwin', route, addresses: [] },
       resumed, 'phone');
     await tick();
     assert.equal(requests.length, dates ? 1 : 0);
@@ -798,6 +798,51 @@ test('withdrawal while creating a tap releases only that computer’s pending su
   assert.equal(send(expired), false);
 });
 
+test('changing the notification owner retires displayed and pending alerts without muting the new login', async () => {
+  const phone = controller({ dates: true });
+  const { app, login } = livePhone(phone, 'first');
+  const send = (host, event) => app.handleHostSoundEvent('host:attention', event, host);
+  assert.equal(send(expiryHost, expired), true);
+  await new Promise(setImmediate);
+  const id = phone.notices[0].id;
+  login('first');
+  assert.equal(send(expiryHost, expired), false);
+  assert.equal(send({ ...expiryHost, hostId: 'two' },
+    { ...expired, key: 'second', items: [{ key: 'second' }] }), true);
+  login('second');
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.cancelled, [id]);
+  assert.equal(phone.notices.length, 1);
+  assert.equal(send(expiryHost, expired), true);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 2);
+});
+
+test('a login change retires an in-flight publish before the new login posts to the same id', async () => {
+  const phone = controller({ dates: true });
+  const { app, login } = livePhone(phone, 'first');
+  const steps = [];
+  let finish;
+  app.publishRequest = async request => {
+    steps.push(['post', request.id]);
+    if (steps.length === 1) await new Promise(resolve => { finish = resolve; });
+    return true;
+  };
+  app.cancelById = async id => { steps.push(['cancel', id]); };
+  const send = () => app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  assert.equal(send(), true);
+  await tick();
+  login('second');
+  assert.equal(send(), true);
+  await tick();
+  const id = steps[0][1];
+  assert.deepEqual(steps, [['post', id]]);
+  finish();
+  await tick();
+  assert.deepEqual(steps, [['post', id], ['cancel', id], ['post', id]]);
+  assert.equal(send(), false);
+});
+
 test('a late tap cannot revive a withdrawn subscription or release its replacement', async () => {
   const phone = controller({ dates: true });
   const app = phone.start();
@@ -832,6 +877,43 @@ test('a newer snapshot can withdraw one member while the mixed alert is waiting'
   assert.equal(send(expired), true);
   await new Promise(setImmediate);
   assert.deepEqual(phone.published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
+});
+
+test('renewing one account retires an already shown mixed alert without sounding again', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const soon = { key: 'second', agentId: 'other', soon: { days: 3 } };
+  const batch = { kind: expired.kind, level: 'stopped', key: 'batch', keys: ['first', 'second'],
+    items: [expired.items[0], soon] };
+  const remaining = { kind: expired.kind, level: 'soon', key: soon.key, agentId: soon.agentId, items: [soon] };
+  const send = async (raw, host = expiryHost) => {
+    app.handleHostSoundEvent('host:attention', raw, host);
+    await new Promise(setImmediate);
+    phone.runTimers();
+  };
+  await send(batch);
+  const original = phone.notices[0];
+  assert.equal(original.content.normal.title, '2 accounts need your attention');
+  assert.deepEqual(phone.published, ['yuyu_sound_basso.wav']);
+  await send(batch);
+  await send(remaining, { ...expiryHost, hostId: 'two' });
+  assert.ok(!phone.cancelled.includes(original.id));
+  assert.equal(phone.notices.length, 1);
+
+  await send(remaining);
+  if (phone.notices.length === 1) {
+    assert.ok(phone.cancelled.includes(original.id), 'the two-account alert is no longer accurate');
+  } else {
+    assert.equal(phone.notices.length, 2);
+    const replacement = phone.notices[1];
+    assert.equal(replacement.id, original.id);
+    assert.notEqual(replacement.content.normal.title, original.content.normal.title);
+    assert.equal(replacement.isAlertOnce, true);
+    assert.ok(!phone.cancelled.includes(original.id));
+  }
+  assert.deepEqual(phone.played, []);
 });
 
 test('withdrawal waits for a publish in flight and runs before a fresh alert', async () => {
