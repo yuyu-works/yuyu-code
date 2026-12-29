@@ -195,6 +195,22 @@ import Testing
     #expect(Threshold.isSupported(hostVersion: nil, reported: .percent(80)))
   }
 
+  @Test(arguments: [
+    ("0.2.17", false, false),
+    ("0.2.18", true, false),
+    ("0.2.19", true, true),
+  ])
+  func showsAgentSettingsForDesktopRelease(version: String, threshold: Bool, quota: Bool) {
+    #expect(YuyuHostVersion.supportsAntigravityThreshold(version, reported: nil) == threshold)
+    #expect(YuyuHostVersion.supportsQuotaPolicy(version, reported: nil) == quota)
+  }
+
+  @Test func reportedAgentSettingsTakePrecedenceOverVersion() {
+    #expect(YuyuHostVersion.supportsAntigravityThreshold(nil, reported: .off))
+    #expect(YuyuHostVersion.supportsQuotaPolicy(nil, reported: true))
+    #expect(!YuyuHostVersion.supportsQuotaPolicy(YuyuHostVersion.SINCE_KETTU_0_1_112, reported: false))
+  }
+
   // MARK: CompactionEntry.trigger decoding
 
   @Test func decodesCompactionEntryTriggerAndOmittedFallback() throws {

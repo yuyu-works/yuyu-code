@@ -1170,7 +1170,7 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
 
   @Test func offersAStuckStepWhatItsReasonTakes() throws {
     #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.18") == .allowSendBack)
-    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.19") == .allowSendBack)
+    #expect(try stuck("send_back_limit").recovery(hostVersion: YuyuHostVersion.SINCE_KETTU_0_1_112) == .allowSendBack)
     #expect(try stuck("paths_outside").recovery(hostVersion: "0.1.100") == nil)
     #expect(try stuck("something_new").recovery(hostVersion: "0.0.0") == nil)
   }

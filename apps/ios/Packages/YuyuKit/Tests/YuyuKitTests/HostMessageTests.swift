@@ -90,7 +90,8 @@ import Testing
     try await inChinese {
       let content = try push(ended)
       let shown = try #require(PushPresentation(content))
-      #expect(shown.title == "Fix login · 已完成")
+      #expect(shown.title == "Fix login")
+      #expect(shown.subtitle == "回合已完成 · Studio")
       #expect(shown.body == "Tests pass.改动了 1,234 个文件。")
 
       let newer = try push(ended.merging(changes: ["bodyTemplate": ["key": "attention.melted"]]))
@@ -100,7 +101,10 @@ import Testing
     }
     try await inEnglish {
       let one: JSONValue = ["key": "attention.withChanges", "params": ["text": "Tests pass.", "count": 1]]
-      let shown = try push(ended.merging(changes: ["bodyTemplate": one]))
+      let content = try push(ended.merging(changes: ["bodyTemplate": one]))
+      let shown = try #require(PushPresentation(content))
+      #expect(shown.title == "Fix login")
+      #expect(shown.subtitle == "Turn finished · Studio")
       #expect(shown.body == "Tests pass. 1 file changed.")
     }
   }

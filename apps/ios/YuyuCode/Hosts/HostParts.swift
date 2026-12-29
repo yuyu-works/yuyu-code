@@ -301,28 +301,16 @@ struct PendingPairingBanner: View {
 }
 
 extension HostModel {
-  // Older Yuyu hosts already send continuesAt but do not implement sessions.planContinue.
   var supportsQuotaPolicy: Bool {
-    admin.settings?.supportsAtLimit ?? supportsNewAgentSettings
-  }
-
-  private var supportsNewAgentSettings: Bool {
-    guard let version = admin.details?.version ?? info.version else { return false }
-    if version == "0.0.0" || version.hasPrefix("0.0.0-") { return true }
-    // compareVersions returns zero for unparseable versions as well as equal ones.
-    return FleetUpdateCoordinator.compareVersions(version, "0.0.0") > 0
-      && FleetUpdateCoordinator.compareVersions(version, "0.2.19") >= 0
+    YuyuHostVersion.supportsQuotaPolicy(
+      admin.details?.version ?? info.version, reported: admin.settings?.supportsAtLimit)
   }
 
   var supportsAntigravityThreshold: Bool {
     guard let settings = admin.settings else { return false }
-    return settings.agents["antigravity"]?.autoCompactThreshold != nil || supportsNewAgentSettings
+    return YuyuHostVersion.supportsAntigravityThreshold(
+      admin.details?.version ?? info.version, reported: settings.agents["antigravity"]?.autoCompactThreshold)
   }
-}
-
-// Legacy upstream views have no account-switch setting on this host.
-extension HostSettings.General {
-  var autoSwitchAccountOnLimit: Bool? { false }
 }
 
 struct QuotaPolicyRow: View {
@@ -373,12 +361,12 @@ private struct QuotaPolicyPage: View {
 
   private func choice(_ wait: Bool, selected: Bool, title: Text, note: Text) -> some View {
     Button {
-      guard !selected else { return }
+      guard !selected, let settings = host.admin.settings, settings.supportsAtLimit else { return }
       saving = true
       Task {
         defer { saving = false }
         do {
-          try await host.admin.update(HostSettingsPatch().continueAfterReset(agentId, wait))
+          try await host.admin.update(settings.quotaPolicyPatch(for: agentId, continueAfterReset: wait))
         } catch {
           failure = error.localizedDescription
         }

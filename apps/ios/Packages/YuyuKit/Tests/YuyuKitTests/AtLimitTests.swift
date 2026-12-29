@@ -56,28 +56,13 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(empty.supportsAtLimit)
 
     var fullObj = baseSettingsObject
-    fullObj["atLimit"] = [
-      "codex": [
-        "mode": "swap",
-        "to": [
-          ["agent": "claude-code~work", "model": "claude-opus-4-6"],
-          ["agent": "antigravity", "model": "gemini-4-neon", "effort": "high"],
-        ],
-      ],
-      "opencode": [
-        "mode": "stop",
-        "to": [],
-      ],
-    ]
+    fullObj["atLimit"] = ["codex": ["mode": "wait"], "opencode": ["mode": "stop"]]
     let full = try JSONValue.object(fullObj).decode(as: HostSettings.self)
     #expect(full.supportsAtLimit)
-    #expect(full.atLimit?["codex"]?.mode == .swap)
-    #expect(full.atLimit?["codex"]?.to.count == 2)
-    #expect(full.atLimit?["codex"]?.to[0] == AtLimitStep(agent: "claude-code~work", model: "claude-opus-4-6"))
-    #expect(
-      full.atLimit?["codex"]?.to[1]
-        == AtLimitStep(agent: "antigravity", model: "gemini-4-neon", effort: "high"))
-    #expect(full.atLimit?["opencode"] == AtLimitRule(mode: .stop, to: []))
+    #expect(full.atLimit?["codex"] == AtLimitRule(mode: .wait))
+    #expect(full.atLimit?["opencode"] == AtLimitRule(mode: .stop))
+    #expect(full.continuesAfterReset("codex"))
+    #expect(!full.continuesAfterReset("opencode"))
   }
 
   @Test func preservesUnknownModeAndUnknownFieldsOnRoundTrip() throws {
@@ -92,7 +77,12 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(decoded.mode == .other("queue_for_later"))
     #expect(!decoded.mode.isKnown)
     #expect(decoded.extras["notifyAfterMs"] == .int(120_000))
-    #expect(decoded.to.first?.extras["maxWaitMs"] == .int(60_000))
+    #expect(decoded.extras["to"] == futureRuleJSON["to"])
+    guard case .array(let items)? = decoded.extras["to"] else {
+      Issue.record("Missing nested fields")
+      return
+    }
+    #expect(items.first?["maxWaitMs"] == .int(60_000))
 
     let encoded = try JSONValue(encoding: decoded)
     #expect(encoded == futureRuleJSON)
@@ -104,38 +94,35 @@ private let baseSettingsObject: [String: JSONValue] = [
     let channel = RecordingAtLimitChannel(["settings.update": .object(settingsWithAtLimit)])
     let client = HostClient(channel: channel)
 
-    let rule = AtLimitRule(
-      mode: .swap,
-      to: [
-        AtLimitStep(agent: "claude-code~work", model: "opus-5.6"),
-        AtLimitStep(agent: "antigravity", model: "gemini-4-neon", effort: "high"),
-      ])
-    _ = try await client.updateHostSettings(HostSettingsPatch().atLimit("codex", rule))
+    let settings = try JSONValue.object(settingsWithAtLimit).decode(as: HostSettings.self)
+    _ = try await client.updateHostSettings(settings.quotaPolicyPatch(for: "codex", continueAfterReset: true))
+    _ = try await client.updateHostSettings(settings.quotaPolicyPatch(for: "codex", continueAfterReset: false))
     _ = try await client.updateHostSettings(HostSettingsPatch().atLimit("codex", nil))
 
-    #expect(channel.requests.map(\.method) == ["settings.update", "settings.update"])
-    #expect(
-      channel.requests[0].params == [
-        "patch": [
-          "atLimit": [
-            "codex": [
-              "mode": "swap",
-              "to": [
-                ["agent": "claude-code~work", "model": "opus-5.6"],
-                ["agent": "antigravity", "model": "gemini-4-neon", "effort": "high"],
-              ],
-            ]
-          ]
-        ]
-      ])
-    #expect(
-      channel.requests[1].params == [
-        "patch": [
-          "atLimit": [
-            "codex": nil
-          ]
-        ]
-      ])
+    #expect(channel.requests.map(\.method) == ["settings.update", "settings.update", "settings.update"])
+    #expect(channel.requests[0].params == ["patch": ["atLimit": ["codex": ["mode": "wait"]]]])
+    #expect(channel.requests[1].params == ["patch": ["atLimit": ["codex": ["mode": "stop"]]]])
+    #expect(channel.requests[2].params == ["patch": ["atLimit": ["codex": nil]]])
+  }
+
+  @Test func updatesOnlyTheChosenModeAndPreservesOpaqueFields() throws {
+    var object = baseSettingsObject
+    let opaque: JSONValue = [["future": true], nil, 42]
+    object["atLimit"] = [
+      "codex": ["mode": "wait", "to": opaque, "notifyAfterMs": 120_000],
+      "other": ["mode": "stop"],
+    ]
+    let settings = try JSONValue.object(object).decode(as: HostSettings.self)
+    let patch = settings.quotaPolicyPatch(for: "codex", continueAfterReset: false)
+    #expect(patch.json == ["atLimit": ["codex": ["mode": "stop", "to": opaque, "notifyAfterMs": 120_000]]])
+  }
+
+  @Test func decodesFormerModesAsUnknownWithoutInterpretingTheirFields() throws {
+    let unknown: JSONValue = ["mode": "swap", "to": [["agent": "other"], ["future": true]]]
+    let rule = try unknown.decode(as: AtLimitRule.self)
+    #expect(rule.mode == .other("swap"))
+    #expect(!rule.mode.isKnown)
+    #expect(try JSONValue(encoding: rule) == unknown)
   }
 
   @Test func decodesLastTurnContinueScheduleContinuesByAndSessionHome() throws {
@@ -237,19 +224,6 @@ private let baseSettingsObject: [String: JSONValue] = [
         "toEffort": "high",
         "fromMode": "acceptEdits",
         "toMode": "acceptEdits",
-        "skipped": [
-          [
-            "agentId": "antigravity",
-            "agentName": "Google Antigravity",
-            "reason": "signed_out",
-          ],
-          [
-            "agentId": "claude-code~home",
-            "agentName": "Claude Code (Home)",
-            "reason": "exhausted",
-            "resetsAt": 1_700_020_000_000,
-          ],
-        ],
         "droppedSubagents": 2,
         "crossHarness": true,
       ],
@@ -267,9 +241,6 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(entry.atLimit?.toModelName == "Opus 5.6")
     #expect(entry.atLimit?.droppedSubagents == 2)
     #expect(entry.atLimit?.crossHarness == true)
-    #expect(entry.atLimit?.skipped.count == 2)
-    #expect(entry.atLimit?.skipped[0].reason == "signed_out")
-    #expect(entry.atLimit?.skipped[1].resetsAt == 1_700_020_000_000)
 
     let manual: JSONObject = [
       "id": "e2",
@@ -284,144 +255,16 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(plain.atLimit == nil)
   }
 
-  @Test func resolvesOwnRuleAndLegacyFallbacks() {
-    let order = ["claude-code", "claude-code~work", "codex", "antigravity"]
+  @Test func resolvesOwnRuleAndLegacyFallbacks() throws {
+    let older = try JSONValue.object(baseSettingsObject).decode(as: HostSettings.self)
+    #expect(older.continuesAfterReset("codex"))
 
-    // Own rule wins and strips self / duplicate steps.
-    let ownRule = AtLimit.resolve(
-      agentId: "codex",
-      atLimit: [
-        "codex": AtLimitRule(
-          mode: .swap,
-          to: [
-            AtLimitStep(agent: "codex"),
-            AtLimitStep(agent: "claude-code~work", model: " opus "),
-            AtLimitStep(agent: "claude-code~work", model: "sonnet"),
-            AtLimitStep(agent: "antigravity", model: "neon", effort: " high "),
-          ])
-      ],
-      continueAfterLimit: false,
-      autoSwitchAccountOnLimit: false,
-      agentOrder: order)
-    #expect(!ownRule.legacy)
-    #expect(ownRule.mode == .swap)
-    #expect(ownRule.waitWhenAllExhausted)
-    #expect(
-      ownRule.to == [
-        AtLimitStep(agent: "claude-code~work", model: "opus"),
-        AtLimitStep(agent: "antigravity", model: "neon", effort: "high"),
-      ])
-
-    // Legacy fallback: autoSwitchAccountOnLimit with same-harness peer.
-    let legacySwap = AtLimit.resolve(
-      agentId: "claude-code",
-      atLimit: [:],
-      continueAfterLimit: false,
-      autoSwitchAccountOnLimit: true,
-      agentOrder: order)
-    #expect(legacySwap.legacy)
-    #expect(legacySwap.mode == .swap)
-    #expect(legacySwap.to == [AtLimitStep(agent: "claude-code~work")])
-    #expect(!legacySwap.waitWhenAllExhausted)
-
-    // Legacy fallback: autoSwitchAccountOnLimit with no same-harness peer falls through to continueAfterLimit.
-    let legacyNoPeerStop = AtLimit.resolve(
-      agentId: "codex",
-      atLimit: nil,
-      continueAfterLimit: false,
-      autoSwitchAccountOnLimit: true,
-      agentOrder: order)
-    #expect(legacyNoPeerStop.legacy)
-    #expect(legacyNoPeerStop.mode == .stop)
-    #expect(legacyNoPeerStop.to.isEmpty)
-    #expect(!legacyNoPeerStop.waitWhenAllExhausted)
-
-    // Legacy fallback: default wait when nothing disables continueAfterLimit.
-    let legacyWait = AtLimit.resolve(
-      agentId: "codex",
-      atLimit: [:],
-      continueAfterLimit: nil,
-      autoSwitchAccountOnLimit: false,
-      agentOrder: order)
-    #expect(legacyWait.legacy)
-    #expect(legacyWait.mode == .wait)
-    #expect(legacyWait.waitWhenAllExhausted)
-
-    // Unknown mode falls back safely without crashing.
-    let unknownMode = AtLimit.resolve(
-      agentId: "codex",
-      atLimit: ["codex": AtLimitRule(mode: .other("future"), to: [])],
-      continueAfterLimit: false,
-      autoSwitchAccountOnLimit: false,
-      agentOrder: order)
-    #expect(unknownMode.legacy)
-    #expect(unknownMode.mode == .stop)
-
-    // Default steps: same harness first, else first other agent with its default model.
-    let sameHarnessSteps = AtLimit.defaultSteps(
-      agentId: "claude-code",
-      candidates: [
-        (id: "claude-code", defaultModel: "opus"),
-        (id: "codex", defaultModel: "gpt-6.3"),
-        (id: "claude-code~work", defaultModel: "sonnet"),
-      ])
-    #expect(sameHarnessSteps == [AtLimitStep(agent: "claude-code~work")])
-
-    let crossHarnessSteps = AtLimit.defaultSteps(
-      agentId: "codex",
-      candidates: [
-        (id: "codex", defaultModel: "gpt-6.3"),
-        (id: "claude-code~work", defaultModel: "opus-5.6"),
-        (id: "antigravity", defaultModel: "gemini-4-neon"),
-      ])
-    #expect(crossHarnessSteps == [AtLimitStep(agent: "claude-code~work", model: "opus-5.6")])
-  }
-
-  @Test func excludesOnlyUnresetSkippedAndWaitingAndPicksMarksByHarness() {
-    let now = 1_700_010_000_000.0
-    let skipped = [
-      // Still exhausted (resetsAt in the future) -> excluded.
-      AtLimitSkippedStep(agentId: "antigravity", reason: "exhausted", resetsAt: now + 60_000),
-      // Already reset (resetsAt in the past, e.g. yesterday) -> not excluded.
-      AtLimitSkippedStep(agentId: "codex", reason: "exhausted", resetsAt: now - 86_400_000),
-      // Exhausted with no resetsAt -> not excluded from history; live readings decide.
-      AtLimitSkippedStep(agentId: "cursor", reason: "exhausted", resetsAt: nil),
-      // Signed out -> not excluded by this helper; live readings decide.
-      AtLimitSkippedStep(agentId: "opencode", reason: "signed_out", resetsAt: now + 60_000),
-    ]
-
-    let waitingExcluded = AtLimit.excludedSwitchAgents(skipped: skipped, waitingFor: "codex~work", now: now)
-    #expect(waitingExcluded == ["antigravity", "codex~work"])
-
-    let stoppedExcluded = AtLimit.excludedSwitchAgents(skipped: skipped, waitingFor: nil, now: now)
-    #expect(stoppedExcluded == ["antigravity"])
-
-    // One mark per harness, own harness last, max 3, respecting exclusions.
-    let marks = AtLimit.pickSwitchMarks(
-      readyAgentIds: [
-        "claude-code~work",
-        "claude-code",
-        "codex",
-        "codex~work",
-        "antigravity",
-        "opencode",
-        "cursor",
-      ],
-      currentAgentId: "claude-code~work",
-      excludedAgentIds: waitingExcluded)
-    #expect(marks == ["codex", "opencode", "cursor"])
-
-    // Own harness appears last when fewer than 3 other harnesses are ready.
-    let withOwnHarness = AtLimit.pickSwitchMarks(
-      readyAgentIds: [
-        "claude-code~work",
-        "claude-code",
-        "claude-code~home",
-        "codex",
-        "antigravity",
-      ],
-      currentAgentId: "claude-code~work",
-      excludedAgentIds: ["antigravity"])
-    #expect(withOwnHarness == ["codex", "claude-code"])
+    var object = baseSettingsObject
+    object["general"] = ["sessionTitles": true, "continueAfterLimit": false]
+    object["atLimit"] = ["codex": ["mode": "wait"], "other": ["mode": "future"]]
+    let settings = try JSONValue.object(object).decode(as: HostSettings.self)
+    #expect(settings.continuesAfterReset("codex"))
+    #expect(!settings.continuesAfterReset("other"))
+    #expect(!settings.continuesAfterReset("unconfigured"))
   }
 }

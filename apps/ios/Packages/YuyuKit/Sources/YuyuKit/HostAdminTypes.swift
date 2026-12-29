@@ -178,16 +178,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         hostVersion: String?,
         reported: AutoCompactThreshold?
       ) -> Bool {
-        if reported != nil { return true }
-        guard var raw = hostVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-          return false
-        }
-        if raw.hasPrefix("v") || raw.hasPrefix("V") { raw.removeFirst() }
-        let core = raw.split(separator: "-", maxSplits: 1).first.map(String.init) ?? raw
-        if core == "0.0.0" { return true }
-        let parts = core.split(separator: ".").compactMap { Int($0) }
-        guard parts.count >= 3 else { return false }
-        return FleetUpdateCoordinator.compareVersions(core, minimumHostVersion) >= 0
+        reported != nil || YuyuHostVersion.supportsAgentSetting(hostVersion, since: minimumHostVersion)
       }
 
       public init(from decoder: any Decoder) throws {
@@ -529,6 +520,12 @@ public struct HostSettings: Codable, Hashable, Sendable {
     }
   }
 
+  /// The host replaces this agent's entry. Keep any fields only it understands.
+  public func quotaPolicyPatch(for agentId: String, continueAfterReset: Bool) -> HostSettingsPatch {
+    let rule = AtLimitRule(mode: continueAfterReset ? .wait : .stop, extras: atLimit?[agentId]?.extras ?? [:])
+    return HostSettingsPatch().atLimit(agentId, rule)
+  }
+
   /// Effective host computer use settings, defaulting to off when absent from older or headless hosts.
   public var effectiveComputerUse: ComputerUse { computerUse ?? .default }
 
@@ -837,14 +834,9 @@ public struct HostSettingsPatch: Hashable, Sendable {
     setting("startModes", [agentId: mode.map(JSONValue.string) ?? .null])
   }
 
-  /// Change just the selected agent's reset behavior.
-  public func continueAfterReset(_ agentId: String, _ on: Bool) -> Self {
-    setting("atLimit", [agentId: .object(["mode": .string(on ? "wait" : "stop")])])
-  }
-
   /// Sets or clears one agent's `atLimit` rule; sends only that agent's entry, never the whole map.
   public func atLimit(_ agentId: String, _ rule: AtLimitRule?) -> Self {
-    setting("atLimit", [agentId: rule.flatMap { try? JSONValue(encoding: $0) } ?? .null])
+    setting("atLimit", [agentId: rule?.json ?? .null])
   }
 
   public func proxy(_ proxy: HostSettings.Proxy) -> Self {
