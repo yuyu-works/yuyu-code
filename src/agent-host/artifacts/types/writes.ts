@@ -12,7 +12,7 @@ import type { LogFn } from '../../storage'
 import { t } from '../../i18n'
 import type { FileChange } from '../model'
 import { ArtifactError, type ArtifactStore } from '../store'
-import { restoreSheetFilters } from './legacy-sheet'
+import { restoreSheetFilters, type LegacySheetEdit } from './legacy-sheet'
 import type { ArtifactTypes } from './registry'
 
 /** Why a viewer's write was refused, with the runtime's code for it. */
@@ -49,7 +49,7 @@ export async function writeContent(
     id: string
     baseVersion: number
     text: string
-    legacySheet?: boolean
+    legacySheet?: LegacySheetEdit
     /** The user's window that saves. */
     client?: string
     files?: readonly { path: string; data: Uint8Array }[]
@@ -69,7 +69,8 @@ export async function writeContent(
   if (input.legacySheet && type.name === 'sheet' && input.baseVersion === base.artifact.head) {
     const file = base.files.find((f) => f.path === entry)
     if (file) {
-      const restored = restoreSheetFilters((await store.bytes(base, file)).toString('utf8'), text)
+      const before = (await store.bytes(base, file)).toString('utf8')
+      const restored = restoreSheetFilters(before, text, input.legacySheet)
       if (restored === null) {
         throw new ContentWriteError('unsupported', 'Update the viewer to edit this sheet filter.')
       }

@@ -202,7 +202,7 @@ describe('sheet filters in paired viewers', () => {
             B5: 1,
             B6: 0,
           },
-          hiddenRows: ['5'],
+          hiddenRows: ['5', '10005'],
           filter: {
             range: 'A1:B6',
             columns: { A: { values: ['short', long] }, B: { values: ['1'] } },
@@ -236,16 +236,23 @@ describe('sheet filters in paired viewers', () => {
     expect(first.hiddenRows).toEqual(['4:5'])
     expect(sheetCsv(preview.book, first)).toEqual(sheetCsv(original, original.sheets[0]!))
     expect((await current.read(1)).text).toBe(workbookText(original))
-    first.cells.C1 = 'edit'
+    // The older grid keeps its original hidden rows after its own successful save.
+    first.cells.A3 = 'other'
     await old.write(1, workbookText(preview.book), [], 'window')
-    original.sheets[0]!.cells.C1 = 'edit'
-    expect(parseWorkbook(await textAt(id, 2, 'workbook.json'))).toEqual({ book: original })
-    delete first.hiddenRows
-    await expect(old.write(2, workbookText(preview.book))).rejects.toMatchObject({
+    first.cells.C1 = 'edit'
+    await expect(old.write(2, workbookText(preview.book), [], 'other')).rejects.toMatchObject({
       code: 'unsupported',
     })
-    await current.write(2, workbookText(preview.book))
-    expect((await current.read(3)).text).toBe(workbookText(preview.book))
+    await old.write(2, workbookText(preview.book), [], 'window')
+    original.sheets[0]!.cells.A3 = 'other'
+    original.sheets[0]!.cells.C1 = 'edit'
+    expect(parseWorkbook(await textAt(id, 3, 'workbook.json'))).toEqual({ book: original })
+    delete first.hiddenRows
+    await expect(old.write(3, workbookText(preview.book), [], 'window')).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await current.write(3, workbookText(preview.book))
+    expect((await current.read(4)).text).toBe(workbookText(preview.book))
   })
 })
 

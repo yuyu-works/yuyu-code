@@ -113,6 +113,8 @@ function refusal(error: unknown): unknown {
 
 export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandler {
   const { store, types } = deps
+  // Keep just the row digests from a successful save, scoped to the same viewer and version.
+  const previews = new Map<string, Map<string, string>>()
 
   async function read(ctx: CapabilityContext, args: unknown): Promise<ContentRead> {
     const o = fields(args, ['version'])
@@ -149,14 +151,24 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     if (client !== undefined && (typeof client !== 'string' || !isEditsClient(client))) {
       throw new ContentCapabilityError('invalid', 'client must name a window')
     }
-    return writeContent(store, types, {
+    const key = (v: number) => JSON.stringify([ctx.client, client, ctx.artifactId, v])
+    const legacySheet = needsLegacySheet(deps.deviceOf?.(ctx.client))
+      ? { previous: previews.get(key(baseVersion)), submitted: new Map<string, string>() }
+      : undefined
+    const result = await writeContent(store, types, {
       id: ctx.artifactId,
       baseVersion,
       text: o.text,
-      legacySheet: needsLegacySheet(deps.deviceOf?.(ctx.client)),
+      ...(legacySheet && { legacySheet }),
       ...(files && { files }),
       ...(client !== undefined && { client }),
     })
+    if (legacySheet?.submitted.size) {
+      previews.delete(key(baseVersion))
+      previews.set(key(result.version), legacySheet.submitted)
+      if (previews.size > 64) previews.delete(previews.keys().next().value!)
+    }
+    return result
   }
 
   return {
