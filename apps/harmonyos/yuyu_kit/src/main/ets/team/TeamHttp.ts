@@ -4,7 +4,7 @@ import { decodeBase64, encodeBase64, encodeHex, utf8Encode } from '../crypto/Bas
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
-import type { TeamScopedRequest } from './TeamRetry';
+import type { TeamChainAction, TeamScopedRequest } from './TeamRetry';
 import { AccountError, isTeamLeaveStep, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 import { teamIdText } from './TeamKeys';
@@ -851,9 +851,12 @@ export class TeamApi {
   }
 
   /** Puts a commit on a record that takes something away, or only makes another key. */
-  async append(teamId: string, projectId: string, draft: TeamDraft): Promise<void> {
-    await this.post(`${teamPath(teamId, projectId)}/chain`,
-      { commit: signedJson(draft.record), envelopes: newKeysJson(draft) });
+  async append(teamId: string, projectId: string, draft: TeamDraft, chainAction: TeamChainAction): Promise<void> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${teamPath(teamId, projectId)}/chain`, chainAction,
+      body: JSON.stringify({ commit: signedJson(draft.record), envelopes: newKeysJson(draft) }),
+    };
+    await this.ask(request);
   }
 
   /** The projects that a commit has to name which takes devices of this account out of the team. */

@@ -10,10 +10,13 @@ interface RetryBody {
   retryAfter?: number;
 }
 
-/** An invitation claim has a team in its preview, but none in the URL. This never enters the body. */
+export type TeamChainAction = 'rotate' | 'tasks' | 'revoke';
+
+/** Local quota information for operations the URL alone cannot distinguish. Never part of the body. */
 export interface TeamScopedRequest extends AccountRequest {
   rateTeamId?: string;
   rateLinkId?: string;
+  chainAction?: TeamChainAction;
 }
 
 /** IDs and pagination offsets do not give a new allowance. Never use a token or a body as a key. */
@@ -25,6 +28,11 @@ function operation(request: TeamScopedRequest): string {
     return request.path === '/api/v1/teams' ? request.method + '/teams' : '';
   }
   if (isTeamLeaveStep(request.path)) return team + '/leave';
+  if (request.chainAction !== undefined) {
+    // Only a plain key rotation has a separate allowance for each project.
+    const scope = request.chainAction === 'rotate' && parts[5] === 'projects' ? parts[6] : '';
+    return team + '/chain/' + request.chainAction + '/' + scope;
+  }
   const route = parts.slice(request.rateTeamId ? 3 : 5)
     .map((part: string): string => isTeamUuid(part) ? ':id' : /^\d+$/.test(part) ? ':number' : part);
   return team + '/' + request.method + '/' + route.join('/');

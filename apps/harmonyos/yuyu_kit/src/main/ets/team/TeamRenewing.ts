@@ -20,6 +20,7 @@ import type { TeamOwnDevice } from './TeamKeys';
 import { TeamObstacle, teamRefusalOf } from './TeamObstacle';
 import type { TeamObstacleReason } from './TeamObstacle';
 import type { TeamRecord } from './TeamRecord';
+import type { TeamChainAction } from './TeamRetry';
 import type { TeamWork } from './TeamWork';
 
 /** A key that the server waits for, and what for. */
@@ -196,7 +197,7 @@ export class TeamRenewer {
     }
     const { projectId, tasks } = renewal;
     try {
-      await this.put(projectId, () => this.draftFor(projectId, tasks, team));
+      await this.put(projectId, 'tasks', () => this.draftFor(projectId, tasks, team));
       return true;
     } catch (error) {
       if (!(error instanceof TeamObstacle)) {
@@ -223,7 +224,8 @@ export class TeamRenewer {
       // Something else comes first, or this is for others to do.
       throw new TeamObstacle('updating');
     }
-    await this.put(projectId, () => this.draftFor(projectId, tasks, work.records.get('') as TeamRecord));
+    await this.put(projectId, tasks.length === 0 ? 'rotate' : 'tasks',
+      () => this.draftFor(projectId, tasks, work.records.get('') as TeamRecord));
   }
 
   /**
@@ -258,7 +260,7 @@ export class TeamRenewer {
       throw teamRefusalOf(error);
     }
     const ops = out.map(({ id }: TeamDevice): TeamOperation => ({ code: 7, target: id, reason: LOST }));
-    await this.put('', () => this.draft(team.state, { ops, anchors: this.anchorsOf(anchors) }));
+    await this.put('', 'revoke', () => this.draft(team.state, { ops, anchors: this.anchorsOf(anchors) }));
     return isThisOne;
   }
 
@@ -311,7 +313,7 @@ export class TeamRenewer {
   }
 
   /** Signs a commit and puts it on the record that it is for. */
-  private async put(projectId: string, sign: () => Promise<TeamDraft>): Promise<void> {
+  private async put(projectId: string, action: TeamChainAction, sign: () => Promise<TeamDraft>): Promise<void> {
     const { api, work } = this;
     let draft: TeamDraft;
     try {
@@ -328,7 +330,7 @@ export class TeamRenewer {
       throw new TeamObstacle('paused');
     }
     try {
-      await askTwiceIfBusy(this.wait, (): Promise<void> => api.append(work.teamId, projectId, draft));
+      await askTwiceIfBusy(this.wait, (): Promise<void> => api.append(work.teamId, projectId, draft, action));
     } catch (error) {
       throw teamRefusalOf(error);
     }
