@@ -831,6 +831,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     { action: 'delete', stop: true },
     { action: 'stop and clean up', stop: true },
     { action: 'offline follow-up', stop: true },
+    { action: 'tool follow-up', stop: true },
+    { action: 'takeover during replacement', stop: false },
     { action: 'online', stop: true },
     { action: 'automatic continuation', stop: true },
     { action: 'takeover', stop: false },
@@ -868,6 +870,8 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       const callHost = async () => [summary]
       const attempts: string[] = []
       const delivered: string[] = []
+      const inspecting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
       const options: HostOptions = {
         now: () => clock,
         remoteHandler: async (call) => {
@@ -880,7 +884,14 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
             summary.bot = call.bot
             return { ok: true, data: session }
           }
-          if (call.kind === 'session_state') return readRemoteBotSessionState({ call, callHost })
+          if (call.kind === 'session_state') {
+            const answer = await readRemoteBotSessionState({ call, callHost })
+            if (action === 'takeover during replacement' && attempts.length > 0) {
+              inspecting.resolve()
+              await release.promise
+            }
+            return answer
+          }
           if (call.kind === 'find_request_session') {
             return findRemoteBotRequestSession({ call, callHost })
           }
@@ -904,7 +915,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
         online = false
         await h.bots.onRemoteEvent({ kind: 'host_offline', hostId: 'far' })
       }
-      if (action === 'replace') {
+      if (action === 'replace' || action === 'takeover during replacement') {
         const next = await h.bots.dispatch({
           botId: bot.id,
           targetHostId: null,
@@ -928,6 +939,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       if (action === 'offline follow-up') {
         await expect(h.bots.sendToWorkSession(work.id, 'Follow up')).rejects.toThrow()
       }
+      if (action === 'tool follow-up') {
+        await expect(
+          h.bots.rearmForRework('far', session.sessionId, {
+            sentBy: { origin: undefined, ceiling: undefined },
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
       if (action === 'restart') {
         await h.dispose()
         h = await startHost(dir, repo, options)
@@ -945,7 +963,19 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       const beforeReconnect = h.remoteCalls.length
       const reconnect = () =>
         h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
-      await reconnect()
+      const first = reconnect()
+      if (action === 'takeover during replacement') {
+        try {
+          await inspecting.promise
+          summary.botResumedAt = clock + 1
+          summary.status = 'running'
+          summary.lastTurn = null
+          await h.bots.onRemoteEvent(botRemoteSessionUpdateEvent('far', summary))
+        } finally {
+          release.resolve()
+        }
+      }
+      await first
       await reconnect()
       if (action !== 'online') {
         expect(h.remoteCalls.slice(beforeReconnect)).toContainEqual({

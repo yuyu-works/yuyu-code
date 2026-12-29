@@ -734,7 +734,7 @@ describe('cancelling remote work while the host reconnects', () => {
     },
   )
 
-  it.each(['dispatch', 'lookup after timeout'])(
+  it.each(['dispatch', 'lookup after timeout', 'initial lookup'])(
     'stops the new session without reviving the request when %s returns late',
     async (late) => {
       const reply = Promise.withResolvers<void>()
@@ -759,7 +759,7 @@ describe('cancelling remote work while the host reconnects', () => {
         },
       }
       const { manager, remoteCalls } = setupRemoteBot(async (call) => {
-        if (call.kind === 'find_request_session' && dispatched) {
+        if (call.kind === 'find_request_session' && (dispatched || late === 'initial lookup')) {
           waiting.resolve()
           await reply.promise
           return { ok: true, data: { ...session, createdAt: clock, state } }
@@ -786,7 +786,9 @@ describe('cancelling remote work while the host reconnects', () => {
         await reconnect
       }
       expect((await manager.workOf(botId, request.id))[0]?.status).toBe('cancelled')
-      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(
+        late === 'initial lookup' ? 0 : 1,
+      )
       expect(remoteCalls.filter((call) => call.kind === 'stop_session')).toMatchObject([
         { hostId: 'remote-1', sessionId: session.sessionId },
       ])
