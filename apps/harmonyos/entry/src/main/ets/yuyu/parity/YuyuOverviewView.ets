@@ -198,8 +198,12 @@ export struct YuyuOverviewView {
     return kind === 'all' ? this.view.active.length : this.view.active.filter(item => item.kind === kind).length;
   }
 
+  private quietSessions(): OverviewWorkItem[] {
+    return this.view.idle.filter(item => item.kind === 'session');
+  }
+
   private filters(): OverviewKind[] {
-    return KINDS.filter(k => k === 'all' || k === this.kind || this.count(k) > 0 || (k === 'session' && this.view.idle.length > 0));
+    return KINDS.filter(k => k === 'all' || k === this.kind || this.count(k) > 0 || (k === 'session' && this.quietSessions().length > 0));
   }
 
   private filter(kind: OverviewKind): void {
@@ -215,7 +219,7 @@ export struct YuyuOverviewView {
     for (const group of this.view.groups) {
       if (!this.folded.includes(group.id)) rows.push(...group.items);
     }
-    if (this.kind === 'session') rows.push(...this.view.idle);
+    if (this.kind === 'session') rows.push(...this.quietSessions());
     return rows.filter(item => this.canSelect(item));
   }
 
@@ -564,23 +568,23 @@ export struct YuyuOverviewView {
             }, (item: OverviewWorkItem): string => this.rowKey(item));
           }
         }, (group: OverviewProjectGroup): string => JSON.stringify([group.id, group.name, group.items.map(item => this.rowKey(item))]));
-        if (this.kind === 'session' && this.view.idle.length) {
+        if (this.kind === 'session' && this.quietSessions().length) {
           ListItem() {
-            Text(this.w().quietSessions + ' ' + this.view.idle.length).fontSize(this.font(16))
+            Text(this.w().quietSessions + ' ' + this.quietSessions().length).fontSize(this.font(16))
               .fontWeight(600).fontColor(this.palette.ink).padding({ top: 12 });
           }
-          ForEach(this.view.idle, (item: OverviewWorkItem) => {
+          ForEach(this.quietSessions(), (item: OverviewWorkItem) => {
             ListItem() {
               this.WorkRow(item);
             }
           }, (item: OverviewWorkItem): string => this.rowKey(item));
         }
-        if (!this.view.groups.length && (this.kind !== 'session' || !this.view.idle.length)) {
+        if (!this.view.groups.length && (this.kind !== 'session' || !this.quietSessions().length)) {
           ListItem() {
             this.Empty();
           }
         }
-        if (this.kind === 'all' && this.view.quietProjects && this.view.idle.length) {
+        if (this.kind === 'all' && this.view.quietProjects && this.quietSessions().length) {
           ListItem() {
             this.Chip(() => overviewCount(this.w().quietProjects, this.view.quietProjects), () => this.filter('session'));
           }

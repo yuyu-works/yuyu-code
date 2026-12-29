@@ -392,3 +392,31 @@ test('session activity and Bot approval summaries use the app display labels', (
   assert.equal(rows.find(row => row.dispatch)?.activity, kit.yuyuPermissionBody(waitingTitle, false));
   assert.equal(store.botRequests[0].waitingTitle, waitingTitle);
 });
+
+function completedWorkflow() {
+  return {
+    id: 'release', hostId: 'a', hostName: 'Mac', projectName: 'repo', projectPath: '/repo',
+    title: 'Finished release', workflowId: 'publish', workflowName: 'Publish', status: 'done', steps: [],
+    needsYou: false, error: false, running: false, agents: [], unread: false, createdAt: 100, updatedAt: 500,
+  };
+}
+
+test('a completed workflow alone does not offer the Sessions filter', () => {
+  const { store, page } = fixture();
+  store.tasks = [completedWorkflow()];
+  assert.equal(controls(page({})).some(c => /^Sessions\b/.test(c.label)), false);
+});
+
+test('Select all in quiet sessions excludes completed workflows in the same project', () => {
+  const { store, page } = fixture();
+  store.tasks = [completedWorkflow()];
+  store.taskWriteGuard = () => () => true;
+  store.sessions = [session('a', 'idle', { status: 'idle', phase: 'idle' })];
+  const work = page({});
+  controls(work).find(c => /^Sessions\b/.test(c.label)).press();
+  button(work, 'Select').press();
+  button(work, 'Select all').press();
+  assert.match(textOn(work), /Work idle/);
+  assert.doesNotMatch(textOn(work), /Finished release/);
+  assert.deepEqual(work.targets('archive').map(row => row.item.session?.id), ['a/idle']);
+});
