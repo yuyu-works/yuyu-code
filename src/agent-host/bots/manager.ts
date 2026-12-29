@@ -2065,6 +2065,7 @@ export class BotManager {
     this.cleanedUndeliveredWorktrees.clear()
     this.heldAnswers.clear()
     this.remoteRetries.clear()
+    this.remoteHandoffs.stopResultReads()
     this.pendingRework.clear()
     this.wakeBoundaries.clear()
     this.settlingHandoffs.clear()
