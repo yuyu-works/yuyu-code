@@ -841,6 +841,7 @@ test('local computer labels stay distinct while report uploads hide addresses an
     store.hosts.push({ id: 'second', name: 'build-b.local' },
       { id: 'hidden', name: 'Authorization: Bearer private-error.local' });
     store.cloudEnabledByHost.second = true;
+    store.cloudEnabledByHost.hidden = true;
     const buttons = controls(page);
     assert.ok(buttons.some(button => /^build-a(?:\.local)?$/.test(button.label)));
     const second = buttons.find(button => /^build-b(?:\.local)?$/.test(button.label));
