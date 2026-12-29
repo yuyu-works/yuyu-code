@@ -711,7 +711,10 @@ describe('remote evidence for submodules', () => {
         }
         if (how === 'credentials') {
           git(part, 'remote', 'set-url', 'scratch', 'https://reader@example.invalid/lib.git')
-          await writeFile(path.join(gitDir, 'FETCH_HEAD'), `${oid}\t\t'${oid}' of https://example.invalid/lib\n`)
+          await writeFile(
+            path.join(gitDir, 'FETCH_HEAD'),
+            `${oid}\t\t'${oid}' of https://example.invalid/lib\n`,
+          )
         }
         await rm(scratch, { recursive: true })
       }
@@ -767,19 +770,22 @@ describe('incomplete worktree registrations', () => {
     expect(hasCommit(gitDir, oid)).toBe(true)
   })
 
-  it.skipIf(PLATFORM === 'win32')('keeps a dangling modules link and the original store', async () => {
-    const work = await makeWork(['app'])
-    const part = await addPart(work.at, work.origin)
-    const oid = git(part, 'rev-parse', 'HEAD')
-    const modules = path.dirname(partGitDir(work.at))
-    await rm(work.at, { recursive: true })
-    await rename(modules, `${modules}.backup`)
-    await symlink('not-here', modules)
-    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
-      found: { reason: 'unknown' },
-    })
-    expect(hasCommit(path.join(`${modules}.backup`, 'part'), oid)).toBe(true)
-  })
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a dangling modules link and the original store',
+    async () => {
+      const work = await makeWork(['app'])
+      const part = await addPart(work.at, work.origin)
+      const oid = git(part, 'rev-parse', 'HEAD')
+      const modules = path.dirname(partGitDir(work.at))
+      await rm(work.at, { recursive: true })
+      await rename(modules, `${modules}.backup`)
+      await symlink('not-here', modules)
+      await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
+        found: { reason: 'unknown' },
+      })
+      expect(hasCommit(path.join(`${modules}.backup`, 'part'), oid)).toBe(true)
+    },
+  )
 
   it('keeps objects when a linked HEAD and its log are both gone', async () => {
     const work = await makeWork(['app'])
@@ -794,7 +800,9 @@ describe('incomplete worktree registrations', () => {
     await rm(work.at, { recursive: true })
     await rm(path.join(admin, 'HEAD'))
     await rm(path.join(admin, 'logs'), { recursive: true })
-    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({ code: 'conflict' })
+    await expect(worktrees.prune(work.project, work.record)).rejects.toMatchObject({
+      code: 'conflict',
+    })
     expect(hasCommit(gitDir, oid)).toBe(true)
   })
 })
