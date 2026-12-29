@@ -9,7 +9,7 @@ const shared = ['GlassParts', 'Drawer', 'PopMenu'];
 const pages = [
   'ShellPage', 'ShellTabs', 'ArchiveBar', 'BotAboutPage', 'BotChatHeader', 'ComputersPage',
   'LibraryPage', 'NeedPage', 'NewSessionPage', 'ProjectPage', 'RoutinesPage', 'SearchPage',
-  'OverviewShell', 'OverviewView', 'SessionHeader', 'YouPage',
+  'OverviewShell', 'OverviewView', 'OverviewDetailPage', 'SessionHeader', 'YouPage',
 ];
 const sources = Object.fromEntries([...shared, ...pages].map(name => {
   const prefix = shared.includes(name) ? 'components/' : 'yuyu/parity/Yuyu';

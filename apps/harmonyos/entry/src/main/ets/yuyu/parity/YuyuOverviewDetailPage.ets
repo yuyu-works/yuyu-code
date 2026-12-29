@@ -8,6 +8,7 @@ import { PinPlaceSheet } from '../../components/PinPlaceSheet';
 import type { PinTarget } from '../../components/PinPlaceSheet';
 import type { AppStore } from '../../state/AppStore';
 import { securityLock } from '../../state/SecurityLockStore';
+import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatRoutineSchedule } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
@@ -244,8 +245,9 @@ export struct YuyuOverviewDetailPage {
 
   @Builder
   private ButtonLabel(label: () => string, tap: () => void, danger: boolean = false) {
-    Text(label()).fontSize(this.font(14)).fontWeight(500).fontColor(danger ? this.palette.dangerStrong : this.palette.ink)
+    Text(label()).fontSize(this.font(14)).fontWeight(500).fontColor(this.palette.ink)
       .padding({ left: 13, right: 13, top: 9, bottom: 9 }).borderRadius(12)
+      .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
       .backgroundColor(danger ? this.palette.dangerTint : this.palette.controlTint)
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(tap);
   }
@@ -417,7 +419,8 @@ export struct YuyuOverviewDetailPage {
   private Reply() {
     Column({ space: 8 }) {
       TextArea({ text: this.draft(), placeholder: this.item.task ? this.w().note : this.w().reply })
-        .fontSize(this.font(15)).fontColor(this.palette.ink).backgroundColor(this.palette.card)
+        .fontSize(this.font(15)).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
+        .backgroundColor(this.palette.card)
         .maxLines(5).enabled(!this.pending()).onChange((text: string) => this.edit(text));
       if (this.pending()) {
         this.Label(() => this.w().pendingReply);
