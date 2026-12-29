@@ -210,7 +210,7 @@ export struct YuyuOverviewDetailPage {
     } finally {
       releaseOverviewAction(item.id);
     }
-    if (!this.ready || key !== this.lastDetail) return;
+    if (!this.ready || key !== this.lastDetail || !this.available()) return;
     this.revision++;
     this.store.showToast(sent ? this.w().sent : this.pending() ? this.w().pendingReply : this.w().failed);
     this.sync();
@@ -243,29 +243,29 @@ export struct YuyuOverviewDetailPage {
   }
 
   @Builder
-  private ButtonLabel(label: string, tap: () => void, danger: boolean = false) {
-    Text(label).fontSize(this.font(14)).fontWeight(500).fontColor(danger ? this.palette.dangerStrong : this.palette.ink)
+  private ButtonLabel(label: () => string, tap: () => void, danger: boolean = false) {
+    Text(label()).fontSize(this.font(14)).fontWeight(500).fontColor(danger ? this.palette.dangerStrong : this.palette.ink)
       .padding({ left: 13, right: 13, top: 9, bottom: 9 }).borderRadius(12)
       .backgroundColor(danger ? this.palette.dangerTint : this.palette.controlTint)
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(tap);
   }
 
   @Builder
-  private Label(text: string) {
-    Text(text).fontColor(this.palette.ink2).fontSize(this.font(13)).fontWeight(500);
+  private Label(text: () => string) {
+    Text(text()).fontColor(this.palette.ink2).fontSize(this.font(13)).fontWeight(500);
   }
 
   @Builder
-  private Body(text: string) {
-    Text(text).fontColor(this.palette.ink).fontSize(this.font(15)).copyOption(CopyOptions.LocalDevice);
+  private Body(text: () => string) {
+    Text(text()).fontColor(this.palette.ink).fontSize(this.font(15)).copyOption(CopyOptions.LocalDevice);
   }
 
   @Builder
-  private Property(label: string, value: string) {
-    if (value) {
+  private Property(label: string, value: () => string) {
+    if (value()) {
       Row({ space: 8 }) {
-        this.Label(label);
-        Text(value).fontSize(this.font(14)).fontColor(this.palette.ink).layoutWeight(1).textAlign(TextAlign.End);
+        this.Label(() => label);
+        Text(value()).fontSize(this.font(14)).fontColor(this.palette.ink).layoutWeight(1).textAlign(TextAlign.End);
       }.width('100%');
     }
   }
@@ -274,23 +274,23 @@ export struct YuyuOverviewDetailPage {
   private Step(step: TaskStepSummary) {
     Column({ space: 9 }) {
       Text(overviewStepName(step)).fontSize(this.font(16)).fontWeight(600).fontColor(this.palette.ink);
-      this.Label([overviewStepState(step, this.w()), step.agentId,
+      this.Label(() => [overviewStepState(step, this.w()), step.agentId,
         step.rounds > 1 ? overviewCount(this.w().round, step.rounds) : ''].filter(s => !!s).join(' · '));
       if (step.question) {
-        this.Body(step.question);
+        this.Body(() => step.question ?? '');
       }
       if (this.round()?.note) {
-        this.Body(this.round()?.note ?? '');
+        this.Body(() => this.round()?.note ?? '');
       }
       if (this.round()?.document) {
-        this.ButtonLabel(this.round()?.document?.title || this.w().results,
+        this.ButtonLabel(() => this.round()?.document?.title || this.w().results,
           () => this.openDocument(this.round()!.document!));
         if (this.excerpt) {
-          this.Body(this.excerpt);
+          this.Body(() => this.excerpt);
         }
       }
       if (step.sessionId) {
-        this.ButtonLabel(this.w().openSession, () => this.openSession(step.sessionId ?? ''));
+        this.ButtonLabel(() => this.w().openSession, () => this.openSession(step.sessionId ?? ''));
       }
     }.width('100%').alignItems(HorizontalAlign.Start).padding(14).borderRadius(14).backgroundColor(this.palette.card);
   }
@@ -311,9 +311,9 @@ export struct YuyuOverviewDetailPage {
     }
     ForEach(this.view()?.deliverables ?? [], (output: TaskDeliverable) => {
       if (output.url || (output.artifactId && output.version)) {
-        this.ButtonLabel(output.title || output.url || this.w().results, () => this.openOutput(output));
+        this.ButtonLabel(() => output.title || output.url || this.w().results, () => this.openOutput(output));
       } else if (output.path || output.title) {
-        this.Body(output.path || output.title || '');
+        this.Body(() => output.path || output.title || '');
       }
     }, (output: TaskDeliverable): string => JSON.stringify(output));
   }
@@ -321,43 +321,43 @@ export struct YuyuOverviewDetailPage {
   @Builder
   private Session(s: SessionSummary) {
     if (s.plan?.total) {
-      this.Property(this.w().plan, s.plan.done + '/' + s.plan.total);
+      this.Property(this.w().plan, () => s.plan!.done + '/' + s.plan!.total);
       Progress({ total: s.plan.total, value: s.plan.done, type: ProgressType.Linear })
         .width('100%').color(this.palette.control).backgroundColor(this.palette.line);
       ForEach(this.outputs()?.plan ?? [], (step: PlanStep, i: number) => {
-        this.Property(String(i + 1), step.title + ' · ' + (step.status === 'done' ? this.w().finished :
+        this.Property(String(i + 1), () => step.title + ' · ' + (step.status === 'done' ? this.w().finished :
           step.status === 'in_progress' ? this.w().running : this.w().pending));
       }, (step: PlanStep, i: number): string => JSON.stringify([i, step]));
     }
     if (this.outputs()?.reply || s.lastTurn?.summary) {
-      this.Label(this.w().latest);
-      this.Body(this.outputs()?.reply || s.lastTurn?.summary || '');
+      this.Label(() => this.w().latest);
+      this.Body(() => this.outputs()?.reply || s.lastTurn?.summary || '');
     }
     ForEach(this.outputs()?.artifacts ?? [], (output: SessionOutputArtifact) => {
       if (this.artifact(output.id)) {
-        this.ButtonLabel(output.title, () => this.onOpenArtifact(this.artifact(output.id)!));
+        this.ButtonLabel(() => output.title, () => this.onOpenArtifact(this.artifact(output.id)!));
       } else {
-        this.Body(output.title);
+        this.Body(() => output.title);
       }
     }, (output: SessionOutputArtifact): string => output.id);
     ForEach(s.prs ?? [], (pr: SessionPullRequest) => {
-      this.ButtonLabel(pr.url, () => this.onOpenArtifactLink(pr.url, this.item.hostId));
+      this.ButtonLabel(() => pr.url, () => this.onOpenArtifactLink(pr.url, this.item.hostId));
     }, (pr: SessionPullRequest): string => pr.url);
     ForEach(this.item.children, (child: SessionSummary) => {
-      this.ButtonLabel(child.title || child.agentName, () => this.openSession(child.id));
+      this.ButtonLabel(() => child.title || child.agentName, () => this.openSession(child.id));
     }, (child: SessionSummary): string => JSON.stringify([child.id, child.title]));
   }
 
   @Builder
   private Properties() {
     Column({ space: 8 }) {
-      this.Property(this.w().computer, this.item.hostName);
-      this.Property(this.w().project, this.item.projectName);
-      this.Property(this.w().agent, this.item.session?.agentName || this.item.routine?.agentId ||
+      this.Property(this.w().computer, () => this.item.hostName);
+      this.Property(this.w().project, () => this.item.projectName);
+      this.Property(this.w().agent, () => this.item.session?.agentName || this.item.routine?.agentId ||
         this.item.task?.agents.join(', ') || '');
-      this.Property(this.w().branch, this.item.task?.branch || this.item.session?.branch || '');
+      this.Property(this.w().branch, () => this.item.task?.branch || this.item.session?.branch || '');
       if (this.item.routine) {
-        this.Property(this.w().routine, formatRoutineSchedule(this.item.routine.trigger.schedule, this.language));
+        this.Property(this.w().routine, () => formatRoutineSchedule(this.item.routine!.trigger.schedule, this.language));
       }
     }.padding(14).backgroundColor(this.palette.card).borderRadius(14).width('100%');
   }
@@ -366,38 +366,38 @@ export struct YuyuOverviewDetailPage {
   private Actions() {
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       if (this.item.task) {
-        this.ButtonLabel(this.w().openWorkflow, () => this.onOpenTask(this.item.hostId, this.item.task!.id));
+        this.ButtonLabel(() => this.w().openWorkflow, () => this.onOpenTask(this.item.hostId, this.item.task!.id));
       } else if (this.item.session) {
-        this.ButtonLabel(this.w().openSession, () => this.onOpenSession(this.item.session!.id));
+        this.ButtonLabel(() => this.w().openSession, () => this.onOpenSession(this.item.session!.id));
       } else if (this.item.routine) {
-        this.ButtonLabel(this.w().openRoutine, () => this.onOpenRoutine(this.item.hostId, this.item.routine!.id));
+        this.ButtonLabel(() => this.w().openRoutine, () => this.onOpenRoutine(this.item.hostId, this.item.routine!.id));
         if (this.item.routine.activeRun?.sessionId || this.item.routine.lastRun?.sessionId) {
-          this.ButtonLabel(this.w().openSession, () => this.openSession(
+          this.ButtonLabel(() => this.w().openSession, () => this.openSession(
             this.item.routine?.activeRun?.sessionId || this.item.routine?.lastRun?.sessionId || ''));
         }
       }
       if (overviewBotTarget(this.store, this.item)) {
-        this.ButtonLabel(this.w().openBot, () => this.openBot());
+        this.ButtonLabel(() => this.w().openBot, () => this.openBot());
       }
       if (this.item.online && !this.busy) {
         if (this.item.canResume) {
-          this.ButtonLabel(this.w().resume, () => this.onAct(this.item, 'resume'));
+          this.ButtonLabel(() => this.w().resume, () => this.onAct(this.item, 'resume'));
         }
         if (this.item.canStop) {
-          this.ButtonLabel(this.w().stop, () => this.onAct(this.item, 'stop'), true);
+          this.ButtonLabel(() => this.w().stop, () => this.onAct(this.item, 'stop'), true);
         }
         if (this.item.canArchive) {
-          this.ButtonLabel(this.w().archive, () => this.onAct(this.item, 'archive'));
+          this.ButtonLabel(() => this.w().archive, () => this.onAct(this.item, 'archive'));
         }
         if (this.item.task || (this.item.session && this.item.kind === 'session')) {
-          this.ButtonLabel(this.item.unread ? this.w().read : this.w().markUnread, () => this.onAct(this.item, 'read'));
-          this.ButtonLabel(this.w().pin, () => {
+          this.ButtonLabel(() => this.item.unread ? this.w().read : this.w().markUnread, () => this.onAct(this.item, 'read'));
+          this.ButtonLabel(() => this.w().pin, () => {
             this.pinGuard = new OverviewSelection(this.store, this.item);
             this.pin = overviewPinTarget(this.item);
           });
-          this.ButtonLabel(this.w().rename, () => { this.name = this.item.title; this.rename = true; });
+          this.ButtonLabel(() => this.w().rename, () => { this.name = this.item.title; this.rename = true; });
           if (this.item.canArchive) {
-            this.ButtonLabel(this.w().remove, () => this.onAct(this.item, 'remove'), true);
+            this.ButtonLabel(() => this.w().remove, () => this.onAct(this.item, 'remove'), true);
           }
         }
       }
@@ -405,9 +405,9 @@ export struct YuyuOverviewDetailPage {
     if (this.rename) {
       TextInput({ text: this.name }).onChange((text: string) => { this.name = text; });
       Row({ space: 10 }) {
-        this.ButtonLabel(this.w().cancel, () => { this.rename = false; });
+        this.ButtonLabel(() => this.w().cancel, () => { this.rename = false; });
         if (this.name.trim()) {
-          this.ButtonLabel(this.w().save, () => { this.onAct(this.item, 'rename', this.name); this.rename = false; });
+          this.ButtonLabel(() => this.w().save, () => { this.onAct(this.item, 'rename', this.name); this.rename = false; });
         }
       }
     }
@@ -420,9 +420,9 @@ export struct YuyuOverviewDetailPage {
         .fontSize(this.font(15)).fontColor(this.palette.ink).backgroundColor(this.palette.card)
         .maxLines(5).enabled(!this.pending()).onChange((text: string) => this.edit(text));
       if (this.pending()) {
-        this.Label(this.w().pendingReply);
+        this.Label(() => this.w().pendingReply);
       } else if (this.draft().trim()) {
-        this.ButtonLabel(this.w().send, () => { void this.send(); });
+        this.ButtonLabel(() => this.w().send, () => { void this.send(); });
       }
     }.width('100%').alignItems(HorizontalAlign.End);
   }
@@ -432,17 +432,17 @@ export struct YuyuOverviewDetailPage {
       Column({ space: 10 }) {
         Row({ space: 12 }) {
           Text(this.w().details).fontWeight(600).fontSize(this.font(17)).fontColor(this.palette.ink).layoutWeight(1);
-          this.ButtonLabel(this.w().close, this.onClose);
+          this.ButtonLabel(() => this.w().close, this.onClose);
         }.width('100%');
         Scroll(this.scroll) {
           Column({ space: 13 }) {
             Text(this.item.title).fontSize(this.font(21)).fontWeight(600).fontColor(this.palette.ink);
-            this.Label(overviewStatus(this.item, this.w()) + ' · ' + formatRelativeTimestamp(this.item.updatedAt, this.language));
+            this.Label(() => overviewStatus(this.item, this.w()) + ' · ' + formatRelativeTimestamp(this.item.updatedAt, this.language));
             if (this.item.request) {
-              this.ButtonLabel(this.w().review + ' · ' + this.item.request.title,
+              this.ButtonLabel(() => this.w().review + ' · ' + this.item.request!.title,
                 () => this.onOpenRequest(this.item.hostId, this.item.request!.id));
             } else if (this.item.handOff) {
-              this.ButtonLabel(this.w().review + ' · ' + this.item.handOff.latest.title,
+              this.ButtonLabel(() => this.w().review + ' · ' + this.item.handOff!.latest.title,
                 () => this.onOpenInbox(this.item.hostId, this.item.handOff!.latest.id));
             }
             if (this.item.task) {
@@ -452,11 +452,11 @@ export struct YuyuOverviewDetailPage {
                 this.Session(session);
               }, (session: SessionSummary): string => JSON.stringify([session.id, session.updatedAt, this.language]));
             } else if (this.item.dispatch) {
-              this.Body(this.item.dispatch.prompt || this.item.activity);
+              this.Body(() => this.item.dispatch!.prompt || this.item.activity);
             } else if (this.item.routine) {
-              this.Body(this.item.routine.prompt);
+              this.Body(() => this.item.routine!.prompt);
               if (this.item.routine.lastRun?.output || this.item.routine.lastRun?.error?.message) {
-                this.Body(this.item.routine.lastRun?.error?.message || this.item.routine.lastRun?.output || '');
+                this.Body(() => this.item.routine?.lastRun?.error?.message || this.item.routine?.lastRun?.output || '');
               }
             }
             this.Properties();

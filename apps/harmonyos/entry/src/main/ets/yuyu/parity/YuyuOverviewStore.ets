@@ -1,9 +1,10 @@
 import {
-  buildHomeGroups, inboxWaitingKey, isActiveBotWork, isBotRequestWorking, isRunFailed, isSessionAtWork, OverviewAwayTracker,
+  buildHomeGroups, compareOverviewWork, followTaskState, inboxWaitingKey, isActiveBotWork, isBotRequestWorking, isRunFailed, isSessionAtWork, OverviewAwayTracker,
   OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, uniqueOverviewWaitingKeys,
 } from '@yuyu/kit';
 import type {
-  BotRequest, BotView, HomeNode, HostSummary, InboxSenderThread, OverviewKind, Routine, SessionSummary, TaskStepSummary, TaskSummary,
+  BotRequest, BotView, FollowTaskWaitingRow, HomeNode, HostSummary, InboxSenderThread, OverviewKind,
+  OverviewWorkOrder, Routine, SessionSummary, TaskStepSummary, TaskSummary,
 } from '@yuyu/kit';
 import { buildUnifiedReviewItems } from '../../components/OverviewReviewTypes';
 import type { AppStore } from '../../state/AppStore';
@@ -12,18 +13,15 @@ import type { AppLanguage } from '../../theme/Strings';
 import { overviewWords } from './YuyuOverviewText';
 import type { OverviewWords } from './YuyuOverviewText';
 
-export interface OverviewWorkItem {
-  id: string;
+export interface OverviewWorkItem extends OverviewWorkOrder {
   hostId: string;
   hostName: string;
   online: boolean;
   projectPath: string;
   projectName: string;
   kind: OverviewKind;
-  bucket: OverviewBucket;
   title: string;
   activity: string;
-  updatedAt: number;
   unread: boolean;
   canStop: boolean;
   canArchive: boolean;
@@ -202,7 +200,7 @@ function groups(active: OverviewWorkItem[], kind: OverviewKind): OverviewProject
   }
   const result = Array.from(map.values());
   for (const group of result) {
-    group.items.sort((a, b) => a.bucket - b.bucket || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    group.items.sort(compareOverviewWork);
   }
   return result.sort((a, b) => {
     if (!!a.id !== !!b.id) return a.id ? -1 : 1;
@@ -242,11 +240,17 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
   const handOffs = new Map<string, InboxSenderThread>();
   const needs = new Map<string, NeedItem>();
   const waiting: string[] = team.slice();
+  const following: FollowTaskWaitingRow[] = [];
   for (const row of buildUnifiedReviewItems(store, null)) {
     if (row.needItem) {
       const key = needKey(row.needItem, parents);
       if (!needs.has(key)) needs.set(key, row.needItem);
       waiting.push(key);
+      const need = row.needItem;
+      if (need.task || need.sessionId) {
+        following.push({ hostId: need.hostId, isTask: !!need.task, itemId: need.task?.id ?? rawSessionIdOf(need.sessionId ?? ''),
+          waits: true, line: need.title });
+      }
     } else if (row.kind === 'bot_delivery') waiting.push(row.key);
   }
   for (const thread of threads) {
@@ -331,22 +335,24 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       canResume: !bot && bucket === OverviewBucket.stopped && (!!s.interrupted || (s.lastTurn?.reason ?? s.lastTurnReason) === 'cancelled'),
     });
   };
-  const addTask = (task: TaskSummary, waiting: boolean, scratch: boolean): void => {
-    if (task.archivedAt !== undefined) return;
+  const addTask = (task: TaskSummary, node?: HomeNode): void => {
+    const id = overviewWaitingKey(task.hostId, 'task', task.id);
+    if (task.archivedAt !== undefined || listed.has(id)) return;
+    const progress = node ? followTaskState(node, following, name => name + ' · ' + w.waiting) : undefined;
     append({
-      id: overviewWaitingKey(task.hostId, 'task', task.id), hostId: task.hostId, hostName: task.hostName,
-      online: false, projectPath: scratch ? '' : task.projectPath, projectName: task.projectName,
-      title: task.title || task.workflowName || w.workflow, kind: 'workflow', bucket: taskBucket(task, waiting),
-      activity: taskActivity(task, w), updatedAt: task.updatedAt, unread: task.unread, task, children: [],
+      id, hostId: task.hostId, hostName: task.hostName,
+      online: false, projectPath: node?.scratch ? '' : task.projectPath, projectName: task.projectName,
+      title: task.title || task.workflowName || w.workflow, kind: 'workflow', bucket: taskBucket(task, node?.needsYou ?? false),
+      activity: progress?.line || taskActivity(task, w), updatedAt: task.updatedAt, unread: task.unread, task, children: [],
       canStop: task.status === 'running', canArchive: task.status !== 'running', canResume: false,
     });
   };
   for (const node of nodes) {
-    if (node.task) addTask(node.task, node.needsYou, node.scratch);
+    if (node.task) addTask(node.task, node);
     if (node.session && !parents.has(nodeKey(node))) addSession(node.session, node);
   }
   // Home can fold a workflow into the session it came from. It still belongs in Workflows.
-  for (const task of tasks) addTask(task, false, false);
+  for (const task of tasks) addTask(task);
   for (const session of store.botSessions.concat(store.sessions)) {
     if (session.origin === 'bot_work' || (session.origin === 'bot_main' &&
       (session.phase === 'needs_you' || session.pendingRequestCount > 0))) addSession(session);
@@ -377,7 +383,9 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     const isFailed = !!failed || r.unseen.failed > 0 || isRunFailed(r.lastRun?.status ?? '');
     const unread = r.unseen.ended > 0 || r.unseen.failed > 0 || !!failed?.unread;
     const running = active?.status === 'running' || active?.status === 'starting';
-    const waits = routineRowStatus(r).kind === 'waiting' || needs.has(id) || handOffs.has(id);
+    const current = active?.sessionId ? store.findSession(r.hostId + '/' + rawSessionIdOf(active.sessionId)) : undefined;
+    const waits = routineRowStatus(r).kind === 'waiting' || needs.has(id) || handOffs.has(id) ||
+      current?.phase === 'needs_you' || (current?.pendingRequestCount ?? 0) > 0;
     if (!waits && !running && !isFailed && !unread) continue;
     append({
       id, hostId: r.hostId, hostName: '', online: false, projectPath: r.projectPath ?? '', projectName: '',

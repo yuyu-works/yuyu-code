@@ -1,5 +1,5 @@
 import {
-  adaptiveTaskFlowMetrics, computeOverviewFlowSummaryLayout, computeTaskFlowLayout, taskFlowEdgeLabelRect,
+  adaptiveTaskFlowMetrics, computeOverviewFlowSummaryLayout, computeTaskFlowLayout, estimatedOverviewTextWidth, taskFlowEdgeLabelRect,
 } from '@yuyu/kit';
 import type {
   OverviewFlowEdge, TaskFlowPoint, TaskStepSummary, TaskSummary, TaskViewSummary,
@@ -107,7 +107,7 @@ export struct YuyuOverviewFlowViews {
   private ready: boolean = false;
   private scroll: Scroller = new Scroller();
   private focused: boolean = false;
-  private width: number = 337;
+  private chartViewport: number = 337;
 
   aboutToAppear(): void {
     this.update();
@@ -115,13 +115,13 @@ export struct YuyuOverviewFlowViews {
 
   private update(): void {
     if (!this.task.edges?.length) return;
-    this.chart = flowChart(this.task, this.detail, this.expanded, this.language, this.width);
+    this.chart = flowChart(this.task, this.detail, this.expanded, this.language, this.chartViewport);
     this.draw();
   }
 
   private focus(width: number): void {
-    if (width > 1 && Math.abs(width - this.width) >= 1) {
-      this.width = width;
+    if (width > 1 && Math.abs(width - this.chartViewport) >= 1) {
+      this.chartViewport = width;
       this.focused = false;
       this.update();
     }
@@ -173,15 +173,17 @@ export struct YuyuOverviewFlowViews {
     return this.palette.subtle;
   }
 
+  private numberOnly(node: FlowNode): boolean {
+    return !!node.collapsed || this.textSizeIndex > 2 || estimatedOverviewTextWidth(overviewStepName(node.step), 13) > node.width - 8;
+  }
+
   @Builder
   private Node(node: FlowNode) {
     Column({ space: 2 }) {
-      Text(node.collapsed ? String(this.task.steps.findIndex(s => s.id === node.id) + 1) : overviewStepName(node.step))
-        .fontColor(this.palette.ink).fontWeight(600)
-        .maxFontSize(13).minFontSize(10).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-      if (this.expanded) {
-        Text(stepCaption(node.step, this.language)).fontColor(this.palette.ink2)
-          .maxFontSize(11).minFontSize(9).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      Text(this.numberOnly(node) ? String(this.task.steps.findIndex(s => s.id === node.id) + 1) : overviewStepName(node.step))
+        .fontColor(this.palette.ink).fontWeight(600).fontSize(this.numberOnly(node) ? this.expanded ? 15 : 12 : 13);
+      if (this.expanded && !this.numberOnly(node)) {
+        Text(overviewStepState(node.step, overviewWords(this.language))).fontColor(this.palette.ink2).fontSize(11);
       }
     }
     .justifyContent(FlexAlign.Center).width(node.width).height(node.height)
@@ -240,19 +242,19 @@ export struct YuyuOverviewFlowViews {
           this.Graph();
         } else {
           this.ProgressLine();
-          if (this.expanded) {
-            ForEach(this.task.steps, (step: TaskStepSummary) => {
-              Row({ space: 8 }) {
-                Text(overviewStepName(step)).fontColor(this.palette.ink).layoutWeight(1)
-                  .fontSize(scaledFont(14, this.textSizeIndex));
-                Text(overviewStepState(step, overviewWords(this.language))).fontColor(this.palette.ink)
-                  .fontSize(scaledFont(12, this.textSizeIndex)).backgroundColor(this.fill(step))
-                  .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(7);
-              }.width('100%').padding(6).borderRadius(9)
-              .backgroundColor(this.selected === step.id ? this.palette.selected : Color.Transparent)
-              .onClick(() => this.onStep(step.id));
-            }, (step: TaskStepSummary): string => JSON.stringify(step));
-          }
+        }
+        if (this.expanded && (!this.task.edges?.length || this.chart.nodes.some(node => this.numberOnly(node)))) {
+          ForEach(this.task.steps, (step: TaskStepSummary, index: number) => {
+            Row({ space: 8 }) {
+              Text((index + 1) + '. ' + overviewStepName(step)).fontColor(this.palette.ink).layoutWeight(1)
+                .fontSize(scaledFont(14, this.textSizeIndex));
+              Text(overviewStepState(step, overviewWords(this.language))).fontColor(this.palette.ink)
+                .fontSize(scaledFont(12, this.textSizeIndex)).backgroundColor(this.fill(step))
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(7);
+            }.width('100%').padding(6).borderRadius(9)
+            .backgroundColor(this.selected === step.id ? this.palette.selected : Color.Transparent)
+            .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.onStep(step.id));
+          }, (step: TaskStepSummary, index: number): string => JSON.stringify([index, step]));
         }
       }
     }.width('100%');

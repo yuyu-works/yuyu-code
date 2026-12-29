@@ -28,6 +28,16 @@ import type { OverviewWords } from './YuyuOverviewText';
 
 const KINDS: OverviewKind[] = ['all', 'workflow', 'session', 'bot', 'routine'];
 
+// The inbox and project list replace each other. Returning to the list should not present a
+// dismissed batch again, or carry its dismissal to another account using the same store.
+interface OverviewReturn {
+  owner: string;
+  stamp: string;
+  tracker: OverviewAwayTracker;
+}
+
+const returns = new WeakMap<AppStore, OverviewReturn>();
+
 function toggle(ids: string[], id: string): string[] {
   return ids.includes(id) ? ids.filter(value => value !== id) : ids.concat(id);
 }
@@ -73,7 +83,6 @@ export struct YuyuOverviewView {
   @State private busy: boolean = false;
   @State private failures: OverviewBatchFailure[] = [];
   private away: OverviewAwayTracker = new OverviewAwayTracker();
-  private awayStamp: string = '';
   private owner: string = '';
   private target: string = '';
   private off?: () => void;
@@ -108,8 +117,9 @@ export struct YuyuOverviewView {
 
   private sync(): void {
     if (!this.off) return;
-    const owner = JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner(),
-      securityLock.lockCount]);
+    const computers = this.store.hosts.map(h => JSON.stringify([h.id, this.store.hostPairingKey(h.id)])).sort();
+    const account = JSON.stringify([accountScopeKey(), accountSession.sessionGeneration, this.store.workflowOwner(), computers]);
+    const owner = JSON.stringify([account, securityLock.lockCount]);
     if (this.owner && this.owner !== owner) {
       this.cancel();
       this.close();
@@ -121,8 +131,11 @@ export struct YuyuOverviewView {
     this.owner = owner;
     if (!this.visible()) return;
     const stamp = JSON.stringify([this.awaySinceMs, this.awayDurationMs]);
-    if (this.awayStamp !== stamp) {
-      this.awayStamp = stamp;
+    const previous = returns.get(this.store);
+    if (previous && previous.owner === account) this.away = previous.tracker;
+    if (!previous || previous.owner !== account || previous.stamp !== stamp) {
+      if (!previous || previous.owner !== account) this.away = new OverviewAwayTracker();
+      returns.set(this.store, { owner: account, stamp, tracker: this.away });
       if (this.awaySinceMs > 0 && this.awayDurationMs > 0) {
         this.away.didLeaveForeground(this.awaySinceMs);
         this.away.didBecomeActive(this.awaySinceMs + this.awayDurationMs);
@@ -298,8 +311,8 @@ export struct YuyuOverviewView {
   }
 
   @Builder
-  private Chip(label: string, tap: () => void, selected: boolean = false) {
-    Text(label).fontSize(this.font(14)).fontColor(selected ? this.palette.onFill : this.palette.ink)
+  private Chip(label: () => string, tap: () => void, selected: boolean = false) {
+    Text(label()).fontSize(this.font(14)).fontColor(selected ? this.palette.onFill : this.palette.ink)
       .fontWeight(selected ? 600 : 500).padding({ top: 8, bottom: 8, left: 13, right: 13 })
       .backgroundColor(selected ? this.palette.inkFill : this.palette.subtle).borderRadius(18)
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(tap);
@@ -311,15 +324,15 @@ export struct YuyuOverviewView {
       Scroll() {
         Row({ space: 7 }) {
           ForEach(this.filters(), (kind: OverviewKind) => {
-            this.Chip(overviewKindName(kind, this.w()) + ' ' + this.count(kind), () => this.filter(kind), this.kind === kind);
+            this.Chip(() => overviewKindName(kind, this.w()) + ' ' + this.count(kind), () => this.filter(kind), this.kind === kind);
           }, (kind: OverviewKind): string => JSON.stringify([kind, this.count(kind), this.kind, this.language]));
         }
       }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
       if (this.options().length || this.editing) {
         if (this.editing) {
-          this.Chip(this.w().cancel, () => { if (!this.busy) this.cancel(); });
+          this.Chip(() => this.w().cancel, () => { if (!this.busy) this.cancel(); });
         } else {
-          this.Chip(this.w().select, () => { if (!this.busy) { this.close(); this.editing = true; } });
+          this.Chip(() => this.w().select, () => { if (!this.busy) { this.close(); this.editing = true; } });
         }
       }
       GlassButton({ icon: 'refresh', label: this.w().refresh, palette: this.palette, isDark: this.isDark,
@@ -331,12 +344,12 @@ export struct YuyuOverviewView {
   private BatchBar() {
     Scroll() {
       Row({ space: 9 }) {
-        this.Chip(this.allSelected() ? this.w().deselect : this.w().selectAll, () => this.chooseAll());
+        this.Chip(() => this.allSelected() ? this.w().deselect : this.w().selectAll, () => this.chooseAll());
         if (this.targets('stop').length > 0) {
-          this.Chip(this.w().stop + ' ' + this.targets('stop').length, () => this.confirm(this.targets('stop'), 'stop'));
+          this.Chip(() => this.w().stop + ' ' + this.targets('stop').length, () => this.confirm(this.targets('stop'), 'stop'));
         }
         if (this.targets('archive').length > 0) {
-          this.Chip(this.w().archive + ' ' + this.targets('archive').length, () => this.confirm(this.targets('archive'), 'archive'));
+          this.Chip(() => this.w().archive + ' ' + this.targets('archive').length, () => this.confirm(this.targets('archive'), 'archive'));
         }
         if (this.busy) {
           LoadingProgress().width(24).height(24).color(this.palette.ink);
@@ -351,10 +364,10 @@ export struct YuyuOverviewView {
     Column({ space: 11 }) {
       Row({ space: 8 }) {
         Text(this.w().away).fontSize(this.font(17)).fontWeight(600).fontColor(this.palette.ink).layoutWeight(1);
-        Text(overviewDuration(this.awayDurationMs, this.language)).fontSize(this.font(13)).fontColor(this.palette.ink2);
+        Text(overviewDuration(this.away.awayDurationMs ?? this.awayDurationMs, this.language)).fontSize(this.font(13)).fontColor(this.palette.ink2);
       }.width('100%');
       if (this.view.waitingIds.length) {
-        this.Chip(this.view.waitingIds.length + ' ' + this.w().waiting + ' · ' + this.w().review,
+        this.Chip(() => this.view.waitingIds.length + ' ' + this.w().waiting + ' · ' + this.w().review,
           () => this.onOpenRequest('', ''), true);
       }
       ForEach(this.view.summaries, (thread: InboxSenderThread) => {
@@ -365,7 +378,7 @@ export struct YuyuOverviewView {
         }.width('100%').padding({ top: 5, bottom: 5 }).accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick(() => this.onOpenInbox(thread.hostId, thread.latest.id));
       }, (thread: InboxSenderThread): string => JSON.stringify([thread.id, thread.latest.id, thread.latest.updatedAt]));
-      this.Chip(this.w().dismiss, () => { this.away.dismiss(this.view.awayKey); this.sync(); });
+      this.Chip(() => this.w().dismiss, () => { this.away.dismiss(this.view.awayKey); this.sync(); });
     }.width('100%').padding(16).backgroundColor(this.palette.controlTint).borderRadius(18)
     .alignItems(HorizontalAlign.Start);
   }
@@ -436,10 +449,10 @@ export struct YuyuOverviewView {
       if (!this.editing && (item.children.length || (item.canResume && item.online))) {
         Row({ space: 8 }) {
           if (item.children.length) {
-            this.Chip(this.w().child + ' ' + item.children.length, () => { this.children = toggle(this.children, item.id); });
+            this.Chip(() => this.w().child + ' ' + item.children.length, () => { this.children = toggle(this.children, item.id); });
           }
           if (item.canResume && item.online) {
-            this.Chip(this.w().resume, () => this.act(item, 'resume'));
+            this.Chip(() => this.w().resume, () => this.act(item, 'resume'));
           }
         }
         if (this.children.includes(item.id)) {
@@ -466,14 +479,14 @@ export struct YuyuOverviewView {
         Text(this.w().loading).fontSize(this.font(15)).fontColor(this.palette.ink2);
       } else if (this.store.hosts.length === 0 && !this.view.failed) {
         Text(this.w().connect).fontSize(this.font(16)).fontColor(this.palette.ink).textAlign(TextAlign.Center);
-        this.Chip(this.w().add, () => this.store.openPairingSheet(), true);
+        this.Chip(() => this.w().add, () => this.store.openPairingSheet(), true);
       } else if (this.kind !== 'all') {
         Text(this.w().noMatches).fontSize(this.font(16)).fontColor(this.palette.ink);
-        this.Chip(this.w().all, () => this.filter('all'));
+        this.Chip(() => this.w().all, () => this.filter('all'));
       } else if (!this.view.failed && this.view.offline.length !== this.store.hosts.length) {
         YuyuIcon({ icon: 'check', iconSize: 30, tint: this.palette.ink2 });
         Text(this.w().empty).fontSize(this.font(16)).fontColor(this.palette.ink);
-        this.Chip(this.w().newSession, this.onNewSession, true);
+        this.Chip(() => this.w().newSession, () => this.onNewSession(), true);
       }
     }.width('100%').padding(24);
   }
@@ -490,7 +503,7 @@ export struct YuyuOverviewView {
       List({ space: 9, scroller: this.list }) {
         if (this.view.failed) {
           ListItem() {
-            this.Chip(this.w().fetchFailed + ' · ' + this.w().refresh, () => this.refresh());
+            this.Chip(() => this.w().fetchFailed + ' · ' + this.w().refresh, () => this.refresh());
           }
         }
         ForEach(this.view.offline, (host: HostSummary) => {
@@ -498,7 +511,7 @@ export struct YuyuOverviewView {
             Row({ space: 10 }) {
               Text(host.name + ' · ' + this.w().offline).layoutWeight(1).fontSize(this.font(14)).fontColor(this.palette.ink);
               if (host.connectionReason !== 'update_host') {
-                this.Chip(this.w().refresh, () => retryHome(this.store, host.id));
+                this.Chip(() => this.w().refresh, () => retryHome(this.store, host.id));
               }
             }.width('100%').padding(11).borderRadius(13).backgroundColor(this.palette.card);
           }
@@ -506,7 +519,7 @@ export struct YuyuOverviewView {
         if (this.failures.length) {
           ListItem() {
             Column({ space: 7 }) {
-              this.Chip(overviewCount(this.w().failedCount, this.failures.length) + ' · ' + this.w().close,
+              this.Chip(() => overviewCount(this.w().failedCount, this.failures.length) + ' · ' + this.w().close,
                 () => { this.failures = []; });
               ForEach(this.failures, (failure: OverviewBatchFailure) => {
                 Text(failure.title + ' · ' + failure.reason).fontColor(this.palette.ink).fontSize(this.font(14));
@@ -550,7 +563,7 @@ export struct YuyuOverviewView {
         }
         if (this.kind === 'all' && this.view.quietProjects && this.view.idle.length) {
           ListItem() {
-            this.Chip(overviewCount(this.w().quietProjects, this.view.quietProjects), () => this.filter('session'));
+            this.Chip(() => overviewCount(this.w().quietProjects, this.view.quietProjects), () => this.filter('session'));
           }
         }
       }.width('100%').layoutWeight(1).padding({ left: 14, right: 14 }).scrollBar(BarState.Off)

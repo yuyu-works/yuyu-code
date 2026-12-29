@@ -239,3 +239,66 @@ test('old computers show flat progress and selectable steps instead of an invent
   assert.equal(all(page, 'Canvas').length, 1);
   assert.ok(page.chart.edges.some(edge => edge.from === 'first' && edge.to === 'last'));
 });
+
+test('dismissing the return card survives switching views but belongs to the account and pairing', () => {
+  const { store, scope, page } = fixture();
+  store.sessions = [session('a', 'away')];
+  store.needs = [{ id: 'review', hostId: 'a', sessionId: 'a/away', title: 'Review permissions' }];
+  const props = { awaySinceMs: 100, awayDurationMs: 1_000_000 };
+  const first = page(props);
+  assert.match(textOn(first), /While you were away/);
+  button(first, 'Got it').press();
+  first.aboutToDisappear();
+  const again = page(props);
+  assert.doesNotMatch(textOn(again), /While you were away/);
+  again.aboutToDisappear();
+  scope.accountSession.sessionGeneration++;
+  const other = page(props);
+  assert.match(textOn(other), /While you were away/);
+  button(other, 'Got it').press();
+  other.aboutToDisappear();
+  store.hostPairingKey = id => 'new-' + id;
+  assert.match(textOn(page(props)), /While you were away/);
+});
+
+test('switching the selection updates the wide inspector, including status, reply and computer', () => {
+  const { store, page } = fixture();
+  store.sessions = [session('a', 'red'), session('b', 'green', { interrupted: { at: 500 }, status: 'idle', phase: 'idle' })];
+  store.sessionOutputsFor = (host, id) => ({ reply: 'Reply from ' + id });
+  const work = page({ isWide: true });
+  controls(work).find(c => c.label.includes('Work red')).press();
+  assert.match(textOn(work), /Reply from a\/red/);
+  controls(work).find(c => c.label.includes('Work green')).press();
+  const now = textOn(work);
+  assert.doesNotMatch(now, /Reply from a\/red/);
+  assert.match(now, /Reply from b\/green/);
+  assert.match(now, /Computer Linux/);
+  assert.match(now, /Interrupted · now/);
+  button(work, 'Close').press();
+  assert.equal(work.detailId, '');
+});
+
+test('a pending reply is confirmed by its existing receipt without editing or resending it', async () => {
+  const { store, view, inspect } = fixture();
+  store.sessions = [session('a', 'receipt')];
+  let checks = 0;
+  const writes = [];
+  const note = {
+    text: () => 'Still sending',
+    isSending: () => false,
+    unanswered: () => ({ requestId: 'receipt-1' }),
+    confirm: async current => { if (current()) checks++; },
+    write: text => writes.push(text),
+    send: async () => writes.push('send'),
+  };
+  store.workflowNote = () => note;
+  const page = inspect(view().active[0]);
+  assert.match(textOn(page), /Checking the last send/);
+  assert.equal(button(page, 'Send'), undefined);
+  assert.equal(all(page, 'TextArea')[0].enabled[0], false);
+  page.edit('Overwritten');
+  await page.send();
+  page.sync();
+  assert.equal(checks, 1);
+  assert.deepEqual(writes, []);
+});
