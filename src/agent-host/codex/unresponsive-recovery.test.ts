@@ -2,7 +2,8 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAccount } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
@@ -131,6 +132,142 @@ describe('RpcPeer AbortSignal cancellation', () => {
     releaseFirst({ late: true })
     await expect(peer.request('fast/method')).resolves.toEqual({ ok: true })
     peer.close()
+  })
+})
+
+describe('Codex liveness when the host falls behind', () => {
+  let server: FakeAppServer
+  let connection: CodexConnection
+  let h: ReturnType<typeof connectionHooks>
+  let lag: number
+
+  beforeEach(async () => {
+    server = new FakeAppServer()
+    h = connectionHooks()
+    connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    // Advance elapsed time independently of when the host gets to run its timers.
+    lag = 0
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + lag)
+  })
+
+  afterEach(() => {
+    connection.close()
+    vi.mocked(performance.now).mockRestore()
+    vi.useRealTimers()
+  })
+
+  it('accepts the probe reply on the first read after the timeout callback', async () => {
+    const reply = Promise.withResolvers<unknown>()
+    server.on('config/read', () => reply.promise)
+    const probe = connection.probeLiveness()
+    await vi.advanceTimersByTimeAsync(0)
+    lag = 20_000
+    vi.advanceTimersByTime(10_000)
+    await nextTurn()
+    reply.resolve({ config: {} })
+    expect(await probe).toBe(true)
+    expect(server.sent('config/read')).toHaveLength(1)
+  })
+
+  it('counts another thread read after the probe timer fires', async () => {
+    server.on('config/read', () => new Promise(() => {}))
+    const probe = connection.probeLiveness()
+    await vi.advanceTimersByTimeAsync(0)
+    // The data is queued before the deadline but the timer runs before the next read.
+    const input = nextTurn().then(() =>
+      server.notify('turn/started', { threadId: 'other', turn: turn('other') }),
+    )
+    vi.advanceTimersByTime(10_000)
+    await input
+    expect(await probe).toBe(true)
+  })
+
+  it('counts a legacy server reply first read at the probe deadline', async () => {
+    const config = Promise.withResolvers<unknown>()
+    server.on('config/read', () => config.promise)
+    server.on('account/read', () => new Promise(() => {}))
+    const probe = connection.probeLiveness()
+    await vi.advanceTimersByTimeAsync(0)
+    const input = nextTurn().then(() =>
+      config.reject(new FakeRpcError(-32601, 'method not found: config/read')),
+    )
+    vi.advanceTimersByTime(10_000)
+    await input
+    expect(await probe).toBe(true)
+  })
+
+  it('retries late probes with a full window until one runs on time', async () => {
+    server.on('config/read', () => new Promise(() => {}))
+    const finished = vi.fn()
+    const probe = connection.probeLiveness().then(finished)
+    for (const [i, pause] of [20_000, 1_000].entries()) {
+      lag += pause
+      vi.advanceTimersByTime(10_000)
+      await nextTurn()
+      await nextTurn()
+      expect(finished).not.toHaveBeenCalled()
+      expect(server.sent('config/read')).toHaveLength(i + 2)
+    }
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(finished).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    await probe
+    expect(finished).toHaveBeenCalledWith(false)
+  })
+
+  it('skips a late stall warning when the original reply is ready to read', async () => {
+    const reply = Promise.withResolvers<unknown>()
+    server.on('account/rateLimits/read', () => reply.promise)
+    const reading = connection.request('account/rateLimits/read')
+    await vi.advanceTimersByTimeAsync(0)
+    lag = 20_000
+    vi.advanceTimersByTime(15_000)
+    await nextTurn()
+    reply.resolve({ rateLimits: {} })
+    await reading
+    await nextTurn()
+    expect(server.sent('config/read')).toHaveLength(0)
+    expect(h.unresponsive).toEqual([])
+  })
+
+  it('reads a queued sign-in answer before a late warning can report network trouble', async () => {
+    const account = Promise.withResolvers<unknown>()
+    const trouble = vi.fn()
+    h.hooks.networkTrouble = trouble
+    server.on('account/read', () => account.promise)
+    server.on('config/read', () => ({ config: {} }))
+    const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    lag = 20_000
+    vi.advanceTimersByTime(15_000)
+    await nextTurn()
+    account.resolve({ requiresOpenaiAuth: true, account: null })
+    expect(await opening).toMatchObject({ kind: 'auth_required' })
+    await nextTurn()
+    expect(server.sent('config/read')).toHaveLength(0)
+    expect(trouble).not.toHaveBeenCalled()
+  })
+
+  it('shares one timeout and reports a silent server once at the usual deadline', async () => {
+    server.on('account/rateLimits/read', () => new Promise(() => {}))
+    server.on('config/read', () => new Promise(() => {}))
+    const read = () => connection.request('account/rateLimits/read').catch(() => {})
+    const pending = [read(), read()]
+    await vi.advanceTimersByTimeAsync(24_999)
+    expect(server.sent('config/read')).toHaveLength(1)
+    expect(h.unresponsive).toEqual([])
+    vi.advanceTimersByTime(1)
+    await nextTurn()
+    await nextTurn()
+    expect(h.unresponsive).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(h.unresponsive).toHaveLength(1)
+    connection.close()
+    await Promise.all(pending)
   })
 })
 
