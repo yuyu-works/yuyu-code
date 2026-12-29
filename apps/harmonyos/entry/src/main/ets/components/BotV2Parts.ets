@@ -7,9 +7,9 @@ import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
+  botDeliveryAvailableActions,
   botDeliveryAwaitsChoice,
   botDeliveryCanHold,
-  botDeliveryHasPr,
   botDeliveryIsUnfinished,
   decodeBase64Url,
 } from '@yuyu/kit';
@@ -475,7 +475,7 @@ export struct BotDeliveryDetailBlock {
             .width('100%');
         }
         Row({ space: 8 }) {
-          if (!botDeliveryHasPr(this.delivery)) {
+          if (botDeliveryAvailableActions(this.delivery).includes('push_pr')) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.spinnerAction === 'push_pr') {

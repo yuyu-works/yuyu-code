@@ -379,6 +379,33 @@ class BotTypesV2Test {
         assertNull(staleEntry.toPendingRequest { reqId -> if (reqId == "req-live") mergedKept else null })
     }
 
+    @Test
+    fun `a recorded PR still allows push without merge after a failed merge`() {
+        val failed = BotDelivery(
+            summary = "Merge failed",
+            choice = BotDeliveryChoice.MERGE,
+            steps = listOf(
+                BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.DONE),
+                BotDeliveryStep(kind = BotDeliveryStepKind.PR, state = BotDeliveryStepState.DONE, pr = 42),
+                BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.FAILED),
+            ),
+        )
+        assertTrue(failed.hasPr)
+        assertTrue(failed.canPushPr)
+        assertFalse(failed.copy(choice = null).canPushPr)
+        assertFalse(failed.copy(held = true).canPushPr)
+        val running = BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.RUNNING)
+        assertFalse(failed.copy(steps = failed.steps + running).canPushPr)
+        for (state in listOf(BotDeliveryStepState.DONE, BotDeliveryStepState.RUNNING, BotDeliveryStepState.TODO)) {
+            val steps = failed.steps.dropLast(1) + failed.steps.last().copy(state = state)
+            assertFalse(failed.copy(steps = steps).canPushPr)
+        }
+        assertFalse(failed.copy(triaging = true).canPushPr)
+        assertFalse(failed.copy(passedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(cleanedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(choice = BotDeliveryChoice.DISCARD).canPushPr)
+    }
+
     /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
     @Test
     fun `waits for the user on the deliveries the computer counts`() {
@@ -621,6 +648,8 @@ class BotTypesV2Test {
 
         assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.CONTINUE).id)
         assertEquals("continue", channel.lastRequest?.params?.str("action"))
+        assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.PUSH_PR).id)
+        assertEquals("push_pr", channel.lastRequest?.params?.str("action"))
         assertEquals("r1", client.moveBotRequest("r1", null).id)
         assertEquals(JsonNull, channel.lastRequest?.params?.get("hostId"))
         assertEquals("r1", client.moveBotRequestToFront("r1").id)

@@ -882,9 +882,14 @@ export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryA
   if (botDeliveryAwaitsChoice(delivery)) {
     return hasPr ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
   }
-  if (botDeliveryIsUnfinished(delivery)) {
+  const stuck = findBotDeliveryStuck(delivery);
+  if (stuck !== null) {
+    // The recorded PR may have been closed without merging.
+    const mergeFailed = delivery.choice === 'merge' && delivery.held !== true &&
+      stuck.step.kind === 'merge' && stuck.failed &&
+      !delivery.steps.some((step: BotDeliveryStep): boolean => step.state === 'running');
     // Without a rule there is nothing to continue: the user chooses again.
-    const base: BotDeliveryAction[] = hasPr ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
+    const base: BotDeliveryAction[] = hasPr && !mergeFailed ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
     return delivery.choice === undefined ? ['continue', ...base] : base;
   }
   if (botDeliveryHeldBack(delivery)) {

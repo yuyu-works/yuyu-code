@@ -1010,6 +1010,16 @@ data class BotDelivery(
     val hasPr: Boolean
         get() = steps.any { it.kind == BotDeliveryStepKind.PR && (it.state == BotDeliveryStepState.DONE || it.pr != null) }
 
+    /** After a failed merge the recorded PR may have been closed without merging. */
+    val canPushPr: Boolean
+        get() {
+            if (!hasPr) return isPendingDecision
+            val stopped = stuck ?: return false
+            return choice == BotDeliveryChoice.MERGE && !isHeld &&
+                stopped.step.kind == BotDeliveryStepKind.MERGE && stopped.failed &&
+                steps.none { it.state == BotDeliveryStepState.RUNNING }
+        }
+
     /** Nothing is decided yet: the user has not gone on in chat, the Bot chat is not triaging it, and it is not merged, discarded or cleaned up. */
     private val isOpen: Boolean
         get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && passedAt == null && triaging != true && !isMerged

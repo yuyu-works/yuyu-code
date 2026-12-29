@@ -356,6 +356,26 @@ test('waits for the user on the deliveries the computer counts', () => {
   }
 });
 
+test('a recorded PR does not prevent choosing push without merge after a failed merge', () => {
+  const steps = [
+    { kind: 'push', state: 'done' },
+    { kind: 'pr', state: 'done', pr: 42 },
+    { kind: 'merge', state: 'failed' },
+  ];
+  const failed = { summary: 'Merge failed', choice: 'merge', steps, reportedAt: 900 };
+  const actions = (changes) => botDeliveryAvailableActions(parseBotDelivery({ ...failed, ...changes }));
+  assert.deepEqual(actions({}), ['push_pr', 'merge', 'discard']);
+  assert.ok(!actions({ choice: undefined }).includes('push_pr'));
+  assert.ok(!actions({ held: true }).includes('push_pr'));
+  assert.ok(!actions({ steps: [...steps, { kind: 'ci', state: 'running' }] }).includes('push_pr'));
+  for (const state of ['done', 'running', 'todo']) {
+    assert.ok(!actions({ steps: [...steps.slice(0, 2), { kind: 'merge', state }] }).includes('push_pr'));
+  }
+  for (const changes of [{ triaging: true }, { passedAt: 950 }, { cleanedAt: 950 }, { choice: 'discard' }]) {
+    assert.deepEqual(actions(changes), []);
+  }
+});
+
 test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory models', () => {
   const unfinished = {
     summary: 'Halfway',

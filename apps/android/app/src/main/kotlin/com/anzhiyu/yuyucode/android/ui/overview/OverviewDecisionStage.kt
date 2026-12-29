@@ -2152,7 +2152,7 @@ private fun BotWorktreeDeliveryStickyDock(
                 enabled = connected && !busy,
                 onClick = { confirmDiscard = true },
             )
-            if (delivery?.hasPr != true) {
+            if (delivery?.canPushPr == true) {
                 YuyuButton(
                     text = YuyuStrings.t("Push & open PR"),
                     style = YuyuButtonStyle.Subtle,
