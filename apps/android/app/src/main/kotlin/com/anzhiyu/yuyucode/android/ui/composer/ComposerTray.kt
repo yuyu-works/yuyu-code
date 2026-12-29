@@ -901,7 +901,7 @@ fun ComposerTray(
     }
 
     val voice = compositionKey(sessionModel, isArchived) {
-        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel) { text, send ->
+        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline) { text, send ->
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, sessionModel.state.value.draft)
                 ?: return@rememberVoiceInput
             applyProgrammaticDraftValue(next)

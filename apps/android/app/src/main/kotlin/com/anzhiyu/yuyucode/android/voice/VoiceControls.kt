@@ -161,8 +161,14 @@ internal class VoiceInput(
     }
 }
 
+/** [draftHostOnline] is null for remote control, which has only a temporary preview. */
 @Composable
-internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (String, Boolean) -> Unit): VoiceInput {
+internal fun rememberVoiceInput(
+    app: AppModel?,
+    isSample: Boolean,
+    draftHostOnline: Boolean? = null,
+    onResult: (String, Boolean) -> Unit,
+): VoiceInput {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -175,6 +181,14 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
         VoiceInput(app, isSample, scope, controller)
     }
     val controller = voice.controller
+    // Disposal runs inside the outgoing composer's key. Deliver the partial synchronously while
+    // its draft is still bound, even if the screen's coroutine scope has already been cancelled.
+    fun leave() {
+        if (draftHostOnline != null && voice.active) voice.interrupt() else voice.cancel()
+    }
+    LaunchedEffect(voice, draftHostOnline) {
+        if (draftHostOnline == false && voice.active) voice.interrupt()
+    }
     fun beginIfGranted() {
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -201,7 +215,7 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
             when (event) {
                 Lifecycle.Event.ON_RESUME -> beginIfGranted()
                 Lifecycle.Event.ON_PAUSE -> voice.interrupt()
-                Lifecycle.Event.ON_STOP -> voice.cancel()
+                Lifecycle.Event.ON_STOP -> leave()
                 else -> Unit
             }
         }
@@ -209,10 +223,10 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
         onDispose {
             view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             lifecycle.removeObserver(observer)
-            voice.cancel()
+            leave()
         }
     }
-    if (LocalAppLocked.current) LaunchedEffect(voice) { voice.cancel() }
+    if (LocalAppLocked.current) LaunchedEffect(voice) { leave() }
     val consent = controller.phase == VoicePhase.CONSENT
     val fallback = controller.canFallback || voice.storageError
     val denied = controller.issue == VoiceIssue.PERMISSION
