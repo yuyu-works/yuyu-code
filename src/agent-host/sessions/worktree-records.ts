@@ -1,5 +1,6 @@
 // Folders and worktrees a session works in, and whether a frozen prompt still fits them.
 
+import path from 'node:path'
 import {
   MAX_STEP_ALLOWED_PATHS,
   STEP_ALLOWED_PATH_CHARS,
@@ -9,7 +10,7 @@ import type { Platform } from '@shared/platform'
 import { isLegacyBotWorkRoleContext } from '../bots/delivery'
 import { fetchRepositoriesOnce } from '../bots/delivery-fetch'
 import { invalidParams } from '../errors'
-import { isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
+import { isAbsolutePath, isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
 import type { PromptPrefixPayload, SessionRecord, WorktreeRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 
@@ -19,6 +20,47 @@ import type { SessionManagerDeps } from './deps'
  */
 export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
   return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
+}
+
+/** One batch of historical ownership queries, including removed worktrees. */
+export function worktreeProjectLookup(
+  records: Iterable<Pick<SessionRecord, 'projectPath' | 'worktree'>>,
+  platform: Platform,
+): (folder: string) => string | null {
+  type Owner = { projectPath: string; order: number }
+  // The first exact match need not be the first record that also owns the children.
+  const exact = new Map<string, Owner>()
+  const trees = new Map<string, Owner>()
+  let order = 0
+  for (const { projectPath, worktree } of records) {
+    if (!worktree || worktree.path === '') continue
+    const owner = { projectPath, order: order++ }
+    const add = (folder: string, children: boolean): void => {
+      const key = pathKey(folder, platform)
+      if (!exact.has(key)) exact.set(key, owner)
+      if (children && !trees.has(key)) trees.set(key, owner)
+    }
+    add(worktree.path, Boolean(worktree.repositories?.length))
+    if (worktree.cwd) add(worktree.cwd, false)
+    for (const repo of worktree.repositories ?? []) add(repo.path, true)
+  }
+
+  const paths = platform === 'win32' ? path.win32 : path.posix
+  return (folder) => {
+    let first = exact.get(pathKey(folder, platform))
+    // Like isInside, only consider strict ancestors of an absolute, resolved folder.
+    if (trees.size > 0 && isAbsolutePath(folder, platform)) {
+      let key = pathKey(paths.resolve(folder), platform)
+      while (first?.order !== 0) {
+        const parent = paths.dirname(key)
+        if (parent === key) break
+        const owner = trees.get(parent)
+        if (owner && (!first || owner.order < first.order)) first = owner
+        key = parent
+      }
+    }
+    return first?.projectPath ?? null
+  }
 }
 
 type DriveHost = Pick<SessionManagerDeps, 'platform' | 'projects'>

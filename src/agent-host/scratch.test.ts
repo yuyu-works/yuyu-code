@@ -142,6 +142,34 @@ describe('validateScratchRootOnDisk', () => {
 })
 
 describe('ScratchFolders custom root and legacy compatibility', () => {
+  it.each([
+    ['linux', '/Work', '/work'],
+    ['win32', 'C:\\Work', 'c:/work'],
+    ['win32', '\\\\Server\\Share\\Work', '//server/share/work'],
+  ] as const)('avoids scanning isolated folders on %s under %s', (platform, root, alternate) => {
+    const scratch = new ScratchFolders(root, platform)
+    const name = 'scratch-2026-12-21-abcdef'
+    const folder = `${root}/${name}`
+    scratch.remember(folder)
+    const isolated = scratch['knownIsolatedFolders']
+    const iterate = isolated[Symbol.iterator].bind(isolated)
+    let scans = 0
+    isolated[Symbol.iterator] = () => {
+      scans++
+      return iterate()
+    }
+
+    expect(scratch.contains(folder)).toBe(true)
+    expect(scratch.contains(`${folder}/..cache/nested`)).toBe(true)
+    expect(scratch.contains(`${alternate}/${name}/file`)).toBe(platform === 'win32')
+    expect(scratch.contains(`${folder}x/file`)).toBe(false)
+    expect(scratch.contains(root)).toBe(false)
+    scratch.remember(folder, { direct: true })
+    expect(scratch.contains(folder)).toBe(true)
+    expect(scratch.contains(`${folder}/nested`)).toBe(false)
+    expect(scans).toBe(0)
+  })
+
   it('creates new scratch folders under custom root while keeping legacy default folders recognized', async () => {
     const defaultRoot = path.join(dir, 'data', 'scratch')
     const customRootA = path.join(dir, 'custom-a')

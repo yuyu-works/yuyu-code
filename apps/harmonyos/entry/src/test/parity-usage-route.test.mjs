@@ -348,7 +348,13 @@ test('only a confirmed empty list opens agents, and a signed-in account without 
   f.props().onOpenAgent(link);
   assert.equal(opened.length, 1);
   assert.equal(f.board().accounts[0].state, 'notYet');
-  assert.equal(limits.reportedPlans('a', [signedIn, { ...signedIn, credentialExpired: true }]).cards.length, 0);
+  assert.deepEqual(limits.reportedPlans('a', [{ ...signedIn, resets: undefined }]).cards, []);
+  const { cards } = limits.reportedPlans('a', [signedIn, { ...signedIn, credentialExpired: true }]);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].state, 'notYet');
+  assert.equal(cards[0].resets?.count, 1);
+  assert.equal(cards[0].loginRequired, true);
+  assert.equal(cards[0].subscription, undefined);
 });
 
 test('an unused expired account and a provider requiring verification open their own agents', async t => {
