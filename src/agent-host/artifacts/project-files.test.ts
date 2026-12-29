@@ -7,6 +7,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   utimes,
   writeFile,
 } from 'node:fs/promises'
@@ -53,6 +54,7 @@ async function setup(
     base?: string
     asked?: boolean[]
     text?: () => string
+    readLimit?: number
     unavailable?: number
     beforeWrite?: (relative: string) => Promise<void>
   } = {},
@@ -113,7 +115,7 @@ async function setup(
     },
     exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
     stamp: (root, relative) => files.fileStamp(root, relative),
-    bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+    bytes: (root, relative) => files.fileBytes(root, relative, options.readLimit ?? 1_000_000),
     remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
     lost: async (_file, _bytes, before) => {
       options.asked?.push(before)
@@ -2901,6 +2903,54 @@ describe('Office files', () => {
     expect(await store.office(ID)).toMatchObject({ sync: false, stopped: 'changed' })
   })
 
+  it('rebuilds an oversized CSV only for the exact file confirmed for replacement', async () => {
+    const initial = '\uFEFFlabel,secret\r\nkeep,hidden\r\nend,shown\r\n'
+    const { book } = readCsvWorkbook(initial, 'data')
+    book.sheets[0]!.hiddenRows = ['2']
+    book.sheets[0]!.hiddenColumns = ['B']
+    let editDuringWrite = false
+    const { project, store, files, newVersion } = await setup({
+      type: 'sheet',
+      readLimit: DISK_FILE_BYTES,
+      text: () => workbookText(book),
+      beforeWrite: async () => {
+        if (editDuringWrite) await writeFile(file, 'changed during conversion')
+      },
+    })
+    const file = path.join(project, 'data.csv')
+    await writeFile(file, initial)
+    const stamp = () => files.fileStamp(project, 'data.csv')
+    await store.link(ID, 'data.csv', false, await stamp(), csvShapeOf(Buffer.from(initial)))
+    await newVersion('second')
+    await truncate(file, DISK_FILE_BYTES + 1)
+    const first = await stamp()
+    const save = { id: ID, version: 2, expectedHead: 2, sync: false }
+    await expect(store.saveBack(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentStamp: first },
+    })
+
+    // A second edit invalidates the first replacement, including one from an older dialog.
+    await truncate(file, DISK_FILE_BYTES + 2)
+    const second = await stamp()
+    const replace = { ...save, replace: true }
+    await expect(store.saveBack({ ...replace, confirmedStamp: first })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentStamp: second },
+    })
+    await expect(store.saveBack(replace)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await stamp()).toEqual(second)
+    editDuringWrite = true
+    await expect(store.saveBack({ ...replace, confirmedStamp: second })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readFile(file, 'utf8')).toBe('changed during conversion')
+    editDuringWrite = false
+    await truncate(file, DISK_FILE_BYTES + 1)
+    await store.saveBack({ ...replace, confirmedStamp: await stamp() })
+    expect(await readFile(file, 'utf8')).toBe(initial)
+  })
+
   it('preserves hidden rows and columns when rebuilding a missing CSV and propagates non-not_found read errors', async () => {
     const base = await realpath(await tempFolder('kettu-project-files-csv-rebuild-'))
     const project = path.join(base, 'project')
@@ -2986,6 +3036,14 @@ describe('Office files', () => {
     const ioError = Object.assign(new Error('input/output error'), { code: 'EIO' })
     failRead = ioError
     await expect(store.saveBack({ id: ID, version: 2 })).rejects.toThrow('input/output error')
+    await expect(
+      store.saveBack({
+        id: ID,
+        version: 2,
+        replace: true,
+        confirmedStamp: await files.fileStamp(project, 'data.csv'),
+      }),
+    ).rejects.toThrow('input/output error')
     expect(await readFile(file, 'utf8')).toBe(initial)
 
     // Even when a sync write hits EIO, the file stays untouched and is not silently rewritten.

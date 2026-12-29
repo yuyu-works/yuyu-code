@@ -6,6 +6,7 @@
 
 import path from 'node:path'
 import { rewriteMarkdownImages } from '@shared/artifact-document'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import {
   OFFICE_FORMATS,
   OFFICE_TYPES,
@@ -1529,24 +1530,36 @@ export class ArtifactProjectFiles {
     const project = found.artifact.project
     await this.refuseIncomplete(id, link, project)
     if (shouldWrite && !shouldWrite()) return false
-    const expectedStamp = manual?.replace ? undefined : link.stamp
-    if (expectedStamp) {
+    const expectedStamp = manual?.replace ? manual.confirmedStamp : link.stamp
+    const verify = async () => {
+      if (expectedStamp === undefined) return
       const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
+      if (shouldWrite && !shouldWrite()) return
+      if (expectedStamp === null ? now !== null : !sameStamp(expectedStamp, now)) {
         throw new HostError(
           'conflict',
           `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
+          { currentStamp: now },
         )
       }
     }
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
     const csv = link.format === 'csv'
     let file: Uint8Array | null = null
     if (csv) {
       try {
         file = await this.deps.bytes(project, link.path)
       } catch (error) {
-        if (!isNotFound(error)) throw error
+        // Rebuild from the workbook only for an explicitly confirmed, readable oversized CSV.
+        const oversized =
+          manual?.replace &&
+          expectedStamp &&
+          expectedStamp.size > DISK_FILE_BYTES &&
+          error instanceof HostError &&
+          error.code === 'invalid_params' &&
+          error.data === 'file_too_large'
+        if (!isNotFound(error) && !oversized) throw error
       }
     }
     let bytes = await this.deps.office(found, link.format, file)
@@ -1558,17 +1571,15 @@ export class ArtifactProjectFiles {
         this.staleOfficeSelection(found, link, head, manual.expectedHead)
       }
     }
-    if (expectedStamp) {
-      const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
-        throw new HostError(
-          'conflict',
-          `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
-        )
-      }
-    }
-    const { mtime, size } = await this.deps.write(project, link.path, bytes, true, expectedStamp)
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
+    const { mtime, size } = await this.deps.write(
+      project,
+      link.path,
+      bytes,
+      expectedStamp !== null,
+      expectedStamp ?? undefined,
+    )
     const latest = this.data.office?.[id]
     if (latest && latest.path === link.path) {
       await this.setOffice(id, { ...latest, stamp: { mtime, size } })
