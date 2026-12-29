@@ -783,6 +783,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
       const page = open(scope.RequestSheet, {
         ...ui,
         store,
+        getUIContext: () => ({}),
         onDismiss: () => { visible = false; },
         onOpenArtifactLink() {},
         onOpenSession() {},
