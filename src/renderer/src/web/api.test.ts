@@ -219,7 +219,11 @@ describe('webApi avatars and resync recovery', () => {
     try {
       const { webApi } = await import('./api')
       const onAttention = vi.fn<HostPool['onAttention']>()
-      const pool = { onAttention, nameOf: () => 'test@example.invalid' } as unknown as HostPool
+      const pool = {
+        onAttention,
+        nameOf: () => 'test@example.invalid',
+        relayIdOf: () => null,
+      } as unknown as HostPool
       webApi(createFakeLink(async () => null).link, fakeSettings, {
         id: 'host-1',
         address: null,
