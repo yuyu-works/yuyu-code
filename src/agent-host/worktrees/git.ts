@@ -49,7 +49,7 @@ import {
 } from './api'
 import { copyLocalFiles } from './copy'
 import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delivery-refs'
-import { findHiddenWork, HiddenWorkReview } from './inside'
+import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
 import { parallelTargets, retainedBranches } from './retained-branches'
@@ -2490,11 +2490,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return true
   }
 
-  /**
-   * Drops git's entry for a worktree whose folder is gone, and no other: `git worktree prune` takes
-   * those of every worktree it cannot see now, also of one on a drive that comes back. A locked one
-   * stays, and a cleanup that nobody asked for stops there.
-   */
+  /** Remove only this entry. A global prune could take other worktrees on disconnected drives. */
   async function dropEntry(
     repoPath: string,
     worktreePath: string,
@@ -2507,11 +2503,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       await assertNothingHidden(repoPath, own.path)
     }
     // Without its folder, git knows it only by the path it lists.
-    const result = await git(
-      repoPath,
-      [...longPaths, 'worktree', 'remove', '--', own.path],
-      WORKTREE_REMOVE_TIMEOUT_MS,
-    )
+    const result = await runWorktreeRemove(repoPath, own.path, [])
     if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
@@ -2619,10 +2611,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (state.exists) {
       const own = await entryOf(projectPath, record.path)
       if (own && !samePath(own.path, await canonicalOrResolved(projectPath), platform)) {
-        // Changed files go only when the user was shown them and they are still what was shown; a
-        // single --force still leaves a locked worktree alone.
-        const force = state.uncommitted > 0 ? ['--force'] : []
-        await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+        const linked =
+          !options.confirmed && options.branch === 'discard'
+            ? await verifyWorktreeDotGit(record.path, platform)
+            : null
+        if (
+          linked?.ok &&
+          (await cleanSubmodules(
+            options,
+            own.head,
+            linked.gitDir,
+            (args) => git(record.path, args),
+            () => assertNothingHidden(projectPath, record.path, state, options),
+          ))
+        ) {
+          // No automatic retry with a stale inspection.
+          const result = await runWorktreeRemove(projectPath, record.path, ['--force'])
+          if (!ok(result)) throw gitError('git worktree remove', result)
+        } else {
+          const force = state.uncommitted > 0 ? ['--force'] : []
+          await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+        }
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
         await removeContainerSafely(record.path, platform, {

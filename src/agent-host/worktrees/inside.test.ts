@@ -629,7 +629,6 @@ describe('remote evidence for submodules', () => {
     const { work, part, gitDir } = await pinned()
     if (later) git(part, 'fetch', '-q', '--prune', 'upstream')
     expect(git(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
-    await rm(work.at, { recursive: true })
     await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
     expect(await isThere(work.at)).toBe(false)
     expect(await isThere(gitDir)).toBe(false)
@@ -1314,4 +1313,113 @@ it('takes no fixture that the project keeps for a repository of its own', async 
   git(project, 'merge', '-q', '--ff-only', record.branch)
   expect(await cleanUp(work)).toEqual({ branchDeleted: true })
   expect(await isThere(record.path)).toBe(false)
+})
+
+describe('linked worktrees of a submodule', () => {
+  async function prepare() {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = path.join(work.at, 'part')
+    const linked = path.join(work.inside, 'linked')
+    git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+    const admin = git(linked, 'rev-parse', '--absolute-git-dir')
+    return { work, part, linked, admin, gitDir: partGitDir(work.at) }
+  }
+
+  it('allows AutoFix cleanup only when the parent and the linked checkout are clean', async () => {
+    const { work, gitDir } = await prepare()
+    const { project, record, at } = work
+    const remove = async () =>
+      worktrees.remove(project, record, {
+        branch: 'discard',
+        expected: await worktrees.inspect(project, record),
+        checkHiddenWork: true,
+      })
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(at)).toBe(true)
+    git(at, 'commit', '-q', '-m', 'add part')
+    git(at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    await expect(remove()).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it.each(['HEAD', 'reflog', 'stash'])('keeps a local commit in the linked %s', async (where) => {
+    const { work, linked, gitDir } = await prepare()
+    if (where === 'stash') {
+      await appendFile(path.join(linked, 'a.txt'), 'only here\n')
+      git(linked, 'stash', '-q')
+    } else {
+      await commit(linked, 'only-here.txt')
+    }
+    const oid = git(linked, 'rev-parse', where === 'stash' ? 'refs/stash' : 'HEAD')
+    if (where === 'reflog') git(linked, 'reset', '-q', '--hard', 'origin/main')
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('checks dirty files even in a second linked checkout', async () => {
+    const { work, part } = await prepare()
+    const other = path.join(work.inside, 'second')
+    git(part, 'worktree', 'add', '-q', '--detach', other, 'HEAD')
+    const file = path.join(other, 'a.txt')
+    await writeFile(file, 'only here')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({
+      found: { path: other, reason: 'uncommitted' },
+    })
+    expect(await readFile(file, 'utf8')).toBe('only here')
+  })
+
+  it('does not break a checkout outside the folder being removed', async () => {
+    const { work, part } = await prepare()
+    const outside = path.join(dir, `outside-${made}`)
+    git(part, 'worktree', 'add', '-q', '--detach', outside, 'HEAD')
+    const oid = git(outside, 'rev-parse', 'HEAD')
+    await writeFile(path.join(outside, 'a.txt'), 'in use')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict' })
+    expect(commitAt(outside)).toBe(oid)
+  })
+
+  it.each([false, true])('keeps a paused rebase autostash (folder gone: %s)', async (gone) => {
+    const { work, linked, admin, gitDir } = await prepare()
+    await writeFile(path.join(linked, 'a.txt'), 'only here')
+    const editor = `f() { printf 'break\\n' > "$1"; }; f`
+    git(linked, '-c', `sequence.editor=${editor}`, 'rebase', '-i', '--autostash', 'HEAD^')
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    const file = path.join(admin, 'rebase-merge', 'autostash')
+    const oid = (await readFile(file, 'utf8')).trim()
+    expect(git(linked, 'show', `${oid}:a.txt`)).toBe('only here')
+    if (gone) await rm(work.at, { recursive: true })
+    const removal = gone ? worktrees.prune(work.project, work.record) : cleanUpHidden(work)
+    await expect(removal).rejects.toMatchObject({ code: 'conflict' })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect((await readFile(file, 'utf8')).trim()).toBe(oid)
+  })
+
+  it.each([
+    'MERGE_HEAD',
+    'MERGE_AUTOSTASH',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_START',
+    'sequencer',
+    'rebase-apply',
+  ])('keeps a clean checkout with pending %s', async (marker) => {
+    const { work, linked, admin } = await prepare()
+    const file = path.join(admin, marker)
+    if (marker === 'sequencer' || marker === 'rebase-apply') await mkdir(file)
+    else await writeFile(file, `${git(linked, 'rev-parse', 'HEAD')}\n`)
+    expect(git(linked, 'status', '--porcelain')).toBe('')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(file)).toBe(true)
+  })
+
+  it('keeps a checkout whose HEAD log is unreadable', async () => {
+    const { work, admin } = await prepare()
+    const log = path.join(admin, 'logs', 'HEAD')
+    await writeFile(log, 'not a reflog\n')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(log)).toBe(true)
+  })
 })

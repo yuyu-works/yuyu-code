@@ -12,11 +12,12 @@ import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
-import { commandFailureText, type Exec } from '../git/exec'
+import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
 import { isInside, pathKey, samePath } from '../paths'
-import type { HiddenWork, WorktreeUnsettled } from './api'
+import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
 import { remoteBranches } from './remote-branches'
+import { gitError, ok } from './stale-entries'
 import { changedFiles } from './unlisted'
 
 const LOOK_TIMEOUT_MS = 120_000
@@ -24,6 +25,18 @@ const LOOK_TIMEOUT_MS = 120_000
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 /** What moves HEAD without making a commit. */
 const MOVED_ONLY_RE = /^(?:clone|checkout|reset): |^(?:merge|pull)\b.*: Fast-forward$/
+const IN_PROGRESS = new Set([
+  'rebase-merge',
+  'rebase-apply',
+  'REBASE_HEAD',
+  'MERGE_HEAD',
+  'MERGE_AUTOSTASH',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'BISECT_START',
+  'sequencer',
+  'locked',
+])
 /** The programs git runs to compare a file. */
 const FILTER_RE = /^(?:filter\..*\.(?:clean|process)|lfs\.extension\.)/is
 /** Where git's configuration is the user's own. */
@@ -157,6 +170,15 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return false
   }
 
+  /** A clean status can hide an interrupted operation or an autostash. */
+  const readableCheckout = async (dir: string, names: string[]): Promise<boolean> => {
+    if (names.some((name) => IN_PROGRESS.has(name))) return false
+    const moves = await readRefLog(p.join(dir, 'logs', 'HEAD'))
+    if (!moves) return false
+    const head = await askGitDir(dir, 'rev-parse', '--verify', 'HEAD^{commit}')
+    return moves.at(-1)!.to === head.trim()
+  }
+
   /** What a worktree in there loses, but for the commits of a repository that goes along. */
   const lostWith = async (folder: string): Promise<WorktreeUnsettled | null> => {
     const listed = await ask(folder, 'config', '--list', '--show-scope', '--name-only', '-z')
@@ -189,7 +211,9 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (entries.includes('locked')) return 'unknown'
     // The repository of a submodule goes along with the worktree.
     if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
-      return (await hasOwnCommits(gitDir, entries)) ? 'unpushed' : null
+      if (!(await readableCheckout(gitDir, entries))) return 'unknown'
+      const common = samePath(gitDir, commonDir, platform) ? entries : await readdir(commonDir)
+      return (await hasOwnCommits(commonDir, common)) ? 'unpushed' : null
     }
     if (root && (samePath(commonDir, root, platform) || isInside(commonDir, root, platform))) {
       return null
@@ -250,7 +274,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
-    if (await isTracked(gitDir)) return false
+    const module = [...doomedGitDirs].some((dir) =>
+      isInside(gitDir, p.join(dir, 'modules'), platform),
+    )
+    if (!module && (await isTracked(gitDir))) return false
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
     known.push(...(await publishedPin(gitDir, entries)))
     const commits = await askGitDir(
@@ -258,8 +285,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       'rev-list',
       ...(review ? [] : ['--count']),
       '--all',
-      // With no checkout left, even the last log of a reset goes with the registration.
-      ...(missing.some((dir) => isInside(gitDir, dir, platform)) ? ['--reflog'] : []),
+      // A reset may leave the last copy in any linked checkout's HEAD reflog.
+      ...(module ? ['--reflog'] : []),
       '--not',
       ...known,
     )
@@ -315,6 +342,9 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       if (group && entries.some((entry) => !entry.isDirectory())) {
         return { path: folder, reason: 'unknown' }
       }
+      if (modules && isRepository && !(await readableCheckout(folder, names))) {
+        return { path: folder, reason: 'unknown' }
+      }
       if (isRepository && (await hasOwnCommits(folder, names))) {
         const place = isDotGit(p.basename(folder)) ? p.dirname(folder) : folder
         if (!review) return { path: place, reason: 'unpushed' }
@@ -361,6 +391,47 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (left !== null) return left
   }
   return review?.first ?? null
+}
+
+/**
+ * Git requires force even for a clean worktree with submodules. Only an unattended discard
+ * of a published checkout can use it, after another check of the modules and working files.
+ */
+export async function cleanSubmodules(
+  options: RemoveWorktreeOptions,
+  head: string | null,
+  gitDir: string,
+  git: (args: string[]) => Promise<ExecResult>,
+  check: () => Promise<void>,
+): Promise<boolean> {
+  if (
+    options.branch !== 'discard' ||
+    options.confirmed ||
+    options.onlySettled ||
+    !options.checkHiddenWork ||
+    !head ||
+    head !== options.expected.head ||
+    head !== options.expected.checkout
+  ) {
+    return false
+  }
+  const names = await readdir(gitDir)
+  if (!names.includes('modules') || names.some((name) => IN_PROGRESS.has(name))) return false
+  const ask = async (...args: string[]) => {
+    const result = await git(['--no-replace-objects', ...args])
+    if (!ok(result)) throw gitError(`git ${args[0]}`, result)
+    return result.stdout
+  }
+  if (!(await remoteBranches(ask, head)).length) return false
+  await check()
+  const status = await ask(
+    'status',
+    '--porcelain',
+    '-z',
+    '--untracked-files=all',
+    '--ignore-submodules=none',
+  )
+  return status === '' && (await ask('rev-parse', '--verify', 'HEAD')).trim() === head
 }
 
 function messageOf(error: unknown): string {
