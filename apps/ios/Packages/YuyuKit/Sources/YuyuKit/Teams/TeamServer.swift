@@ -224,6 +224,11 @@ public struct TeamServer: Sendable {
         }
       }
       if teamLeave != nil {
+        // An older server may have no preview route and return a plain 404.
+        // Only a separate membership check can distinguish that from a missing team.
+        if case .preview = teamLeave, response.statusCode == 404 {
+          throw .refused(TeamRefusal(status: 404, code: "not_found"))
+        }
         switch response.statusCode {
         case 401: throw .signInNeeded
         case 403: throw .refused(Self.refusal(data, response) ?? TeamRefusal(status: 403, code: "forbidden"))

@@ -176,6 +176,9 @@ private struct LeaveRow: View {
       yuyuText("Sign in again or use another approved device to leave.")
     case .storage:
       yuyuText("This device couldn’t save the request. Nothing was sent. Try again.")
+    case .unsupported:
+      yuyuText(
+        "This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.")
     case .unavailable:
       yuyuText("Couldn’t leave. Check your connection and try again.")
     case .unconfirmed:

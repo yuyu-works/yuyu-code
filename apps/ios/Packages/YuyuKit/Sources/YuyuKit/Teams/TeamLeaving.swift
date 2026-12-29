@@ -76,7 +76,7 @@ private struct LeavePreview: Decodable, Sendable, CustomStringConvertible {
 }
 
 public enum TeamLeaveError: Error, Equatable, Sendable {
-  case owner, lastLead([String]), lastMember
+  case owner, lastLead([String]), lastMember, unsupported
   case changed, restoring, paused, signIn, unavailable, storage, scopeUnavailable, rateLimited
   /// The request may have reached the server. Only a fresh membership check can lift the hold.
   case unconfirmed
@@ -177,7 +177,12 @@ extension TeamSync {
           "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
       } catch {
         guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
-        if error.needsMembershipCheck { _ = await stillIn(team, nil) }
+        if error.needsMembershipCheck, await stillIn(team, nil),
+          case .refused(let refusal) = error, refusal.status == 404
+        {
+          guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
+          throw .unsupported
+        }
         throw TeamLeaveError(error, team: held)
       }
       guard time.now() < expires else { throw .changed }
