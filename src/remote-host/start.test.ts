@@ -373,16 +373,16 @@ describe('online subscription reminders', () => {
     attention: { ...attention, away },
   })
 
-  async function setup(present?: boolean) {
+  async function setup(present?: boolean, kind = 'android') {
     const { harness, initMessage } = await createHarness({ deferInit: true })
     const devices = await DeviceStore.load(initMessage.userDataPath, () => {})
     const keys = await Promise.all([generateKeyPair(), generateKeyPair(), generateKeyPair()])
     for (const key of keys) {
       await devices.add({
         publicKey: Buffer.from(key.publicKey).toString('base64'),
-        name: 'Phone',
-        kind: 'phone',
-        platform: 'Android',
+        name: 'Device',
+        kind,
+        platform: kind,
         model: '',
       })
     }
@@ -391,14 +391,27 @@ describe('online subscription reminders', () => {
     )
     harness.send({ ...initMessage, present })
     await harness.waitForReady()
-    const connect = async () => {
+    const open = async (i: number, resume?: { token: string; received: number }) => {
       const [transport, incoming] = memoryTransports()
       harness.accept(incoming)
-      const device = await connectDevice({ transport, hostKey, key: keys.shift()! })
+      const device = await connectDevice({
+        transport,
+        hostKey,
+        key: keys[i]!,
+        hello: {
+          protocol: { min: 1, max: 4 },
+          client: { kind, version: '1.0.0', platform: kind },
+          resume,
+        },
+        received: resume?.received,
+        acks: true,
+      })
       cleanups.push(() => device.close())
       expect(await device.first).toMatchObject({ type: 'welcome' })
-      return device.port.events
+      return device
     }
+    let next = 0
+    const connect = async () => (await open(next++)).port.events
     let index = 0
     const sync = async (...ports: unknown[][]) => {
       const marker = {
@@ -419,7 +432,7 @@ describe('online subscription reminders', () => {
         event: { type: 'attention', attention },
       })
     const presence = (present: boolean) => harness.send({ type: 'remote-host:presence', present })
-    return { connect, sync, send, presence, harness }
+    return { connect, open, sync, send, presence, harness }
   }
 
   it('retries once on departure and replays only to the joining owner', async () => {
@@ -448,6 +461,70 @@ describe('online subscription reminders', () => {
     expect(first).toEqual([event(false), event(true), event(false, cleared)])
     expect(second).toEqual([event(true), event(false, cleared)])
     expect(third).toEqual([event(true, cleared)])
+  })
+
+  it.each(['android', 'harmonyos'])(
+    'resumes a disconnected %s session with only the newest withdrawal',
+    async (kind) => {
+      const { open, send, presence, sync, harness } = await setup(true, kind)
+      const first = await open(0)
+      const { resume: token } = (await first.first) as { resume: string }
+      send()
+      await sync(first.port.events)
+      expect(first.port.events).toEqual([event(false)])
+      await expect.poll(() => harness.latestStatus()?.online.length).toBe(1)
+      first.close()
+      await expect.poll(() => harness.latestStatus()?.online.length).toBe(0)
+      presence(false)
+      send(cleared)
+      harness.send({ type: 'remote-host:flush-events', requestId: 8 })
+      await expect
+        .poll(() => harness.messages)
+        .toContainEqual({
+          type: 'remote-host:events-flushed',
+          requestId: 8,
+        })
+      const back = await open(0, { token, received: first.received() })
+      expect(await back.first).toMatchObject({ resumed: { request: 0 } })
+      await sync(back.port.events)
+      expect(back.port.events).toEqual([event(true, cleared)])
+    },
+  )
+
+  it.each(['desktop', 'web', 'daemon', 'ios'])(
+    'only sends the live snapshot to %s even after reconnect',
+    async (kind) => {
+      const { open, sync, send, presence, harness } = await setup(true, kind)
+      const first = await open(0)
+      const recovery = { ...reminder, recovered: [expiryKey('recovered')] }
+      send(recovery)
+      await sync(first.port.events)
+      presence(false)
+      await sync(first.port.events)
+      expect(first.port.events).toEqual([event(false, recovery)])
+      first.close()
+      await expect.poll(() => harness.latestStatus()?.online.length).toBe(0)
+      const back = await open(0)
+      await sync(back.port.events)
+      expect(back.port.events).toEqual([])
+      send(cleared)
+      await sync(back.port.events)
+      expect(back.port.events).toEqual([event(true, cleared)])
+    },
+  )
+
+  it('does not repeat one-time recovery records on departure or the next welcome', async () => {
+    const { connect, sync, send, presence } = await setup(true, 'harmonyos')
+    const recovery = { ...reminder, recovered: [expiryKey('recovered')] }
+    const first = await connect()
+    send(recovery)
+    await sync(first)
+    presence(false)
+    await sync(first)
+    expect(first).toEqual([event(false, recovery), event(true)])
+    const second = await connect()
+    await sync(second)
+    expect(second).toEqual([event(true)])
   })
 
   it('defaults to away and scopes replays to the current owner', async () => {

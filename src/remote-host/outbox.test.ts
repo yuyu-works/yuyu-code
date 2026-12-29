@@ -1360,6 +1360,44 @@ describe('States waiting for a slow device', () => {
     },
   )
 
+  const attention = (value: object) =>
+    json({ type: 'event', event: { type: 'attention', attention: value } })
+  const expiry = (key: string, recovered?: string[]) =>
+    attention({ kind: 'subscription-expiry', key, items: key ? [{ key }] : [], recovered })
+
+  it('keeps recovery records and other alerts while replacing queued expiry snapshots', async () => {
+    const { outbox, release } = await heldUp()
+    const recovery = expiry('', ['group'])
+    const permission = attention({ kind: 'permission', sessionId: 's' })
+    const ended = attention({ kind: 'turn-ended', sessionId: 's' })
+    await outbox.push(expiry('first'))
+    await outbox.push(permission)
+    await outbox.push(recovery)
+    await outbox.push(expiry('next', []))
+    await outbox.push(ended)
+    await outbox.push(expiry(''))
+    expect(release()).toEqual([permission, recovery, ended, expiry('')])
+  })
+
+  it('resumes with the latest queued expiry snapshot and preserves cumulative receipts', async () => {
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    const first = fakeConnection()
+    outbox.attach(first.connection)
+    await outbox.push(expiry('received'))
+    expect(first.sent).toHaveLength(1)
+    outbox.detach()
+    await outbox.push(expiry('overdue'))
+    await outbox.push(expiry(''))
+    await outbox.push(expiry(''))
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection, 1)
+    expect(resumed.sent.map(({ message }) => message)).toEqual([expiry('')])
+    expect(outbox.canResume(2)).toBe(true)
+    expect(outbox.canResume(3)).toBe(false)
+    outbox.ack(2)
+    expect(outbox.canResume(1)).toBe(false)
+  })
+
   it('keeps word of a moved provider ahead of later provider changes', async () => {
     const { outbox, release } = await heldUp()
     const moved = json({

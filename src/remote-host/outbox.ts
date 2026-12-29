@@ -1516,6 +1516,12 @@ export function stateKey(value: unknown): string | null {
   const kind = fields.type
   if (kind === 'providers.changed' && fields.moved) return null
   switch (kind) {
+    case 'attention': {
+      const { kind: alert, recovered } = of('attention')
+      if (alert !== 'subscription-expiry') return null
+      // Later snapshots do not repeat one-time recovery records.
+      return Array.isArray(recovered) && recovered.length > 0 ? null : alert
+    }
     case 'session.summary':
     case 'session.side':
       return idKey('session', of('summary').id)

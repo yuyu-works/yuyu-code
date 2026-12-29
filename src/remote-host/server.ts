@@ -465,12 +465,12 @@ export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
 
 /** The host's side of every device connection. */
 export class RemoteServer {
-  readonly expiryEvents = new ExpiryEvents((event) => this.sendAdminEvent(event, null))
   /** Inbound links whose revocation state could not be established at startup. */
   readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  readonly expiryEvents = new ExpiryEvents(this.sessions)
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -871,13 +871,10 @@ export class RemoteServer {
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
     const outgoing = this.expiryEvents.forward(event, deviceId, except)
-    if (outgoing) this.sendAdminEvent(outgoing, deviceId, except)
-  }
-
-  private sendAdminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    if (!outgoing) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
-      if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
+      if (deviceId === null || session.device.id === deviceId) session.adminEvent(outgoing)
     }
   }
 
@@ -2262,6 +2259,7 @@ class DeviceSession {
       this.toDevice(data)
     })
     this.welcomed()
+    this.server.expiryEvents.replay(this)
   }
 
   /**
@@ -2314,6 +2312,8 @@ class DeviceSession {
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
     this.backlog.attached()
+    // Replace a disconnected phone's queued snapshot before attach starts draining the outbox.
+    if (!previous) this.server.expiryEvents.replay(this)
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
@@ -2336,8 +2336,6 @@ class DeviceSession {
   private welcomed(): void {
     this.ownRelaySent = null
     this.sendOwnRelay(true)
-    const expiry = this.server.expiryEvents.current()
-    if (expiry) this.adminEvent(expiry)
     if (!this.readsRegions) return
     this.server.options.regions?.seen(this.device.id)
     this.regionsSent = null

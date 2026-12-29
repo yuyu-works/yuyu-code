@@ -1252,6 +1252,8 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.a.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     expect(seen()).toBe(0)
+    expect(replays()).toBe(0)
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
     expect(replays()).toBe(1)
     t.laptop.adminEvent(event, null)
     expect(seen()).toBe(1)
