@@ -1010,6 +1010,48 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each(['same key', 'changed key'])(
+    'keeps an offline uninstall through a second pending command (%s)',
+    async (change) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['initial']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['first']))
+      await settle(a.sync, sync)
+      expect(await sync.listPendingApprovals()).toHaveLength(1)
+      b.device.settings.update({ marketplace: { mcp: [] } })
+      await b.keys.flush()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      gateway.offline = true
+      expect((await sync.sync({ automatic: true })).status).not.toBe('ok')
+      gateway.offline = false
+      put(a, command(['second']))
+      if (change === 'changed key') await type(a, OTHER_KEY, 'NOTES_KEY')
+      await settle(a.sync)
+      gateway.requests.length = 0
+      for (let i = 0; i < 3; i++) {
+        await sync.sync({ automatic: true })
+        await a.sync.sync({ automatic: true })
+      }
+      const deleted = gateway.writes('acc', 'secrets').filter((r) => r.startsWith('DELETE'))
+      expect(serverOf(b)).toBeUndefined()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      if (change === 'same key') {
+        expect(deleted).toHaveLength(1)
+        expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      } else {
+        expect(deleted).toHaveLength(0)
+        expect(a.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(OTHER_KEY)
+        expect(await sync.listConflicts()).toContainEqual(
+          expect.objectContaining({ domain: 'secrets' }),
+        )
+      }
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

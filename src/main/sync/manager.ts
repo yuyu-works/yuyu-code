@@ -3991,6 +3991,7 @@ export class ConfigSyncManager {
       state.items[key] = {
         ...remoteMeta,
         ...(needsPush ? besideItem(existing ?? {}) : beside),
+        ...(merged.record.deleted && existing?.hadMcp ? { hadMcp: true } : {}),
         ...(existing?.pendingApply && !needsPush
           ? {
               pendingApply: existing.pendingApply,

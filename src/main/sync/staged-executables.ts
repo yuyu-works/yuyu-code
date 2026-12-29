@@ -220,11 +220,14 @@ export function recoverPendingInputs(
     const key = itemKey('secrets', values)
     const entry = state.items[key]
     if (!entry || secrets[values] || entry.pendingApply || entry.conflictHold) continue
+    // A later command can arrive after a real uninstall. Keep the original
+    // deletion and its base so a different cloud value still conflicts.
+    if (entry.hadMcp) continue
     if (localMcp === undefined) {
       // Before local snapshots, a first install kept the gated version itself.
       // An update instead kept the previously installed version beside it.
       const server = state.items[itemKey('mcp', itemId)]
-      if (!server?.gated || server.record.checksum !== record.checksum || entry.hadMcp) continue
+      if (!server?.gated || server.record.checksum !== record.checksum) continue
       if (entry.record.deleted) continue
     }
     // Also cancel a deletion inferred on an earlier run, never a confirmed one.
