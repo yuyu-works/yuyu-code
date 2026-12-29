@@ -70,6 +70,19 @@ afterEach(() => {
 })
 
 describe('BridgeCalls', () => {
+  it('does not adopt late partial target lists as full results', async () => {
+    const { sent, calls, dispatcher, lateBotTargets } = setUp()
+    const late = vi.spyOn(dispatcher, 'lateTargets')
+    const bot = calls.callBots({ kind: 'list_targets', detail: 'projects' })
+    const workflow = calls.callHost({ kind: 'list_targets', detail: 'workflow' })
+    await vi.advanceTimersByTimeAsync(HOST_BRIDGE_DISCOVERY_TIMEOUT_MS)
+    await Promise.all([bot, workflow])
+    calls.botResult(sent[0]!.callId, { ok: true, data: [LAPTOP] })
+    calls.hostResult(sent[1]!.callId, { ok: true, data: [LAPTOP] })
+    expect(lateBotTargets).not.toHaveBeenCalled()
+    expect(late).not.toHaveBeenCalled()
+  })
+
   it('takes a list that comes after its limit, so computers read right at once', async () => {
     const { sent, calls, dispatcher } = setUp()
     const listing = dispatcher.listTargets()

@@ -22,7 +22,7 @@ import { checkUsageRecord, exportUsageFile, recordAvailable, recordFailure, reco
   spendConfirmedReset, usageDidNotRun, UsageRecordsSheet, usageRequest } from './YuyuUsageActions';
 import type { UsageLogChoice, UsageTarget } from './YuyuUsageActions';
 import { usageWords } from './YuyuUsageText';
-import { planSummary, usageAgentLinks, usageCalendar } from './YuyuUsageModel';
+import { focusFor, planSummary, usageAgentLinks, usageCalendar } from './YuyuUsageModel';
 import type { UsageAgentLink, UsageFocus, UsageInput, UsageRecordActions } from './YuyuUsageModel';
 import { YuyuUsagePage } from './YuyuUsagePage';
 
@@ -35,7 +35,8 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
-  @Prop statsAgentId: string = '';
+  @Prop usageAgentId: string = '';
+  @Prop providerCardId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -80,7 +81,20 @@ export struct YuyuUsageRoute {
       if (!this.feed?.receive(id, raw)) this.limits?.receive(id, raw);
     });
     this.selected = this.hostId;
+    if (this.usageAgentId) {
+      // The account key can contain an email. Keep it off the navigation stack and
+      // use an empty selection until a fresh list confirms the account and its places.
+      const card = this.store.usageLimits.cards.find(item => this.matchesAccountLink(item));
+      this.focus = { account: card?.key ?? '', places: [], window: null };
+    }
     this.start();
+  }
+
+  private matchesAccountLink(card: UsageLimitsCard): boolean {
+    if (card.provider !== (this.providerCardId.length > 0) || (card.provider && card.id !== this.providerCardId)) {
+      return false;
+    }
+    return card.places.some(place => place.hostId === this.hostId && place.agentId === this.usageAgentId);
   }
 
   aboutToDisappear(): void {
@@ -194,6 +208,7 @@ export struct YuyuUsageRoute {
       this.select(this.hostId);
       return;
     }
+    this.feed?.setForeground(this.store.inForeground !== false);
     if (this.target && !this.sameTarget(this.target)) this.dismiss();
     const hosts = this.store.hosts.map((h): UsageHost =>
       ({ id: h.id, name: h.name, online: this.store.hostOnline(h.id) }));
@@ -254,6 +269,10 @@ export struct YuyuUsageRoute {
         failedHosts: Array.from(new Set(state.failedHosts.concat(failures))),
         missingLimits: this.hosts.filter(h => this.missing.has(h.id)).map(h => h.name),
         phase: failures.length && state.phase === 'empty' ? 'failed' : state.phase };
+      if (this.focus && !this.focus.places.length && this.usageAgentId) {
+        const card = state.limits.cards.find(item => item.key === this.focus?.account && this.matchesAccountLink(item));
+        if (card) this.showFocus(focusFor(card, null));
+      }
     }, Date.now, undefined, true); // Offer per-agent actions independently of subscription dates.
     this.startStats();
     this.input = null;
@@ -298,7 +317,8 @@ export struct YuyuUsageRoute {
     }, (): UsageCalendar => {
       const calendar = new UsageCalendar(i18n.getCalendar(this.language).getFirstDayOfWeek() - 1, i18n.getTimeZone().getID());
       return usageCalendar(calendar, this.focus);
-    });
+    }, Date.now, this.store.deviceCache ?? undefined, this.focus !== null);
+    this.feed.setForeground(this.store.inForeground !== false);
     const previous = this.input?.usage;
     if (previous) {
       this.feed.setScope(previous.scope);
@@ -517,8 +537,7 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        input: this.input, initialHostId: this.selected, statsAgentId: this.statsAgentId,
-        focus: this.focus, onLeave: this.onLeave,
+        input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
         onOpenFilters: (): void => this.feed?.readTodayForFilters(),
         onRefresh: (id: string): void => {
           if (id !== this.selected || !this.stopConnections) return;

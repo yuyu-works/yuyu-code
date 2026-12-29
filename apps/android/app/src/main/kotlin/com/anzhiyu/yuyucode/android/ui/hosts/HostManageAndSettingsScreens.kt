@@ -10743,6 +10743,7 @@ private fun HostSettingsHostContent(
                         scope.launch {
                             runCatchingActive {
                                 targetHost.client.clearUsageRecord()
+                                app.usageRecordCleared(targetHost)
                                 if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                 app.showToast(YuyuStrings.t("Usage cleared"))
                                 val refreshed = runCatchingActive { targetHost.client.usageStatus() }.getOrNull()
@@ -10806,6 +10807,12 @@ private fun HostSettingsHostContent(
 // ============================================================================
 // 4. HostNotificationsScreen：主机端发往本机的推送通知偏好设置
 // ============================================================================
+
+// 0.2.17 stored the preference with reminder scheduling disabled.
+private val dormantExpiryVersion = Regex("""v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?""")
+
+internal fun NotificationChoices.subscriptionExpirySwitch(hostVersion: String?): Boolean? =
+    subscriptionExpiry.takeUnless { dormantExpiryVersion.matches(hostVersion.orEmpty()) }
 
 @Composable
 fun HostNotificationsScreen(
@@ -11093,7 +11100,7 @@ fun HostNotificationsScreen(
                             )
                         }
 
-                        if (subscriptionPlansEnabled) choices.subscriptionExpiry?.let { enabled ->
+                        if (subscriptionPlansEnabled) choices.subscriptionExpirySwitch(hostUi.effectiveVersion)?.let { enabled ->
                             Spacer(Modifier.height(10.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(10.dp))

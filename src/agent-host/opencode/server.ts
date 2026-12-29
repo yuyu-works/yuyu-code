@@ -7,6 +7,7 @@ import { addLogSecret } from '@shared/log/process-log'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import { loopbackFetch } from '../network'
+import { responseTimeout } from '../response-timeout'
 import type { ServerEvent, ServerInfo } from './protocol'
 
 const START_TIMEOUT_MS = 20_000
@@ -270,12 +271,11 @@ export const startServer: StartServer = async (context, signal) => {
   }
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
-    const timer = setTimeout(
-      () => settle(new Error('OpenCode did not start its server')),
-      START_TIMEOUT_MS,
+    const cancelTimeout = responseTimeout(START_TIMEOUT_MS, () =>
+      settle(new Error('OpenCode did not start its server')),
     )
     const settle = (result: string | Error): void => {
-      clearTimeout(timer)
+      cancelTimeout()
       child.stdout?.off('data', read)
       if (typeof result === 'string') resolve(result)
       else reject(result)

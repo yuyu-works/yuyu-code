@@ -967,6 +967,7 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  waitForPiStop,
   resetWaitSegment,
   type TurnCancelTrace,
   type PendingRequest,
@@ -1072,7 +1073,6 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
-  fetchSessionWorktreeRepositories,
   sessionWorktreeRepositories,
   worktreeProjectLookup,
   worktreeRepositories,
@@ -1328,6 +1328,7 @@ import { ProviderEfforts } from './sessions/provider-efforts'
 import { ProviderReconnects } from './sessions/provider-reconnects'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
+import { DeliveryChecks, deliveryGone, deliveryReachable } from './sessions/delivery-checks'
 import { RequestCards, type BotToolLine } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
@@ -1906,6 +1907,7 @@ export class SessionManager {
   private readonly providerReconnects: ProviderReconnects
   private readonly botTargets: BotTargetCards
   readonly worktrees: SessionWorktrees
+  private readonly deliveryChecks: DeliveryChecks
   /** The chats kept here for Bots that live on another computer now. */
   readonly movedChats: MovedBotChats
   private readonly requestCards: RequestCards
@@ -1956,6 +1958,7 @@ export class SessionManager {
       touch: (sessionId) => this.touch(sessionId),
       update: (live, changes) => this.update(live, changes),
     })
+    this.deliveryChecks = new DeliveryChecks(deps)
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
       records: this.records,
@@ -8207,10 +8210,7 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    const fetchRepos = () =>
-      fetchSessionWorktreeRepositories(this.deps.git(), record, this.deps.platform, (level, msg) =>
-        this.deps.diagnostics.log(level, msg),
-      )
+    const fetchRepos = () => this.deliveryChecks.fetch(record, op.op === 'clean' && !!op.explain)
     if (op.op === 'recheck_gone') {
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
@@ -8231,6 +8231,7 @@ export class SessionManager {
     const later = op.why === 'merged' && !op.explain
     const left = later && record.botDelivery === undefined
     if (later && active && (await this.workKept(sessionId))) {
+      this.deliveryChecks.forget(sessionId)
       const merged =
         !left && (await this.isBotWorktreeMerged(sessionId, deliveredInto).catch(() => false))
       return { result: 'kept', ...(merged ? { merged } : {}) }
@@ -8511,7 +8512,21 @@ export class SessionManager {
     const into = why === 'merged' ? options.deliveredInto : undefined
     let state: WorktreeInspection & { others: string[] }
     try {
-      state = await this.worktrees.inspectWorktree(sessionId, into)
+      const current = await this.deliveryChecks.inspect(
+        record,
+        why === 'merged' ? options : null,
+        mark,
+        async () =>
+          !(await this.workKept(sessionId)) &&
+          this.turnMark(sessionId) === mark &&
+          this.worktreeActiveHold(worktree.path, sessionId) === null &&
+          !this.partlyRemovedWorktrees.has(key) &&
+          !this.deps.damaged?.mayUse('sessions', worktree.path) &&
+          !this.worktrees.worktreeUsers(worktree.path).some((user) => user.id !== sessionId),
+        () => this.worktrees.inspectWorktree(sessionId, into),
+      )
+      if (!current) return 'kept'
+      state = current
     } catch (error) {
       if (why === 'merged') await keep('unknown')
       if (why === 'discarded' && isMissingWorktreeOrRepoError(error)) {
@@ -8525,17 +8540,10 @@ export class SessionManager {
       throw error
     }
     if (state.unreachable) return keep('unknown')
-    if (why === 'merged') {
-      // A project out of reach, as on a drive that is not connected, may still have the change.
-      const repos = (worktree.repositories ?? []).map((entry) => entry.repo)
-      const there = await Promise.all([record.projectPath, ...repos].map((item) => isFolder(item)))
-      if (there.includes(false)) return keep('unknown')
+    if (why === 'merged' && !(await deliveryReachable(record.projectPath, worktree))) {
+      return keep('unknown')
     }
-    const isGone = (seen: WorktreeInspection): boolean =>
-      !seen.exists &&
-      !seen.branchExists &&
-      !(why === 'merged' && (seen.unlisted || seen.outOfReach || seen.unsavedHead))
-    if (isGone(state)) {
+    if (deliveryGone(state, why)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
@@ -8598,7 +8606,7 @@ export class SessionManager {
         // Something in it changed after it was looked at.
         const now = await this.worktrees.inspectWorktree(sessionId, into).catch(() => null)
         if (!now) return keep('unknown')
-        if (isGone(now)) return 'gone'
+        if (deliveryGone(now, why)) return 'gone'
         const reason = worktreeUnsettled(now)
         return reason === null ? 'kept' : keep(reason)
       }
@@ -31543,7 +31551,10 @@ export class SessionManager {
     }
     live.agentTurn = false
     delete live.pendingAgentSince
-    if (live.unansweredCancel?.byAgent) live.unansweredCancel = null
+    if (live.unansweredCancel?.byAgent) {
+      live.unansweredCancel.piStop?.resolve()
+      live.unansweredCancel = null
+    }
     const turn = live.turn
     if (!turn?.byAgent || turn.ended) return
     if (effect.phase === 'failed') {
@@ -33119,6 +33130,10 @@ export class SessionManager {
           await this.detachStale(live)
           if (cancelledBeforePrompt()) return
         }
+        if (live.unansweredCancel?.piStop) {
+          await live.unansweredCancel.piStop.promise
+          if (cancelledBeforePrompt()) return
+        }
         const hadConnectionBeforeConnect = live.connection !== null
         connection = await this.connect(
           live,
@@ -33454,6 +33469,7 @@ export class SessionManager {
             },
           )
           .finally(() => {
+            turn.piStop?.resolve()
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
         if (live.turn === turn && !turn.ended && turn.deferredSteers?.size) {
@@ -38488,6 +38504,9 @@ export class SessionManager {
     turn.fallback = setTimeout(() => {
       if (turn.ended) return
       cancelTrace.fallbackTriggered = true
+      const agent = this.deps.agents.name(live.record.agentId)
+      const ms = this.timings.cancelFallbackMs
+      const seconds = String(Math.round(ms / 1000))
       this.emit(live, [
         {
           op: 'entry.add',
@@ -38495,35 +38514,25 @@ export class SessionManager {
             kind: 'notice',
             id: this.nextId(live),
             severity: 'warning',
-            titleTemplate: template('notice.cancelUnconfirmed.title', {
-              agent: this.deps.agents.name(live.record.agentId),
-            }),
-            title: t('notice.cancelUnconfirmed.title', {
-              agent: this.deps.agents.name(live.record.agentId),
-            }),
-            descriptionTemplate: template('notice.cancelUnconfirmed.description', {
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            }),
-            description: t('notice.cancelUnconfirmed.description', {
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            }),
-            noticeCopy: {
-              kind: 'cancel_unconfirmed',
-              agent: this.deps.agents.name(live.record.agentId),
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            },
+            titleTemplate: template('notice.cancelUnconfirmed.title', { agent }),
+            title: t('notice.cancelUnconfirmed.title', { agent }),
+            descriptionTemplate: template('notice.cancelUnconfirmed.description', { seconds }),
+            description: t('notice.cancelUnconfirmed.description', { seconds }),
+            noticeCopy: { kind: 'cancel_unconfirmed', agent, seconds },
             after: agentEntryBefore(live.thread),
           },
         },
       ])
       const runtime = this.deps.agents.runtime(live.record.agentId)
-      if (live.connection && runtime?.init.capabilities.closeSession && this.canReopen(live)) {
-        // Tear down the unresponsive session so the next turn reopens a clean process instead of
-        // remaining wedged with `turnRunning`.
-        void this.detachStale(live)
-      } else {
+      if (!live.connection || !runtime?.init.capabilities.closeSession || !this.canReopen(live)) {
         // The agent may still report the stopped prompt's usage long after the turn is over.
         live.unansweredCancel = turn
+      } else if (harnessOf(live.record.agentId) === 'pi') {
+        waitForPiStop(live, turn, ms, cancelTrace.requestedAt + ms, () => {
+          void this.detachStale(live)
+        })
+      } else {
+        void this.detachStale(live)
       }
       void this.deps.agents
         .probeUnresponsive?.(live.record.agentId, `cancel timed out for ${live.id}`)

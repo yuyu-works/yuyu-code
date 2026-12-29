@@ -115915,7 +115915,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次读取：%@"
+            "value": "上次读取 %@"
           }
         }
       }
@@ -120002,6 +120002,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要鱼鱼 Code Pro，支持远程桌面视频流。"
+          }
+        }
+      }
+    },
+    "Offline · Last read %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已离线 · 上次读取 %@"
           }
         }
       }

@@ -50,6 +50,7 @@ import type { TurnOrigin, TurnSource } from '../turn-origin'
 import type { BotWorkPermissionSnapshot } from './deps'
 import type { QueueAnchor } from './prompt-queue'
 import { pathKey } from '../paths'
+import { responseTimeout } from '../response-timeout'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -124,6 +125,37 @@ export interface TurnCancelTrace {
 
 export function elapsedCancelMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
+}
+
+/** End the visible turn now, but hold the next prompt until Pi settles or is detached. */
+export function waitForPiStop(
+  live: Live,
+  turn: Turn,
+  ms: number,
+  firstDue: number,
+  detach: () => void,
+): void {
+  const connection = live.connection
+  const sessionId = live.record.acpSessionId
+  live.unansweredCancel = turn
+  if (turn.byAgent) {
+    live.agentTurn = false
+    delete live.pendingAgentSince
+  }
+  const stopped = Promise.withResolvers<void>()
+  turn.piStop = stopped
+  const cancel = responseTimeout(
+    ms,
+    () => {
+      if (live.unansweredCancel === turn) {
+        live.unansweredCancel = null
+        if (live.connection === connection && live.record.acpSessionId === sessionId) detach()
+      }
+      stopped.resolve()
+    },
+    { firstDue, deadline: Infinity, unref: true },
+  )
+  void stopped.promise.then(cancel)
 }
 
 /** Resets per-segment waiting-background markers when a turn resumes work or takes a follow-up. */
@@ -244,6 +276,8 @@ export interface Turn {
   unread?: HeldItem[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
+  /** A new Pi prompt waits for the old one to settle or its process to be detached. */
+  piStop?: PromiseWithResolvers<void>
   fallback: ReturnType<typeof setTimeout> | null
   /** Aborts an in-flight poisoned-process backoff timer immediately on cancel, close, or shutdown. */
   agyPoisonRetryAbort?: (() => void) | null

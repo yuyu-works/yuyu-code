@@ -1319,7 +1319,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28656).apply {
+        HashMap<String, String>(28658).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -8149,7 +8149,7 @@ object YuyuStrings {
         m["Last month"] = "上个月"
         m["Last ran %@"] = "上次运行 %@"
         m["Last ran %@: %@"] = "上次运行 %1\$@：%2\$@"
-        m["Last read %@"] = "上次读取：%@"
+        m["Last read %@"] = "上次读取 %@"
         m["Last read %@: %@."] = "最后一次是%1\$@ 读的：%2\$@。"
         m["Last request"] = "上次请求"
         m["last seen %@"] = "上次在线 %@"
@@ -9667,6 +9667,7 @@ object YuyuStrings {
         m["Offline — connect this computer to view or change its settings"] = "离线 — 连接这台电脑后才能查看或修改设置"
         m["Offline — messages queue until reconnected"] = "离线 — 消息将在重连后自动发送"
         m["Offline · %@"] = "离线 · %@"
+        m["Offline · Last read %@"] = "已离线 · 上次读取 %@"
         m["Offline · last seen %@"] = "离线 · 上次在线 %@"
         m["Offline · queues"] = "离线 · 将排队"
         m["Offline · Queues locally"] = "离线 · 将本地排队"
