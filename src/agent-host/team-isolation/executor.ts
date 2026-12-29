@@ -52,6 +52,7 @@ import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
   makeReadOnly,
+  missingDirectory,
   removeIsolatedDirectory,
   stageApprovedTeamSkills,
   validateApprovedTeamPrompts,
@@ -1036,22 +1037,32 @@ export class TeamIsolationExecutor {
   }
 
   /** What an earlier start of the host wrote about a run's worktree. */
-  private async worktreeRecord(runId: string): Promise<WorktreeRecord> {
+  private async worktreeRecord(runId: string): Promise<WorktreeRecord | undefined> {
+    const run = this.runDirOf(runId)
     try {
-      const file = path.join(this.runDirOf(runId), WORKTREE_RECORD)
+      const file = path.join(run, WORKTREE_RECORD)
       return JSON.parse(await readFile(file, 'utf8')) as WorktreeRecord
     } catch (error) {
-      const { code } = error as NodeJS.ErrnoException
-      if (code === 'ENOENT') throw notFound(`Unknown team isolated run: ${runId}`)
-      throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // Trash moves the whole run. Preparation may stop before the workspace exists.
+      if ((await missingDirectory(run)) || (await missingDirectory(path.join(run, 'workspace'))))
+        return undefined
+      throw notFound(`Unknown team isolated run: ${runId}`)
     }
   }
 
   /** Inspects a preserved isolated worktree after verifying `.git` integrity. */
   async inspectWorktree(runId: string): Promise<TeamWorktreeInspection> {
     const live = this.runs.get(runId)
-    if (!live) {
-      const { branch, baseCommit, gitConfigSha256 } = await this.worktreeRecord(runId)
+    if (!live || (live.processesGone && !live.worktreePreserved)) {
+      const record = await this.worktreeRecord(runId)
+      if (record === undefined) {
+        return {
+          ...{ runId, branch: '', baseCommit: '', exists: false },
+          ...{ headCommit: null, dirtyFiles: [], aheadCommits: 0 },
+        }
+      }
+      const { branch, baseCommit, gitConfigSha256 } = record
       return inspectIsolatedWorktree({
         ...{ runId, branch, baseCommit, expectedConfigSha256: gitConfigSha256 },
         workspacePath: path.join(this.runDirOf(runId), 'workspace'),
@@ -1085,7 +1096,7 @@ export class TeamIsolationExecutor {
     runId: string,
     confirmed: boolean,
     expectedDigest?: string,
-  ): Promise<{ removed: boolean }> {
+  ): Promise<{ removed: boolean; reason?: 'trash_failed' }> {
     if (!confirmed) {
       throw invalidParams('Explicit user confirmation is required to delete a team worktree.')
     }
@@ -1095,7 +1106,7 @@ export class TeamIsolationExecutor {
     }
     const runDir = live?.runDir ?? this.runDirOf(runId)
     if (expectedDigest !== undefined) {
-      if (!this.deps.trash) return { removed: false }
+      if (!this.deps.trash) return { removed: false, reason: 'trash_failed' }
       const current = await this.inspectWorktree(runId).catch(() => null)
       if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
       // A writer that opened a file before the lock can still save after its last read.
@@ -1103,7 +1114,7 @@ export class TeamIsolationExecutor {
       try {
         await this.deps.trash([runDir])
       } catch {
-        return { removed: false }
+        return { removed: false, reason: 'trash_failed' }
       }
     } else {
       await removeIsolatedDirectory(runDir)

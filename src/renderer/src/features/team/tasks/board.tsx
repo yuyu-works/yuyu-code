@@ -22,7 +22,9 @@ import { cn } from '@renderer/lib/utils'
 import { openTeamTasks } from '@renderer/stores/view'
 import { TeamFace, TeamIcon } from '../team-parts'
 import { useAsked } from './asked'
+import { OtherProjectCopies } from './copies'
 import { AssignDialog } from './dialogs'
+import { manageCopies } from './left'
 import {
   byUrgency,
   groupOf,
@@ -79,7 +81,7 @@ export function TaskBoard({
   const now = useNow()
   const cornered = useCornered()
   const captioned = useCaptioned()
-  const { teamId } = team.summary
+  const { teamId, instanceId, myAccountId } = team.summary
   const projects = taskProjects(team.projects)
   const lastProjectId = useTaskStore((s) => s.project[teamId])
   const project =
@@ -384,6 +386,13 @@ export function TaskBoard({
                     <BoardSkeleton label={t('board.reading')} rows={2} />
                   ))}
               </section>
+            )}
+            {manageCopies && (
+              <OtherProjectCopies
+                key={JSON.stringify([teamId, instanceId, myAccountId])}
+                scope={{ teamId, instanceId, myAccountId, projectId: null }}
+                projects={projects}
+              />
             )}
           </div>
         </div>

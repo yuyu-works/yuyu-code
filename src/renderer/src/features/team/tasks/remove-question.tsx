@@ -1,28 +1,29 @@
 // Asks before a company server or a team is taken off this computer. With it goes all that the app
 // knows of the runs of its tasks, so the copies of the code they left here are decided on first.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Folder01Icon } from '@hugeicons/core-free-icons'
-import type { MembershipScope, TeamTaskRef } from '@shared/teams'
+import type {
+  LeaveMembershipResult,
+  TeamRemovalTarget,
+  TeamTaskFailure,
+  TeamTaskRef,
+} from '@shared/teams'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyAction } from '@renderer/features/settings/controls'
 import { useAppInfo } from '@renderer/lib/use-app-info'
+import { useViewStore } from '@renderer/stores/view'
 import { useTeamText } from '../team-i18n'
 import { Button, TeamIcon, TeamItem, TeamMono } from '../team-parts'
+import { ask } from './client'
 import { OpenCopy } from './copies'
-import {
-  clearLeft,
-  findLeft,
-  leaveWithCopies,
-  mayBeSome,
-  type Left,
-  type LeftFailure,
-} from './left'
+import type { Left } from './left'
 import { changesText, holdsWork } from './look'
 import { mayGoOn } from './model'
+import { removalReport } from './removal-results'
 import { useTaskTitle } from './store'
-import { useTaskText } from './text'
+import { failureText, useTaskText } from './text'
 import './tasks.css'
 
 const TEXT = {
@@ -30,70 +31,65 @@ const TEXT = {
     body: 'leave.bodyMembership',
     only: 'leave.keepFiles',
     notStopped: 'leave.couldNotStop',
-    notDeleted: 'leave.keptSome',
   },
   server: {
     body: 'leave.body',
     only: 'leave.onlyServer',
     notStopped: 'leave.notStopped',
-    notDeleted: 'leave.notDeleted',
   },
   team: {
     body: 'leave.bodyTeam',
     only: 'leave.onlyTeam',
     notStopped: 'leave.notStoppedTeam',
-    notDeleted: 'leave.notDeletedTeam',
   },
 } as const
 
 type Doing = 'only' | 'all'
+type Preview = { previewId: string; copies: Left[] }
+type Failure = 'changed' | 'notStopped' | TeamTaskFailure
 
 /** What follows the text of the question: what is left here, and the answers. */
 export function RemoveQuestion({
-  of,
-  scope,
-  teams,
-  isSignedOut = false,
+  target,
+  dismissIfEmpty = false,
   action,
   onCancel,
-  onRemove,
+  onAnswer,
 }: {
-  /** The IDs of the teams that go. */
-  teams: readonly string[]
-  /** The app then knows neither a server's teams nor what their tasks left here. */
-  isSignedOut?: boolean
+  target: TeamRemovalTarget
+  /** A removed team without copies has only its original Dismiss button. */
+  dismissIfEmpty?: boolean
   /** What the button says when there is nothing to decide on. */
   action: string
   onCancel: () => void
-  /** Removes it. Answers whether that worked. */
-  onRemove: () => Promise<boolean>
-} & ({ of: 'membership'; scope: MembershipScope } | { of: 'team' | 'server'; scope?: never })) {
+  onAnswer: (answer: LeaveMembershipResult) => void
+}) {
   const t = useTaskText()
   const { t: tt } = useTeamText()
-  const text = TEXT[of]
-  const ids = teams.join('\n')
-  const teamIds = useMemo(() => ids.split('\n'), [ids])
+  const text = TEXT[target.of]
+  const isSignedOut = target.of === 'server' && target.myAccountId === null
   // Undefined while it is being read.
-  const [left, setLeft] = useState<Left[] | null | undefined>()
+  const [preview, setPreview] = useState<Preview | null | undefined>()
   const [doing, setDoing] = useState<Doing | null>(null)
-  const [failure, setFailure] = useState<LeftFailure | 'changed' | null>(null)
+  const [failure, setFailure] = useState<{ reason: Failure; previewId?: string } | null>(null)
   const [knows, setKnows] = useState(false)
-  const latest = useRef(0)
+  const latest = useRef<symbol | null>(null)
+  const activePreview = useRef<Preview | null>(null)
+  const submitting = useRef(false)
 
   const read = useCallback(async () => {
-    const turn = ++latest.current
-    const found = await findLeft(teamIds, scope)
+    if (submitting.current) return
+    const turn = Symbol()
+    latest.current = turn
+    activePreview.current = null
+    setPreview(undefined)
+    setKnows(false)
+    const found = await ask((client) => client.previewRemoval(target))
     if (turn !== latest.current) return
-    if (scope) setKnows(false)
-    setLeft(found)
-  }, [teamIds, scope])
-  useEffect(() => {
-    const again = () => void read()
-    again()
-    // The member may have looked into one meanwhile, and committed what was in it.
-    window.addEventListener('focus', again)
-    return () => window.removeEventListener('focus', again)
-  }, [read])
+    activePreview.current = found.ok ? found.data : null
+    setPreview(activePreview.current)
+    return activePreview.current
+  }, [target])
 
   useEffect(() => {
     if (!doing) return
@@ -105,45 +101,86 @@ export function RemoveQuestion({
     return () => window.removeEventListener('keydown', stay, true)
   }, [doing])
 
-  const isReading = left === undefined && !isSignedOut
-  const isUnknown = (!!scope || mayBeSome) && (isSignedOut || left === null)
-  const copies = left ?? []
+  useEffect(() => {
+    const previewId = failure?.previewId
+    if (previewId) void ask((client) => client.ackRemoval({ previewId }))
+  }, [failure])
+
+  const isReading = preview === undefined
+  const isUnknown = isSignedOut || preview === null
+  const copies = preview?.copies ?? []
   const isAsked = isUnknown || copies.length > 0
   const isStuck = copies.some(({ run }) => mayGoOn(run))
   const canDelete =
-    copies.length > 0 && !isStuck && (!scope || copies.every(({ look }) => look?.found))
+    !isUnknown &&
+    copies.length > 0 &&
+    !isStuck &&
+    copies.every(({ look }) => look?.found?.exists && look.found.contentDigest)
   // What a run changes until it is stopped is not known yet.
   const loses = copies.some(
     ({ run, look }) => !look || run.endedAt === null || holdsWork(look.found),
   )
 
-  const remove = async (what: Doing) => {
-    setDoing(what)
-    setFailure(null)
-    if (scope) {
-      const failed = await leaveWithCopies(scope, left ?? null, what === 'all', knows, onRemove)
-      if (failed && typeof failed === 'object') {
-        toast(t('leave.keptSome', { ...failed }), undefined, { tone: 'warning' })
-      } else if (failed) {
-        setFailure(failed)
-        await read()
-      }
+  const remove = useCallback(
+    async (what: Doing, shown = preview) => {
+      if (!shown || activePreview.current !== shown || submitting.current) return
+      const deletes = what === 'all'
+      if (isStuck || (deletes && (!canDelete || (loses && !knows)))) return
+      submitting.current = true
+      activePreview.current = null
+      setDoing(what)
+      setFailure(null)
+      const { previewId } = shown
+      const turn = latest.current
+      const page = useViewStore.getState().main
+      const result = await ask((client) =>
+        client.finishRemoval({ previewId, deletes, acceptsLoss: deletes && knows }),
+      )
+      submitting.current = false
       setDoing(null)
-      return
+      // A successful removal may itself have taken this question off the page via a snapshot.
+      // Leave the receipt for a replacement window if the result cannot be shown here.
+      if (page !== useViewStore.getState().main) {
+        if (turn === latest.current) void read()
+        return
+      }
+      const removed = result.ok && 'answer' in result.data && result.data.answer.ok
+      if (turn !== latest.current && !removed) return
+      if (!result.ok) {
+        setFailure({ reason: result.code === 'preview_outdated' ? 'changed' : result })
+      } else if ('failure' in result.data) {
+        setFailure({ reason: result.data.failure, previewId })
+      } else {
+        const { report, answer } = result.data
+        if (report) {
+          toast(removalReport(report), undefined, { tone: 'warning' })
+        }
+        onAnswer(answer)
+        void ask((client) => client.ackRemoval({ previewId }))
+        return
+      }
+      void read()
+    },
+    [preview, isStuck, canDelete, loses, knows, onAnswer, read],
+  )
+  const dismiss = useEffectEvent((shown: Preview) => void remove('only', shown))
+  useEffect(() => {
+    void read().then((initial) => {
+      if (dismissIfEmpty && initial?.copies.length === 0) dismiss(initial)
+    })
+    // Only the original Dismiss click can proceed without another question.
+    const again = () => void read()
+    window.addEventListener('focus', again)
+    return () => {
+      latest.current = null
+      activePreview.current = null
+      window.removeEventListener('focus', again)
     }
-    const failed = await clearLeft(copies, teamIds, what === 'all')
-    if (failed) {
-      setFailure(failed)
-      await read()
-    } else if (await onRemove()) {
-      return
-    }
-    setDoing(null)
-  }
+  }, [dismissIfEmpty, read])
 
   return (
     <>
-      {mayBeSome && isReading && <p role="status">{t('leave.reading')}</p>}
+      {isReading && <p role="status">{t('leave.reading')}</p>}
       {isAsked && (
         <div className="yy-task-left">
           {isUnknown ? (
@@ -166,7 +203,9 @@ export function RemoveQuestion({
       )}
       {failure && (
         <p role="alert" className="yy-task-left__failed">
-          {t(failure === 'changed' ? 'leave.changed' : text[failure])}
+          {typeof failure.reason === 'string'
+            ? t(failure.reason === 'changed' ? 'leave.changed' : text[failure.reason])
+            : failureText(t, failure.reason)}
         </p>
       )}
       {canDelete && loses && (
@@ -189,15 +228,12 @@ export function RemoveQuestion({
         >
           {tt('teamInstances.common.cancel')}
         </Button>
-        {isUnknown && !isSignedOut && (
+        {preview === null && (
           <Button
             size="md"
             variant="secondary"
             disabled={doing !== null}
-            onClick={() => {
-              setLeft(undefined)
-              void read()
-            }}
+            onClick={() => void read()}
           >
             {t('leave.again')}
           </Button>
@@ -205,7 +241,7 @@ export function RemoveQuestion({
         <Button
           size="md"
           variant={isAsked ? 'secondary' : 'destructive'}
-          disabled={doing !== null || isReading || (!!scope && (isStuck || isUnknown))}
+          disabled={doing !== null || !preview || isStuck}
           loading={doing === 'only'}
           onClick={() => void remove('only')}
         >
@@ -219,7 +255,7 @@ export function RemoveQuestion({
             loading={doing === 'all'}
             onClick={() => void remove('all')}
           >
-            {t(scope ? 'leave.deleteFiles' : 'leave.withCopies')}
+            {t(target.of === 'membership' ? 'leave.deleteFiles' : 'leave.withCopies')}
           </Button>
         )}
       </div>
