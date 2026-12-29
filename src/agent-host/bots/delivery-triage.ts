@@ -70,6 +70,16 @@ export class DeliveryTriage {
     return true
   }
 
+  /** A retry leaves the old worktree available for inspection and protected discard. */
+  onReplaced(request: BotRequest): void {
+    if (!request.delivery?.triaging) return
+    this.clear(request.id)
+    request.delivery = deliveryEndTriage(request.delivery)
+    const bot = this.host.bots.get(request.botId)
+    if (bot) this.host.syncDeliveryCard(bot, request)
+    void this.host.syncRemoteDelivery(request).catch(() => {})
+  }
+
   /** Drops tracking for a request whose delivery moved on (re-reported, merged, discarded, etc.). */
   clear(requestId: string): void {
     this.pending.delete(requestId)

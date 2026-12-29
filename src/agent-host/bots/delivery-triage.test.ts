@@ -807,6 +807,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     },
   )
 
+  it('leaves only cleanup on a card replaced during its chat summary', async () => {
+    const { h, mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+    await failPush()
+    expect((await delivery()).triaging).toBe(true)
+    const retry = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Retry',
+      prompt: 'Redo the change',
+      source: { kind: 'main', sessionId: main, hostId: null },
+      retryOf: work.id,
+    })
+    await finish(main)
+    expect((await delivery()).triaging).toBeUndefined()
+    for (const action of ['push_pr', 'merge'] as const) {
+      await expect(mgr.deliveryAction(work.id, action)).rejects.toMatchObject({ code: 'conflict' })
+    }
+    expect(h.sent.some((item) => item.sessionId === work.sessionId)).toBe(false)
+    expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+    expect(await mgr.workOf(bot.id, retry.id)).toMatchObject([{ status: 'running' }])
+  })
+
   it('keeps merge and discard actions executable after a follow-up message in Bot chat, until the work session is reworked (#13184)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-13184-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))

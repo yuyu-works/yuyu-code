@@ -13079,6 +13079,7 @@ export class BotManager {
       this.bumpRequestGeneration(earlier.id)
       this.releaseStartupAutoResumeSlot(earlier.id)
       this.dropPendingReport(earlier.botId, earlier.id)
+      this.deliveryTriage.onReplaced(earlier)
       const owner = this.bots.get(earlier.botId)
       const leftLine = this.leaveLine(earlier, next, now)
       if (leftLine && owner) this.syncMainDispatchCard(owner, earlier)
