@@ -465,6 +465,26 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `changing accounts between receipt checks stops the foreground retry`() = runTest {
+        var account: String? = "one"
+        val store = CommentDeliveryStore(folder, "computer", account, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, CoroutineScope(Job().apply { cancel() }), store)
+        val other = thread(later).copy(id = "u")
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { once.post() }.isFailure)
+        assertTrue(runCatching { once.post(other) }.isFailure)
+        assertEquals(2, queues.size)
+        channel.handle("sessions.checkSend") {
+            account = "two"
+            buildJsonObject { put("sent", false) }
+        }
+        assertTrue(runCatching { once.comments.send("doc", "Page", 1, listOf(live, other), "s") }.isFailure)
+        assertEquals(1, channel.recorded.count { it.method == "sessions.checkSend" })
+        assertEquals(2, channel.recorded.count { it.method == "artifacts.comments" })
+    }
+
+    @Test
     fun `a late receipt check does not run under another computer account`() = runTest {
         var account: String? = "one"
         val store = CommentDeliveryStore(folder, "computer", account, currentAccount = { account }) { "phone" }

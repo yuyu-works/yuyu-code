@@ -110,6 +110,7 @@ class CommentDelivery internal constructor(
             val missed = mutableListOf<CommentBatch>()
             for (batch in document.batches) {
                 if (batch.received || batch.threads.none { it.id in ids }) continue
+                if (!document.current()) throw CancellationException()
                 val received = try {
                     receipt(batch.send)
                 } catch (e: CancellationException) {
@@ -124,6 +125,7 @@ class CommentDelivery internal constructor(
                 if (received) document.received(batch) else missed.add(batch)
             }
 
+            if (!document.current()) throw CancellationException()
             val current = read(id).threads
             val selected = shown.distinctBy { it.id }.mapNotNull { thread ->
                 current[thread.id]?.let { thread.selection(it) }
