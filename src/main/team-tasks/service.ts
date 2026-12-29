@@ -101,7 +101,7 @@ import {
 
 export interface TeamTasksOptions {
   enabled: boolean
-  teams: Pick<TeamManager, 'openProject' | 'act' | 'syncTeam' | 'snapshot' | 'runContent'>
+  teams: Pick<TeamManager, 'openProject' | 'act' | 'syncTeam' | 'snapshot'>
   listAccounts(): readonly TeamAccount[]
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
   changed(change: TeamTasksChange): void
@@ -608,14 +608,10 @@ export class TeamTasks {
           text?.type === 16 &&
           text.value.resourcesVersion === null
         ) {
-          // A rollback can leave an earlier table in force. Record only what could be read,
-          // without changing the request or any bytes already waiting for a receipt.
-          const lists = await this.options.teams
-            .runContent(ref.teamId, ref.projectId)
-            .catch(() => null)
-          if (!this.current(asked.member)) return fail('account_changed')
-          if (lists && lists.table > 0)
-            text.value = { ...text.value, resourcesVersion: lists.table }
+          // Keep the original wish for retries. Only the signed copy records the checked table.
+          const { resourcesVersion } = opened.scope
+          if (resourcesVersion && resourcesVersion > 0)
+            text.value = { ...text.value, resourcesVersion }
         }
         const signed = this.signed(opened.scope, ref, saved, plan)
         if (!signed.ok) return signed

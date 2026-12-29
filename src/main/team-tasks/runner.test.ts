@@ -126,7 +126,7 @@ function desk(
     },
     ...options,
   })
-  const made = { name, dir, host, tasks, runner, state, shown }
+  const made = { name, dir, host, tasks, runner, state, shown, teams }
   desks.push(made)
   return made
 }
@@ -230,17 +230,21 @@ describe('a preview', () => {
     const create = () =>
       lead.tasks.create({ teamId, projectId, requestId: generateUuidV4(), content })
     const current = contentOf([])
-    lead.state.content = () => ({
-      ...current,
-      table: 2,
-      latest: { ...current.latest, activations: 4 },
-    })
+    // The project just checked has an older table in force. Do not sync it all over again.
+    const sync = vi.spyOn(lead.teams, 'runContent')
+    const opened = vi.spyOn(lead.teams, 'openProject')
+    const scope = world.scope('lead', lead.dir)
+    opened.mockResolvedValue({ ...scope, resourcesVersion: 2 })
+    lead.state.content = () => ({ ...current, table: 4 })
     expect(done(await create()).content?.resourcesVersion).toBe(2)
     expect(content.resourcesVersion).toBeNull()
+    opened.mockResolvedValue({ ...scope, resourcesVersion: null })
     lead.state.content = () => ({ ...current, table: 0 })
     expect(done(await create()).content?.resourcesVersion).toBeNull()
+    opened.mockResolvedValue(scope)
     lead.state.content = () => null
     expect(done(await create()).content?.resourcesVersion).toBeNull()
+    expect(sync).not.toHaveBeenCalled()
   })
 
   it('shows what a run would be, and neither starts it nor tells the server', async () => {

@@ -73,7 +73,6 @@ function computer(
   const tasks = new TeamTasks({
     enabled: true,
     teams: {
-      runContent: async () => null,
       openProject: async (_team, _project, pull = false, renewReceiptKeys = false) => {
         pulls.push(pull)
         if (pull && state.beforePull) await state.beforePull()
@@ -151,7 +150,6 @@ describe('off', () => {
       enabled: false,
       teams: {
         openProject: refuse('openProject'),
-        runContent: refuse('runContent'),
         act: refuse('act'),
         syncTeam: refuse('syncTeam'),
         snapshot: refuse('snapshot'),
