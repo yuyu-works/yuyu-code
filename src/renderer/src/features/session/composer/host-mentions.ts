@@ -27,7 +27,7 @@ import {
   foldedHost,
   hostDisplayName,
   hostOriginalName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   isHostOnline,
   type HostConnection,
   type HostStatus,
@@ -161,7 +161,7 @@ function connectionMentionStatus(
 ): HostMentionStatus {
   if (!connection) return 'offline'
   if (isHostOnline(connection)) return 'online'
-  if (standbySource && isHostOnDemandStandby(standbySource)) return 'standby'
+  if (standbySource && isHostOnDemandWakeable(standbySource)) return 'standby'
   if (connection.state === 'connecting') return 'connecting'
   return 'offline'
 }

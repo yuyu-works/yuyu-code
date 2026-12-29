@@ -9632,6 +9632,13 @@ export class BotManager {
     return check.path
   }
 
+  /** An explicit wake gets its own live project list, never a coalesced background probe. */
+  private async retrySshWake(hostId: string): Promise<BotHostTarget | undefined> {
+    const answer = await this.callRemote({ kind: 'list_targets', retryHostId: hostId })
+    if (!answer.ok || !Array.isArray(answer.data)) return
+    return (answer.data as BotHostTarget[]).find((host) => host.hostId === hostId && host.online)
+  }
+
   private async callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     if (!this.deps.remote) {
       return { ok: false, code: 'offline', message: 'Remote host bridge is unavailable.' }
@@ -12475,9 +12482,9 @@ export class BotManager {
     const targetHostId = params.targetHostId ?? null
     const requestedPaths = await this.targets.targetPaths(targetHostId, params.projectPath)
     const allTargets = await this.targets.discoverAllTargets()
-    const freshBot = this.bots.get(bot.id) ?? bot
+    let freshBot = this.bots.get(bot.id) ?? bot
     const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
-    const temporary = [
+    const grants = () => [
       ...this.getTemporaryGrants(freshBot.id, callerSessionId),
       ...(params.once
         ? [
@@ -12492,7 +12499,8 @@ export class BotManager {
           ]
         : []),
     ]
-    const authorized = await this.targets.authorizeTarget(
+    let temporary = grants()
+    let authorized = await this.targets.authorizeTarget(
       freshBot,
       targetHostId,
       params.projectPath,
@@ -12500,6 +12508,28 @@ export class BotManager {
       temporary,
     )
     if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
+    if (
+      targetHostId &&
+      authorized.host.retryWake &&
+      !authorized.host.stale &&
+      (turnOrigin === 'owner' || turnOrigin === 'owner_channel')
+    ) {
+      const live = await this.retrySshWake(targetHostId)
+      const current = this.bots.get(bot.id)
+      if (!current) throw notFound(`Bot ${bot.id} not found`)
+      if (current.paused) throw new HostError('conflict', `Bot "${current.name}" is paused.`)
+      this.moves.assertCanStart(bot.id, params.source)
+      freshBot = current
+      temporary = grants()
+      authorized = await this.targets.authorizeTarget(
+        freshBot,
+        targetHostId,
+        params.projectPath,
+        live ? [live] : allTargets,
+        temporary,
+      )
+      if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
+    }
     const isExtraFolder = authorized.source === 'extra_folder'
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
@@ -14761,6 +14791,8 @@ export class BotManager {
     ) {
       this.activeRequestStarts.add(request.id)
       try {
+        await this.retrySshWake(request.targetHostId)
+        if (this.disposed || request.status !== 'waiting_host' || request.sessionId) return request
         const existing = await this.remoteReconciler.findExistingRemoteSession(request)
         if (this.disposed) return request
         if (existing.kind === 'found') {
@@ -14799,6 +14831,10 @@ export class BotManager {
       }
     }
     // Work that is over is handed in again: a computer that is away is waited for, as at first.
+    if (request.targetHostId && BOT_TERMINAL_STATUSES.has(request.status)) {
+      await this.retrySshWake(request.targetHostId)
+      assertNotReplaced(request)
+    }
     return this.restartPending(bot, request, {
       keepWaiting: BOT_TERMINAL_STATUSES.has(request.status),
     })
