@@ -420,3 +420,21 @@ test('Select all in quiet sessions excludes completed workflows in the same proj
   assert.doesNotMatch(textOn(work), /Finished release/);
   assert.deepEqual(work.targets('archive').map(row => row.item.session?.id), ['a/idle']);
 });
+
+test('an empty session list does not hide a pending or failed work list on a slow connection', () => {
+  for (const list of ['tasks', 'bots', 'routines']) {
+    const { store, page } = fixture();
+    store.demoOnly = false;
+    store.sessionCardListReady = () => true;
+    store.homeListReads = { ['a/' + list]: 'reading' };
+    const work = page({});
+    assert.match(textOn(work), /Loading/, list);
+    assert.doesNotMatch(textOn(work), /No work in progress/, list);
+    store.homeListReads = { ['a/' + list]: 'failed' };
+    assert.match(textOn(work), /Some work could not be loaded/, list);
+    assert.doesNotMatch(textOn(work), /No work in progress/, list);
+    store.homeListReads = { ['a/' + list]: 'unsupported' };
+    assert.match(textOn(work), /No work in progress/, list);
+    assert.doesNotMatch(textOn(work), /Loading|Some work could not be loaded/, list);
+  }
+});

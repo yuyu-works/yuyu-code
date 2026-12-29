@@ -223,10 +223,11 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
   view.failed = store.hostsUnread || store.unreadableHostIds.length > 0;
   for (const host of store.hosts) {
     hosts.set(host.id, host);
+    const reads = ['tasks', 'bots', 'routines'].map(list => store.homeListReads[host.id + '/' + list]);
     if (!store.isHostConnected(host.id)) view.offline.push(host);
-    else if (store.failedListHosts.includes(host.id) || store.homeListReads[host.id + '/tasks'] === 'failed' ||
+    else if (store.failedListHosts.includes(host.id) || reads.includes('failed') ||
       store.routinesErrorByHost[host.id]) view.failed = true;
-    else if (!store.demoOnly && !store.sessionCardListReady(host.id)) view.loading = true;
+    else if (!store.demoOnly && (!store.sessionCardListReady(host.id) || reads.includes('reading'))) view.loading = true;
     for (const project of store.hostProjectsByHost[host.id] ?? []) {
       if (project.archivedAt === undefined) projects.add(JSON.stringify([host.id, project.path]));
     }
