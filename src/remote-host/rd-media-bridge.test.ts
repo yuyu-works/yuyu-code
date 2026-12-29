@@ -325,6 +325,60 @@ describe('existing Remote Desktop traffic', () => {
 
 const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
 
+it('reports the outstanding reliable stall again when media falls back before drain', async () => {
+  vi.useFakeTimers()
+  const { peers, link } = path(systemClock)
+  link.loss = 0
+  const media = { peers, stun: [] }
+  const b = bridge(false, media)
+  const show = vi.fn()
+  const viewer = new MediaViewer({ show })
+  const video = await b.open('rd/video', 'p2p', 'desktop', 'one', true)
+  const mux = new StreamMux({
+    role: 'responder',
+    transport: { sendJson: async () => {}, sendBytes: async () => {} },
+    onIncoming(request) {
+      const stream = request.accept()
+      video.stream.write = (bytes, options) => stream.write(bytes, options)
+    },
+  })
+  onTestFinished(() => {
+    viewer.close()
+    mux.close()
+    b.off()
+    vi.useRealTimers()
+  })
+  mux.handleJson({ type: 'lane.open', stream: 1, target: target('rd/video'), initWindow: 1024 })
+  await Promise.resolve()
+  video.port.send(limits)
+  const send = (frame: RemoteDesktopVideoPacket) =>
+    video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(frame) })
+  send(picture('config', 0))
+  send(picture('key', 1))
+  send({ ...picture('delta', 2), payload: new Uint8Array(2000) })
+  send(picture('delta', 3))
+  await vi.advanceTimersByTimeAsync(1600)
+  const stalled = expect.objectContaining({ type: 'lane.backpressure', stalled: true })
+  expect(b.messages).toContainEqual(stalled)
+
+  const signaling = await b.open(MEDIA_CHANNEL, 'p2p')
+  viewer.connect(signaling.viewer, media)
+  vi.advanceTimersByTime(120)
+  send(picture('key', 4))
+  vi.advanceTimersByTime(150)
+  expect(show).toHaveBeenLastCalledWith(picture('key', 4))
+
+  b.messages.length = 0
+  await signaling.stream.cancel()
+  expect(b.messages[0]).toEqual({ type: 'lane.rate' })
+  expect(b.messages.slice(1)).toContainEqual(stalled)
+  const drained = expect.objectContaining({ type: 'lane.backpressure', stalled: false })
+  expect(b.messages).not.toContainEqual(drained)
+  mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 4096 })
+  await vi.advanceTimersByTimeAsync(50)
+  expect(b.messages).toContainEqual(drained)
+})
+
 describe('the signaling stream belongs to one live video stream', () => {
   const relay = { ...connection, register: async () => null }
 

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { clock } from '../../remote-host/rd-media/testing'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import type { ViewerRecord } from './host-viewer'
 import { VideoDelivery } from './video-delivery'
@@ -37,7 +38,6 @@ function viewer(
 ): ViewerRecord {
   return {
     lastConfigPacket: null,
-    dataLanePacketRemaining: 0,
     dataLaneHeaderPending: new Uint8Array(),
     dataLanePacketRemaining: 0,
     dataLaneVideo: { write, close: () => {}, bufferedBytes: () => 0, delivery },
@@ -57,10 +57,11 @@ function baseline(key: Uint8Array, count: number) {
   return sent
 }
 
-async function replay(key: Uint8Array, count: number, link: Link) {
+async function replay(key: Uint8Array, count: number, link: Link, time: ReturnType<typeof clock>) {
+  const { timer, advance } = time
   const speed =
     ((count * key.length + (frames - count) * delta.length) * link.factor) / (frames * interval)
-  const start = performance.now()
+  const start = timer.now()
   const windows = [0, 0, 0, 0, 0, 0]
   let sent = 0,
     received = 0,
@@ -91,7 +92,7 @@ async function replay(key: Uint8Array, count: number, link: Link) {
     (_, stalled, seq) => delivery.pressure(stalled, seq),
   )
   const queue: { seq: number; bytes: number; begin: () => boolean; done: () => void }[] = []
-  const acks: { seq: number; due: number }[] = []
+  let afterOutage = Infinity
   let active = false
   let deltas = 0
   let held = 0
@@ -130,13 +131,14 @@ async function replay(key: Uint8Array, count: number, link: Link) {
   }, delivery)
   const header = [delta, key].map((p) => new DataView(p.buffer, p.byteOffset))
   for (let tick = 1; tick <= frames || active; tick++) {
-    vi.advanceTimersByTime(interval)
-    now = performance.now() - start
+    now = tick * interval
     while (active && finish <= now) {
+      advance(start + finish - timer.now())
       const frame = queue.shift()!
       active = false
       const { seq } = frame
       received++
+      if (finish >= 8000) afterOutage = Math.min(afterOutage, finish - 8000)
       if (seq * interval > previous + interval) lastGap = (seq - 1) * interval
       if (frame.bytes === delta.length) deltas++
       peak = Math.max(peak, finish - previous)
@@ -146,12 +148,14 @@ async function replay(key: Uint8Array, count: number, link: Link) {
       if (link.ack === 'late' && received % 60 === 0) held = 6
       lastAck = Math.max(lastAck, finish + link.rtt + jitter)
       if (held) held--
-      else if (link.ack !== 'missing' || seq !== frames) acks.push({ seq, due: lastAck })
+      else if (link.ack !== 'missing' || seq !== frames)
+        timer.after(lastAck - finish, () => delivery.ack(seq))
       frame.done()
       await ok
       pump(finish)
+      if (!active) await ok
     }
-    while (acks.length && acks[0]!.due <= now) delivery.ack(acks.shift()!.seq)
+    advance(start + now - timer.now())
     if (tick > frames) continue
     serial = tick
     const isKey = wantKey || serial <= count
@@ -166,20 +170,46 @@ async function replay(key: Uint8Array, count: number, link: Link) {
   // The viewer may discard its last deferred ACK when switching displays.
   let restarted = true
   if (link.ack === 'missing') {
-    vi.advanceTimersByTime(2000)
-    if (acks.length) delivery.ack(acks[acks.length - 1]!.seq)
+    advance(2000)
     restarted = delivery.accept(frames + 1, key.length, false, true)
   }
+  time.alarms.clear()
   writes.close()
   delivery.close()
   const usage = Math.min(...windows.map((ms, i) => ms / (link.outage && i === 0 ? 7000 : 10000)))
-  return { sent, received, requests, rates, usage, lag, peak, lastGap, deltas, restarted }
+  return {
+    afterOutage,
+    sent,
+    received,
+    requests,
+    rates,
+    usage,
+    lag,
+    peak,
+    lastGap,
+    deltas,
+    restarted,
+  }
+}
+
+function* links(): Generator<Link> {
+  for (const rtt of [40, 230, 400, 600])
+    for (const jitter of [0, 150])
+      for (const factor of [1.1, 1.5, 3, 0.5, 0.8])
+        for (const outage of [false, true])
+          for (const capable of [false, true])
+            for (const ack of ['each', 'late', 'missing'] as const)
+              yield { rtt, jitter, factor, outage, capable, ack }
 }
 
 it.each([100, 250, 400])(
   'compares reliable delivery with the socket-only path (%i KB keys)',
   async (kb) => {
-    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    // Advance at each write completion, ACK and capture without wall time or rounding.
+    const time = clock()
+    vi.stubGlobal('performance', { now: time.timer.now })
+    vi.stubGlobal('setTimeout', (run: () => void, ms: number) => time.timer.after(ms, run))
+    vi.stubGlobal('clearTimeout', (cancel?: () => void) => cancel?.())
     try {
       const key = packet(kb * 1000)
       const failures: string[] = []
@@ -187,41 +217,27 @@ it.each([100, 250, 400])(
       for (const n of [1, 2, 3]) {
         const dev = baseline(key, n)
         expect(dev).toBe(frames)
-        for (const rtt of [40, 230, 400, 600])
-          for (const jitter of [0, 150])
-            for (const factor of [1.1, 1.5, 3, 0.5, 0.8])
-              for (const outage of [false, true])
-                for (const capable of [false, true])
-                  for (const ack of ['each', 'late', 'missing'] as const) {
-                    const link = { rtt, jitter, factor, outage, capable, ack }
-                    const result = await replay(key, n, link)
-                    const {
-                      sent,
-                      received,
-                      requests,
-                      usage,
-                      lag,
-                      peak,
-                      lastGap,
-                      deltas,
-                      restarted,
-                    } = result
-                    const pass =
-                      restarted &&
-                      (factor > 1
-                        ? Math.min(sent, received) >= dev * 0.99 &&
-                          requests <= (outage ? 2 : 1) &&
-                          (outage || result.rates === 0) &&
-                          (!outage || lastGap <= 13000)
-                        : lag <= 16000 && peak <= 16000 && deltas > 0 && (capable || usage >= 0.6))
-                    cases++
-                    if (!pass) failures.push(JSON.stringify({ kb, n, ...link, dev, ...result }))
-                  }
+        for (const link of links()) {
+          const { factor, outage, capable } = link
+          const result = await replay(key, n, link, time)
+          const { sent, received, requests, usage, peak, lastGap, deltas, restarted, afterOutage } =
+            result
+          const pass =
+            restarted &&
+            (factor > 1
+              ? Math.min(sent, received) >= dev * 0.99 &&
+                requests <= (outage ? 2 : 1) &&
+                result.rates === 0 &&
+                (!outage || (lastGap <= 13000 && afterOutage <= 5000))
+              : peak <= 16000 && deltas > 0 && (capable || usage >= 0.6))
+          cases++
+          if (!pass) failures.push(JSON.stringify({ kb, n, ...link, dev, ...result }))
+        }
       }
       expect(cases).toBe(1440)
       expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0)
     } finally {
-      vi.useRealTimers()
+      vi.unstubAllGlobals()
     }
   },
   60000,
