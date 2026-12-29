@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
+import com.anzhiyu.yuyucode.android.ui.home.hasOpenTurn
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
@@ -112,8 +113,27 @@ internal data class OverviewWorkItem(
     }
     val canArchive: Boolean get() = when {
         task != null -> task.status in listOf(TaskStatus.DONE, TaskStatus.DROPPED, TaskStatus.CANCELLED)
-        session != null -> !canStop && bucket != Bucket.WAITING && bucket != Bucket.RUNNING && !session.isBotMain
+        session != null -> !canStop && bucket != Bucket.WAITING && bucket != Bucket.RUNNING && !session.isBotMain &&
+            children.none { it.hasOpenTurn || it.isWaitingUser }
         else -> false
+    }
+    /** Cascading archive closes every descendant, including work started while the batch waited. */
+    fun canArchiveSession(live: SessionSummary, current: HostUiState): Boolean {
+        if (!canArchive || session == null || live.id != session.id || live.status != session.status ||
+            live.lastTurn != session.lastTurn || live.hasOpenTurn || live.isWaitingUser
+        ) return false
+        for (child in current.sessions) {
+            if (child.parentId == null || !(child.hasOpenTurn || child.isWaitingUser) ||
+                current.isSessionArchived(child.id)
+            ) continue
+            val seen = hashSetOf<String>()
+            var parent = child.parentId
+            while (parent != null && seen.add(parent)) {
+                if (parent == live.id) return false
+                parent = current.session(parent)?.parentId
+            }
+        }
+        return true
     }
     val canResume: Boolean get() = !canStop && session != null && !session.isBotMain && !session.isBotWork &&
         bucket == Bucket.STOPPED && (session.isInterrupted || session.endedReason == LastTurn.Reason.CANCELLED)

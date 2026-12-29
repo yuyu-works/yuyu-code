@@ -222,6 +222,25 @@ class OverviewProjectionTest {
     }
 
     @Test
+    fun queuedArchiveRechecksWaitingAndRunningDescendantsBeforeClosingTheTree() {
+        val parent = SessionSummary(
+            id = "parent", agentId = "codex", projectPath = "/work/app", status = SessionStatus.READY,
+        )
+        val child = parent.copy(id = "child", parentId = parent.id)
+        val nested = child.copy(id = "agent", parentId = child.id, origin = SessionOrigin.SUBAGENT)
+        val row = project(state(task, listOf(parent, child))).items.single { it.session?.id == parent.id }
+        fun eligible(live: SessionSummary, extra: SessionSummary) =
+            row.canArchiveSession(live, state(task, listOf(live, child, extra)))
+        assertTrue(eligible(parent, nested))
+        assertFalse(eligible(parent.copy(permissionCount = 1), nested))
+        assertFalse(eligible(parent.copy(lastTurn = LastTurn(LastTurn.Reason.CANCELLED, 5_000.0)), nested))
+        assertFalse(eligible(parent, nested.copy(status = SessionStatus.RUNNING)))
+        assertFalse(eligible(parent, nested.copy(permissionCount = 1)))
+        assertTrue(eligible(parent, nested.copy(parentId = "unrelated", status = SessionStatus.RUNNING)))
+        assertTrue(eligible(parent, nested.copy(archivedAt = 500.0, permissionCount = 1)))
+    }
+
+    @Test
     fun stoppedWorkflowsRemainAvailableForArchiveButNeverResume() {
         val stopped = task.copy(status = TaskStatus.CANCELLED, running = false, needsYou = false)
         val row = project(state(stopped)).active.single()

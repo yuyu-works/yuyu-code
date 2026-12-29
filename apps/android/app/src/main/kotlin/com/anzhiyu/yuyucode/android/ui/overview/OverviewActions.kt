@@ -264,8 +264,7 @@ internal object OverviewActions {
                 when {
                     action == OverviewAction.STOP && item.canStop && live.hasOpenTurn &&
                         (session == null || live.turnStartedAt == session.turnStartedAt) -> host.client.cancel(id)
-                    action == OverviewAction.ARCHIVE && item.canArchive && !live.hasOpenTurn &&
-                        live.status == session?.status -> {
+                    action == OverviewAction.ARCHIVE && item.canArchiveSession(live, state) -> {
                         host.client.archive(id, subSessions = true)
                         app.notifications.cancelForSession(host.id, id)
                     }
