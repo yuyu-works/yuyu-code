@@ -18,6 +18,7 @@ import {
   type ProviderPresetManifest,
 } from '@shared/providers'
 import { applyProviderModelToggle, applyProviderModelUpsert } from '@shared/provider-mutation-queue'
+import { resolveGenericProviderError } from '@shared/provider-error-display'
 import { withEditedPrice } from '@shared/provider-price'
 import { heldByEdit } from '@shared/yuyu/key-origins'
 import { modelsHere } from '@shared/yuyu/provider-choices'
@@ -1314,6 +1315,61 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     const { message } = await library.test({ providerId: provider.id })
     expect(message).toContain('Yuyu HTTP 401')
     expect(message).not.toMatch(/tiny|abc|shortkey/)
+  })
+
+  it('preserves HTTP 500 display after reload when a short header masks cached text', async () => {
+    const userDataPath = await makeTempDir()
+    let body = ''
+    const deps = {
+      userDataPath,
+      saveSecretKey: async () => {},
+      fetch: async () => new Response(body, { status: 500 }),
+    }
+    const library = new ProviderLibrary(deps)
+    await library.load()
+    const provider = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://relay.example' },
+      headers: { 'X-Channel': '5', 'X-Api-Key': 'tiny' },
+    })
+
+    const live = await library.test({ providerId: provider.id })
+    expect(live.httpStatus).toBe(500)
+    expect(live.message).toBe('HTTP 500')
+    expect(library.get(provider.id)?.status.error).toBe('HTTP 500')
+
+    const reloaded = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await reloaded.load()
+    const status = reloaded.get(provider.id)?.status
+    expect(status?.httpStatus).toBe(500)
+    expect(status?.error).toBe('HTTP *00')
+    expect(
+      resolveGenericProviderError(
+        status?.httpStatus,
+        status?.error,
+        (code) => `The server returned HTTP ${code}.`,
+      ),
+    ).toEqual({
+      detail: 'The server returned HTTP 500.',
+      serverDetail: null,
+    })
+
+    // A short real credential echoed in a 500 body stays masked after reload too.
+    body = 'Upstream rejected tiny'
+    await library.test({ providerId: provider.id })
+    const reloadedWithBody = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await reloadedWithBody.load()
+    const bodyStatus = reloadedWithBody.get(provider.id)?.status
+    expect(bodyStatus?.httpStatus).toBe(500)
+    expect(bodyStatus?.error).not.toContain('tiny')
+    const displayed = resolveGenericProviderError(
+      bodyStatus?.httpStatus,
+      bodyStatus?.error,
+      (code) => `The server returned HTTP ${code}.`,
+    )
+    expect(displayed.detail).toBe('The server returned HTTP 500.')
+    expect(displayed.serverDetail).toContain('Upstream rejected')
+    expect(displayed.serverDetail).not.toContain('tiny')
   })
 
   it('masks keys embedded in an otherwise public header', async () => {

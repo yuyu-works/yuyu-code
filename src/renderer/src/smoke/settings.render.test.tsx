@@ -13,6 +13,7 @@ import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import * as features from '@shared/yuyu/features'
 import { AgentPage } from '@renderer/features/settings/agent-page'
+import { ProviderErrorAlert } from '@renderer/features/settings/providers/provider-alert'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { HostsNote } from '@renderer/features/settings/hosts-section'
@@ -727,5 +728,34 @@ describe('Agent subscription details', () => {
     await settle()
     expect(container.querySelector('.k-detail-page')?.textContent).toContain('API Key')
     expect(screen.queryByText(i18n.t('agents:detail.private'))).toBeNull()
+  })
+
+  it('shows full HTTP status in generic provider alerts over masked stubs', async () => {
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="HTTP *00"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const body = view.container.querySelector('.k-alert__body')?.textContent ?? ''
+    expect(body).toContain('500')
+    expect(body).not.toContain('*00')
+    expect(view.container.querySelector('.kmp-alert__raw')).toBeNull()
+
+    view.rerender(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="Upstream rejected *"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const withDetail = view.container.querySelector('.k-alert__body')?.textContent ?? ''
+    expect(withDetail).toContain('500')
+    expect(withDetail).toContain('Upstream rejected *')
   })
 })

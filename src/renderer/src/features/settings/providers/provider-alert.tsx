@@ -12,6 +12,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import { resolveConvertedProtocolProbe } from '@shared/agent-providers'
 import {
+  isStatusOnlyProviderError,
+  resolveGenericProviderError,
+} from '@shared/provider-error-display'
+import {
   PROVIDER_PROTOCOLS,
   providerKeyAddresses,
   type ProviderEndpoints,
@@ -158,6 +162,12 @@ export function ProviderErrorAlert({
 }: ProviderErrorAlertProps) {
   const { t } = useTranslation('settings')
   const consoleLabel = consoleName || providerName
+  const genericError = resolveGenericProviderError(
+    httpStatus,
+    rawMessage,
+    (status) => t('providers.errors.genericDetail', { status }),
+    extractReadableServerError,
+  )
 
   const { title, detail } = (() => {
     switch (errorKind) {
@@ -213,7 +223,7 @@ export function ProviderErrorAlert({
       default:
         return {
           title: t('providers.errors.genericTitle'),
-          detail: rawMessage || t('providers.errors.genericDetail', { status: httpStatus ?? '' }),
+          detail: genericError.detail,
         }
     }
   })()
@@ -221,7 +231,9 @@ export function ProviderErrorAlert({
   const serverDetail =
     errorKind === 'auth_forbidden' || errorKind === 'region_blocked'
       ? extractReadableServerError(rawMessage)
-      : null
+      : errorKind === 'error'
+        ? genericError.serverDetail
+        : null
 
   const consoleHref = consoleUrl || dashboardUrl || null
   const topUpHref = dashboardUrl || consoleUrl || null
@@ -346,7 +358,10 @@ export function ConvertedProtocolStatus({
 
   const tooltip = (() => {
     if (nativeResult?.status === 'error' && endpoint) {
-      const readable = extractReadableServerError(nativeResult.error)
+      const rawReadable = extractReadableServerError(nativeResult.error)
+      const readable = isStatusOnlyProviderError(rawReadable, nativeResult.httpStatus)
+        ? null
+        : rawReadable
       const reason =
         nativeResult.httpStatus && readable
           ? `HTTP ${nativeResult.httpStatus} · ${readable}`
@@ -484,8 +499,13 @@ export function ProtocolTestTable({
               : res.errorKind === 'not_running'
                 ? t('providers.test.notRunningShort')
                 : t('providers.test.failedShort')
+          const errTitle = isStatusOnlyProviderError(res.error, res.httpStatus)
+            ? res.httpStatus
+              ? `HTTP ${res.httpStatus}`
+              : undefined
+            : (res.error ?? undefined)
           statusNode = (
-            <span className="kmp-res" data-s="err" title={res.error ?? undefined}>
+            <span className="kmp-res" data-s="err" title={errTitle}>
               <Icon icon={Cancel01Icon} size={12} />
               {errLabel}
             </span>
