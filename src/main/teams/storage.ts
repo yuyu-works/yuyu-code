@@ -23,6 +23,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
+import type { WireRekeyTask } from './http'
 
 const FILE_MODE = 0o600
 const DIR_MODE = 0o700
@@ -152,6 +153,8 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Saved with the recovered device. Even an empty reply needs a fresh task check. */
+  recoveryRekeys?: WireRekeyTask[]
   /** Map of TK epoch (stringified positive integer) -> base64 32-byte TK_e. */
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */

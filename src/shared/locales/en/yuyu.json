@@ -1519,6 +1519,8 @@
       "rotateYtrkBtn": "Replace team recovery code",
       "rotateYtrkHint": "The old code stops working once you replace it.",
       "recoverTeamHeading": "Recover team with recovery code",
+      "recoverSignIn": "Sign in to the same account again. Within 10 minutes, select Next, save a new recovery code and finish recovery. The code you just generated didn’t take effect.",
+      "recoverAccountSignIn": "Sign out in Account settings and sign back in to the same account. Within 10 minutes, return here, enter your original recovery code and save the new one to finish recovery. The code you just generated didn’t take effect.",
       "recoverTeamHint": "This gets the computer in, and you’ll save a new recovery code.",
       "recoverCodeLabel": "Team recovery code",
       "recoverCodePlaceholder": "YTRK-…",

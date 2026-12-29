@@ -102,6 +102,7 @@ import {
   validatePlainTextResource,
   verifyRecoveryGroups,
   type ActivationTableEntry,
+  type BuiltRotatedCommitResult,
   type CreateInviteInput,
   type CreateProjectInput,
   type CreateTeamInput,
@@ -206,6 +207,7 @@ import {
   type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
+import { noOwnRekeys, rememberRemovals, removalStillPending } from './recovery-rekeys'
 import {
   goOnWith,
   pausesFor,
@@ -636,6 +638,7 @@ interface SyncPass {
   /** Null while this computer may neither open nor sign anything. */
   secrets: StoredTeamSecrets | null
   tasks: WireRekeyTask[] | null
+  recoveryPending?: boolean
   restoring: boolean
   recheck: Recheck | undefined
   /** The alarms being checked again. They stand, and nothing is signed, until that is done. */
@@ -1343,6 +1346,7 @@ export class TeamManager {
     const device = secrets?.device
     if (!secrets || !device) return { ok: false, code: 'unauthorized' }
     const repairable = repair && localState.lockState.reasonCode === 'invalid_envelope'
+    if (secrets.recoveryRekeys && !repairable) return { ok: false, code: 'rekey_pending' }
     if (localState.method4Confirmation || (isLocked(localState, projectId) && !repairable)) {
       return { ok: false, code: 'scope_locked' }
     }
@@ -2213,6 +2217,8 @@ export class TeamManager {
     if (local.secrets?.device) {
       const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
       if (own?.revoked) return this.leaveTeam(ctx, teamId)
+      // The first read after recovery can still be behind the successful write.
+      if (!own && local.secrets.recoveryRekeys) return asSaved('partial')
       if (!own && localState.lockState.level === 'none') {
         // The keys held here prove the record was longer once. One that was cut short is no proof
         // of a removal, and these may be the only keys left.
@@ -2462,7 +2468,9 @@ export class TeamManager {
 
     if (secrets?.device && mayUse()) {
       const { deviceId } = secrets.device
-      if (maySign()) await this.resignTransferAccept(ctx, http, teamId, replay.state, secrets)
+      if (maySign() && !secrets.recoveryRekeys) {
+        await this.resignTransferAccept(ctx, http, teamId, replay.state, secrets)
+      }
       const damaged = await this.readKeys(
         secrets.device,
         replay,
@@ -2486,24 +2494,54 @@ export class TeamManager {
 
     const rekeys = await http.getRekeyTasks(teamId)
     let tasks = itemsOf(rekeys, (data) => data.tasks, missing)
-    if (secrets && maySign() && !restoring && tasks?.some((t) => !t.projectId)) {
+    const recovery = secrets?.recoveryRekeys
+    if (secrets && tasks && rememberRemovals(recovery, tasks)) {
+      await this.saveSecrets(ctx, teamId, secrets)
+    }
+    // Drain the initial queue in order. Stop on any failed read or repeated task, and leave
+    // concurrent additions for the normal retry instead of spinning in one sync.
+    let budget = recovery ? (tasks?.length ?? 0) : 1
+    while (secrets && maySign() && !restoring && tasks && budget-- > 0) {
+      const first = tasks.find((t) => !t.projectId)
+      if (!first || (recovery && (!whole || cutShort))) break
       const { state } = replay
-      if (await this.processTeamRekeyTasks(ctx, http, teamId, state, secrets, localState, tasks)) {
-        const more = await this.pullChain(localState.teamChain, (seq) =>
-          http.getTeamChain(teamId, seq),
-        )
-        if (more.ok) {
-          const longer = await this.acceptTeamChain(ctx, teamId, localState, more)
-          if (!longer) return { detail: this.savedDetail(ctx, teamId, local, 'online') }
-          replay = longer
-        } else {
-          missing.push(more)
-        }
-        const left = await http.getRekeyTasks(teamId)
-        if (left.ok) tasks = left.data.tasks
+      const done = await this.processTeamRekeyTasks(
+        ctx,
+        http,
+        teamId,
+        state,
+        secrets,
+        localState,
+        tasks,
+      )
+      if (!done) break
+      const more = await this.pullChain(localState.teamChain, (seq) =>
+        http.getTeamChain(teamId, seq),
+      )
+      if (!more.ok) {
+        missing.push(more)
+        break
       }
+      const longer = await this.acceptTeamChain(ctx, teamId, localState, more)
+      if (!longer) return { detail: this.savedDetail(ctx, teamId, local, 'online') }
+      replay = longer
+      if (recovery && (!endsAt(more.chain, more.head) || state.epoch >= replay.state.epoch)) break
+      const left = await http.getRekeyTasks(teamId)
+      if (!left.ok) {
+        missing.push(left)
+        break
+      }
+      tasks = left.data.tasks
+      if (rememberRemovals(recovery, tasks)) await this.saveSecrets(ctx, teamId, secrets)
+      if (tasks.some((task) => task.id === first.id)) break
     }
 
+    if (secrets?.device && recovery) {
+      const own = replay.state.devices.get(bytesToHex(uuidToBytes(secrets.device.deviceId)))
+      if (!rekeys.ok || !own || removalStillPending(replay.state, recovery, own.added)) {
+        tasks = null
+      }
+    }
     const [membersRes, requestsRes, invitesRes, acceptsRes, projectsRes] = await Promise.all([
       http.listMembers(teamId),
       http.listDeviceRequests(teamId),
@@ -2682,8 +2720,24 @@ export class TeamManager {
 
     const people = this.peopleOf(pass, memberRows, projects)
     const projectNames = new Map(projects.map((p) => [p.projectId, p.name]))
+    if (
+      secrets &&
+      recovery &&
+      projectsRes.ok &&
+      noOwnRekeys(pass.tasks, projectsRes.data.projects) &&
+      !pass.recoveryPending &&
+      pass.whole &&
+      !pass.cutShort &&
+      !pass.behind &&
+      !pass.restoring &&
+      !isLocked(localState)
+    ) {
+      // A restart must never find the gate lifted with the old chains still on disk.
+      await this.saveState(ctx, teamId, localState)
+      delete secrets.recoveryRekeys
+    }
     const rekeyTasks =
-      tasks?.map((t) => ({
+      (pass.tasks ?? recovery)?.map((t) => ({
         id: t.id,
         projectId: t.projectId ?? null,
         reason: t.reason,
@@ -2699,7 +2753,7 @@ export class TeamManager {
     const kind5 = [...state.devices.values()].find((d) => d.kind === 5 && !d.revoked)
     const connection = missing.some(isSignInOver)
       ? 'signed-out'
-      : missing.length > 0 || pass.behind
+      : missing.length > 0 || pass.behind || secrets?.recoveryRekeys
         ? 'partial'
         : 'online'
     const base = this.emptyDetail(ctx, teamId, localState)
@@ -2723,7 +2777,7 @@ export class TeamManager {
         projectCount: projects.length,
         chainSeq: state.head?.[0] ?? 0,
         keyEpoch: state.epoch,
-        rekeyPending: teamRekeys.length > 0,
+        rekeyPending: Boolean(secrets?.recoveryRekeys) || teamRekeys.length > 0,
         rekeyPendingSince: teamRekeys[0] ? Date.parse(teamRekeys[0].createdAt) : null,
         restoreReplayMode: restoring,
         pendingApprovalsCount: enrollmentRequests.length,
@@ -2765,6 +2819,7 @@ export class TeamManager {
       !pass.cutShort &&
       !restoring &&
       !teamRekeys.length &&
+      !secrets?.recoveryRekeys &&
       pass.tasks &&
       pass.secrets?.device &&
       !isLocked(localState) &&
@@ -3027,6 +3082,7 @@ export class TeamManager {
         summary: {
           ...last.summary,
           ...this.ownDevice(local),
+          rekeyPending: Boolean(secrets?.recoveryRekeys) || last.summary.rekeyPending,
           instanceName: account.name,
           method4Confirmation: localState.method4Confirmation,
           connection,
@@ -3865,7 +3921,12 @@ export class TeamManager {
     const projectId = row.id
     const before = pass.last?.projects.find((p) => p.projectId === projectId)
     const kept = pass.last?.resources.filter((r) => r.projectId === projectId) ?? []
-    const asBefore = () => this.projectAsBefore(pass, row, localBinding)
+    const asBefore = () => {
+      if (secrets?.recoveryRekeys?.some((t) => t.projectId === projectId)) {
+        pass.recoveryPending = true
+      }
+      return this.projectAsBefore(pass, row, localBinding)
+    }
     const pull = (stored: readonly StoredChainCommit[]) =>
       this.pullChain(stored, (seq) => http.getProjectChain(teamId, projectId, seq))
 
@@ -3892,7 +3953,10 @@ export class TeamManager {
     const device = isLocked(localState, projectId, pass.checking) ? null : secrets?.device
     const teamRolledBack = pass.rolledBack.some((item) => !item.projectId && pausesFor(item))
     const maySign = !isLocked(localState, projectId) && !pass.restoring && !teamRolledBack
-    if (secrets && device && tasks?.length && maySign && !project.state.recovering) {
+    const teamReady =
+      !secrets?.recoveryRekeys ||
+      (pass.whole && !pass.cutShort && !pass.tasks?.some((t) => !t.projectId))
+    if (secrets && device && tasks?.length && maySign && teamReady && !project.state.recovering) {
       const rotated = await this.processProjectRekeyTasks(
         ctx,
         http,
@@ -3911,11 +3975,32 @@ export class TeamManager {
         } else {
           pass.missing.push(more)
         }
-        const left = await http.getRekeyTasks(teamId)
-        if (left.ok) tasks = left.data.tasks.filter((t) => t.projectId === projectId)
+        if (more.ok && endsAt(more.chain, more.head)) {
+          const left = await http.getRekeyTasks(teamId)
+          if (left.ok) {
+            tasks = left.data.tasks.filter((t) => t.projectId === projectId)
+            if (secrets.recoveryRekeys) {
+              pass.tasks = left.data.tasks
+              // A new task may concern a project we already checked this time.
+              if (rememberRemovals(secrets.recoveryRekeys, pass.tasks)) {
+                pass.recoveryPending = true
+                await this.saveSecrets(ctx, teamId, secrets)
+              }
+            }
+          } else pass.missing.push(left)
+        }
       }
     }
 
+    if (secrets?.device && secrets.recoveryRekeys) {
+      const own = team.state.devices.get(bytesToHex(uuidToBytes(secrets.device.deviceId)))
+      if (
+        !own ||
+        removalStillPending(project.state, secrets.recoveryRekeys, own.added, projectId)
+      ) {
+        pass.recoveryPending = true
+      }
+    }
     let name = before?.name ?? null
     let description = before?.description ?? null
     let repo = before?.repo ?? null
@@ -4130,6 +4215,7 @@ export class TeamManager {
         head: [a.seq, fromBase64(a.hash)] as Head,
       }))
 
+      let built: BuiltRotatedCommitResult
       if (
         (first.reason === 'member_removed' ||
           first.reason === 'member_suspended' ||
@@ -4143,7 +4229,7 @@ export class TeamManager {
           account_disabled: 'disabled',
           account_erased: 'erased',
         } as const
-        const built = await buildTeamRemoveMemberCommit({
+        built = await buildTeamRemoveMemberCommit({
           state: teamState,
           signer: signing,
           accountId: first.targetAccountId,
@@ -4151,24 +4237,8 @@ export class TeamManager {
           eventIds: [first.id],
           anchors,
         })
-        const res = await http.appendTeamChain(teamId, {
-          commit: encodeEnvelopeJson(built),
-          envelopes: envelopeMapToWire(built.envelopes),
-        })
-        if (res.ok) {
-          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-          await writeTeamSecrets(
-            this.options.userDataPath,
-            ctx.storageKey,
-            ctx.accountId,
-            teamId,
-            this.options.cipher,
-            secrets,
-          )
-          return true
-        }
       } else if (first.reason === 'device_revoked' && first.targetDeviceId) {
-        const built = await buildTeamRevokeDeviceCommit({
+        built = await buildTeamRevokeDeviceCommit({
           state: teamState,
           signer: signing,
           deviceId: first.targetDeviceId,
@@ -4176,46 +4246,22 @@ export class TeamManager {
           eventIds: [first.id],
           anchors,
         })
-        const res = await http.appendTeamChain(teamId, {
-          commit: encodeEnvelopeJson(built),
-          envelopes: envelopeMapToWire(built.envelopes),
-        })
-        if (res.ok) {
-          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-          await writeTeamSecrets(
-            this.options.userDataPath,
-            ctx.storageKey,
-            ctx.accountId,
-            teamId,
-            this.options.cipher,
-            secrets,
-          )
-          return true
-        }
       } else if (first.reason === 'wrap_limit' || first.reason === 'restore') {
-        const built = await buildPureRotationCommit({
+        built = await buildPureRotationCommit({
           state: teamState,
           signer: signing,
           eventIds: [first.id],
         })
-        const res = await http.appendTeamChain(teamId, {
-          commit: encodeEnvelopeJson(built),
-          envelopes: envelopeMapToWire(built.envelopes),
-        })
-        if (res.ok) {
-          secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-          await writeTeamSecrets(
-            this.options.userDataPath,
-            ctx.storageKey,
-            ctx.accountId,
-            teamId,
-            this.options.cipher,
-            secrets,
-          )
-          return true
-        }
-      }
-      return false
+      } else return false
+
+      const res = await http.appendTeamChain(teamId, {
+        commit: encodeEnvelopeJson(built),
+        envelopes: envelopeMapToWire(built.envelopes),
+      })
+      if (!res.ok) return false
+      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
+      await this.saveSecrets(ctx, teamId, secrets)
+      return true
     } catch {
       // Conflicts or transient errors will retry on next sync.
       return false
@@ -5946,6 +5992,7 @@ export class TeamManager {
     try {
       const held = await this.readLocal(ctx, params.teamId)
       const { localState } = held
+      if (held.secrets?.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
       if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
       const teamReplay = await this.withReceiptKeys(ctx, () =>
         this.checkTeamChain(ctx, params.teamId, localState.teamChain),
@@ -6012,6 +6059,7 @@ export class TeamManager {
       // the recovery code says nothing about.
       const secrets: StoredTeamSecrets = {
         ...(held.secrets ?? emptyTeamSecrets()),
+        recoveryRekeys: res.data.pendingRekeys ?? [],
         pendingEnrollment: null,
         approverChallenges: {},
         pendingTransferAccept: null,
@@ -6135,7 +6183,8 @@ export class TeamManager {
     const { ctx, http } = resolved
     const kind4 = recovery(yprkSeed, 4)
     try {
-      const { localState } = await this.readLocal(ctx, params.teamId)
+      const { localState, secrets } = await this.readLocal(ctx, params.teamId)
+      if (secrets?.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
       if (isLocked(localState, params.projectId)) return { ok: false, code: 'scope_locked' }
       const teamReplay = await this.withReceiptKeys(ctx, () =>
         this.checkTeamChain(ctx, params.teamId, localState.teamChain),
@@ -7477,6 +7526,7 @@ export class TeamManager {
       ),
     }
     if (localState.removedInfo) return { ...scope, access: 'no_access' }
+    if (secrets?.recoveryRekeys) return { ...scope, access: 'rekey_pending' }
     if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
     if (!device || localState.method4Confirmation) return { ...scope, access: 'waiting_key' }
     if (!open || scope.receiptKeys.length === 0) return scope
@@ -7541,6 +7591,7 @@ export class TeamManager {
       const synced = await this.syncTeam(account.instanceId, teamId, teams)
       if (!synced.ok) return null
       const { secrets, localState } = await this.readLocal(account, teamId)
+      if (secrets?.recoveryRekeys) return null
       const lists = secrets?.offlineCache
       const read = await this.pullProject(ctx, http, teamId, projectId, localState)
       if (!lists || !read.team || !read.project || isLocked(localState, projectId)) return null

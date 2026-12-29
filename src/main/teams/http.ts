@@ -500,7 +500,15 @@ export class TeamHttpClient {
       backfillEnvelopes?: WireBackfillEnvelopeItem[]
       approvalId?: string
     },
-  ): Promise<TeamHttpResult<{ seq: number; hash: string; epoch: number; receipt: string }>> {
+  ): Promise<
+    TeamHttpResult<{
+      seq: number
+      hash: string
+      epoch: number
+      receipt: string
+      pendingRekeys?: WireRekeyTask[]
+    }>
+  > {
     return this.request('POST', `/api/v1/teams/${teamId}/chain`, body)
   }
 

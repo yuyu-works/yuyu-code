@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { randomBytes } from '@noble/hashes/utils.js'
+import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
 import { decode, encode, fields } from '@shared/team-crypto/cbor'
-import { apply, initial, objectKey, type State } from '@shared/team-crypto/chain'
+import { apply, checkEnvelopes, initial, objectKey, type State } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
 import {
   fingerprint,
@@ -944,7 +944,42 @@ class FakeTeamServer {
         const commitObj = body.commit as { body: string; signature: string }
         const rawBody = fromBase64(commitObj.body)
         const rawSig = fromBase64(commitObj.signature)
+        const parsedC = parseCommit(rawBody)
+        const recovering =
+          team.state.devices.get(bytesToHex(parsedC.signer))?.kind === 3 &&
+          team.rekeyTasks.some((t) => !t.projectId && !t.doneSeq && t.reason === 'member_removed')
         const next = apply(team.state, { body: rawBody, signature: rawSig })
+        const envelopes = (body.envelopes as Array<{ deviceId: string; envelope: string }>) ?? []
+        const excluded = new Set<string>()
+        if (recovering) {
+          // The chain still includes the departed member. Check the complete set, but do
+          // not store interim envelopes for that member or keep the lost device's keys.
+          const supplied = new Map<string, Uint8Array>()
+          for (const e of envelopes) {
+            supplied.set(bytesToHex(uuidToBytes(e.deviceId)), fromBase64(e.envelope))
+          }
+          checkEnvelopes(next, supplied)
+          for (const [id, d] of next.devices) {
+            if (d.kind > 2) continue
+            const account = bytesToUuid(Buffer.from(d.account, 'hex'))
+            const deviceId = bytesToUuid(Buffer.from(id, 'hex'))
+            if (d.revoked || !team.members.has(account)) excluded.add(deviceId)
+            if (!d.revoked || team.state.devices.get(id)?.revoked || account !== team.ownerId) {
+              continue
+            }
+            for (const project of team.projects.values()) {
+              if (!project.members.has(account)) continue
+              team.rekeyTasks.push({
+                id: generateUuidV4(),
+                projectId: project.id,
+                reason: 'device_revoked',
+                targetDeviceId: deviceId,
+                createdAt: new Date().toISOString(),
+              })
+            }
+          }
+          team.envelopes = team.envelopes.filter((e) => !excluded.has(e.deviceId))
+        }
         const hash = digest('commit-hash', rawBody)
         const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
         team.state = next
@@ -955,9 +990,9 @@ class FakeTeamServer {
           signature: commitObj.signature,
           receipt,
         })
-        const parsedC = parseCommit(rawBody)
         const senderDev = bytesToUuid(parsedC.signer)
-        for (const e of (body.envelopes as Array<{ deviceId: string; envelope: string }>) ?? []) {
+        for (const e of envelopes) {
+          if (excluded.has(e.deviceId)) continue
           team.envelopes.push({
             scopeProjectId: '',
             epoch: next.epoch,
@@ -979,14 +1014,16 @@ class FakeTeamServer {
             envelope: e.envelope,
           })
         }
+        const events = new Set(parsedC.events.map(bytesToUuid))
         for (const task of team.rekeyTasks) {
-          if (!task.projectId && !task.doneSeq) task.doneSeq = next.head![0]
+          if (!task.projectId && events.has(task.id)) task.doneSeq = next.head![0]
         }
         return this.json(200, {
           seq: next.head![0],
           hash: toBase64(hash),
           epoch: next.epoch,
           receipt,
+          ...(recovering ? { pendingRekeys: team.rekeyTasks.filter((t) => !t.doneSeq) } : {}),
         })
       }
 
@@ -1641,10 +1678,9 @@ class FakeTeamServer {
               proj.members.delete(bytesToUuid(op.target))
             }
           }
+          const events = new Set(parsedC.events.map(bytesToUuid))
           for (const task of team.rekeyTasks) {
-            if (task.projectId === proj.id && !task.doneSeq && !next.recovering) {
-              task.doneSeq = next.head![0]
-            }
+            if (task.projectId === proj.id && events.has(task.id)) task.doneSeq = next.head![0]
           }
           return this.json(200, {
             seq: next.head![0],
@@ -3892,7 +3928,231 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await secretsOf(memberDir, memberId, teamId))!.device).toEqual(device)
   })
 
-  it('5 recovers nothing before the old keys were read, and keeps those of projects', async () => {
+  it.each(['task refresh', 'stale refresh', 'team rekey', 'project rekey', 'late refresh'])(
+    'recovers the last owner device and resumes after a failed %s',
+    async (interruption) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const made = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const { projectId } = made.data
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      const oldOwner = (await secretsOf(ownerDir, ownerId, teamId))!.device!.deviceId
+      const former = (await secretsOf(memberDir, memberId, teamId))!
+      const oldMember = former.device!.deviceId
+      const team = server.teams.get(teamId)!
+      const project = team.projects.get(projectId)!
+      const teamEpoch = team.state.epoch
+      const projectEpoch = project.state.epoch
+      expect(former.teamKeys[String(teamEpoch)]).toBeDefined()
+      expect(former.projectKeys[projectId]![String(projectEpoch)]).toBeDefined()
+      owner.stop()
+
+      const left = await member.leave({
+        teamId,
+        instanceId: server.instanceId,
+        myAccountId: memberId,
+        projectId: null,
+        confirmedEmptyProjects: [],
+      })
+      expect(left.ok).toBe(true)
+      expect(team.members.has(memberId)).toBe(false)
+      expect(team.state.members.has(bytesToHex(uuidToBytes(memberId)))).toBe(true)
+      const { seq, hash } = project.commits.at(-1)!
+      const removal = {
+        reason: 'member_removed',
+        targetAccountId: memberId,
+        createdAt: new Date().toISOString(),
+      }
+      const eventId = generateUuidV4()
+      team.rekeyTasks.push(
+        { ...removal, id: eventId, projectAnchors: [{ projectId, seq, hash }] },
+        { ...removal, id: generateUuidV4(), projectId },
+      )
+
+      // The replacement computer only has the recovery code. Each attempt needs a fresh draft.
+      const computer = makeManager(secondDevDir, ownerId)
+      await computer.syncAllTeams()
+      const recover = async () => {
+        const { recoveryDraftToken, confirmedGroups } = await newCode(computer)
+        return computer.recoverTeamWithCode({
+          teamId,
+          recoveryCode,
+          newRecoveryDraftToken: recoveryDraftToken,
+          confirmedGroups,
+        })
+      }
+      const before = team.commits.length
+      const teamPath = `/api/v1/teams/${teamId}`
+      const projectPath = `${teamPath}/projects/${projectId}`
+      drop = {
+        path: /\/chain$/,
+        how: { status: 403, body: JSON.stringify({ error: 'reauth_required' }) },
+      }
+      expect(await recover()).toMatchObject({ ok: false, code: 'reauth_required' })
+      expect(team.commits).toHaveLength(before)
+      expect((await secretsOf(secondDevDir, ownerId, teamId))?.device).toBeFalsy()
+      drop = null
+      access = 'signed-out'
+      await computer.syncAllTeams()
+      access = 'open'
+      await computer.syncAllTeams()
+
+      // Only interrupt requests made after the recovery was durably recorded.
+      const blocked = interruption.endsWith('refresh')
+        ? `${teamPath}/rekey`
+        : `${interruption === 'team rekey' ? teamPath : projectPath}/chain`
+      between = async (path, forward) => {
+        const response = await forward()
+        if (path === `${teamPath}/chain` && response.ok) {
+          if (interruption === 'late refresh') {
+            if (team.commits.length === before + 1) {
+              // A server without the optional hints. Only the first task refresh is current.
+              const body = (await response.json()) as { pendingRekeys?: unknown }
+              delete body.pendingRekeys
+              return Response.json(body)
+            }
+            drop = { path: /\/rekey$/, how: { status: 200, body: '{"tasks":[]}' } }
+            between = null
+            return response
+          }
+          const how =
+            interruption === 'stale refresh'
+              ? { status: 200, body: JSON.stringify({ tasks: [] }) }
+              : 'network'
+          drop = { path: new RegExp(`${blocked}$`), how }
+          between = null
+        }
+        return response
+      }
+      sent.length = 0
+      expect(await recover()).toMatchObject({ ok: true })
+      const current = (await secretsOf(secondDevDir, ownerId, teamId))!.device!.deviceId
+      expect(current).not.toBe(oldOwner)
+      expect(parseCommit(fromBase64(team.commits[before]!.body)).events).toEqual([])
+      expect(team.rekeyTasks).toHaveLength(3)
+      expect(team.rekeyTasks[2]).toMatchObject({
+        reason: 'device_revoked',
+        targetDeviceId: oldOwner,
+      })
+      expect(project.state.epoch).toBe(projectEpoch)
+      const removed = interruption === 'project rekey' || interruption === 'late refresh'
+      expect(team.state.epoch).toBe(teamEpoch + (removed ? 2 : 1))
+      expect(sent).toContain(`GET ${teamPath}/rekey`)
+      const attempts = sent.filter((r) => r.endsWith(blocked))
+      expect(attempts.length).toBeGreaterThan(interruption === 'team rekey' ? 1 : 0)
+      if (interruption !== 'project rekey') expect(sent).not.toContain(`POST ${projectPath}/chain`)
+      expect(summaryOf(computer, teamId)?.rekeyPending).toBe(true)
+      const paused = { ok: false, code: 'rekey_pending' }
+      expect(await computer.createInvite({ teamId })).toMatchObject(paused)
+      expect(await computer.openProject(teamId, projectId)).toMatchObject({
+        access: 'rekey_pending',
+      })
+      // Recovery codes sign outside the normal device path. Neither can start another recovery.
+      expect(await recover()).toMatchObject(paused)
+      const projectCode = await computer.prepareRecoveryCode(4)
+      if (!projectCode.ok) throw new Error('prepare failed')
+      const next = { teamId, projectId, recoveryCode: projectCode.data.code }
+      expect(
+        await computer.recoverEmptyProjectWithCode({ ...next, newLeadAccountId: ownerId }),
+      ).toMatchObject(paused)
+      expect(sent).not.toContain(`POST ${teamPath}/invites`)
+      computer.stop()
+
+      drop = null
+      const restarted = makeManager(secondDevDir, ownerId)
+      await restarted.syncAllTeams()
+      expect(team.commits).toHaveLength(before + 2)
+      const removalCommit = parseCommit(fromBase64(team.commits.at(-1)!.body))
+      expect(bytesToUuid(removalCommit.signer)).toBe(current)
+      expect(removalCommit.events.map(bytesToUuid)).toEqual([eventId])
+      const rotation = parseCommit(fromBase64(project.commits.at(-1)!.body))
+      expect(bytesToUuid(rotation.signer)).toBe(current)
+      expect(rotation.teamHead).toEqual(team.state.head)
+      const projectTasks = team.rekeyTasks.slice(1).map((t) => t.id)
+      expect(rotation.events.map(bytesToUuid)).toEqual(projectTasks.sort())
+      expect(team.rekeyTasks.filter((t) => !t.doneSeq)).toEqual([])
+      expect(team.state.epoch).toBe(teamEpoch + 2)
+      expect(project.state.epoch).toBe(projectEpoch + 1)
+      expect(team.state.members.has(bytesToHex(uuidToBytes(memberId)))).toBe(false)
+      expect(project.state.members.has(bytesToHex(uuidToBytes(memberId)))).toBe(false)
+      expect(summaryOf(restarted, teamId)?.rekeyPending).toBe(false)
+      expect((await restarted.createInvite({ teamId })).ok).toBe(true)
+
+      for (const scope of ['team', 'project'] as const) {
+        const resource = await restarted.publishResourceVersion({
+          teamId,
+          scope,
+          projectId: scope === 'team' ? null : projectId,
+          kind: 'skill',
+          name: 'After recovery',
+          body: 'new content',
+        })
+        if (!resource.ok) throw new Error(`publish failed: ${resource.code}`)
+        const path = scope === 'team' ? teamPath : projectPath
+        const url = `${server.origin}${path}/resources/${resource.data.resourceId}`
+        const read = await server.fetcherFor(ownerId)(url)
+        expect(read.status).toBe(200)
+        const { header } = (await read.json()) as { header: string }
+        const record = decode(fromBase64(header)) as Map<number, unknown>
+        expect(record.get(7)).toBe(scope === 'team' ? teamEpoch + 2 : projectEpoch + 1)
+        expect((await server.fetcherFor(memberId)(url)).status).toBe(404)
+      }
+      expect(team.envelopes.some((e) => [oldMember, oldOwner].includes(e.deviceId))).toBe(false)
+    },
+  )
+
+  it('keeps a removal first reported while rekeying a later project', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    for (const name of ['First', 'Second', 'Third']) {
+      expect((await owner.createProject({ teamId, name, enableProjectRecovery: false })).ok).toBe(
+        true,
+      )
+    }
+    const targetDeviceId = (await secretsOf(ownerDir, ownerId, teamId))!.device!.deviceId
+    const tasks = [...team.projects.keys()].map((projectId) => ({
+      id: generateUuidV4(),
+      reason: 'device_revoked',
+      createdAt: new Date().toISOString(),
+      projectId,
+      targetDeviceId,
+    }))
+    team.rekeyTasks.push(...tasks)
+    // Only the refresh after the second project mentions the first project.
+    let refresh = 0
+    between = (path, forward) => {
+      if (!path.endsWith('/rekey')) return forward()
+      refresh++
+      if (refresh === 2) return forward()
+      return Promise.resolve(Response.json({ tasks: refresh === 1 ? tasks.slice(1) : [] }))
+    }
+    const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(owner)
+    const result = await owner.recoverTeamWithCode({
+      teamId,
+      recoveryCode,
+      newRecoveryDraftToken,
+      confirmedGroups,
+    })
+    expect(result.ok).toBe(true)
+    expect(refresh).toBe(3)
+    expect(team.rekeyTasks.filter((t) => !t.doneSeq)).toEqual([tasks[0]])
+    expect(summaryOf(owner, teamId)?.rekeyPending).toBe(true)
+    owner.stop()
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)?.rekeyPending).toBe(true)
+    between = null
+    await restarted.syncAllTeams()
+    expect(team.rekeyTasks.every((t) => t.doneSeq)).toBe(true)
+    expect(summaryOf(restarted, teamId)?.rekeyPending).toBe(false)
+  })
+
+  it('5 recovers the last owner device on older servers without pendingRekeys', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
     const created = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
@@ -3907,8 +4167,17 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(await recover()).toMatchObject({ ok: false, code: 'network' })
     expect(team.commits).toHaveLength(1)
     drop = null
+    // An owner sees tasks on empty projects too, but cannot close them by signing as a member.
+    team.rekeyTasks.push({
+      id: generateUuidV4(),
+      projectId: generateUuidV4(),
+      reason: 'device_revoked',
+      targetDeviceId: generateUuidV4(),
+      createdAt: new Date().toISOString(),
+    })
     expect((await recover()).ok).toBe(true)
     expect(team.commits).toHaveLength(2)
+    expect(summaryOf(owner, teamId)?.rekeyPending).toBe(false)
     const published = await owner.publishResourceVersion({
       teamId,
       scope: 'project',

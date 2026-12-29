@@ -1490,6 +1490,8 @@
       "rotateYtrkBtn": "更换团队恢复码",
       "rotateYtrkHint": "旧的恢复码换掉以后就不能用了。",
       "recoverTeamHeading": "用恢复码找回团队",
+      "recoverSignIn": "请重新登录同一账号，在 10 分钟内点「下一步」，保存新的恢复码并完成找回。刚才生成的恢复码没有生效。",
+      "recoverAccountSignIn": "请在设置的账号页退出并重新登录同一账号。登录后 10 分钟内回到这里，输入原恢复码，重新生成并保存新码，完成找回。刚才生成的恢复码没有生效。",
       "recoverTeamHint": "填上以后，这台电脑就能用了，再生成一个新的恢复码。",
       "recoverCodeLabel": "团队恢复码",
       "recoverCodePlaceholder": "YTRK-…",
