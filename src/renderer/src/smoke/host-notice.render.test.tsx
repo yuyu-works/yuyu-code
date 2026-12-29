@@ -2,32 +2,48 @@
 // that a restart asks first while sessions run.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseTemplate } from '@shared/theme-components/template'
 import type { TrayPanelApi } from '@shared/tray'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
+import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
+import { ComponentView } from '@renderer/features/theme-components/view'
 import { PanelApiContext } from '@renderer/features/tray/context'
 import { HostDownBar } from '@renderer/features/tray/widgets'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 let guard: ReturnType<typeof mountGuard>
 const restart = vi.fn<() => Promise<void>>()
+const reloadWindow = vi.fn()
+
+function setOnboardingDone(done: boolean) {
+  useSettingsStore.setState(({ settings }) => ({
+    settings: { ...settings, onboarding: { ...settings.onboarding, done } },
+  }))
+}
 
 beforeEach(async () => {
   seedStores()
   await settle()
   guard = mountGuard()
   restart.mockReset().mockReturnValue(new Promise(() => {}))
+  reloadWindow.mockReset()
+  Object.assign(window.kettu, { app: { ...window.kettu.app, reloadWindow } })
   Object.assign(window.kettu, { agents: { ...window.kettu.agents, restart } })
+  setOnboardingDone(true)
   useConnectionStore.setState({ agentHost: 'connected', silentSince: null })
 })
 
 afterEach(() => {
   cleanup()
+  useThemeComponentsStore.setState({ active: {} })
+  useViewStore.setState(({ settings }) => ({ settings: { ...settings, open: false } }))
   useConnectionStore.setState({ agentHost: 'connected', silentSince: null })
   guard.restore()
 })
@@ -84,6 +100,49 @@ describe.each(['en', 'zh-CN'] as const)('the host notice in %s', (language) => {
     expect(restart).toHaveBeenCalledOnce()
     await vi.waitFor(() => expect(card()!.textContent).toContain('no such process'))
   })
+})
+
+it('keeps recovery controls above onboarding and leaves the sidebar in charge afterwards', () => {
+  applyLanguage('en')
+  useViewStore.setState({ sidebarCollapsed: false })
+  setOnboardingDone(false)
+  show(<HostNoticeCorner />)
+  act(() => useConnectionStore.setState({ agentHost: 'failed' }))
+  press('hostBanner.restart')
+  expect(restart).toHaveBeenCalledOnce()
+  act(() => useConnectionStore.setState({ agentHost: 'revoked' }))
+  press('hostBanner.reloadWindow')
+  expect(reloadWindow).toHaveBeenCalledOnce()
+  act(() => setOnboardingDone(true))
+  expect(card()).toBeNull()
+})
+
+it('shows recovery in the corner only when the theme replaces the settings navigation', () => {
+  applyLanguage('en')
+  useViewStore.setState(({ settings }) => ({
+    sidebarCollapsed: false,
+    settings: { ...settings, open: true },
+  }))
+  show(<HostNoticeCorner />)
+  act(() => useConnectionStore.setState({ agentHost: 'failed' }))
+  expect(card()).toBeNull()
+  act(() => {
+    useThemeComponentsStore.setState({
+      active: {
+        'settings.nav': {
+          id: 'settings.nav',
+          by: 'demo',
+          template: parseTemplate('<k-part name="title"/>'),
+          images: new Map(),
+          View: ComponentView,
+        },
+      },
+    })
+  })
+  press('hostBanner.restart')
+  expect(restart).toHaveBeenCalledOnce()
+  act(() => useThemeComponentsStore.setState({ active: {} }))
+  expect(card()).toBeNull()
 })
 
 it('stands in the corner only while the sidebar is hidden, and folds to its mark', () => {
