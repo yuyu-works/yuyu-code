@@ -28,6 +28,7 @@ import {
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
+  parseBotDelivery,
 } from '@shared/bot-delivery'
 import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import { markHidden } from '@shared/hidden-text'
@@ -97,11 +98,17 @@ function DeliveryCard({
   const paired = useHostsStore((s) => s.status?.hosts?.find((h) => h.id === botHome)?.version)
   const web = useWebHostStore((s) => (isWeb && botHome === null ? s.host?.version : null))
   const [busy, setBusy] = useState(false)
-  const delivery = live ?? entry.delivery
+  // History accepts a summary and report time alone, before the work record is loaded.
+  const raw = live ?? entry.delivery
+  const delivery =
+    Array.isArray(raw.steps) && Array.isArray(raw.checks) ? raw : parseBotDelivery(raw)
+  if (!delivery) return null
   const replaced = Boolean(liveRequest?.supersededBy)
   // Older homes accept a waiting card as soon as they publish it, before the turn ends.
   const legacyChoice =
-    !hostIsSince(botHome === null ? web : paired, SINCE_KETTU_0_2_0) && botDeliveryWaits(live)
+    live !== undefined &&
+    !hostIsSince(botHome === null ? web : paired, SINCE_KETTU_0_2_0) &&
+    botDeliveryWaits(delivery)
   const activeWork =
     !legacyChoice && liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
