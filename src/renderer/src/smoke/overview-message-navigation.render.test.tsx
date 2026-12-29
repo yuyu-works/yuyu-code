@@ -275,6 +275,40 @@ it('keeps a failed run draft out of the next alert for the same routine', async 
   expect(reply().value).toBe('')
 })
 
+it('sends to a second sender while the first archive is still in flight', async () => {
+  vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  expect(openInboxItem('a', null, 'session-a')).toBe(true)
+  useAgentInboxStore.setState({ supportsV2ByHost: { local: false } })
+  const container = await renderOverview(1200)
+  const pending = Promise.withResolvers<AgentInboxItem>()
+  const archive = vi.spyOn(useAgentInboxStore.getState(), 'archive').mockReturnValue(pending.promise)
+  const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue({
+    ...summary('c', 1),
+    status: 'done',
+  })
+  const more = container.querySelector('.k-oi-from button[aria-label="More"]')
+  if (!more) throw new Error('Missing message menu')
+  fireEvent.click(more)
+  await settle()
+  fireEvent.click(screen.getByText('Remove from Inbox'))
+  expect(archive).toHaveBeenCalledExactlyOnceWith('a')
+  act(() => {
+    expect(openInboxItem('c', null, 'session-c')).toBe(true)
+  })
+  const input = container.querySelector('.k-ib-reply__input')
+  const send = container.querySelector('.k-ib-reply__send')
+  if (!input || !send) throw new Error('Missing second reply controls')
+  fireEvent.change(input, { target: { value: 'Continue C' } })
+  fireEvent.click(send)
+  await settle()
+  expect(answer).toHaveBeenCalledExactlyOnceWith('c', { text: 'Continue C' }, undefined)
+  await act(async () => {
+    pending.resolve({ ...summary('a', 3), status: 'done' })
+  })
+  expect(container.querySelector('.k-ib-read__title')?.textContent).toBe('Summary c')
+  expect(answer).toHaveBeenCalledOnce()
+})
+
 it('keeps two safe permission requests separate without a bulk approval button', async () => {
   seedStores()
   await settle()
