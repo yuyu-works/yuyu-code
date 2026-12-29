@@ -1236,7 +1236,8 @@ export class BotManager {
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       failMissingWork: (req) => this.failMissingWork(req),
       applySessionState: (req, state) => this.applySessionState(req, state),
-      noteWorkerSeen: (hostId, sessionId, state) => this.workers.seen(hostId, sessionId, state),
+      noteWorkerSeen: (hostId, sessionId, state) =>
+        this.workers.seen(hostId, sessionId, state, true),
       removeEndedRequestsForSession: (hostId, sessionId, excludeIds) =>
         this.removeEndedRequestsForSession(hostId, sessionId, excludeIds),
       archiveSettledRequest: async (req) => {

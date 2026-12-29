@@ -198,6 +198,29 @@ async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent
 }
 
 describe('remote work turns', () => {
+  it('remembers the worker when a remote read completes the work', async () => {
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind !== 'session_state') return { ok: true, data: null }
+      return {
+        ok: true,
+        data: {
+          status: 'ready',
+          agentId: 'claude-code',
+          permissionCount: 0,
+          error: null,
+          workPending: false,
+          lastTurnEndedAt: clock,
+          lastTurnReason: 'end_turn',
+        },
+      }
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    clock += 30_000
+    expect(await manager.workOf(botId, request.id)).toMatchObject([{ status: 'delivered' }])
+    await manager.workOf(botId, request.id)
+    expect(remoteCalls.filter((call) => call.kind === 'session_state')).toHaveLength(1)
+  })
+
   it('shares one remote work read and deadline on a slow link', async () => {
     const started = Promise.withResolvers<void>()
     const reply = Promise.withResolvers<BotRemoteAnswer>()
