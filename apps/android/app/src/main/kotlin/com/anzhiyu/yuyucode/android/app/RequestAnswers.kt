@@ -457,12 +457,14 @@ class RequestAnswerer(
         val key = sessionId to requestId
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
-        val link = when (request) {
+        val linkRequest = when (request) {
             is ThreadRequest.Elicitation -> request.elicitation
             is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
             else -> null
         } as? PendingElicitation.Url
-        if (link != null && request != null && of(sessionId).hides(request)) return false
+        if (linkRequest != null && request != null && of(sessionId).hides(request)) return false
+        // A notification can decline a link without an open page. Forwarded cards still need routing.
+        val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
         if (!sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
