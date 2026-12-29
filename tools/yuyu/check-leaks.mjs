@@ -511,10 +511,7 @@ function skipBalancedCall(text, openParen, isSwift) {
     const ch = text[i]
     if (ch === '"' && text[i + 1] === '"' && text[i + 2] === '"') {
       i += 3
-      while (
-        i < text.length &&
-        !(text[i] === '"' && text[i + 1] === '"' && text[i + 2] === '"')
-      ) {
+      while (i < text.length && !(text[i] === '"' && text[i + 1] === '"' && text[i + 2] === '"')) {
         if (isSwift && text[i] === '\\' && text[i + 1] === '(') {
           i = skipBalancedCall(text, i + 1, true)
           continue
@@ -870,7 +867,10 @@ export function checkMobileLiterals(file, text, keys, errors) {
       const lineStart = cleaned.lastIndexOf('\n', node.start - 1) + 1
       const beforeOnLine = cleaned.slice(lineStart, node.start)
       const callPrefix = beforeOnLine.trim() ? beforeOnLine : (cleanLines[node.line - 2] ?? '')
-      if (!IMMEDIATE_DIRECT.test(callPrefix) && keys.swift.has(normalizeSwiftKey(node.normalized))) {
+      if (
+        !IMMEDIATE_DIRECT.test(callPrefix) &&
+        keys.swift.has(normalizeSwiftKey(node.normalized))
+      ) {
         return
       }
       if (!reportedLines.has(node.line)) {
@@ -897,9 +897,8 @@ export function checkMobileLiterals(file, text, keys, errors) {
       if (!IMMEDIATE_DIRECT.test(callPrefix) && keys.kotlin.has(node.value)) continue
       const hitLine = node.multiline
         ? node.line +
-          node.value
-            .slice(0, Math.max(0, node.value.search(MOBILE_KETTU_WORD)))
-            .split('\n').length -
+          node.value.slice(0, Math.max(0, node.value.search(MOBILE_KETTU_WORD))).split('\n')
+            .length -
           1
         : node.line
       if (!reportedLines.has(hitLine)) {
@@ -1037,11 +1036,7 @@ function stripCommentsAndStrings(text, file) {
   }
 
   const scanString = (quote) => {
-    const triple =
-      (isSwift || isKt) &&
-      quote === '"' &&
-      text[i + 1] === '"' &&
-      text[i + 2] === '"'
+    const triple = (isSwift || isKt) && quote === '"' && text[i + 1] === '"' && text[i + 2] === '"'
     i += triple ? 3 : 1
     out.push(' ')
     while (i < text.length) {
@@ -1080,7 +1075,7 @@ function stripCommentsAndStrings(text, file) {
     }
   }
 
-  const outerToken = isSwift || isKt ? /\/\/|\/\*|"/g : /\/\/|\/\*|["'`\/]/g
+  const outerToken = isSwift || isKt ? /\/\/|\/\*|"/g : /\/\/|\/\*|["'`/]/g
   while (i < text.length) {
     outerToken.lastIndex = i
     const tok = outerToken.exec(text)
