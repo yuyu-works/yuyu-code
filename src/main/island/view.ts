@@ -19,9 +19,9 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
-import { hidesText, markHidden } from '@shared/hidden-text'
+import { hidesText } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
-import { isSessionGrantOption, KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
@@ -48,7 +48,7 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { ruleText, templateText, unbrandedTemplateText } from '@shared/template-text'
+import { templateText, unbrandedTemplateText } from '@shared/template-text'
 import {
   builtinToolName,
   displayNamedTools,
@@ -58,6 +58,7 @@ import {
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { choicePreview, fitsCard, fitsTitle } from './card-text'
+import { lastingRule, workLine, workTarget, type WorkTarget } from './request-details'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -556,15 +557,6 @@ function planSignature(
   return { version, digest }
 }
 
-function lastingRule(option: PendingPermission['options'][number]): string | null {
-  const rule = ruleText(option.ruleMeta, locale())
-  if (rule) return rule
-  if (option.nameTemplate?.key === 'codex.approval.allowSession') {
-    return worded(option.name, option.nameTemplate)
-  }
-  return option.id === KETTU_ALLOW_BOT_MCP_OPTION_ID ? (option.description ?? null) : null
-}
-
 function optionScopeOf(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 32)
 }
@@ -645,43 +637,6 @@ export function matchesPendingRequest(answer: HostAnswer, pending: PendingReques
   return answer.method === 'browser.answerOrigin'
     ? pending.kind === 'origin'
     : pending.kind === 'app'
-}
-
-interface WorkTarget {
-  host: string
-  project: string
-  agent: string
-}
-
-function workTarget(
-  pending: PendingRequest | undefined,
-  owner: HostState,
-  hosts: readonly HostState[],
-): WorkTarget | undefined {
-  if (pending?.kind !== 'tool' || !pending.workSessionId) return undefined
-  const target = pending.workHostId
-    ? hosts.find((state) => state.host?.id === pending.workHostId)
-    : owner
-  const work = target?.sessions.get(pending.workSessionId)
-  const agent = pending.workAgentId || work?.agentId
-  return {
-    host:
-      target?.host?.name ||
-      pending.workHostName ||
-      pending.workHostId ||
-      t('island.thisComputer'),
-    project: work?.worktree
-      ? (work.worktree.cwd ?? work.worktree.path)
-      : work?.projectPath || pending.workProjectPath || '',
-    agent: (agent && target?.agents.get(agent)?.name) || agent || '',
-  }
-}
-
-function workLine(work: WorkTarget): string {
-  return [work.host, work.project || t('island.projectUnknown'), work.agent]
-    .filter(Boolean)
-    .map(markHidden)
-    .join(' · ')
 }
 
 export function mayStillAnswer(
