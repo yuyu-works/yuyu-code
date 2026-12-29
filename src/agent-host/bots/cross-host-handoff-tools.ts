@@ -7,12 +7,16 @@ import type { BotView } from '@shared/bots'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import { externalBot, externalBotLine, listedBots } from './external-listing'
 import type { BotHandoffStarted, BotTargetAccessCardDraft } from './manager-deps'
-import type { RemoteHandoffCallParams, RemoteHandoffTarget } from './remote-handoffs'
+import type {
+  RemoteBotListOptions,
+  RemoteHandoffCallParams,
+  RemoteHandoffTarget,
+} from './remote-handoffs'
 
 export interface CrossHostBotToolsLookup {
   list(): Promise<{ bots: BotView[] }>
   canSeeBot?(sessionId: string, botId: string): boolean
-  listRemoteBots?(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
+  listRemoteBots?(options?: RemoteBotListOptions): Promise<RemoteHostBots[]>
   localHostRef?(): { hostId: string; hostName: string }
   canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
 }
@@ -167,6 +171,8 @@ export async function resolveHandoffTarget(
   const clean = ref.trim().replace(/^@/, '')
   const hostQuery = parseOptionalHostArg(rawHost)
   const localRef = deps.localHostRef?.()
+  const visibleMatch = (bot: BotView): boolean =>
+    matchesBotRef(bot, clean) && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, bot))
 
   const findLocal = async (): Promise<BotView | null> => {
     const byHandle = await deps.findByHandle(clean)
@@ -194,10 +200,7 @@ export async function resolveHandoffTarget(
         `Host "${matchedHost.hostName}" (${matchedHost.hostId}) is currently offline.`,
       )
     }
-    const found = matchedHost.bots.find(
-      (b) =>
-        matchesBotRef(b, clean) && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, b)),
-    )
+    const found = matchedHost.bots.find(visibleMatch)
     if (!found) {
       throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
     }
@@ -214,14 +217,14 @@ export async function resolveHandoffTarget(
 
   const local = await findLocal()
   const byLocalId = local?.id === clean && !ref.trim().startsWith('@')
-  const remoteHosts = (await deps.listRemoteBots?.({ background: byLocalId })) ?? []
+  const lookup = byLocalId ? { background: true, staleConflict: visibleMatch } : undefined
+  const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
   const matches: ResolvedHandoffTarget[] = []
   if (local) matches.push({ kind: 'local', bot: local })
   for (const host of remoteHosts) {
     if (!host.online) continue
     for (const bot of host.bots) {
-      if (!matchesBotRef(bot, clean)) continue
-      if (deps.canSeeRemoteBot && !deps.canSeeRemoteBot(sessionId, bot)) continue
+      if (!visibleMatch(bot)) continue
       matches.push({
         kind: 'remote',
         target: {
