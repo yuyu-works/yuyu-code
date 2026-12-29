@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -31,6 +31,7 @@ import {
   failCommentDraftSubmit,
   succeedCommentDraftSubmit,
   type CommentDraftState,
+  type CommentDraftSubmission,
 } from '@shared/artifact-comment-draft'
 import { snippet } from '@shared/artifact-runtime/page-messages'
 import type { VersionSummary } from '@shared/artifacts'
@@ -147,6 +148,12 @@ export function ToolPop({
   )
 }
 
+/** A file comment can arrive after the first attempt returned to the editor for retry. */
+export interface CommentReceipt {
+  revision: string
+  onArrived: () => void
+}
+
 /**
  * A comment being written beside the pin it drops: Enter keeps it so the next spot can be clicked
  * at once, clicking outside keeps non-empty text too, and Esc drops it while stashing what was
@@ -180,7 +187,7 @@ export function CommentDraft({
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
-  onSave: (body: string) => Promise<void>
+  onSave: (body: string, receipt: CommentReceipt) => Promise<void>
   /** Called after `onSave` succeeds only if the draft was not edited further while saving. */
   onSaved?: () => void
 }) {
@@ -191,6 +198,8 @@ export function CommentDraft({
     return stashed ? editCommentDraft(base, stashed) : base
   })
   const draftRef = useRef(draft)
+  const draftId = useId()
+  const latest = useRef<CommentDraftSubmission | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const submitSeq = useRef(0)
   const aliveRef = useRef(true)
@@ -220,22 +229,26 @@ export function CommentDraft({
     )
     if (!submission) return
     if (artifactId) clearStashedDraft(artifactId)
+    latest.current = submission
     updateDraft(started)
-    onSave(submission.body).then(
-      () => {
-        if (!aliveRef.current) return
-        const { state: settled, unchanged } = succeedCommentDraftSubmit(
-          draftRef.current,
-          submission,
-        )
-        updateDraft(settled)
-        if (unchanged) onSaved?.()
-      },
-      (reason: unknown) => {
-        if (!aliveRef.current) return
-        updateDraft(failCommentDraftSubmit(draftRef.current, submission, sendErrorMessage(reason)))
-      },
-    )
+    const saved = () => {
+      // A retry of the same revision shares the first attempt's receipt. A changed draft
+      // gets a new request even if the user typed the original words again.
+      const sent = latest.current
+      if (!aliveRef.current || !sent || sent.revision !== submission.revision) return
+      latest.current = null
+      const { state, unchanged } = succeedCommentDraftSubmit(
+        { ...draftRef.current, inFlight: sent },
+        sent,
+      )
+      updateDraft(state)
+      if (unchanged) onSaved?.()
+    }
+    const receipt = { revision: `${draftId}:${submission.revision}`, onArrived: saved }
+    onSave(submission.body, receipt).then(saved, (reason: unknown) => {
+      if (!aliveRef.current || latest.current !== submission) return
+      updateDraft(failCommentDraftSubmit(draftRef.current, submission, sendErrorMessage(reason)))
+    })
   }
 
   const saveRef = useRef(save)
