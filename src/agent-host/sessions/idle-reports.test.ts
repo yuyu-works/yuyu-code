@@ -1004,7 +1004,7 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
     expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for has ended.`)
   })
 
-  it('releases oweReport before calling childWorkSettled when a child report to a routine is dropped (#13216)', async () => {
+  async function reportingRoutine() {
     const settledChecks: Array<{ sessionId: string; openChildren: boolean }> = []
     const ref: { sessions?: SessionManager } = {}
     const fx = setup({
@@ -1039,6 +1039,40 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
       mode: null,
       allowSubsessions: true,
     })
+    return { fx, routine, settledChecks }
+  }
+
+  it('rechecks the idle routine once after each reporting child is stopped', async () => {
+    const { fx, routine, settledChecks } = await reportingRoutine()
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    const startChild = (title: string) =>
+      fx.sessions.startFromTool(routine.id, {
+        agentId: 'claude-code',
+        projectPath: '/repo',
+        title,
+        prompt: title,
+        options: {},
+        report: true,
+      })
+    const first = await startChild('First child')
+    const second = await startChild('Second child')
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(routine.id)).session.status).toBe('ready'),
+    )
+    expect(fx.sessions.hasOpenRoutineChildSessions(routine.id)).toBe(true)
+    await fx.sessions.stopFromTool(first)
+    await fx.sessions.stopFromTool(second)
+    expect(settledChecks).toEqual([
+      { sessionId: routine.id, openChildren: true },
+      { sessionId: routine.id, openChildren: false },
+    ])
+    expect(fx.fake.prompts).toHaveLength(3)
+  })
+
+  it('releases oweReport before calling childWorkSettled when a child report to a routine is dropped (#13216)', async () => {
+    const { fx, routine, settledChecks } = await reportingRoutine()
     // Finish Turn 1 of the routine so it sits idle waiting for its child report.
     await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
     fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })

@@ -46508,9 +46508,12 @@ export class SessionManager {
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     const stoppedRetries = new Set<string>()
+    const droppedReports = new Set<string>()
     for (const id of stoppedSessionIds) {
       if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      const child = this.live.get(id)?.record ?? this.records.get(id)
+      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
@@ -46520,17 +46523,20 @@ export class SessionManager {
       if (itemLive?.turn) {
         for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
           starterIds.add(target.starterId)
+          droppedReports.add(target.starterId)
         }
       }
     }
     for (const starterId of starterIds) {
-      this.dropPendingReports(starterId, stoppedSessionIds, null)
+      if (this.dropPendingReports(starterId, stoppedSessionIds, null)) droppedReports.add(starterId)
     }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
     for (const item of [...childSessionRecords, record]) {
-      clearedQueue += this.clearQueuedForStop(item.id, options.keepOwnQueued)
+      const cleared = this.clearQueuedForStop(item.id, options.keepOwnQueued)
+      if (cleared && item.startedBy) droppedReports.add(item.startedBy)
+      clearedQueue += cleared
     }
 
     const needsDetach = new Set<string>()
@@ -46653,6 +46659,10 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    // Suppressed reports skip the usual turn-end callback. Recheck once after the whole cascade.
+    for (const id of droppedReports) {
+      if (!stoppedSessionIds.has(id)) this.notifyDroppedRoutineReport(id)
+    }
     stoppedTurn ||= stoppedRetries.has(sessionId)
     const alreadyIdle =
       !stoppedTurn &&
