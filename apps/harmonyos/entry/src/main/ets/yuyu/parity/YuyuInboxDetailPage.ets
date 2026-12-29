@@ -480,7 +480,7 @@ export struct YuyuInboxDetailPage {
   // QuestionCard reads once on mount. Resolve a possible notification draft before mounting
   // the editor so a late lookup can never replace text the user has already started typing.
   private prepareQuestionDraft(item: UnifiedReviewItem, need: NeedItem): void {
-    const question = need.request?.entry?.question;
+    const question = (need.request?.asks ?? need.request)?.entry?.question;
     if (!question || question.secret || question.prompts?.some(prompt => prompt.secret)) return;
     const prefix = need.hostId + '/notice/';
     for (const key of this.store.inboxNotes.keys()) {
@@ -551,7 +551,8 @@ export struct YuyuInboxDetailPage {
         }
       }
     } else if (item.kind === 'blocking') {
-      if (item.needItem?.request?.kind === 'questions') this.prepareQuestionDraft(item, item.needItem);
+      const need = item.needItem;
+      if (need && (need.request?.asks ?? need.request)?.kind === 'questions') this.prepareQuestionDraft(item, need);
       const key = this.decisionNoteKey(item);
       if (key !== undefined) this.noteText = this.store.inboxNotes.get(key)?.text ?? '';
     }
@@ -2005,20 +2006,23 @@ export struct YuyuInboxDetailPage {
       });
     } else if (req !== undefined && req.kind === 'bot_work_request' && req.entry?.botWorkRequest !== undefined &&
       need.sessionId !== undefined) {
-      BotWorkRequestCard({
-        store: this.store,
-        linkVisible: this.linkPage(),
-        onOpenArtifactLink: this.onOpenArtifactLink,
-        hostId: need.hostId,
-        sessionId: need.sessionId,
-        entry: req.entry.botWorkRequest,
-        palette: this.approvalPalette(),
-        lang: this.lang,
-        isDark: this.isDark,
-        onOpenSession: (fid: string): void => this.onOpenSession(fid),
-        check: this.checkFor(item),
-        onAnswered: (): void => this.advanceAfterResolve(item.key),
-      });
+      if (this.questionDraftKey !== undefined) {
+        BotWorkRequestCard({
+          store: this.store,
+          questionDraft: this.questionDraft(item),
+          linkVisible: this.linkPage(),
+          onOpenArtifactLink: this.onOpenArtifactLink,
+          hostId: need.hostId,
+          sessionId: need.sessionId,
+          entry: req.entry.botWorkRequest,
+          palette: this.approvalPalette(),
+          lang: this.lang,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          check: this.checkFor(item),
+          onAnswered: (): void => this.advanceAfterResolve(item.key),
+        });
+      }
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
         entry: req.entry.genUi,

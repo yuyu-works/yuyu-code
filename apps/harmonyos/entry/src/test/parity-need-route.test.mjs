@@ -66,6 +66,7 @@ const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
   ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
   NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
+  BotWorkRequestCard: props => questionCards.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
 });
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
@@ -1927,12 +1928,23 @@ test('a late decision note cannot create an undo toast in a replacement account'
   assert.equal(notices.length, 0);
 });
 
-function noticeQuestion(t, secret = false) {
+function noticeQuestion(t, secret = false, forwarded = false) {
   const need = request('a');
   [need.request] = kit.waitingOpenRequests([{
     id: 'entry', kind: 'question', createdAt: 100,
     question: { requestId: 'question', prompt: 'Next?', choices: [], secret },
   }]);
+  if (forwarded) {
+    const entry = need.request.entry;
+    [need.request] = kit.waitingOpenRequests([{
+      id: 'forwarded', kind: 'bot_work_request', createdAt: 100,
+      botWorkRequest: {
+        id: 'work', workSessionId: 'other', workHostId: 'b', workSessionTitle: 'Task',
+        toolTitle: 'Next?', toolKind: 'ask', locations: [], permission: { requestId: 'question', options: [] },
+        step: entry,
+      },
+    }]);
+  }
   const key = 'a/notice/original';
   const drafts = new Map([[key, { text: 'From notification' }]]);
   const { page, child, store } = mount(t, {
@@ -1989,5 +2001,24 @@ test('a late notification draft never fills another visit, a secret field or a r
     await tick();
     assert.equal(reads, change === 'secret' ? 0 : 1);
     assert.equal(card().draft, undefined);
+  }
+});
+
+test('a forwarded Bot question restores only the matching notification and keeps later edits', async t => {
+  for (const change of ['sent', 'replaced', 'secret', 'different']) {
+    notices.replyKey = async need => need.request.asks.entry.question.requestId === 'question' &&
+      need.request.entry.botWorkRequest.workHostId === 'b' && change !== 'different'
+      ? 'a/notice/original' : '';
+    const { key, drafts, card } = noticeQuestion(t, change === 'secret', true);
+    await tick();
+    const draft = card().questionDraft;
+    if (change === 'secret' || change === 'different') {
+      assert.equal(draft, undefined);
+      continue;
+    }
+    assert.equal(draft.read()[0].text, 'From notification');
+    if (change === 'replaced') drafts.set(key, { text: 'Later' });
+    draft.discard();
+    assert.equal(drafts.get(key)?.text, change === 'sent' ? undefined : 'Later');
   }
 });
