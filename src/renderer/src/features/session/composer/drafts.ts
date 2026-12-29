@@ -538,13 +538,16 @@ export function writeDraft(sessionId: string, text: string): void {
     next,
     '[[model:',
   )
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   const hostMentions = restoreMissingRefs(
     current.hostMentions,
     retained?.hostMentions,
     next,
     '[[host:',
   )
+  const pendingSend =
+    rewritten && current.pendingSend
+      ? { ...current.pendingSend, rewritten: true as const }
+      : current.pendingSend
   write(sessionId, {
     ...current,
     text: next,
@@ -552,14 +555,8 @@ export function writeDraft(sessionId: string, text: string): void {
     sessionMentions,
     modelMentions,
     hostMentions,
+    pendingSend,
   })
-=======
-  const pendingSend =
-    rewritten && current.pendingSend
-      ? { ...current.pendingSend, rewritten: true as const }
-      : current.pendingSend
-  write(sessionId, { ...current, text: next, quotes, sessionMentions, modelMentions, pendingSend })
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {

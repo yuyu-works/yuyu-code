@@ -8,11 +8,8 @@ import {
 } from '@shared/agent-host'
 import { retryContext, type RetryTarget } from '@shared/continue-turn'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-import { referencedHostMentions } from '@shared/host-mentions'
-=======
 import { isLeftBotChat } from '@shared/bots'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+import { referencedHostMentions } from '@shared/host-mentions'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -1001,37 +998,14 @@ export async function retrySession(
     failure?: RetryTarget
   },
 ): Promise<HostResult<'sessions.retry'>> {
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   const choices = stagedChoices(sessionId)
   const staged = options?.switchAgent ? null : stagedSwitchTarget(sessionId, choices)
   const switchAgent: RetrySwitchAgentParams | undefined = options?.switchAgent ?? staged?.target
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
-  const retry = retryContext(state, useSessionsStore.getState().byId[sessionId], options?.failure)
-=======
-  const pending = options?.switchAgent
-    ? null
-    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
-  const language = i18n.language || undefined
-  const switchAgent: RetrySwitchAgentParams | undefined =
-    options?.switchAgent ??
-    (pending
-      ? {
-          agentId: pending.agentId,
-          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
-          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
-          ...(pending.role !== undefined
-            ? { role: pending.role === null ? null : pending.role.ref }
-            : {}),
-          ...(pending.summarize ? { summarize: true } : {}),
-          ...(language ? { language } : {}),
-        }
-      : undefined)
   const replica = useThreadsStore.getState().replicas[sessionId]
   const summary = useSessionsStore.getState().byId[sessionId]
   if (replica?.kept || isLeftBotChat(summary)) return 'skipped'
   const live = summary?.supportsTargetedRetry || replica?.status === 'ready'
   const retry = retryContext(replica?.state, live ? summary : undefined, options?.failure)
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   if (!retry) return 'skipped'
   const retryContent = options?.content ?? retry.content
   const result = await host('sessions.retry', {
