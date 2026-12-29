@@ -4231,6 +4231,109 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it.each([
+    ['history', 0, 'network', 'network'],
+    ['history', 401, 'unauthorized', 'reauth_required'],
+    ['anchors', 401, 'unauthorized', 'reauth_required'],
+    ['anchors', 429, 'rate_limited', 'service'],
+    ['submit', 401, 'unauthorized', 'reauth_required'],
+    ['submit', 403, 'reauth_required', 'reauth_required'],
+    ['submit', 403, 'commit_forbidden', 'unauthorized'],
+    ['submit', 409, 'rekey_pending', 'rekey_pending'],
+  ] as const)(
+    'retires a rejected owner draft after %s returns %s (%s)',
+    async (step, status, error, code) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode } = await bootstrapTeam(owner)
+      const computer = makeManager(secondDevDir, ownerId)
+      await computer.syncAllTeams()
+      const paths = {
+        history: /\/envelopes\/from\//,
+        anchors: /\/chain\/anchors$/,
+        submit: /\/chain$/,
+      }
+      drop = {
+        path: paths[step],
+        how: status ? { status, body: JSON.stringify({ error }) } : 'network',
+      }
+      const refusal = await recoverOn(computer, teamId, ytrkCode)
+      expect(refusal).toMatchObject({ ok: false, code, recoveryDraft: 'discard' })
+      expect(server.teams.get(teamId)!.commits).toHaveLength(1)
+      expect((await secretsOf(secondDevDir, ownerId, teamId))?.pendingRecovery).toBeUndefined()
+      drop = null
+      expect((await recoverOn(computer, teamId, ytrkCode)).ok).toBe(true)
+      expect(server.teams.get(teamId)!.commits).toHaveLength(2)
+    },
+  )
+
+  it.each(['network', 'expired'])(
+    'checks an uncertain owner draft after %s before asking for a new code',
+    async (failure) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+      const computer = makeManager(secondDevDir, ownerId)
+      await computer.syncAllTeams()
+      const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(computer)
+      const input = { teamId, recoveryCode, newRecoveryDraftToken, confirmedGroups }
+      const path = `/api/v1/teams/${teamId}/chain`
+      between = async (url, forward) => {
+        const reply = await forward()
+        if (url !== path) return reply
+        drop = {
+          path: /\/chain\/from\//,
+          how:
+            failure === 'expired' ? { status: 401, body: '{"error":"unauthorized"}' } : 'network',
+        }
+        throw new TypeError('fetch failed')
+      }
+      const pending = await computer.recoverTeamWithCode(input)
+      expect(pending).toMatchObject({
+        ok: false,
+        recoveryDraft: 'pending',
+        code: failure === 'expired' ? 'reauth_required' : 'network',
+      })
+      expect(summaryOf(computer, teamId)?.pendingRecovery).toBe(true)
+      expect((await secretsOf(secondDevDir, ownerId, teamId))?.pendingRecovery).toBeDefined()
+      access = 'signed-out'
+      expect(await computer.recoverTeamWithCode(input)).toMatchObject({
+        ok: false,
+        code: 'reauth_required',
+        recoveryDraft: 'pending',
+      })
+      access = 'open'
+      between = null
+      drop = null
+      expect((await computer.recoverTeamWithCode(input)).ok).toBe(true)
+      expect(summaryOf(computer, teamId)?.pendingRecovery).toBeFalsy()
+      expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe('approved')
+      expect(sent.filter((r) => r === `POST ${path}`)).toHaveLength(1)
+    },
+  )
+
+  it('clears a rejected owner draft after an interrupted cleanup write', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode } = await bootstrapTeam(owner)
+    const before = await secretsOf(ownerDir, ownerId, teamId)
+    const write = vi.spyOn(jsonFile, 'writeFileAtomic')
+    between = async (url, forward) => {
+      if (!url.endsWith('/chain')) return forward()
+      write.mockRejectedValueOnce(new Error('interrupted write'))
+      return Response.json({ error: 'rekey_pending' }, { status: 409 })
+    }
+    try {
+      expect(await recoverOn(owner, teamId, ytrkCode)).toMatchObject({
+        ok: false,
+        code: 'rekey_pending',
+        recoveryDraft: 'discard',
+      })
+    } finally {
+      write.mockRestore()
+      between = null
+    }
+    expect(await secretsOf(ownerDir, ownerId, teamId)).toEqual(before)
+    expect((await recoverOn(owner, teamId, ytrkCode)).ok).toBe(true)
+  })
+
   const recoveryInterruptions = [
     'task refresh',
     'stale refresh',

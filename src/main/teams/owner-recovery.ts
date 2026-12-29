@@ -12,8 +12,8 @@ import {
   type TeamActionResult,
   type TeamDetailSnapshot,
 } from '@shared/teams'
-import { mapHttpError } from './failures'
-import type { TeamHttpClient, WireBackfillEnvelopeItem, WireRekeyTask } from './http'
+import { isSignInOver, mapHttpError, type TeamFailure } from './failures'
+import type { TeamHttpClient, TeamHttpError, WireBackfillEnvelopeItem, WireRekeyTask } from './http'
 import { buildBackfillEnvelopesForDevice } from './project-backfill'
 import type { StoredPendingRecovery, StoredTeamSecrets } from './storage'
 
@@ -42,17 +42,29 @@ interface OwnerRecovery {
   reconcile: (deviceId: string) => Promise<TeamActionResult>
 }
 
+/** A normal session expiry needs the same sign-in as the recovery time limit. A denial does not. */
+export function recoveryFailure(error: TeamHttpError): TeamFailure {
+  return isSignInOver(error) ? { ok: false, code: 'reauth_required' } : mapHttpError(error)
+}
+
 /** Sync checks the proposal's own slot, even if later commits have already advanced the head. */
 export async function checkOwnerRecovery(
   deviceId: string,
   sync: OwnerRecovery['sync'],
   load: () => Promise<StoredTeamSecrets | null>,
 ): Promise<TeamActionResult> {
-  const synced = await sync()
-  const current = await load()
-  if (current?.device?.deviceId === deviceId) return { ok: true, data: undefined }
-  if (!synced.ok) return synced
-  return { ok: false, code: current?.pendingRecovery ? 'network' : 'chain_conflict' }
+  try {
+    const synced = await sync()
+    const current = await load()
+    if (current?.device?.deviceId === deviceId) return { ok: true, data: undefined }
+    if (current && !current.pendingRecovery) {
+      return { ok: false, code: 'chain_conflict', recoveryDraft: 'discard' }
+    }
+    return { ok: false, code: synced.ok ? 'network' : synced.code, recoveryDraft: 'pending' }
+  } catch {
+    // A failed local read cannot establish whether the replacement is already active.
+    return { ok: false, code: 'service', recoveryDraft: 'pending' }
+  }
 }
 
 /** The old device's requests end with it. Its project keys and offline records still belong here. */
@@ -125,9 +137,11 @@ function confirmedTasks(
 export async function recoverOwner(request: OwnerRecovery): Promise<TeamActionResult> {
   const first = await proposeRecovery(request, false)
   // Only a definite server conflict allows a second submission. Never replay an uncertain write.
-  if (first !== 'conflict') return first
-  const retry = await proposeRecovery(request, true)
-  return retry === 'conflict' ? { ok: false, code: 'chain_conflict' } : retry
+  const result = first === 'conflict' ? await proposeRecovery(request, true) : first
+  if (result === 'conflict') return { ok: false, code: 'chain_conflict', recoveryDraft: 'discard' }
+  // The one-use draft was consumed before reading the history, even if no POST followed.
+  if (result.ok || result.recoveryDraft) return result
+  return { ...result, recoveryDraft: 'discard' }
 }
 
 async function proposeRecovery(
@@ -157,7 +171,7 @@ async function proposeRecovery(
     if (!targets.ok) {
       if (targets.fromServer && targets.status === 409 && targets.errorCode === 'chain_conflict')
         return 'conflict'
-      return mapHttpError(targets)
+      return recoveryFailure(targets)
     }
     const built = await buildTeamRecoveryCommit({
       state,
@@ -203,9 +217,14 @@ async function proposeRecovery(
     const result = await request.append(built, backfill)
     if (!result.ok && result.fromServer && [400, 401, 403, 404, 409, 429].includes(result.status)) {
       // Only a definite rejection lets us discard the staged identity without checking the chain.
-      await request.save(secrets)
+      try {
+        await request.save(secrets)
+      } catch {
+        // Retry only the local cleanup. This slot may stay empty after a rejection.
+        await request.save(secrets)
+      }
       if (result.status === 409 && result.errorCode === 'chain_conflict') return 'conflict'
-      return mapHttpError(result)
+      return recoveryFailure(result)
     }
     const tasks =
       result.ok &&

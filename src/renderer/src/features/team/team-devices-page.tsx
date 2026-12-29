@@ -535,7 +535,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
         <OwnDeviceCard
           detail={detail}
           busy={busy !== null}
-          blocked={blocked}
+          blocked={blocked || !!detail.summary.pendingRecovery}
           onRequest={requestApproval}
           onReveal={revealCode}
           onAnswer={answerCode}
@@ -548,6 +548,8 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           teamId={teamId}
           instanceId={instanceId}
           blocked={blocked || isLocked}
+          submitting={busy === 'recover-team'}
+          pending={!!detail.summary.pendingRecovery}
           signingIn={signingIn}
           runAction={runAction}
           setError={setError}
@@ -968,6 +970,8 @@ function OwnerRecovery({
   teamId,
   instanceId,
   blocked,
+  submitting,
+  pending,
   signingIn,
   runAction,
   setError,
@@ -975,6 +979,8 @@ function OwnerRecovery({
   teamId: string
   instanceId: string
   blocked: boolean
+  submitting: boolean
+  pending: boolean
   signingIn: boolean
   runAction: (key: string, fn: () => Promise<void>) => Promise<void>
   setError: (message: string) => void
@@ -985,6 +991,15 @@ function OwnerRecovery({
   const [recoverNewDraft, setRecoverNewDraft] = useState<PreparedRecoveryCode | null>(null)
   const [recoverNewAnswers, setRecoverNewAnswers] = useState<Record<number, string>>({})
   const [needsSignIn, setNeedsSignIn] = useState(false)
+  const [wasPending, setWasPending] = useState(pending)
+  // A background refresh may resolve the proposal while this form is still open.
+  if (pending !== wasPending) {
+    setWasPending(pending)
+    if (!pending) {
+      setRecoverNewDraft(null)
+      setRecoverNewAnswers({})
+    }
+  }
   const isYcrsInput = isYcrsShareInput(recoverCode)
   const official = instanceId === OFFICIAL_INSTANCE_ID
 
@@ -1032,12 +1047,13 @@ function OwnerRecovery({
               aria-label={t('teamWorkspace.devices.recoverCodeLabel')}
               placeholder={t('teamWorkspace.devices.recoverCodePlaceholder')}
               value={recoverCode}
+              readOnly={submitting || pending}
               onChange={(e) => setRecoverCode(e.target.value)}
             />
             {!recoverNewDraft && (
               <Button
                 size="sm"
-                disabled={!recoverCode.trim() || isYcrsInput || blocked || signingIn}
+                disabled={!recoverCode.trim() || isYcrsInput || blocked || signingIn || pending}
                 onClick={() =>
                   void runAction('recover-prep', async () => {
                     const prep = await window.kettu?.teams?.prepareRecoveryCode(3)
@@ -1075,9 +1091,11 @@ function OwnerRecovery({
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={submitting || pending}
                 onClick={() => {
                   void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
                   setRecoverNewDraft(null)
+                  setRecoverNewAnswers({})
                 }}
               >
                 {t('teamWorkspace.common.cancel')}
@@ -1088,6 +1106,7 @@ function OwnerRecovery({
                   !recoverCode.trim() ||
                   isYcrsInput ||
                   !recoveryAnswersMatch(recoverNewDraft, recoverNewAnswers) ||
+                  pending ||
                   blocked ||
                   signingIn
                 }
@@ -1099,15 +1118,25 @@ function OwnerRecovery({
                       newRecoveryDraftToken: recoverNewDraft.draftToken,
                       confirmedGroups: buildConfirmedGroups(recoverNewDraft, recoverNewAnswers),
                     })
-                    if (res?.ok) {
-                      setRecoverCode('')
-                      setRecoverNewDraft(null)
-                    } else if (res && res.code === 'reauth_required') {
-                      // The attempted recovery consumed this replacement. Ask for a fresh one.
+                    if (!res) return
+                    // The connection notice handles sign-in during reconciliation. The replacement
+                    // may already be active, so never tell the owner to discard it in that case.
+                    if (!res.ok && res.recoveryDraft === 'pending') return
+                    if (
+                      res.ok ||
+                      res.recoveryDraft === 'discard' ||
+                      res.code === 'reauth_required'
+                    ) {
+                      if (!res.ok)
+                        void window.kettu?.teams?.cancelRecoveryDraft(recoverNewDraft.draftToken)
                       setRecoverNewDraft(null)
                       setRecoverNewAnswers({})
+                    }
+                    if (res.ok) {
+                      setRecoverCode('')
+                    } else if (res.code === 'reauth_required') {
                       setNeedsSignIn(true)
-                    } else if (res) {
+                    } else {
                       setError(formatTeamError(t, res.code))
                     }
                   })

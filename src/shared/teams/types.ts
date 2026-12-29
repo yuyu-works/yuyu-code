@@ -78,6 +78,8 @@ export type TeamActionResult<T = void> =
       ok: false
       code: TeamErrorCode
       message?: string
+      /** Local owner recovery only. Keep the displayed replacement while the write is uncertain. */
+      recoveryDraft?: 'discard' | 'pending'
       projectIds?: string[]
       /** With `wrong_device_code`: the request the code belongs to. */
       requestId?: string
@@ -153,6 +155,8 @@ export interface TeamSummary {
   chainSeq: number
   keyEpoch: number
   rekeyPending: boolean
+  /** This computer still has to verify its own recovery commit. */
+  pendingRecovery?: true
   rekeyPendingSince: number | null
   restoreReplayMode: boolean
   /** The restored server does not have this account in the team, and nobody can say yet for good. */
