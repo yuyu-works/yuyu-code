@@ -51,13 +51,12 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-import type { AgentInboxCardRef, AgentInboxKind } from '@shared/agent-inbox'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import type { AgentInboxKind } from '@shared/agent-inbox'
-=======
-import type { AgentInboxFinished, AgentInboxItem, AgentInboxKind } from '@shared/agent-inbox'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import type {
+  AgentInboxCardRef,
+  AgentInboxFinished,
+  AgentInboxItem,
+  AgentInboxKind,
+} from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -921,13 +920,9 @@ export interface SessionManagerDeps {
   }
   /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
   agentInbox?: {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     /** Overview also reports unattended runs that do not post to Inbox on their own. */
     isUnattendedInboxSession?(record: SessionRecord): boolean
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
     get?(id: string): AgentInboxItem | null
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
