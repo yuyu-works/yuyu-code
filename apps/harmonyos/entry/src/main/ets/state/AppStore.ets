@@ -14569,6 +14569,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.refreshHostPlugins(hostId);
     }
     if (visibleNotificationHost && update.notificationsState !== undefined) {
+      // Older releases stored the preference before they could send reminders.
+      // Hide it from both individual switches and the choices copied between computers.
+      if (update.notificationsState.choices.subscriptionExpiry !== undefined && this.predatesExpiryNotices(hostId)) {
+        update.notificationsState.choices.subscriptionExpiry = undefined;
+      }
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       this.scheduleNotificationSync();
       this.hostAdminRevision++;
@@ -20059,6 +20064,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Per-host Notification Choices
+  private predatesExpiryNotices(hostId: string): boolean {
+    // Development builds (0.0.0) and unversioned hosts can advertise the choice themselves.
+    const match = /^v?0\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$/i.exec(this.hostVersionKey(hostId));
+    if (!match) return false;
+    const minor = Number(match[1]);
+    const patch = Number(match[2]);
+    return (minor > 0 || patch > 0) && (minor < 2 || (minor === 2 && patch < 18));
+  }
+
   private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
     const client = this.clients.get(hostId);
     return allowsNotificationKind(this.hostNotificationsByHost[hostId]?.choices, kind, SUBSCRIPTION_DATES,
@@ -20150,6 +20164,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
     source: 'settings' | 'pairing' = 'settings',
   ): Promise<HostNotificationsState | undefined> {
+    if (patch.subscriptionExpiry !== undefined && (!SUBSCRIPTION_DATES || this.predatesExpiryNotices(hostId) ||
+      this.hostNotificationsByHost[hostId]?.choices.subscriptionExpiry === undefined)) return undefined;
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
     const key = hostId + '/notifications';
