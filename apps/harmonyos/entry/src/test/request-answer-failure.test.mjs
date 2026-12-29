@@ -261,6 +261,7 @@ function createIndexNoticeHarness(item, resolveImpl, lang = 'en') {
     openSessionWithExternalPlan: (sid, eid) => { opened.push([sid, eid]); },
     store: {
       globalNeedItems: () => [item],
+      pendingAsksBySession: { [item.sessionId]: { requests: [item.request], loading: false } },
       workflowOwner: () => 'person', hostPairingKey: id => id, overviewResolutionScope: id => id,
       isHostConnected: () => true,
       showToast: (msg) => { toasts.push(msg); },
