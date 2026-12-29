@@ -539,6 +539,7 @@ struct ArtifactViewer: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
+  @Environment(\.isSplitRoot) private var isSplitRoot
   @State private var model: ArtifactViewerModel
   @State private var controls = CanvasControls()
   @State private var sheet: ViewerSheet?
@@ -546,7 +547,6 @@ struct ArtifactViewer: View {
   @State private var pageColor: UIColor?
   @State private var renaming = false
   @State private var showDocumentSource = false
-  @State private var openSession: SessionRef?
   /// More's menu, open under its button.
   @State private var menuOpen = false
   /// An export's share sheet is up: the menu steps out of sight but stays, since the share sheet
@@ -792,10 +792,6 @@ struct ArtifactViewer: View {
     .navigationTitle(model.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar }
-    .navigationDestination(item: $openSession) { ref in
-      if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
-    }
-    .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
     .drawer(item: $sheet) { sheet in
       Group {
@@ -803,7 +799,7 @@ struct ArtifactViewer: View {
         case .versions: VersionsSheet(model: model)
         case .comments:
           CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
-            openSession = $0
+            jumpToSession($0)
           }
         case .share: ShareSheet(model: model)
         }
@@ -1424,8 +1420,7 @@ struct ArtifactViewer: View {
         }
         if host.summaries[summary.sessionId] != nil {
           MenuButton(title: Text("Open its session")) {
-            closeMenu()
-            openSession = SessionRef(hostId: host.id, sessionId: summary.sessionId)
+            jumpToSession(SessionRef(hostId: host.id, sessionId: summary.sessionId))
           } lead: {
             MenuIcon(.chat)
           }
@@ -1718,11 +1713,28 @@ struct ArtifactViewer: View {
     return parts.joined(separator: " · ")
   }
 
+  /// Routes session jumps through the single root NavigationStack path instead of a nested
+  /// `.navigationDestination(item:)` modifier, closing any open overlay or drawer first so iOS 18
+  /// navigation transitions never wedge on concurrent presentation state changes.
+  private func jumpToSession(_ ref: SessionRef) {
+    menuOpen = false
+    let hasBack = !isSplitRoot
+    if sheet != nil {
+      sheet = nil
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(50))
+        app.openSessionFromArtifact(hostId: ref.hostId, sessionId: ref.sessionId, hasBackButton: hasBack)
+      }
+    } else {
+      app.openSessionFromArtifact(hostId: ref.hostId, sessionId: ref.sessionId, hasBackButton: hasBack)
+    }
+  }
+
   /// The agent changing it now, as an ink name tag; it opens the agent's session.
   private func writingTag(_ active: ArtifactSession) -> some View {
     let summary = host.summaries[active.sessionId]
     return Button {
-      openSession = SessionRef(hostId: host.id, sessionId: active.sessionId)
+      jumpToSession(SessionRef(hostId: host.id, sessionId: active.sessionId))
     } label: {
       HStack(spacing: 5) {
         if let agentId = summary?.agentId {

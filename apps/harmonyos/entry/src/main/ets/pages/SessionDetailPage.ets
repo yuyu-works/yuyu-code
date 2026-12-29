@@ -21,6 +21,7 @@ import type {
   HostSignal,
   HostSummary,
   ImageBlobRef,
+  MarkdownBlock,
   MediaItem,
   NoticeCardActions,
   ModelWords,
@@ -78,6 +79,7 @@ import {
   isWorktreeGone,
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
+  mediaDisplayName,
   mediaFileSourceKey,
   needsRewindConfirmation,
   newestWorkflow,
@@ -2735,13 +2737,16 @@ export struct SessionDetailPage {
           });
         }
       }
-      if ((e.kind === 'assistant' || e.kind === 'user') && e.text && e.text.length > 0) {
+      if ((e.kind === 'assistant' || e.kind === 'user' || e.kind === 'session_message') && e.text && e.text.length > 0) {
+        const hostId = this.resolvedHostId();
         const refs = extractMediaReferencesFromMarkdown(e.text, projectPath);
         for (let j = 0; j < refs.length; j++) {
           const ref = refs[j];
           if (ref.mediaKind === 'audio') continue;
-          const baseSlash = Math.max(ref.path.lastIndexOf('/'), ref.path.lastIndexOf('\\'));
-          const baseName = baseSlash >= 0 ? ref.path.slice(baseSlash + 1) : ref.path;
+          const baseName = mediaDisplayName(ref.path);
+          const cached = ref.mediaKind === 'image'
+            ? this.store.peekGalleryImage(hostId, projectPath, ref.path, this.sessionId)
+            : undefined;
           out.push({
             sourceKey: mediaFileSourceKey(projectPath, ref.path, this.sessionId),
             canonicalKey: canonicalMediaFileKey(ref.path, projectPath),
@@ -2751,6 +2756,11 @@ export struct SessionDetailPage {
             projectPath,
             path: ref.path,
             sessionId: this.sessionId,
+            dataUrl: cached?.dataUrl,
+            mimeType: cached?.mimeType,
+            width: cached?.width,
+            height: cached?.height,
+            size: cached?.size,
           });
         }
       }
@@ -2766,14 +2776,61 @@ export struct SessionDetailPage {
     this.openSheet('media');
   }
 
+  private openGalleryImage(rawPath: string): void {
+    const hostId = this.resolvedHostId();
+    const projectPath = this.resolvedFolder();
+    const cached = this.store.peekGalleryImage(hostId, projectPath, rawPath, this.sessionId);
+    const action = classifyLocalFileLink(rawPath, projectPath);
+    if (action !== null && action.kind === 'media') {
+      const mKind = action.mediaKind === 'video' ? 'video' : 'image';
+      this.openMediaItem({
+        sourceKey: mediaFileSourceKey(projectPath, action.path, this.sessionId),
+        canonicalKey: canonicalMediaFileKey(action.path, projectPath),
+        sourceKind: 'file',
+        mediaKind: mKind,
+        name: mediaDisplayName(action.path),
+        projectPath,
+        path: action.path,
+        sessionId: this.sessionId,
+        dataUrl: mKind === 'image' ? cached?.dataUrl : undefined,
+        mimeType: cached?.mimeType,
+        width: cached?.width,
+        height: cached?.height,
+        size: cached?.size,
+      });
+      return;
+    }
+    if (cached !== undefined) {
+      this.openMediaItem({
+        sourceKey: mediaFileSourceKey(projectPath, rawPath, this.sessionId),
+        canonicalKey: canonicalMediaFileKey(rawPath, projectPath),
+        sourceKind: 'file',
+        mediaKind: 'image',
+        name: mediaDisplayName(rawPath),
+        projectPath,
+        path: rawPath,
+        sessionId: this.sessionId,
+        dataUrl: cached.dataUrl,
+        mimeType: cached.mimeType,
+        width: cached.width,
+        height: cached.height,
+        size: cached.size,
+      });
+      return;
+    }
+    this.openLocalFileLink(rawPath);
+  }
+
   private openLocalFileLink(rawPath: string): void {
     const projectPath = this.resolvedFolder();
     const action = classifyLocalFileLink(rawPath, projectPath);
     if (action === null) return;
-    const baseSlash = Math.max(action.path.lastIndexOf('/'), action.path.lastIndexOf('\\'));
-    const baseName = baseSlash >= 0 ? action.path.slice(baseSlash + 1) : action.path;
+    const baseName = mediaDisplayName(action.path);
     if (action.kind === 'media') {
       const mKind = action.mediaKind === 'video' ? 'video' : 'image';
+      const cached = mKind === 'image'
+        ? this.store.peekGalleryImage(this.resolvedHostId(), projectPath, action.path, this.sessionId)
+        : undefined;
       this.openMediaItem({
         sourceKey: mediaFileSourceKey(projectPath, action.path, this.sessionId),
         canonicalKey: canonicalMediaFileKey(action.path, projectPath),
@@ -2783,6 +2840,11 @@ export struct SessionDetailPage {
         projectPath,
         path: action.path,
         sessionId: this.sessionId,
+        dataUrl: cached?.dataUrl,
+        mimeType: cached?.mimeType,
+        width: cached?.width,
+        height: cached?.height,
+        size: cached?.size,
       });
       return;
     }
@@ -3276,6 +3338,10 @@ export struct SessionDetailPage {
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
+                    onOpenGalleryImage: (rawPath: string): void => this.openGalleryImage(rawPath),
+                    galleryLoader: row.markdown?.some((block: MarkdownBlock): boolean => block.kind === 'card_gallery')
+                      ? this.store.galleryLoaderFor(this.resolvedHostId(), this.resolvedFolder(), this.sessionId)
+                      : undefined,
                     threadRefs: this.threadRefs,
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,

@@ -9,6 +9,7 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import {
   botDeliveryAwaitsChoice,
   botDeliveryCanHold,
+  botDeliveryHasPr,
   botDeliveryIsUnfinished,
   decodeBase64Url,
 } from '@yuyu/kit';
@@ -474,23 +475,25 @@ export struct BotDeliveryDetailBlock {
             .width('100%');
         }
         Row({ space: 8 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 5 }) {
-              if (this.spinnerAction === 'push_pr') {
-                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
+          if (!botDeliveryHasPr(this.delivery)) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.spinnerAction === 'push_pr') {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
+                }
+                Text(this.s().pushAndPr)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
               }
-              Text(this.s().pushAndPr)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk);
             }
+              .layoutWeight(1)
+              .height(36)
+              .backgroundColor(this.palette.primaryBg)
+              .borderRadius(10)
+              .enabled(!this.busy && !this.disabledState)
+              .onClick((): void => this.onAction('push_pr'));
           }
-            .layoutWeight(1)
-            .height(36)
-            .backgroundColor(this.palette.primaryBg)
-            .borderRadius(10)
-            .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.onAction('push_pr'));
           Button({ type: ButtonType.Normal }) {
             Row({ space: 5 }) {
               if (this.spinnerAction === 'merge') {

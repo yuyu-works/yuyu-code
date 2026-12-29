@@ -85,12 +85,12 @@ import {
   waitingPermissionRequest,
   SessionProviderView,
   appendLiveLoad,
+  BotAvatarCache,
   BotAvatarCrop,
-  BotAvatarReads,
+  BotAvatarDiskCache,
   botAvatarFile,
   botAvatarKey,
   botAvatarKeyPrefix,
-  botAvatarPicture,
   BotChangeDecision,
   BotChanges,
   BotChannelBindingPatch,
@@ -634,6 +634,8 @@ import {
   parseMediaReadResult,
   readMediaWithFallback,
 } from './MediaProtocol';
+import { ReplyGalleryCache } from './ReplyGalleryCache';
+import type { LoadedGalleryImage, ReplyGalleryLoader } from './ReplyGalleryCache';
 import {
   parseRawFileChunkReadResult,
 } from './DeliverableFileLoader';
@@ -1482,6 +1484,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   botMemoryProposalsByKey: Record<string, BotMemoryProposal[]> = {};
   /** Pictures read from the computers, by computer, Bot and file (`botAvatarKey`). */
   botAvatars: Record<string, string> = {};
+  private botAvatarRevision: number = 0;
   botPendingAsks: Record<string, PendingBotAsk> = {};
   /** Tracks `bot_work` sessions whose host rejected direct in-place approvals with `restricted`. */
   botWorkRestrictedSessions: Record<string, boolean> = {};
@@ -1518,7 +1521,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sessionOutputsByKey: Record<string, SessionOutputs> = {};
   private sessionOutputsStamp: Map<string, number> = new Map();
   private sessionOutputsInFlight: Set<string> = new Set();
-  private botAvatarReads: BotAvatarReads = new BotAvatarReads();
+  private botAvatarCache: BotAvatarCache = new BotAvatarCache(
+    (): BotAvatarDiskCache | null => this.deviceCache?.avatar === undefined ? null : this.deviceCache,
+    (): void => {
+      if (this.botAvatarImages === null) this.botAvatars = this.botAvatarCache.exactSnapshot();
+      this.botAvatarRevision++;
+    },
+  );
   private botActionGate: ActionInFlightGate | null = null;
   botActionBusyTick: number = 0;
   private botAskPending: Set<string> = new Set();
@@ -1569,6 +1578,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private hostEventListeners: Set<HostEventListener> = new Set();
   private agentSignInLinkListeners: Set<AgentSignInLinkListener> = new Set();
   private mediaAvailability: MediaAvailabilityCache | null = null;
+  private replyGalleryCache: ReplyGalleryCache | null = null;
 
   onHostEvent(listener: HostEventListener): HostEventUnsubscribe {
     this.hostEventListeners.add(listener);
@@ -2143,7 +2153,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const res = await client.call(client.wire.readBotAvatar(botId, other ? requestedFile : undefined));
         if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
           const fetchedFile = requestedFile.length > 0 ? requestedFile : (avatar !== undefined ? botAvatarFile(avatar) : '');
-          if (!other && fetchedFile.length > 0) {
+          if (!other && fetchedFile.length > 0 && this.clients.get(hostId) === client &&
+            this.botById(hostId, botId)?.avatar.file === fetchedFile) {
+            // Share the native image fetch with the first-frame cache, including pack SVGs.
+            void this.loadBotAvatar(hostId, botId, res.botAvatarDataUrl);
             const key = botAvatarKey(hostId, botId, fetchedFile);
             if (this.botAvatars[key] !== res.botAvatarDataUrl) {
               const next = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(hostId, botId));
@@ -2172,7 +2185,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.botAvatarImages?.prefetch(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
     } else {
       this.botAvatarImages?.evictBot(bot.hostId, bot.id);
-      this.forgetBotAvatars(botAvatarKeyPrefix(bot.hostId, bot.id));
+      this.botAvatars = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(bot.hostId, bot.id));
     }
   }
   // Integration hooks registered by Index.ets (null in isolated unit tests).
@@ -7379,7 +7392,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Takes a Bot from the answer to a call, or from its computer's own `bot.changed` when `pushed`. */
-  private upsertBot(received: BotView, pushed: boolean = false): void {
+  private upsertBot(received: BotView, pushed: boolean = false, forceAvatarRefresh: boolean = false): void {
     if (!pushed) {
       // Newer states may have come before the call hands its answer over.
       if (this.takenBotAnswers.has(received)) return;
@@ -7390,6 +7403,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.clearLegacyBotAvatarHost(bot.hostId);
     }
     const normalized = this.normalizeVisibleBot(bot);
+    const previous = this.botById(normalized.hostId, normalized.id);
+    this.botAvatarCache.onBotChanged(previous, normalized, forceAvatarRefresh);
     const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === normalized.hostId && b.id === normalized.id));
     this.bots = sortBotsHomeOrder(filtered.concat([normalized]));
     this.onSessionCardChange?.();
@@ -7408,7 +7423,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.personalAgentRevision++;
     }
     this.botMemoryProposalsByKey = recordDropKey(this.botMemoryProposalsByKey, `${hostId}/${botId}`);
-    this.forgetBotAvatars(botAvatarKeyPrefix(hostId, botId));
+    this.botAvatarCache.forgetBot(hostId, botId);
+    this.botAvatars = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(hostId, botId));
     this.botAvatarImages?.evictBot(hostId, botId);
     this.botShareQueue().removeBot(hostId, botId);
     this.discardSessionDraft(this.botFirstDraftId(hostId, botId));
@@ -8447,6 +8463,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             const prevHostBots = this.bots.filter((b: BotView): boolean => b.hostId === id);
             const normalizedBots = list.bots.map((b: BotView): BotView =>
               this.normalizeVisibleBot(this.botChatsOrder.listed(b, askedAt)));
+            this.botAvatarCache.onBotsListed(id, prevHostBots, normalizedBots);
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
             if (owner === this.cardOwner?.()) this.onCardBots?.(id);
             this.botChatsOrder.keepOnly(this.bots);
@@ -8481,13 +8498,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             for (let i = 0; i < prevHostBots.length; i++) {
               if (!liveBotIds.has(prevHostBots[i].id)) {
                 this.botAvatarImages?.evictBot(id, prevHostBots[i].id);
-                this.forgetBotAvatars(botAvatarKeyPrefix(id, prevHostBots[i].id));
+                this.botAvatars = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(id, prevHostBots[i].id));
               }
             }
             this.saveListsToCache(id);
             this.settleBotOrder(id);
             this.markListRead(id, 'bots');
-            this.botAvatarReads.forget(`${id}/`);
             void this.loadBotAvatars(id, normalizedBots.map((b: BotView): string => b.id));
           } catch (error) {
             report(this.isMethodUnavailable(error as Error) ? 'unsupported' : 'failed');
@@ -9303,7 +9319,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const res = await client.call(client.wire.uploadBotAvatar(botId, mimeType, dataBase64, crop));
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     // An older computer keeps the name of the file when its picture changes.
-    this.forgetBotAvatars(botAvatarKeyPrefix(hostId, botId));
     const avatarFile = botAvatarFile(res.botChanged.avatar);
     await this.botAvatarImages?.seedFromBase64(
       hostId,
@@ -9317,7 +9332,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       next[botAvatarKey(hostId, botId, avatarFile)] = `data:${mimeType};base64,${dataBase64}`;
       this.botAvatars = next;
     }
-    this.upsertBot(res.botChanged);
+    this.upsertBot(res.botChanged, false, true);
+    if (this.botAvatarImages !== null && avatarFile.length > 0) {
+      void this.loadBotAvatar(hostId, botId, `data:${mimeType};base64,${dataBase64}`);
+    }
     return res.botChanged;
   }
 
@@ -9912,12 +9930,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** The Bot's own picture, or '' while there is none: it is still being read, or drawn here. */
   botAvatarUrl(hostId: string, botId: string): string {
     const bot = this.botById(hostId, botId);
-    return bot === undefined ? '' : this.botAvatars[botAvatarKey(hostId, botId, botAvatarFile(bot.avatar))] ?? '';
-  }
-
-  private forgetBotAvatars(prefix: string): void {
-    this.botAvatarReads.forget(prefix);
-    this.botAvatars = recordDropPrefix(this.botAvatars, prefix);
+    if (bot === undefined) return '';
+    const file = botAvatarFile(bot.avatar);
+    if (file.length === 0) return '';
+    const exact = this.botAvatars[botAvatarKey(hostId, botId, file)];
+    if (exact !== undefined) return exact;
+    const revision = this.botAvatarRevision;
+    void revision;
+    return this.botAvatarCache.urlFor(hostId, bot);
   }
 
   /** One after another, so a list of Bots does not hold up what else the computer sends. */
@@ -9926,46 +9946,32 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** Reads the Bot's picture from its computer, once for each file. */
-  async loadBotAvatar(hostId: string, botId: string): Promise<void> {
+  async loadBotAvatar(hostId: string, botId: string, fetched?: string): Promise<void> {
     const bot = this.botById(hostId, botId);
-    if (this.botAvatarImages !== null) {
+    if (this.botAvatarImages !== null && fetched === undefined) {
       this.botAvatarImages.prefetch(hostId, botId, bot?.avatar.file ?? '', bot?.updatedAt ?? 0);
       return;
     }
-    const file = bot === undefined ? '' : botAvatarFile(bot.avatar);
-    if (file.length === 0) return;
-    const key = botAvatarKey(hostId, botId, file);
-    if (this.botAvatars[key] !== undefined) return;
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
-    const ticket = this.botAvatarReads.begin(key);
-    if (ticket === 0) return;
-    let answer: LiveSessionUpdate;
-    try {
-      answer = await client.call(client.wire.readBotAvatar(botId));
-    } catch {
-      this.botAvatarReads.release(key, ticket);
-      return;
-    }
-    const picture = botAvatarPicture(answer.botAvatarDataUrl ?? '');
-    let url = '';
-    try {
-      if (picture !== null) url = picture.svg === undefined ? picture.dataUrl : await svgToPngDataUrl(picture.svg);
-    } catch (error) {
-      console.warn('A Bot avatar could not be drawn:', (error as Error).message);
-    }
-    if (!this.botAvatarReads.isCurrent(key, ticket)) return;
-    const now = this.botById(hostId, botId);
-    if (now === undefined || botAvatarFile(now.avatar) !== file) {
-      // The computer answers with the picture of now, which belongs to another file by this time.
-      this.botAvatarReads.release(key, ticket);
-      return;
-    }
-    if (url.length === 0) return;
-    const next = recordDropPrefix(this.botAvatars, botAvatarKeyPrefix(hostId, botId));
-    next[key] = url;
-    this.botAvatars = next;
-    this.botAvatarReads.release(key, ticket);
+    await this.botAvatarCache.load(
+      hostId,
+      botId,
+      (): BotView | undefined => this.botById(hostId, botId),
+      async (): Promise<string | undefined> => {
+        if (fetched !== undefined) return fetched;
+        const answer = await client.call(client.wire.readBotAvatar(botId));
+        return answer.botAvatarDataUrl ?? undefined;
+      },
+      async (svg: string): Promise<string> => {
+        try {
+          return await svgToPngDataUrl(svg);
+        } catch (error) {
+          console.warn('A Bot avatar could not be drawn:', (error as Error).message);
+          return '';
+        }
+      },
+    );
   }
 
   async listBotRoutines(hostId: string): Promise<BotRoutineSummary[]> {
@@ -13694,7 +13700,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botTargetsByHost = {};
     this.botMemoryProposalsByKey = {};
     this.botOrderByHost = {};
+    this.botAvatarCache.clear();
     this.botAvatars = {};
+    this.replyGalleryCache = null;
     this.botPendingAsks = {};
     this.botWorkRestrictedSessions = {};
     this.sshServersByHost = {};
@@ -16920,6 +16928,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const removedSelf = deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId);
     if (removedSelf) {
+      this.botAvatarCache.forgetHost(hostId);
       this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
       this.botAvatarImages?.evictHost(hostId);
     } else {
@@ -17121,6 +17130,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!isPairedBotHomeHost(next)) {
       this.forgetRequestScope(host.id);
       this.remoteAccessStatusByHost = recordDropKey(this.remoteAccessStatusByHost, host.id);
+      this.botAvatarCache.forgetHost(host.id);
       this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
       this.botAvatarImages?.evictHost(host.id);
     }
@@ -17514,6 +17524,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (resumed) this.onCardUsage?.();
     this.readChangingLists(host.id);
+    if (!resumed || !wasOnline) {
+      this.botAvatarCache.onHostConnected(host.id);
+    }
     void this.refreshBots(host.id);
     void this.refreshSshServers(host.id);
     this.agentInboxUnsupportedHosts.delete(host.id);
@@ -17598,6 +17611,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.botAvatarImages?.warmFromDisk(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
         }
       }
+      this.botAvatarCache.restoreFromDisk(hostId, cached.bots);
     }
     if (cached.botPins && this.botPinsByHost[hostId] === undefined) {
       this.botPinsByHost = recordSet(this.botPinsByHost, hostId, cached.botPins);
@@ -18255,7 +18269,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botChatsOrder.keepOnly(this.bots);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== hostId);
     this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);
-    this.forgetBotAvatars(`${hostId}/`);
+    this.botAvatarCache.forgetHost(hostId);
     this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
     this.botTargetsByHost = recordDropKey(this.botTargetsByHost, hostId);
     this.personalBotIdByHost = recordDropKey(this.personalBotIdByHost, hostId);
@@ -20331,6 +20345,32 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (length !== undefined && Number.isFinite(length) && length >= 0) params.length = Math.floor(length);
     const raw = await this.requestHost(hostId, 'file.read', params as Object);
     return parseRawFileChunkReadResult(raw);
+  }
+
+  private ensureReplyGalleryCache(): ReplyGalleryCache {
+    if (this.replyGalleryCache === null) {
+      this.replyGalleryCache = new ReplyGalleryCache(
+        (hostId: string, projectPath: string, path: string, sessionId?: string): Promise<MediaReadResult> =>
+          this.readMediaFile(hostId, projectPath, path, sessionId),
+        (svgText: string): Promise<string> => svgToPngDataUrl(svgText),
+      );
+    }
+    return this.replyGalleryCache;
+  }
+
+  galleryLoaderFor(hostId: string, projectPath: string, sessionId?: string): ReplyGalleryLoader | undefined {
+    if (hostId.length === 0) return undefined;
+    return this.ensureReplyGalleryCache().loaderFor(hostId, projectPath, sessionId);
+  }
+
+  peekGalleryImage(
+    hostId: string,
+    projectPath: string,
+    path: string,
+    sessionId?: string,
+  ): LoadedGalleryImage | undefined {
+    if (this.replyGalleryCache === null || hostId.length === 0) return undefined;
+    return this.replyGalleryCache.peek(hostId, projectPath, path, sessionId);
   }
 
   async probeMediaAvailability(

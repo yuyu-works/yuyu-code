@@ -415,6 +415,7 @@ final class AppModel {
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
     language.storeShared()
+    agentInbox.app = self
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     readOwnComputers()
@@ -1002,7 +1003,10 @@ final class AppModel {
         if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
         phase = .main
-        if RoutinesGallery.isOn { section = .routines }
+        if RoutinesGallery.isOn {
+          section = YuyuBrand.INBOX_TAB ? .library : .routines
+          if YuyuBrand.INBOX_TAB { paths[.home] = [.routines(hostId: nil)] }
+        }
         if HomeGallery.isOn { HomeGallery.stage(self) }
         if FlowGallery.isOn { FlowGallery.stage(self) }
         if YouGallery.isOn { YouGallery.stage(self) }
@@ -1789,6 +1793,49 @@ final class AppModel {
     open(.session(ref))
   }
 
+  /// Navigates from an artifact screen to its session through the single root NavigationStack
+  /// path instead of registering nested `.navigationDestination(item:)` modifiers. Pops back when
+  /// the target session (or Bot main chat) already sits directly underneath on the stack or as the
+  /// split-view selection.
+  func openSessionFromArtifact(hostId: String, sessionId: String, hasBackButton: Bool = true) {
+    guard let host = host(hostId) else { return }
+    let summary = host.summary(sessionId)
+    let isBotMain = summary?.isBotMain == true
+    let resolvedBot = isBotMain ? summary?.bot.flatMap { resolveBot(for: $0, fallbackHost: host) } : nil
+    let matchedChat = resolvedBot?.bot.chat(forSessionId: sessionId)
+    let defaultChatId = resolvedBot?.bot.defaultChat?.id
+    let isDefaultChat = matchedChat == nil || matchedChat?.id == defaultChatId
+    let target = ArtifactSessionNavigation.resolveTarget(
+      hostId: hostId,
+      sessionId: sessionId,
+      isBotMain: isBotMain,
+      botHomeHostId: resolvedBot?.host.id ?? summary?.bot?.homeHostId,
+      botId: resolvedBot?.bot.id ?? summary?.bot?.botId,
+      botChatId: matchedChat?.id,
+      isDefaultBotChat: isDefaultChat
+    )
+    let currentPath = (paths[stack] ?? []).map(\.artifactNavigationRoute)
+    let splitSelection = selection.map { ($0.hostId, $0.sessionId) }
+    switch ArtifactSessionNavigation.plan(
+      target: target,
+      currentPath: currentPath,
+      splitSelection: splitSelection,
+      defaultBotChatId: defaultChatId,
+      hasBackButton: hasBackButton
+    ) {
+    case .popBack:
+      goBack()
+    case .push(.session(let targetHostId, let targetSessionId)):
+      open(SessionRef(hostId: targetHostId, sessionId: targetSessionId))
+    case .push(.bot(let homeHostId, let botId)):
+      prefetch(SessionRef(hostId: hostId, sessionId: sessionId))
+      open(.bot(BotRef(hostId: homeHostId, botId: botId)))
+    case .push(.botChat(let homeHostId, let botId, let chatId)):
+      prefetch(SessionRef(hostId: hostId, sessionId: sessionId))
+      open(.botChat(BotChatRoute(hostId: homeHostId, botId: botId, chatId: chatId)))
+    }
+  }
+
   /// Preserves the active screen across live compact <-> regular transitions (such as folding or
   /// unfolding iPhone Duo or resizing an iPad split window) so open sessions and pushed routes
   /// never drop back to root.
@@ -2002,10 +2049,15 @@ final class AppModel {
       teams.close()
       section = .home
       popToRoot()
-    case "overview":
+    case "inbox", "overview":
       teams.close()
-      section = .home
-      open(.overview)
+      if YuyuBrand.INBOX_TAB && url.host() == "inbox" {
+        section = .inbox
+        popToRoot()
+      } else {
+        section = .home
+        open(.overview)
+      }
     case "usage":
       openExternalUsage(hostId: query["host"])
     case "routines":
@@ -2189,18 +2241,18 @@ final class AppModel {
     paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
   }
 
-  /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
+  /// Push a scoped page only when the computer filter would hide the requested routine.
   func openExternalRoutines(hostId: String?) {
     artifactLink?.cancel()
     pendingExternalBackfill = nil
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
-    section = .routines
+    section = YuyuBrand.INBOX_TAB ? .library : .routines
     if selection != nil { selection = nil }
-    paths[.home] = needsScopedPush ? [.routines(hostId: hostId)] : []
+    paths[.home] = needsScopedPush || YuyuBrand.INBOX_TAB ? [.routines(hostId: needsScopedPush ? hostId : nil)] : []
   }
 
-  /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
+  /// Cold-launch backfill: once a session's summary arrives, inserts its parent container pages.
   func backfillExternalSessionIfNeeded(hostId: String, sessionId: String, sessionView: SessionView? = nil) {
     guard !usesSplitSelection,
       let pending = pendingExternalBackfill,
@@ -2212,7 +2264,8 @@ final class AppModel {
       return
     }
     let currentStack = paths[.home] ?? []
-    guard currentStack.count == 1 else {
+    let canBackfillRoutinePlaceholder = section == .library && currentStack.count == 2
+    guard currentStack.count == 1 || canBackfillRoutinePlaceholder else {
       pendingExternalBackfill = nil
       return
     }
@@ -2241,14 +2294,14 @@ final class AppModel {
     }
 
     let parentRoutes = planned.dropLast().compactMap(appRoute(for:))
-    guard !parentRoutes.isEmpty else {
+    guard !parentRoutes.isEmpty, let leaf = currentStack.last else {
       pendingExternalBackfill = nil
       return
     }
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction) {
-      paths[.home] = parentRoutes + currentStack
+      paths[.home] = parentRoutes + [leaf]
     }
     pendingExternalBackfill = nil
   }
@@ -2268,7 +2321,7 @@ final class AppModel {
       return
     case .replace(let tab, let plannedStack, let needsBackfill):
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-      let targetSection = AppSection(tab)
+      let targetSection: AppSection = tab == .library && !YuyuBrand.INBOX_TAB ? .routines : AppSection(tab)
       let existingStack = section == targetSection ? (paths[.home] ?? []) : []
       let resolved = resolveAppRoutes(plannedStack, preservingFrom: existingStack)
       section = targetSection
@@ -2312,6 +2365,8 @@ final class AppModel {
       .bot(BotRef(hostId: hostId, botId: botId))
     case .botChat(let hostId, let botId, let chatId):
       .botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId))
+    case .routines(let hostId):
+      YuyuBrand.INBOX_TAB || hostId != nil ? .routines(hostId: hostId) : nil
     case .routine(let hostId, let routineId):
       .routine(hostId: hostId, routineId: routineId)
     case .routineRun(let hostId, let sessionId):

@@ -352,6 +352,7 @@ fun BotDeliveryCard(
                     fg = when {
                         needsAction -> colors.att
                         liveDelivery.isPassed -> colors.ink2
+                        liveDelivery.triaging == true -> colors.fox
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.att
                         else -> colors.success
@@ -359,6 +360,7 @@ fun BotDeliveryCard(
                     bg = when {
                         needsAction -> colors.attTint
                         liveDelivery.isPassed -> colors.subtle
+                        liveDelivery.triaging == true -> colors.controlTint
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.attTint
                         else -> colors.successTint
@@ -555,20 +557,22 @@ fun BotDeliveryDetailBlock(
         when {
             delivery.awaitsChoice -> {
                 AnswerRow {
-                    YuyuButton(
-                        text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
-                        style = YuyuButtonStyle.Primary,
-                        compact = true,
-                        enabled = online && busyAction == null,
-                        modifier = Modifier.mainAnswer().weight(1.2f),
-                        onClick = { trigger(BotDeliveryAction.PUSH_PR) },
-                    )
+                    if (!delivery.hasPr) {
+                        YuyuButton(
+                            text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
+                            style = YuyuButtonStyle.Primary,
+                            compact = true,
+                            enabled = online && busyAction == null,
+                            modifier = Modifier.mainAnswer().weight(1.2f),
+                            onClick = { trigger(BotDeliveryAction.PUSH_PR) },
+                        )
+                    }
                     YuyuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.MERGE),
-                        style = YuyuButtonStyle.Subtle,
+                        style = if (delivery.hasPr) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
                         compact = true,
                         enabled = online && busyAction == null,
-                        modifier = Modifier.weight(1f),
+                        modifier = if (delivery.hasPr) Modifier.mainAnswer().weight(1.2f) else Modifier.weight(1f),
                         onClick = { trigger(BotDeliveryAction.MERGE) },
                     )
                     YuyuButton(

@@ -17,14 +17,22 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-pins", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline",
+      "home", "home-pins", "home-tree", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps",
+      "home-offline",
       "overview",
       "inbox",
       "inbox-sheet",
       "inbox-pick",
       "inbox-handoff", "remote-desktop",
     ]
-    static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
+    private static let inboxModes: Set<String> = [
+      "inbox", "inbox-empty", "inbox-read", "inbox-sent", "inbox-todo", "inbox-fail", "inbox-bot",
+      "inbox-sheet", "inbox-pick", "inbox-handoff", "inbox-library", "inbox-routines",
+    ]
+    static var isOn: Bool {
+      NewSessionGallery.isOn
+        || (page.map { modes.contains($0) || (YuyuBrand.INBOX_TAB && inboxModes.contains($0)) } ?? false)
+    }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
@@ -35,6 +43,8 @@
     private static var botsOnly: Bool { page == "home-bots" }
     /// Global, per-computer, and in-project pins across three computers (one offline).
     private static var pinsOnly: Bool { page == "home-pins" }
+    /// Sessions with folded, auto-expanded running/waiting, and 2-level nested child sub-sessions.
+    private static var treeOnly: Bool { page == "home-tree" }
     /// Lists that cannot be read, on computers that are connected.
     private static var gaps: Bool { page == "home-gaps" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
@@ -64,6 +74,22 @@
       }
       if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
         app.open(.host(hostId))
+      } else if detailOverride == "project", let hostId = app.hostFilter ?? app.hosts.first?.id {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host(hostId)?.loaded == true { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.project(hostId: hostId, path: tracker))
+        }
+      } else if detailOverride == "sessions", let hostId = app.hostFilter ?? app.hosts.first?.id {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host(hostId)?.loaded == true { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.hostSessions(hostId, filter: .all))
+        }
       }
       if let targetId = openPinSession {
         Task { @MainActor in
@@ -88,6 +114,10 @@
             try? await Task.sleep(for: .milliseconds(100))
           }
         }
+      }
+      if YuyuBrand.INBOX_TAB, let page, inboxModes.contains(page) {
+        stageInbox(app)
+        return
       }
       switch page {
       case "home-new", "home-cards":
@@ -140,6 +170,98 @@
       }
     }
 
+    @MainActor private static func stageInbox(_ app: AppModel) {
+      switch page {
+      case "inbox", "inbox-empty":
+        app.section = .inbox
+      case "inbox-library":
+        app.section = .library
+      case "inbox-routines":
+        app.section = .library
+        app.paths[.home] = [.routines(hostId: nil)]
+      case "inbox-sheet":
+        app.section = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if !app.requests.items(in: app).isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.openNeeds()
+        }
+      case "inbox-read":
+        app.section = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .session, id: "g-ready")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-sent":
+        app.section = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .session, id: "g-ready")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.agentInbox.seedSentReplyForGallery(
+            hostId: "gallery-macbook", sender: sender, text: "Merge it",
+            at: Date.now.timeIntervalSince1970 * 1000)
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-todo":
+        app.section = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .routine, id: "r-deps")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-box", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-box", sender: sender)))
+        }
+      case "inbox-fail":
+        app.section = .inbox
+        Task { @MainActor in
+          let sender = AgentInboxSender(kind: .routine, id: "r-sweep")
+          for _ in 0..<120 {
+            if app.agentInbox.senderThread(hostId: "gallery-macbook", sender: sender) != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.sender(hostId: "gallery-macbook", sender: sender)))
+        }
+      case "inbox-bot":
+        app.section = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.host("gallery-macbook")?.bot("b-scout") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.bot(BotRef(hostId: "gallery-macbook", botId: "b-scout")))
+        }
+      case "inbox-pick":
+        app.section = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-pick") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-pick")))
+        }
+      case "inbox-handoff":
+        app.section = .inbox
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-handoff") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-handoff")))
+        }
+      default: break
+      }
+    }
+
     static func hosts() -> [HostModel] {
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       if page == "home-offline" { return awayHosts() }
@@ -156,19 +278,30 @@
         ? overviewSessions
         : botsOnly
           ? botSessions
-          : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
+          : treeOnly
+            ? treeSessions
+            : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
+      let emptyInbox = page == "inbox-empty"
       let macList =
-        readyOnly
+        (readyOnly || emptyInbox)
         ? macAll.filter { $0.entry == nil }
         : oneOnly ? macAll.filter { $0.entry == nil || $0.id == "g-command" } : macAll
       let boxList =
-        overviewOnly ? [] : (oneOnly || readyOnly) ? boxSessions.filter { $0.entry == nil } : boxSessions
+        overviewOnly
+        ? [] : (oneOnly || readyOnly || emptyInbox) ? boxSessions.filter { $0.entry == nil } : boxSessions
       mac["sessions.list"] = .array(macList.map { $0.summary(now) })
       box["sessions.list"] = .array(boxList.map { $0.summary(now) })
-      mac["tasks.list"] = (oneOnly || readyOnly) ? [] : .array([.object(taskSummary(now))])
-      let runWaits = !overviewOnly && !oneOnly && !readyOnly
-      mac["routines.list"] = ["routines": runWaits ? [sweepRoutine(now)] : [], "problem": nil]
-      box["routines.list"] = ["routines": [], "problem": nil]
+      mac["tasks.list"] = (oneOnly || readyOnly || emptyInbox) ? [] : .array([.object(taskSummary(now))])
+      let runWaits = !overviewOnly && !oneOnly && !readyOnly && !emptyInbox && !treeOnly
+      if page == "inbox-library" {
+        let demoRoutines = RoutinesGallery.demo()
+        mac["routines.list"] = ["routines": librarySampleRoutines(now), "problem": nil]
+        box["routines.list"] = ["routines": [], "problem": nil]
+        _ = demoRoutines
+      } else {
+        mac["routines.list"] = ["routines": runWaits ? [sweepRoutine(now)] : [], "problem": nil]
+        box["routines.list"] = ["routines": [], "problem": nil]
+      }
       if runWaits { mac["sessions.requests#\(sweep.id)"] = sweep.requests(now) }
       for method in answerMethods {
         mac[method] = .null
@@ -181,16 +314,28 @@
         box["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
         mac["projects.move"] = .null
         box["projects.move"] = .null
-        mac["bots.list"] = bots(now)
+        if treeOnly, case .object(let botPayload) = bots(now), case .array(let allBots)? = botPayload["bots"],
+          let firstBot = allBots.first
+        {
+          mac["bots.list"] = ["bots": .array([firstBot]), "requests": [], "channels": []]
+        } else {
+          mac["bots.list"] = bots(now)
+        }
       }
       box["tasks.list"] = []
       mac["tasks.get#\(taskId)"] = taskView(now)
       mac["git.pullRequest"] = readyPullRequest(now)
       mac["artifacts.list"] = [readyArtifact(now)]
-      mac["agentInbox.list"] = galleryAgentInbox(now, host: "mac")
-      box["agentInbox.list"] = galleryAgentInbox(now, host: "box")
+      mac["agentInbox.list"] = emptyInbox ? ["items": [], "muted": []] : galleryAgentInbox(now, host: "mac")
+      box["agentInbox.list"] = emptyInbox ? ["items": [], "muted": []] : galleryAgentInbox(now, host: "box")
       mac["agentInbox.markAllRead"] = ["count": 3]
       box["agentInbox.markAllRead"] = ["count": 1]
+      mac["agentInbox.mute"] = ["muted": []]
+      box["agentInbox.mute"] = ["muted": []]
+      mac["agentInbox.removeSender"] = ["removedIds": [], "undoUntil": .double(now + 10_000)]
+      box["agentInbox.removeSender"] = ["removedIds": [], "undoUntil": .double(now + 10_000)]
+      mac["agentInbox.restoreSender"] = ["items": []]
+      box["agentInbox.restoreSender"] = ["items": []]
       for session in macList {
         mac["sessions.requests#\(session.id)"] = session.requests(now)
         mac["sessions.outputs#\(session.id)"] = session.outputs(now)
@@ -939,6 +1084,51 @@
       ]
     }
 
+    private static var treeSessions: [Session] {
+      [
+        // Pinned session with a running child sub-session (auto-expanded under top-level Pinned).
+        Session(
+          id: "t-pin-parent", title: "Release checklist v0.2", agent: "claude-code", project: tracker,
+          branch: "release/0.2", pinned: true, pinScope: "global", minutes: 8, seen: true),
+        Session(
+          id: "t-pin-child", title: "Verify TestFlight archive notes", agent: "codex", project: tracker,
+          parent: "t-pin-parent", minutes: 2, running: true),
+        // Project session with 2-level nested child sessions (auto-expanded because one runs & one waits).
+        Session(
+          id: "t-active-parent", title: "Refactor sync & offline cache", agent: "claude-code", project: tracker,
+          branch: "feat/sync-v2", minutes: 14, seen: true),
+        Session(
+          id: "t-active-c1", title: "Audit relay reconnect backoff", agent: "codex", project: tracker,
+          parent: "t-active-parent", minutes: 3, running: true),
+        Session(
+          id: "t-active-gc1", title: "Check jitter bounds on standby", agent: "gemini", project: tracker,
+          parent: "t-active-c1", minutes: 1, seen: true),
+        Session(
+          id: "t-active-c2", title: "Run migration smoke tests", agent: "claude-code", project: tracker,
+          parent: "t-active-parent", minutes: 2,
+          entry: [
+            "kind": "tool", "id": "t-tree-cmd", "title": "Run swift test --filter SyncCache", "toolKind": "execute",
+            "status": "pending", "content": [], "locations": [],
+            "permission": ["requestId": "r-tree-cmd", "options": permissionOptions, "risk": "safe"],
+            "permissionResult": nil, "rawInput": "swift test --filter SyncCache",
+          ]),
+        // Project session with 2 finished child sessions (folded by default, showing inline count toggle).
+        Session(
+          id: "t-folded-parent", title: "JSON flag for habits report", agent: "claude-code", project: tracker,
+          branch: "feat/report-json", pr: 214, minutes: 35, seen: true),
+        Session(
+          id: "t-folded-c1", title: "Review CLI flag edge cases", agent: "codex", project: tracker,
+          parent: "t-folded-parent", minutes: 28, seen: true),
+        Session(
+          id: "t-folded-c2", title: "Draft changelog entry", agent: "claude-code", project: tracker,
+          parent: "t-folded-parent", minutes: 22, seen: true),
+        // Plain session without children (should show no toggle).
+        Session(
+          id: "t-plain", title: "Fix dark mode hairline contrast", agent: "gemini", project: tracker,
+          minutes: 51, seen: true),
+      ]
+    }
+
     /// Dev's work session for its running request, waiting to upload the build.
     private static var botWork: Session {
       Session(
@@ -1316,6 +1506,113 @@
       view["arrows"] = []
       view["needs"] = [["kind": "review", "stepId": "design", "roundId": "r-design"]]
       return .object(view)
+    }
+
+    private static func librarySampleRoutines(_ now: Double) -> JSONValue {
+      let hour = 3_600_000.0
+      let day = 86_400_000.0
+      return [
+        [
+          "id": "r-lib-fail",
+          "name": "Sync job benchmark",
+          "prompt": "Run the nightly sync benchmark.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "16:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + 4 * hour),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": [
+            "id": "run-fail-1", "routineId": "r-lib-fail", "trigger": "schedule", "scheduledFor": .double(now - hour),
+            "count": 1, "status": "failed", "reason": nil, "sessionId": "s-lib-fail",
+            "startedAt": .double(now - hour), "endedAt": .double(now - hour + 4_000), "workingMs": 4_000,
+            "stopReason": nil, "error": ["message": "pnpm bench exited with code 1"], "output": nil,
+            "usage": nil, "changedFiles": [], "seen": false,
+          ],
+          "unseen": ["failed": 3, "ended": 0],
+          "sessions": 12,
+        ],
+        [
+          "id": "r-lib-daily",
+          "name": "Dependency audit",
+          "prompt": "Check outdated packages.",
+          "agentId": "codex",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "08:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + day),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 8,
+        ],
+        [
+          "id": "r-lib-weekly",
+          "name": "Weekly digest",
+          "prompt": "Summarize merged PRs.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": ["kind": "schedule", "schedule": ["kind": "weekly", "days": [1], "time": "09:00"]],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": true,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "on",
+          "nextRunAt": .double(now + 3 * day),
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 5,
+        ],
+        [
+          "id": "r-lib-off",
+          "name": "Docs link check",
+          "prompt": "Scan docs links.",
+          "agentId": "claude-code",
+          "projectPath": "/Users/dev/habit-tracker",
+          "options": [],
+          "trigger": [
+            "kind": "schedule", "schedule": ["kind": "weekly", "days": [0, 1, 2, 3, 4, 5, 6], "time": "10:00"],
+          ],
+          "scope": ["level": "read", "web": false],
+          "timeLimitMinutes": 30,
+          "enabled": false,
+          "createdAt": 0,
+          "updatedAt": 0,
+          "checkedThrough": 0,
+          "state": "off",
+          "nextRunAt": nil,
+          "pause": nil,
+          "activeRun": nil,
+          "lastRun": nil,
+          "unseen": ["failed": 0, "ended": 0],
+          "sessions": 3,
+        ],
+      ]
     }
 
     private static func galleryAgentInbox(_ now: Double, host: String) -> JSONValue {

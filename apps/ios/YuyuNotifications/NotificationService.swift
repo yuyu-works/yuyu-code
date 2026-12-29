@@ -50,7 +50,8 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     content.relevanceScore = shown.relevanceScore
 
     if let container, let key = shown.notice.botKey, let face = faces?.faces[key],
-      let picture = BotPicture.attachment(face, mood: shown.notice.kind.mood, in: container)
+      let data = BotPicture.pngData(face, mood: shown.notice.kind.mood, in: container),
+      let picture = BotPicture.attachment(pngData: data)
     {
       content.attachments = [picture]
     }

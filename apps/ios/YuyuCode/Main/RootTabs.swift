@@ -1,6 +1,10 @@
 import YuyuKit
 import SwiftUI
 
+extension YuyuBrand {
+  static let INBOX_TAB = false
+}
+
 /// Home, Library, Routines and Computers as icons without names, with New session as the separate
 /// round button, and what waits for you over them. The same tabs fill an iPhone and stand as the
 /// list beside the page where there is room. A tab carries a dot at most, orange when something
@@ -26,19 +30,28 @@ struct RootTabs: View {
       } label: {
         TabIcon.view(.home, "Home", scheme: scheme)
       }
+      if YuyuBrand.INBOX_TAB {
+        Tab(value: Choice.section(.inbox)) {
+          root(.inbox) { StandingPage { InboxView() }.equatable() }
+        } label: {
+          TabIcon.view(.inbox, "Inbox", mark: app.tabMark(.inbox), scheme: scheme)
+        }
+      }
       Tab(value: Choice.section(.library)) {
         root(.library) { StandingPage { LibraryView() }.equatable() }
       } label: {
         TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme)
       }
-      Tab(value: Choice.section(.routines)) {
-        root(.routines) {
-          StandingPage {
-            if RoutineCards.isOn { RoutineCardList(root: true) } else { RoutinesView(root: true) }
-          }.equatable()
+      if !YuyuBrand.INBOX_TAB {
+        Tab(value: Choice.section(.routines)) {
+          root(.routines) {
+            StandingPage {
+              if RoutineCards.isOn { RoutineCardList(root: true) } else { RoutinesView(root: true) }
+            }.equatable()
+          }
+        } label: {
+          TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
         }
-      } label: {
-        TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
       }
       Tab(value: Choice.section(.computers)) {
         root(.computers) { StandingPage { ComputersTab() }.equatable() }
@@ -122,8 +135,13 @@ struct SideTabs: View {
     VStack(spacing: 12) {
       VStack(spacing: 0) {
         tab(.home) { TabIcon.view(.home, "Home", scheme: scheme) }
+        if YuyuBrand.INBOX_TAB {
+          tab(.inbox) { TabIcon.view(.inbox, "Inbox", mark: app.tabMark(.inbox), scheme: scheme) }
+        }
         tab(.library) { TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme) }
-        tab(.routines) { TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme) }
+        if !YuyuBrand.INBOX_TAB {
+          tab(.routines) { TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme) }
+        }
         tab(.computers) { TabIcon.view(.laptop, "Computers", scheme: scheme) }
       }
       .yuyuGlass(in: Capsule(style: .continuous))
@@ -258,6 +276,7 @@ extension AppModel {
   func tabMark(_ section: AppSection) -> TabMark? {
     switch section {
     case .home, .computers: nil
+    case .inbox: agentInbox.tabDot == .waiting ? .waiting : nil
     case .library: requests.digest(in: self).tasks ? .waiting : nil
     case .routines: requests.digest(in: self).runs ? .waiting : nil
     }

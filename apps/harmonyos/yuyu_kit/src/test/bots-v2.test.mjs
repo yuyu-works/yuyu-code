@@ -26,6 +26,7 @@ import {
   botDeliveryAwaitsAction,
   botDeliveryAwaitsChoice,
   botDeliveryCanHold,
+  botDeliveryHasPr,
   botDeliveryIsUnfinished,
   botDeliveryStoppedKind,
   botDoneTodayCount,
@@ -407,8 +408,31 @@ test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory mode
   // The computer refuses another way to deliver a held change.
   assert.deepEqual(botDeliveryAvailableActions(held), ['continue', 'discard']);
 
+  // Stuck PR delivery hides push_pr once a PR is open, and triaging clears waiting/pending states.
+  const stuckPr = {
+    summary: 'CI failed on PR',
+    checks: [],
+    rule: 'Open PR and merge when CI passes',
+    steps: [
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'failed' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+    ],
+    stoppedAt: 1000,
+    reportedAt: 900,
+  };
+  assert.equal(botDeliveryHasPr(stuckPr), true);
+  assert.deepEqual(botDeliveryAvailableActions(stuckPr), ['continue', 'merge', 'discard']);
+
+  const triagingPr = { ...stuckPr, triaging: true };
+  assert.equal(botDeliveryIsUnfinished(triagingPr), false);
+  assert.equal(botDeliveryAwaitsAction(triagingPr), false);
+  assert.equal(isBotDeliveryPendingDecision(triagingPr), false);
+  assert.deepEqual(botDeliveryAvailableActions(triagingPr), []);
+
   // A delivery listed as waiting always has a way on, and one that is not has none.
-  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed]) {
+  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed, stuckPr, triagingPr]) {
     const ways = botDeliveryAvailableActions(delivery).filter((action) => action !== 'hold');
     assert.equal(isBotDeliveryPendingDecision(delivery), ways.length > 0, delivery.summary);
     if (delivery !== held) assert.equal(isBotDeliveryPendingDecision(delivery), botDeliveryAwaitsAction(delivery));

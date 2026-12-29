@@ -4617,18 +4617,20 @@ internal fun BotDeliveryRequestBody(
                     compact = compact,
                 )
             } else {
-                YuyuButton(
-                    text = YuyuStrings.t("Push PR"),
-                    onClick = { onAnswer("push_pr", emptyMap()) },
-                    style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.mainAnswer().weight(1f),
-                    compact = compact,
-                )
+                if (!delivery.hasPr) {
+                    YuyuButton(
+                        text = YuyuStrings.t("Push PR"),
+                        onClick = { onAnswer("push_pr", emptyMap()) },
+                        style = YuyuButtonStyle.Primary,
+                        modifier = Modifier.mainAnswer().weight(1f),
+                        compact = compact,
+                    )
+                }
                 YuyuButton(
                     text = YuyuStrings.t("Merge"),
                     onClick = { onAnswer("merge", emptyMap()) },
-                    style = YuyuButtonStyle.Subtle,
-                    modifier = Modifier.weight(1f),
+                    style = if (delivery.hasPr) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
+                    modifier = if (delivery.hasPr) Modifier.mainAnswer().weight(1f) else Modifier.weight(1f),
                     compact = compact,
                 )
             }

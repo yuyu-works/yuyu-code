@@ -347,11 +347,37 @@ export interface HostSettingsRemote {
   inbox?: RemoteInboxSettings;
 }
 
+export const IDLE_COMPACT_MIN_PERCENTS: number[] = [30, 40, 50, 60, 70, 80, 90];
+export const DEFAULT_IDLE_COMPACT_MIN_PERCENT: number = 50;
+export const IDLE_COMPACT_LEAD_MINUTES: number[] = [2, 5, 10, 15];
+export const DEFAULT_IDLE_COMPACT_LEAD_MINUTES: number = 5;
+
+export const AGY_AUTO_COMPACT_SINCE: string = '0.1.109';
+export const AGY_AUTO_COMPACT_DEFAULT_PERCENT: number = 85;
+export const AGY_AUTO_COMPACT_MIN_PERCENT: number = 10;
+export const AGY_AUTO_COMPACT_MAX_PERCENT: number = 100;
+
+export type AutoCompactThresholdValue = number | false;
+export type AutoCompactThresholdPatch = number | false | null;
+
+export interface HostSettingsAgent {
+  /** Antigravity post-turn context threshold (%) or `false` to disable; undefined when unset. */
+  autoCompactThreshold?: AutoCompactThresholdValue;
+}
+
 export interface HostSettingsIdleSessions {
   release: string;
-  enabled: boolean;
-  minutes: number;
+  enabled?: boolean;
+  minutes?: number;
   maxLive?: number;
+  /** Whether idle sessions compact context once before prompt cache expires; undefined on older hosts. */
+  compact?: boolean;
+  /** Minimum context-window share (%) before idle compaction runs; undefined on older hosts. */
+  compactMinPercent?: number;
+  /** Minutes before prompt cache expiry when idle compaction triggers; undefined on older hosts. */
+  compactLeadMinutes?: number;
+  /** Whether idle compaction also applies to 5-minute short prompt caches; undefined on older hosts. */
+  compactShortCache?: boolean;
 }
 
 export interface HostSettingsWorkflow {
@@ -378,6 +404,7 @@ export interface HostSettings {
   startModes: Record<string, string>;
   general: HostSettingsGeneral;
   harness: HostSettingsHarness;
+  agents?: Record<string, HostSettingsAgent>;
   addedAgents: HostAddedAgent[];
   /** Agents turned off; undefined when the host did not say. */
   disabledAgents?: string[];
@@ -467,6 +494,10 @@ export interface HostSettingsIdleSessionsPatch {
   enabled?: boolean;
   minutes?: number;
   maxLive?: number | null;
+  compact?: boolean;
+  compactMinPercent?: number;
+  compactLeadMinutes?: number;
+  compactShortCache?: boolean;
 }
 
 export interface HostSettingsWorkflowPatch {
@@ -484,8 +515,14 @@ export interface HostSettingsDiagnosticsPatch {
 }
 
 export interface HostSettingsAgentPatch {
+  autoCompactThreshold?: AutoCompactThresholdPatch;
   enabled?: boolean;
   uninstalled?: boolean;
+}
+
+export function agyAutoCompactPatch(autoCompactThreshold: AutoCompactThresholdPatch): HostSettingsPatch {
+  const agent: HostSettingsAgentPatch = { autoCompactThreshold };
+  return { agents: { antigravity: agent } };
 }
 
 export interface HostSettingsTerminalPatch {
@@ -1038,6 +1075,41 @@ export const AGENT_DOT_COLORS: AgentDotColor[] = [
   { id: 'green', hex: '#4B8A39' },
   { id: 'slate', hex: '#66707E' },
 ];
+
+/**
+ * Context-window share (%) at which Kettu automatically sends `/compact` after a completed
+ * Antigravity turn. Returns `null` when explicitly disabled (`false`), or `85` when omitted.
+ */
+export function antigravityAutoCompactThreshold(settings?: HostSettings): number | null {
+  const agents = settings?.agents;
+  const raw = agents !== undefined ? agents.antigravity?.autoCompactThreshold : undefined;
+  if (raw === false) return null;
+  if (typeof raw === 'number' && Number.isInteger(raw) &&
+    raw >= AGY_AUTO_COMPACT_MIN_PERCENT && raw <= AGY_AUTO_COMPACT_MAX_PERCENT) {
+    return raw;
+  }
+  return AGY_AUTO_COMPACT_DEFAULT_PERCENT;
+}
+
+/** An explicit value advertises support. The app passes its own first compatible release. */
+export function hostSupportsAgyAutoCompact(
+  hostVersion: string | undefined,
+  settings?: HostSettings,
+  since: string = AGY_AUTO_COMPACT_SINCE,
+): boolean {
+  if (settings?.agents?.antigravity?.autoCompactThreshold !== undefined) return true;
+  const trimmed = (hostVersion ?? '').trim().replace(/^[vV]/, '');
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
+  if (match === null || trimmed === '0.0.0' || trimmed.startsWith('0.0.0-')) {
+    return since === AGY_AUTO_COMPACT_SINCE;
+  }
+  const minimum = since.split('.');
+  for (let i = 0; i < minimum.length; i++) {
+    const part = Number(match[i + 1]);
+    if (part !== Number(minimum[i])) return part > Number(minimum[i]);
+  }
+  return (match[4] ?? '').length === 0;
+}
 
 // ---------------------------------------------------------------------------
 // Sharing (`Sharing.swift`)

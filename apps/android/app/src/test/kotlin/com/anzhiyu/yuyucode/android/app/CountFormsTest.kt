@@ -39,6 +39,7 @@ class CountFormsTest {
             Triple("%lld files (overview)", "1 file", "2 files"),
             Triple("%d need you (swarm)", "1 needs you", "2 need you"),
             Triple("%lld session", "1 session", "2 sessions"),
+            Triple("%lld Bot working", "1 Bot working", "2 Bots working"),
             Triple("^[%lld running](inflect: true)", "1 running", "2 running"),
             Triple("^[%lld sub-agent](inflect: true) running", "1 sub-agent running", "2 sub-agents running"),
         ).forEach { (key, one, several) ->
@@ -78,7 +79,14 @@ class CountFormsTest {
     @Test
     fun `every form reads as its own text for several`() {
         // These keys are singular, or bend the word themselves.
-        val singular = setOf("%lld Bot", "%lld Bot working", "%lld session", "%lld routine", "%lld workflow", "^[%lld running](inflect: true)")
+        val singular = setOf(
+            "%lld Bot",
+            "%lld Bot working",
+            "%lld session",
+            "%lld routine",
+            "%lld workflow",
+            "^[%lld running](inflect: true)",
+        )
         val words = Regex("""\{([^{}|]*)\|([^{}|]*)\}""")
         COUNT_FORMS.filterKeys { it !in singular }.forEach { (key, form) ->
             assertEquals(YuyuStrings.t(key), words.replace(form) { it.groupValues[2] })

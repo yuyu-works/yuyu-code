@@ -790,6 +790,50 @@ export interface SubagentEntryInfo {
   title?: string;
 }
 
+export type CompactionStatus = 'in_progress' | 'completed' | 'failed' | 'cancelled';
+
+export interface CompactionEntry {
+  status: CompactionStatus;
+  /** What triggered compaction (`'idle' | 'threshold' | 'user'`), or undefined when absent. */
+  trigger?: string;
+}
+
+export type CompactionLabelKey =
+  | 'inProgress'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'inProgressIdle'
+  | 'completedIdle'
+  | 'failedIdle'
+  | 'cancelledIdle'
+  | 'inProgressThreshold'
+  | 'completedThreshold'
+  | 'failedThreshold'
+  | 'cancelledThreshold'
+  | 'completedByUser';
+
+/** Picks the localized compaction label key from status and optional trigger; unknown triggers fall back to generic status. */
+export function compactionLabelKey(status: CompactionStatus, trigger?: string): CompactionLabelKey {
+  if (trigger === 'idle') {
+    if (status === 'in_progress') return 'inProgressIdle';
+    if (status === 'failed') return 'failedIdle';
+    if (status === 'cancelled') return 'cancelledIdle';
+    return 'completedIdle';
+  }
+  if (trigger === 'threshold') {
+    if (status === 'in_progress') return 'inProgressThreshold';
+    if (status === 'failed') return 'failedThreshold';
+    if (status === 'cancelled') return 'cancelledThreshold';
+    return 'completedThreshold';
+  }
+  if (trigger === 'user' && status === 'completed') return 'completedByUser';
+  if (status === 'in_progress') return 'inProgress';
+  if (status === 'failed') return 'failed';
+  if (status === 'cancelled') return 'cancelled';
+  return 'completed';
+}
+
 export interface ThreadEntry {
   id: string;
   renderId?: string;
@@ -832,6 +876,7 @@ export interface ThreadEntry {
   question?: AgentQuestion;
   planSteps?: PlanStep[];
   planApproved?: boolean;
+  compaction?: CompactionEntry;
   subagent?: SubagentEntryInfo;
   deviceAccess?: DeviceAccessEntry;
   projectMcp?: ProjectMcpEntry;

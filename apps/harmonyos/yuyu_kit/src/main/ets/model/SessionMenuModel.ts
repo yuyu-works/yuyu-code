@@ -12,6 +12,7 @@ import type {
 } from './DomainModels';
 import { isWindowsPath, quoteForFolder } from './ShellQuote';
 import { isSessionAtWork } from './SessionWork';
+import { ReplyCard } from './ReplyCard';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -523,7 +524,8 @@ export function findInLoadedEntries(entries: ReadonlyArray<ThreadEntry>, query: 
     if (entry.kind !== 'user' && entry.kind !== 'assistant') {
       continue;
     }
-    const lower = (entry.text ?? '').toLowerCase();
+    const text = entry.kind === 'assistant' ? ReplyCard.plain(entry.text ?? '') : (entry.text ?? '');
+    const lower = text.toLowerCase();
     let allFound = true;
     for (let j = 0; j < words.length; j++) {
       if (!lower.includes(words[j])) {
@@ -1002,7 +1004,7 @@ export function buildConversationExportMarkdown(
       lines.push(body);
       lines.push('');
     } else if (entry.kind === 'assistant') {
-      const body = (entry.text ?? '').trim();
+      const body = ReplyCard.plain(entry.text ?? '').trim();
       if (body.length === 0) continue;
       messages++;
       lines.push(`## ${agentName.length > 0 ? agentName : (zh ? '助手' : 'Assistant')}`);
@@ -1051,7 +1053,7 @@ export function buildConversationExportJson(
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if ((entry.kind === 'user' && entry.approval !== true) || entry.kind === 'assistant') {
-      const body = (entry.text ?? '').trim();
+      const body = (entry.kind === 'assistant' ? ReplyCard.plain(entry.text ?? '') : (entry.text ?? '')).trim();
       if (body.length === 0) continue;
       messages.push({
         id: entry.id,
@@ -1086,7 +1088,7 @@ export function buildDelegateCarriedContext(entries: ReadonlyArray<ThreadEntry>,
   for (let i = entries.length - 1; i >= 0 && kept.length < maxMessages; i--) {
     const e = entries[i];
     if ((e.kind === 'user' && e.approval !== true) || e.kind === 'assistant') {
-      const raw = (e.text ?? '').trim();
+      const raw = (e.kind === 'assistant' ? ReplyCard.plain(e.text ?? '') : (e.text ?? '')).trim();
       if (raw.length === 0) continue;
       const clipped = raw.length > 600 ? raw.substring(0, 600) + '…' : raw;
       kept.unshift(`${e.kind === 'user' ? 'User' : 'Assistant'}: ${clipped}`);

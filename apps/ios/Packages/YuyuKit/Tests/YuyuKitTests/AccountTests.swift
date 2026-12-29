@@ -217,7 +217,7 @@ final class FakeAccountService: Sendable {
       let part = rest[..<end.lowerBound]
       guard let split = part.range(of: Data("\r\n\r\n".utf8)) else { continue }
       let head = String(decoding: part[..<split.lowerBound], as: UTF8.self)
-      guard let name = head.firstMatch(of: /name="([^"]+)"/)?.1 else { continue }
+      guard let name = head.firstMatch(of: #/name="([^"]+)"/#)?.1 else { continue }
       parts[String(name)] = Data(part[split.upperBound...].dropLast(2))
     }
     return parts

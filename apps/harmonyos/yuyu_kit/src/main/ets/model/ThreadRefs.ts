@@ -181,8 +181,8 @@ export type ThreadRefMark =
 
 /** Whether delivered work still needs the user, as desktop's `botDeliveryWaits` tells it. */
 function deliveryWaits(delivery: BotDelivery | undefined): boolean {
-  if (delivery === undefined || delivery.passedAt !== undefined || delivery.cleanedAt !== undefined ||
-    delivery.empty === true) {
+  if (delivery === undefined || delivery.passedAt !== undefined || delivery.triaging === true ||
+    delivery.cleanedAt !== undefined || delivery.empty === true) {
     return false;
   }
   let steps = 0;

@@ -2,16 +2,16 @@ import SwiftUI
 import YuyuKit
 
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
-/// Computers. You is pushed from the account's picture and Usage from the ring on Home's bar.
+/// Computers. You is pushed from the account's picture and Usage from the button on Home's bar.
 enum AppSection: Hashable, CaseIterable {
-  case home, library, routines, computers
+  case home, library, routines, computers, inbox
 
-  /// 与 YuyuKit 纯逻辑导航规划器对应的 Tab 枚举。
+  /// Maps to YuyuKit's pure external navigation tab enum.
   var externalTab: ExternalNavTab {
     switch self {
     case .home: .home
-    case .library: .library
-    case .routines: .routines
+    case .inbox: .inbox
+    case .library, .routines: .library
     case .computers: .computers
     }
   }
@@ -19,8 +19,8 @@ enum AppSection: Hashable, CaseIterable {
   init(_ externalTab: ExternalNavTab) {
     switch externalTab {
     case .home: self = .home
+    case .inbox: self = .inbox
     case .library: self = .library
-    case .routines: self = .routines
     case .computers: self = .computers
     }
   }
@@ -109,6 +109,8 @@ enum AppRoute: Hashable {
   case noProject(hostId: String)
   /// Every artifact, from the Library.
   case artifacts
+  /// Recently deleted artifacts, optionally narrowed to a host or project scope.
+  case recentlyDeletedArtifacts(hostId: String?, scope: ArtifactsView.Scope?)
   /// Every workflow task, from the Library.
   case workflowTasks
   case routines(hostId: String?)
@@ -178,8 +180,19 @@ enum AppRoute: Hashable {
     case .task(let ref): .task(hostId: ref.hostId, taskId: ref.taskId)
     case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
     case .botChat(let route): .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
+    case .routines(let hostId): .routines(hostId: hostId)
     case .routine(let hostId, let routineId): .routine(hostId: hostId, routineId: routineId)
     case .routineRun(let ref): .routineRun(hostId: ref.hostId, sessionId: ref.sessionId)
+    default: .other
+    }
+  }
+
+  /// Maps this route to YuyuKit's Artifact -> Session navigation planner route.
+  var artifactNavigationRoute: ArtifactNavigationRoute {
+    switch self {
+    case .session(let ref): .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
+    case .botChat(let route): .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
     default: .other
     }
   }
@@ -528,6 +541,8 @@ struct RouteView: View {
     case .noProject(let hostId):
       if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .artifacts: ArtifactsView()
+    case .recentlyDeletedArtifacts(let hostId, let scope):
+      RecentlyDeletedView(hostId: hostId, scope: scope)
     case .workflowTasks: WorkflowTasksPage()
     case .routines(let hostId):
       if RoutineCards.isOn { RoutineCardList(hostId: hostId) } else { RoutinesView(hostId: hostId) }

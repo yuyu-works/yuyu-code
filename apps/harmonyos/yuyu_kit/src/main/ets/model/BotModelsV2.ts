@@ -759,6 +759,8 @@ export interface BotDelivery {
   cleanedAt?: number;
   empty?: boolean;
   stoppedAt?: number;
+  /** When a stuck rule-based delivery is being triaged by the Bot's owning chat. */
+  triaging?: boolean;
   /**
    * When the user moved on in chat instead of picking an action on the card. An older computer never
    * sends it.
@@ -777,6 +779,16 @@ export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean 
   return false;
 }
 
+/** Whether a delivery already opened a pull request (completed `pr` step or recorded number). */
+export function botDeliveryHasPr(delivery: BotDelivery | undefined): boolean {
+  if (delivery === undefined) return false;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'pr' && (step.state === 'done' || step.pr !== undefined)) return true;
+  }
+  return false;
+}
+
 export interface BotDeliveryStuckInfo {
   step: BotDeliveryStep;
   failed: boolean;
@@ -789,7 +801,12 @@ export interface BotDeliveryStuckInfo {
  */
 export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
   if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
-  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) {
+  if (
+    delivery.cleanedAt !== undefined ||
+    delivery.passedAt !== undefined ||
+    delivery.triaging === true ||
+    isBotDeliveryMerged(delivery)
+  ) {
     return null;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -816,7 +833,7 @@ export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
 /** Whether nobody has said yet how to deliver a change that no rule delivers. */
 export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
   if (delivery.choice !== undefined || delivery.empty === true || delivery.cleanedAt !== undefined ||
-    delivery.passedAt !== undefined) {
+    delivery.passedAt !== undefined || delivery.triaging === true) {
     return false;
   }
   return !delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup');
@@ -834,7 +851,7 @@ export function botDeliveryStoppedKind(delivery: BotDelivery): BotDeliveryStoppe
 export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   if (delivery.rule === undefined || delivery.held === true || delivery.stoppedAt !== undefined ||
     delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.empty === true ||
-    isBotDeliveryMerged(delivery)) {
+    delivery.triaging === true || isBotDeliveryMerged(delivery)) {
     return false;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -847,7 +864,8 @@ export function botDeliveryCanHold(delivery: BotDelivery): boolean {
 /** Whether the user stopped it before the merge. The computer takes no other way to deliver it then. */
 export function botDeliveryHeldBack(delivery: BotDelivery): boolean {
   return delivery.held === true && delivery.choice !== 'discard' && delivery.empty !== true &&
-    delivery.cleanedAt === undefined && delivery.passedAt === undefined && !isBotDeliveryMerged(delivery);
+    delivery.cleanedAt === undefined && delivery.passedAt === undefined &&
+    delivery.triaging !== true && !isBotDeliveryMerged(delivery);
 }
 
 /** Whether a delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
@@ -857,13 +875,14 @@ export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): bool
 }
 
 export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryAction[] {
+  const hasPr = botDeliveryHasPr(delivery);
   if (botDeliveryAwaitsChoice(delivery)) {
-    return ['push_pr', 'merge', 'discard'];
+    return hasPr ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
   }
   if (botDeliveryIsUnfinished(delivery)) {
     // Without a rule there is nothing to continue: the user chooses again.
-    return delivery.choice === undefined
-      ? ['continue', 'push_pr', 'merge', 'discard'] : ['push_pr', 'merge', 'discard'];
+    const base: BotDeliveryAction[] = hasPr ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
+    return delivery.choice === undefined ? ['continue', ...base] : base;
   }
   if (botDeliveryHeldBack(delivery)) {
     return ['continue', 'discard'];

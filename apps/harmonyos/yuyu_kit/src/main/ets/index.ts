@@ -128,6 +128,7 @@ export * from './model/WorkflowReturn';
 export * from './model/InboxSort';
 export * from './model/CodeHighlighter';
 export * from './model/MarkdownLinks';
+export * from './model/ReplyCard';
 export * from './model/Markdown';
 export * from './model/ThreadRefs';
 export * from './model/ThreadRefRanges';

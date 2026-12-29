@@ -31,6 +31,7 @@ enum HostPage: Hashable {
   /// A harness's page, by its default agent's id.
   case harness(String)
   case agent(String)
+  case atLimit(String)
   case addAgent
   case remote
   case device(String)
@@ -77,6 +78,7 @@ struct HostManagePage: View {
     case .harnesses: HarnessesPage(host: host)
     case .harness(let id): HarnessPage(host: host, harnessId: id)
     case .agent(let id): AgentPage(host: host, agentId: id)
+    case .atLimit(let id): QuotaPolicyPage(host: host, agentId: id)
     case .addAgent: AddAgentPage(host: host)
     case .remote: RemoteControlPage(host: host)
     case .device(let id): DevicePage(host: host, deviceId: id)
@@ -295,5 +297,96 @@ struct PendingPairingBanner: View {
     attributed.inlinePresentationIntent = .stronglyEmphasized
     attributed.append(AttributedString(detail))
     return attributed
+  }
+}
+
+extension HostModel {
+  // Older Yuyu hosts already send continuesAt but do not implement sessions.planContinue.
+  var supportsQuotaPolicy: Bool {
+    admin.settings?.supportsAtLimit ?? supportsNewAgentSettings
+  }
+
+  private var supportsNewAgentSettings: Bool {
+    guard let version = admin.details?.version ?? info.version else { return false }
+    if version == "0.0.0" || version.hasPrefix("0.0.0-") { return true }
+    // compareVersions returns zero for unparseable versions as well as equal ones.
+    return FleetUpdateCoordinator.compareVersions(version, "0.0.0") > 0
+      && FleetUpdateCoordinator.compareVersions(version, "0.2.19") >= 0
+  }
+
+  var supportsAntigravityThreshold: Bool {
+    guard let settings = admin.settings else { return false }
+    return settings.agents["antigravity"]?.autoCompactThreshold != nil || supportsNewAgentSettings
+  }
+}
+
+// Legacy upstream views have no account-switch setting on this host.
+extension HostSettings.General {
+  var autoSwitchAccountOnLimit: Bool? { false }
+}
+
+struct QuotaPolicyRow: View {
+  let host: HostModel
+  let agentId: String
+
+  var body: some View {
+    SetPush {
+      QuotaPolicyPage(host: host, agentId: agentId)
+    } label: {
+      SetRow(Text("When it runs out"), lead: .none) {
+        SetValue(
+          text: host.admin.settings?.continuesAfterReset(agentId) == true
+            ? Text("Continue after reset")
+            : Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown))
+      }
+    }
+  }
+}
+
+private struct QuotaPolicyPage: View {
+  let host: HostModel
+  let agentId: String
+  @State private var saving = false
+  @State private var failure: String?
+
+  var body: some View {
+    Form {
+      if let settings = host.admin.settings, settings.supportsAtLimit {
+        let wait = settings.continuesAfterReset(agentId)
+        Section {
+          choice(
+            true, selected: wait, title: Text("Continue after reset"),
+            note: Text("Wait for the quota to reset, then go on."))
+          choice(
+            false, selected: !wait,
+            title: Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown),
+            note: Text("Stop the session and wait for you."))
+        }
+        .disabled(!host.state.isConnected || saving)
+      }
+    }
+    .formPage(Text("When the quota runs out")) {
+      Text(verbatim: host.agentName(agentId)).lineLimit(1)
+    }
+    .failureAlert($failure)
+  }
+
+  private func choice(_ wait: Bool, selected: Bool, title: Text, note: Text) -> some View {
+    Button {
+      guard !selected else { return }
+      saving = true
+      Task {
+        defer { saving = false }
+        do {
+          try await host.admin.update(HostSettingsPatch().continueAfterReset(agentId, wait))
+        } catch {
+          failure = error.localizedDescription
+        }
+      }
+    } label: {
+      SetRow(title, note: note, lead: .none) { SetRadio(on: selected) }
+    }
+    .sensoryFeedback(.selection, trigger: selected)
+    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }

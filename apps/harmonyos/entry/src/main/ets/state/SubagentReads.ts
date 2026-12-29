@@ -11,6 +11,7 @@ import type {
   SubagentRawModel,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
+  ReplyCard,
   commandOfInput,
   isBooleanOption,
   isSubagentRunningNow,
@@ -102,7 +103,7 @@ function stateOnlyStamp(summary: SessionSummary): string {
 }
 
 function stripMarkdownPreview(markdown: string): string {
-  const cleaned = markdown
+  const cleaned = ReplyCard.plain(markdown)
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')

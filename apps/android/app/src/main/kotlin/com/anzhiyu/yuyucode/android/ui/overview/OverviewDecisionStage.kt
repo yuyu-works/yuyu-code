@@ -2146,13 +2146,15 @@ private fun BotWorktreeDeliveryStickyDock(
                 enabled = connected && !busy,
                 onClick = { confirmDiscard = true },
             )
-            YuyuButton(
-                text = YuyuStrings.t("Push & open PR"),
-                style = YuyuButtonStyle.Subtle,
-                compact = true,
-                enabled = connected && !busy,
-                onClick = { onAction(BotDeliveryAction.PUSH_PR, YuyuStrings.t("Push & open PR")) },
-            )
+            if (delivery?.hasPr != true) {
+                YuyuButton(
+                    text = YuyuStrings.t("Push & open PR"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = connected && !busy,
+                    onClick = { onAction(BotDeliveryAction.PUSH_PR, YuyuStrings.t("Push & open PR")) },
+                )
+            }
             if (isHeld) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue merge"),

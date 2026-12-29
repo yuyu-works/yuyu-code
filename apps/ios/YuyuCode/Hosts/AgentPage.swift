@@ -25,6 +25,7 @@ struct AgentPage: View {
   @State private var addingProvider = false
   @State private var providerKey: AgentProvider?
   @State private var settingProxy = false
+  @State private var typingAntigravityThreshold = false
   @State private var renaming: AgentStatus?
   @State private var toast: String?
   @State private var toastTick = 0
@@ -82,6 +83,11 @@ struct AgentPage: View {
     .drawer(isPresented: $settingProxy) {
       if let agent { AgentProxyDrawer(host: host, agent: agent) }
     }
+    .drawer(isPresented: $typingAntigravityThreshold) {
+      AntigravityCompactDrawer(initial: antigravityThresholdPercent) { percent in
+        setAntigravityThreshold(.percent(percent))
+      }
+    }
     .drawer(item: $renaming) { agent in
       TextDrawer(
         title: Text("Rename"), prompt: agent.harnessName ?? agent.name, initial: agent.name,
@@ -104,7 +110,9 @@ struct AgentPage: View {
       claude = nil
       compact = nil
       compactOld = false
-      await readCompact(id)
+      if agent?.harnessKey != "antigravity" || !host.supportsAntigravityThreshold {
+        await readCompact(id)
+      }
       guard harness == "claude-code", !Task.isCancelled else { return }
       let latest = try? await host.client.claudeSettings(id)
       if !Task.isCancelled { claude = latest }
@@ -258,6 +266,9 @@ struct AgentPage: View {
             accountDetails(account)
           } else {
             AgentLimits(host: host, agent: account)
+          }
+          if admin.settings?.supportsAtLimit == true {
+            QuotaPolicyRow(host: host, agentId: account.id)
           }
         }
       }
@@ -551,10 +562,76 @@ struct AgentPage: View {
 
   // MARK: Context
 
+  private var antigravityThreshold: HostSettings.Harness.AutoCompactThreshold? {
+    admin.settings?.agents["antigravity"]?.autoCompactThreshold
+  }
+
+  private var antigravityThresholdPercent: Int? {
+    if case .percent(let value) = antigravityThreshold { return value }
+    return nil
+  }
+
+  private var antigravityThresholdValue: Text {
+    switch antigravityThreshold {
+    case .off: Text("Off")
+    case .percent(let value): Text(verbatim: "\(value)%")
+    case nil: Text("Auto (\(HostSettings.Harness.AutoCompactThreshold.defaultPercent)%)")
+    }
+  }
+
+  private func antigravityThresholdItems() -> [PopItem] {
+    let current = antigravityThreshold
+    let defaultPercent = HostSettings.Harness.AutoCompactThreshold.defaultPercent
+    let presets = HostSettings.Harness.AutoCompactThreshold.presets
+    let customPercent: Int? =
+      if case .percent(let value) = current, !presets.contains(value) { value } else { nil }
+    var items: [PopItem] = [
+      PopItem.row(String(localized: "Off"), icon: .unavailable, on: current == .off) {
+        setAntigravityThreshold(.off)
+      },
+      .line,
+    ]
+    items += presets.map { step -> PopItem in
+      let isDefault = step == defaultPercent
+      let selected = isDefault ? (current == nil || current == .percent(step)) : current == .percent(step)
+      return PopItem.row(
+        "\(step)%",
+        value: isDefault ? String(localized: "Default") : nil,
+        on: selected
+      ) {
+        setAntigravityThreshold(isDefault ? nil : .percent(step))
+      }
+    }
+    items += [
+      .line,
+      PopItem.row(
+        String(localized: "Another value…"),
+        icon: .edit,
+        value: customPercent.map { "\($0)%" },
+        on: customPercent != nil
+      ) {
+        typingAntigravityThreshold = true
+      },
+    ]
+    return items
+  }
+
+  private func setAntigravityThreshold(_ value: HostSettings.Harness.AutoCompactThreshold?) {
+    run { try await admin.update(HostSettingsPatch().autoCompactThreshold("antigravity", value)) }
+  }
+
   @ViewBuilder private func context(_ agent: AgentStatus) -> some View {
-    if compact != nil || (compactOld && claude != nil) || claude != nil {
+    let showAntigravity = agent.harnessKey == "antigravity" && host.supportsAntigravityThreshold
+    if showAntigravity || compact != nil || (compactOld && claude != nil) || claude != nil {
       Section {
-        if let compact {
+        if showAntigravity {
+          SetMenu(
+            Text("Auto-compact at"), lead: .icon(.compact), value: antigravityThresholdValue
+          ) {
+            antigravityThresholdItems()
+          }
+          .disabled(busy)
+        } else if let compact {
           SetPush {
             AutoCompactPage(host: host, agent: agent, settings: $compact)
           } label: {
@@ -595,6 +672,14 @@ struct AgentPage: View {
         }
       } header: {
         Text("Context")
+      } footer: {
+        if showAntigravity {
+          FormFootnoteMark {
+            Text(
+              "How full the context window gets before Kettu automatically sends /compact after a turn (85% by default); choose Off to disable. This is Kettu\u{2019}s threshold compaction, separate from agy\u{2019}s own compaction and the Idle sessions switch."
+            )
+          }
+        }
       }
       .disabled(!host.state.isConnected)
     }
@@ -1058,6 +1143,56 @@ private struct CompactValueDrawer: View {
     .drawerHeight(.fit)
     .onAppear {
       if let value = target.value { text = CompactText.value(value, unit: settings.unit).replacing("%", with: "") }
+    }
+  }
+}
+
+/// A custom percentage threshold (10–100) typed for Antigravity post-turn auto-compaction.
+private struct AntigravityCompactDrawer: View {
+  let initial: Int?
+  let save: (Int) -> Void
+  @Environment(\.putAway) private var putAway
+  @State private var text = ""
+
+  private var trimmed: String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "%", with: "")
+  }
+  private var typed: Int? {
+    guard !trimmed.isEmpty else { return nil }
+    return Int(trimmed)
+  }
+  private var valid: Bool {
+    typed.map(HostSettings.Harness.AutoCompactThreshold.range.contains) ?? false
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Auto-compact at"))
+      SetFieldCard {
+        SetField(
+          name: Text("Percent"),
+          prompt: Text(verbatim: "\(HostSettings.Harness.AutoCompactThreshold.defaultPercent)"),
+          text: $text, mono: true, keyboard: .numberPad
+        ) {
+          Text(verbatim: "%").foregroundStyle(Palette.ink3)
+        }
+      }
+      SetNote(
+        !trimmed.isEmpty && !valid
+          ? Text("Enter a whole number from 10 to 100.")
+          : Text("Enter a percent from 10 to 100."))
+      Button("Save") {
+        guard let typed, valid else { return }
+        save(typed)
+        putAway()
+      }
+      .buttonStyle(.primary(.large, fill: true))
+      .disabled(!valid)
+      .padding(16)
+    }
+    .drawerHeight(.fit)
+    .onAppear {
+      if let initial { text = "\(initial)" }
     }
   }
 }

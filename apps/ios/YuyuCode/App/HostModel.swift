@@ -2735,7 +2735,10 @@ final class HostModel: Identifiable {
       switch event {
       case .sessionPatches(let batch): receive([batch])
       case .sshLeases(let leases): applySshLeases(leases)
-      case .agentInboxChanged(let change): app?.agentInbox.applyEvent(hostId: id, event: change)
+      case .agentInboxChanged(let change):
+        if YuyuBrand.INBOX_TAB || change.item?.finished == nil {
+          app?.agentInbox.applyEvent(hostId: id, event: change)
+        }
       case .providersChanged:
         Task { await self.refreshProviders() }
         listeners.values.forEach { $0.yield(json) }
@@ -3349,7 +3352,7 @@ final class HostModel: Identifiable {
     async let hostSettings = client.sessionSettingsRead()
     let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
-    async let inboxList = try? client.agentInboxList(status: .all)
+    async let inboxList = try? client.agentInboxListResponse(status: .all, finished: YuyuBrand.INBOX_TAB)
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
@@ -3400,7 +3403,7 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
-    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
+    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox.items, muted: inbox.muted) }
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
@@ -3479,6 +3482,14 @@ extension ClosingReason {
     case .unavailable: String(localized: "This computer can't run sessions right now")
     case .otherAccount:
       String(localized: "This computer belongs to another Kettu account. Sign in with that account to use it.")
+    }
+  }
+}
+
+extension HostModel {
+  func refreshOverviewMessages() async {
+    if let items = try? await client.agentInboxList(status: .all, finished: false) {
+      app?.agentInbox.applyList(hostId: id, items: items)
     }
   }
 }

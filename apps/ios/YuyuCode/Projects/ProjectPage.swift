@@ -11,6 +11,7 @@ struct ProjectPage: View {
   let path: String?
   @Environment(AppModel.self) private var app
   @Environment(\.isSplitRoot) private var isSplitRoot
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
   @State private var activePath: String?
   @State private var runs = RunLines()
@@ -269,11 +270,39 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private func session(_ node: HomeNode) -> some View {
-    let row = SessionListNode(node: node, run: node.session.flatMap { runs.line(host, $0) })
+    let row = sessionRow(node)
     if node.needsYou, let request = asker(node).flatMap(request) {
       row.accessibilityHint(request.headline(computer: host.displayName, folder: node.projectPath, mono: 13))
     } else {
       row
+    }
+  }
+
+  @ViewBuilder private func sessionRow(_ node: HomeNode) -> some View {
+    let run = node.session.flatMap { runs.line(host, $0) }
+    if host.state.isConnected, let summary = node.session, !node.children.isEmpty {
+      let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+      HomeNodeRow(
+        node: node, run: run, runs: runs, expandSearchMatch: childrenMatchQuery(node),
+        selected: splitCanDockColumns && (app.selection == ref || app.paths[.home]?.first == .session(ref)))
+    } else {
+      SessionListNode(node: node, run: run)
+    }
+  }
+
+  private func childrenMatchQuery(_ node: HomeNode) -> Bool {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    return node.children.contains { child in
+      let title: String =
+        switch child.kind {
+        case .session(let summary): summary.shownTitle
+        case .step(let step, let session):
+          session?.task?.resolvedStepTitle(stepName: step.name, sessionTitle: session?.title) ?? step.name
+        }
+      if title.localizedStandardContains(trimmed) { return true }
+      if let branch = child.session?.branch, branch.localizedStandardContains(trimmed) { return true }
+      return false
     }
   }
 
@@ -460,9 +489,13 @@ struct ProjectPage: View {
 
   /// The session whose request a parent's row names: its own, its sub-agent's, else a child's.
   private func asker(_ node: HomeNode) -> SessionSummary? {
+    ownAsker(node) ?? node.askingChild?.asking
+  }
+
+  /// The session whose request the parent itself owns (excluding expanded child sessions).
+  private func ownAsker(_ node: HomeNode) -> SessionSummary? {
     guard let session = node.session else { return nil }
-    if session.waits { return session }
-    return node.askingSubagent ?? node.askingChild?.asking
+    return session.waits ? session : node.askingSubagent
   }
 
   /// What the session asks, as this page read it, else as the request bar last did.
@@ -479,7 +512,20 @@ struct ProjectPage: View {
 
   /// The sessions with a turn running, whose rows say what it is at.
   private func followed(_ nodes: [HomeNode]) -> [HomeSession] {
-    nodes.compactMap { node in node.session.flatMap { $0.status.isRunning ? (host, $0) : nil } }
+    var out: [HomeSession] = []
+    for node in nodes {
+      if let summary = node.session, summary.status.isRunning {
+        out.append((host, summary))
+      }
+      if !node.children.isEmpty && (childrenMatchQuery(node) || app.folds.isOpen(node)) {
+        for child in node.children {
+          if let summary = child.session, summary.status.isRunning {
+            out.append((host, summary))
+          }
+        }
+      }
+    }
+    return out
   }
 
   // MARK: The project
