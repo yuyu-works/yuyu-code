@@ -55,7 +55,7 @@ data class PendingSend(
     suspend fun confirm(
         client: HostClient,
         isCurrent: () -> Boolean,
-        wait: suspend (Long) -> Unit = { delay(it) },
+        wait: suspend (Long) -> Unit = ::delay,
     ): Boolean {
         for (millis in WAITS_MS) {
             if (millis > 0L) wait(millis)
