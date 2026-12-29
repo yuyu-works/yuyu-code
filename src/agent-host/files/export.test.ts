@@ -8,7 +8,13 @@ import { isAtomicWriteTempName, versionOf } from './write'
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...real, link: vi.fn(real.link), open: vi.fn(real.open), rename: vi.fn(real.rename), unlink: vi.fn(real.unlink) }
+  return {
+    ...real,
+    link: vi.fn(real.link),
+    open: vi.fn(real.open),
+    rename: vi.fn(real.rename),
+    unlink: vi.fn(real.unlink),
+  }
 })
 
 afterEach(() => {
@@ -27,32 +33,35 @@ async function setup() {
   return { dir, target, temp, expected, replace }
 }
 
-it.each([true, false])('keeps the target readable throughout replacement (links: %s)', async (links) => {
-  const { dir, target, temp, replace } = await setup()
-  const read = () => fs.readFile(target, 'utf8')
-  vi.mocked(link).mockImplementation(async (from, to) => {
-    expect(await read()).toBe('ours')
-    if (!links) throw Object.assign(new Error('No hard links'), { code: 'EOPNOTSUPP' })
-    await fs.link(from, to)
-    expect(await read()).toBe('ours')
-  })
-  vi.mocked(rename).mockImplementation(async (from, to) => {
-    expect(await read()).toBe('ours')
-    await fs.rename(from, to)
+it.each([true, false])(
+  'keeps the target readable throughout replacement (links: %s)',
+  async (links) => {
+    const { dir, target, temp, replace } = await setup()
+    const read = () => fs.readFile(target, 'utf8')
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      expect(await read()).toBe('ours')
+      if (!links) throw Object.assign(new Error('No hard links'), { code: 'EOPNOTSUPP' })
+      await fs.link(from, to)
+      expect(await read()).toBe('ours')
+    })
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      expect(await read()).toBe('ours')
+      await fs.rename(from, to)
+      expect(await read()).toBe('next')
+    })
+    vi.mocked(unlink).mockImplementation(async (file) => {
+      await fs.unlink(file)
+      expect(await read()).toBe('next')
+    })
+    await replace()
+    expect(link).toHaveBeenCalledWith(target, expect.any(String))
+    const backup = String(vi.mocked(link).mock.calls[0]![1])
+    expect(isAtomicWriteTempName(path.basename(backup))).toBe(true)
+    expect(rename).toHaveBeenCalledExactlyOnceWith(temp, target)
+    expect(await fs.readdir(dir)).toEqual(['plan.md'])
     expect(await read()).toBe('next')
-  })
-  vi.mocked(unlink).mockImplementation(async (file) => {
-    await fs.unlink(file)
-    expect(await read()).toBe('next')
-  })
-  await replace()
-  expect(link).toHaveBeenCalledWith(target, expect.any(String))
-  const backup = String(vi.mocked(link).mock.calls[0]![1])
-  expect(isAtomicWriteTempName(path.basename(backup))).toBe(true)
-  expect(rename).toHaveBeenCalledExactlyOnceWith(temp, target)
-  expect(await fs.readdir(dir)).toEqual(['plan.md'])
-  expect(await read()).toBe('next')
-})
+  },
+)
 
 it('drops only the extra link when the original does not match', async () => {
   const { dir, target, replace } = await setup()

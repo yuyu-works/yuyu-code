@@ -1206,12 +1206,15 @@ describe('ArtifactProjectFiles', () => {
     const save = files.save.bind(files)
     files.save = async (...args) => {
       const result = await save(...args)
-      if (args[1] === 'plan.md') throw new HostError('conflict', 'Backup edited', { committed: true })
+      if (args[1] === 'plan.md')
+        throw new HostError('conflict', 'Backup edited', { committed: true })
       return result
     }
     await newVersion('![chart](images/chart.png)')
     expect((await store.summaries())(ID).projectFilePending?.path).toBe('plan.md')
-    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('![chart](images/plan/chart.png)')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart.png)',
+    )
     expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png 2')
   })
 

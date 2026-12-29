@@ -125,6 +125,7 @@ class ExternalChangeConflictError extends HostError {
   constructor(
     file: string,
     readonly reason: ProjectFilePending['reason'] = 'changed',
+    readonly committed = false,
   ) {
     super(
       'conflict',
@@ -635,7 +636,8 @@ export class ArtifactProjectFiles {
         const confirmed = input.replace ? input.confirmedHash : undefined
         // yuyu: Old dialogs send replace implicitly only for their linked path. At any
         // other path it means the user clicked Replace after seeing a conflict.
-        const implicit = input.replace && confirmed === undefined && (!!synced || paused?.path === requested)
+        const implicit =
+          input.replace && confirmed === undefined && (!!synced || paused?.path === requested)
         let written: WriteVersionResult | undefined
         try {
           if (!confirmed && paused?.path === requested) {
@@ -1130,7 +1132,8 @@ export class ArtifactProjectFiles {
       try {
         now = await this.deps.exportStamp(project, file, expectedStamp.size)
       } catch (error) {
-        if (isNotFound(error) || isDirectoryError(error)) throw new ExternalChangeConflictError(file)
+        if (isNotFound(error) || isDirectoryError(error))
+          throw new ExternalChangeConflictError(file)
         if (automatic) throw error
         throw new ExternalChangeConflictError(file, 'unverified')
       }
@@ -1156,7 +1159,8 @@ export class ArtifactProjectFiles {
       return { ...stamp, hash: contentHash(bytes) }
     } catch (error) {
       if (expectedStamp && error instanceof HostError && error.code === 'conflict') {
-        throw new ExternalChangeConflictError(file)
+        const committed = isRecord(error.data) && error.data.committed === true
+        throw new ExternalChangeConflictError(file, 'changed', committed)
       }
       throw error
     }
@@ -1306,10 +1310,13 @@ export class ArtifactProjectFiles {
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
-      const current = await this.deps.exportStamp(project, file).catch((error: unknown) => {
+      let current = await this.deps.exportStamp(project, file).catch((error: unknown) => {
         if (confirmed === undefined) throw error
         throw new ExternalChangeConflictError(file, 'unverified')
       })
+      if (confirmed === undefined && current?.hash === '') {
+        current = await this.deps.exportStamp(project, file, current.size)
+      }
       if (confirmed !== undefined && (current === null ? 'missing' : current.hash) !== confirmed) {
         throw new ExternalChangeConflictError(file)
       }
@@ -1434,6 +1441,7 @@ export class ArtifactProjectFiles {
               break
             } catch (error) {
               if (!(error instanceof HostError && error.code === 'conflict')) throw error
+              if (isRecord(error.data) && error.data.committed) throw new ExternalChangeConflictError(file)
               chooseName = true
               expected = undefined
               beforeBytes = null
@@ -1469,7 +1477,10 @@ export class ArtifactProjectFiles {
           pictureParents,
         }
       } catch (error) {
-        await this.rollbackPictures(project, writtenPictures)
+        // A late edit to the backup leaves the new Markdown and its pictures in use.
+        if (!(error instanceof ExternalChangeConflictError && error.committed)) {
+          await this.rollbackPictures(project, writtenPictures)
+        }
         throw error
       }
     } finally {

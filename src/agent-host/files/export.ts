@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
 import { copyFile, link, lstat, open, rename, unlink } from 'node:fs/promises'
+import { writeLog } from '@shared/log/process-log'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
@@ -15,8 +16,8 @@ export interface ExportStamp {
   parent: string
 }
 
-export function exportConflict(relative: string): HostError {
-  return new HostError('conflict', t('files.changedSinceRead', { path: relative }))
+export function exportConflict(relative: string, committed = false): HostError {
+  return new HostError('conflict', t('files.changedSinceRead', { path: relative }), committed ? { committed } : undefined)
 }
 
 function unchanged(before: Stats, after: Stats): boolean {
@@ -31,11 +32,17 @@ function unchanged(before: Stats, after: Stats): boolean {
 }
 
 /** Never follow a replacement link or read more than the last export's recorded length. */
-export async function inspectExport(file: string, relative: string, limit: number) {
+export async function inspectExport(
+  file: string,
+  relative: string,
+  limit: number,
+  check?: (info: Stats) => Promise<boolean>,
+) {
   // Cloud providers can update metadata during a read without changing the bytes.
   for (let attempt = 0; attempt < 3; attempt++) {
     const read = await inspectOnce(file, relative, limit)
-    if (read) return read
+    if (!read || !unchanged(read.info, await lstat(file))) continue
+    if (!check || (await check(read.info))) return read
   }
   throw new HostError('unavailable', `Could not read a stable copy of ${relative}`)
 }
@@ -60,7 +67,6 @@ async function inspectOnce(file: string, relative: string, limit: number) {
       hash.update(chunk.subarray(0, bytesRead))
       left -= bytesRead
     }
-    if (!unchanged(info, await lstat(file))) return null
     return { info, hash: hash.digest('hex') }
   } finally {
     await handle.close()
@@ -121,21 +127,23 @@ export async function retireExport(
   let info: Stats
   try {
     const source = replacement && !linked ? target : saved
-    const original = await inspectExport(source, relative, expected.size)
+    const original = await inspectExport(source, relative, expected.size, async (before) => {
+      if (!(await sameParent())) throw exportConflict(relative)
+      if (!replacement) return true
+      // A different inode means an editor replaced the path while we read the backup.
+      const now = await lstat(target)
+      if (before.dev !== now.dev || before.ino !== now.ino) throw exportConflict(relative)
+      return unchanged(before, now)
+    })
     info = original.info
     if (
       original.hash !== expected.hash ||
       info.size !== expected.size ||
-      (expected.mtime !== undefined && info.mtimeMs !== expected.mtime) ||
-      !(await sameParent())
+      (expected.mtime !== undefined && info.mtimeMs !== expected.mtime)
     ) {
       throw exportConflict(relative)
     }
-    if (replacement) {
-      // A save by rename while we read the backup leaves the link pointing at the old file.
-      if (!unchanged(info, await lstat(target))) throw exportConflict(relative)
-      await rename(replacement, target)
-    }
+    if (replacement) await rename(replacement, target)
   } catch (error) {
     if (replacement) {
       if (linked) await unlink(saved).catch(() => {})
@@ -155,18 +163,20 @@ export async function retireExport(
     if (!linked) return
     // The rename changes ctime. Check the bytes again in case an editor kept writing to
     // the old inode. Keep the link on any doubt so those edits can still be recovered.
-    const after = await inspectExport(saved, relative, expected.size).catch(() => null)
-    if (
-      !after ||
-      after.info.dev !== info.dev ||
-      after.info.ino !== info.ino ||
-      after.hash !== expected.hash
-    ) {
-      throw exportConflict(relative)
+    const after = await inspectExport(saved, relative, expected.size).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error instanceof HostError && error.code === 'invalid_params')) {
+        throw exportConflict(relative, true)
+      }
+      writeLog('warn', 'host', `Could not check the backup for ${relative}: ${(error as Error).message}`)
+      return null
+    })
+    if (!after) return
+    if (after.info.dev !== info.dev || after.info.ino !== info.ino || after.hash !== expected.hash) {
+      throw exportConflict(relative, true)
     }
-    info = after.info
+    await unlink(saved).catch(() => {})
+    return
   }
   const now = await lstat(saved).catch(() => null)
   if (now && unchanged(info, now)) await unlink(saved).catch(() => {})
-  else if (replacement) throw exportConflict(relative)
 }

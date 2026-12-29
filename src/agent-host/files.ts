@@ -48,6 +48,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { HostError, invalidParams, notFound } from './errors'
 import { exportConflict, inspectExport, retireExport, type ExportStamp } from './files/export'
 import {
+  atomicWriteTempPathFor,
   readBytes,
   readBytesAt,
   replaceFile,
@@ -1961,14 +1962,14 @@ export class FilesService {
     const changed = () =>
       new HostError('conflict', `${relative} changed outside ${PRODUCT_NAME} since it was opened`)
     if (checkExpected && !(await checkExpected())) throw changed()
-    const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
+    const temp = commit
+      ? atomicWriteTempPathFor(target, this.deps.platform)
+      : this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
     const result = await make(temp)
     try {
       if (checkExpected && !(await checkExpected())) throw changed()
-      if (commit) {
-        await commit(temp)
-        await rm(temp, { force: true }).catch(() => {})
-      } else await rename(temp, target)
+      if (commit) await commit(temp)
+      else await rename(temp, target)
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
       throw error
