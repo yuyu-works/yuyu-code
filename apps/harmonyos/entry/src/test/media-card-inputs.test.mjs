@@ -75,6 +75,19 @@ function interactiveCard() {
   }
 }
 
+test('an older HTML card can submit an empty state without sending an earlier edit', async () => {
+  const { GenUiCard } = interactiveCard();
+  const card = new GenUiCard.struct();
+  const sent = [];
+  card.entry = { id: 'form', status: 'waiting' };
+  card.online = true;
+  card.stateJson = '{"earlier":1}';
+  card.onSubmitAction = async (id, action, state) => sent.push({ id, action, state });
+  card.handleBridgeMessage(JSON.stringify({ type: 'submit', action: 'ok', state: null }));
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [{ id: 'form', action: 'ok', state: {} }]);
+});
+
 test('HTML cards retain their last state on empty messages and render state characters literally', () => {
   const { GenUiCard } = interactiveCard();
   const card = new GenUiCard.struct();
