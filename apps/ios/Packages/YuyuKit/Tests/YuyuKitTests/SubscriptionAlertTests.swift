@@ -84,6 +84,11 @@ import Testing
     let store = KnownHostStore(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: store.file) }
     try store.save(host)
+    // A grouped alert must still open the sending computer, even when the
+    // user has several machines with the same display name.
+    var other = KnownHost(name: "Studio", publicKey: Data(repeating: 3, count: 32), addresses: [])
+    other.signingKey = Data(repeating: 4, count: 32)
+    try store.save(other)
     let account = await AccountSetup().signedIn()
     let notice = try delivered(event)
     let original = try agent()
@@ -101,6 +106,8 @@ import Testing
     var grouped = event
     grouped["keys"] = ["one", "two"]
     #expect(await open(try delivered(grouped), [original]) == usage)
+    grouped["host"] = .string(try #require(other.signingId))
+    #expect(await open(try delivered(grouped), [original]) == .usage(hostId: other.id))
     let old = try #require(
       PushNotice(userInfo: [
         "kettu": """
