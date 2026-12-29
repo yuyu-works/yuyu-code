@@ -287,6 +287,8 @@ class RemoteChannel private constructor(
         val sentAccount: String? = null,
     ) {
         var intentionalClose = false
+        var readEnded = false
+        var routeCheck: Job? = null
         var relaySinceMs: Long? = null
         val rdSession = Any()
         val preparations = mutableMapOf<String, RdPreparation>()
@@ -1861,8 +1863,8 @@ class RemoteChannel private constructor(
                         val handoff = active.transport as? HandoffTransport
                         val paced = active.reach.pacesUploads(active.version, handoff?.joinedGroup) { cloudRelayTier(it) }
                         val probes = handoff?.probes ?: ConnectionPings()
-                        uploads = UploadQueue(lock, scope, nowMonotonicMs, paced, probes) {
-                            sendJsonLocked(pingMessage())
+                        uploads = UploadQueue(lock, scope, nowMonotonicMs, paced, probes) { verifiesRoute ->
+                            sendMessageLocked(NoiseChannel.Message.Json(pingMessage()), closeOnFailure = !verifiesRoute)
                         }
                         sentAtMs = nowMonotonicMs()
                         missedProblem = null
@@ -4175,24 +4177,25 @@ class RemoteChannel private constructor(
         var releaseTransport: Transport? = null
         var closeOldTransport: Transport? = null
         var targetHandedOff = false
-        return try {
+        var sent = false
+        val movedOk = try {
             val greeted = greet(
                 target = target,
                 trial = prep.trial,
                 resume = resume,
                 standby = if (keep) StandbyRequest.KEEP else null,
                 limitMs = timing.attemptMs,
+                onSent = { sent = true },
             )
 
-            val movedOk = synchronized(lock) {
+            synchronized(lock) {
                 val accepted = prep.trial.accepts(target.reach)
                 if (greeted == null || stopped || connectionId != fromConn || session == null ||
                     !accepted || relay?.regions?.bars(target.reach) == true
                 ) {
-                    if (accepted && !stopped && connectionId == fromConn && session != null && standbys) {
+                    if (accepted && !stopped && session === prep.current && !prep.current.readEnded && standbys) {
                         reclaimLocked(resume)
                     }
-                    endMovingLocked()
                     false
                 } else {
                     val (newChannel, welcome, greetedAccount) = greeted
@@ -4219,11 +4222,9 @@ class RemoteChannel private constructor(
                     true
                 }
             }
-            if (!movedOk) failed(target.reach, prep.dialedMs)
-            movedOk
         } finally {
             synchronized(lock) {
-                if (moving) endMovingLocked()
+                if (!targetHandedOff && moving) closeOldTransport = endFailedMoveLocked(prep, target.reach, sent)
             }
             if (!targetHandedOff) {
                 target.transport.close()
@@ -4231,6 +4232,8 @@ class RemoteChannel private constructor(
             (releaseTransport as? HandoffTransport)?.release()
             closeOldTransport?.close()
         }
+        if (!movedOk) failed(target.reach, prep.dialedMs)
+        return movedOk
     }
 
     private suspend fun takeOverStandby(kept: AsideConnection, prep: ComparePrep): Boolean {
@@ -4257,9 +4260,10 @@ class RemoteChannel private constructor(
         var oldTransport: Transport? = null
         var moveHandedOff = false
         var promotedMove: PendingMove? = null
+        var sent = false
         return try {
             val move = try {
-                promoteAside(kept)
+                promoteAside(kept) { sent = true }
             } catch (e: CancellationException) {
                 kept.transport.close()
                 throw e
@@ -4269,7 +4273,6 @@ class RemoteChannel private constructor(
                 if (move == null || stopped || connectionId != fromConn || session == null ||
                     !prep.trial.accepts(move.session.reach) || !standbyReachAllowedLocked(move.session.reach)
                 ) {
-                    endMovingLocked()
                     false
                 } else {
                     movedTarget = move
@@ -4281,13 +4284,41 @@ class RemoteChannel private constructor(
             }
         } finally {
             synchronized(lock) {
-                if (moving) endMovingLocked()
+                if (!moveHandedOff && moving) oldTransport = endFailedMoveLocked(prep, kept.reach, sent)
             }
             if (!moveHandedOff) {
                 promotedMove?.session?.transport?.close()
             }
             oldTransport?.close()
         }
+    }
+
+    /** The host can drop the source before its welcome arrives on the withdrawn candidate. */
+    private fun endFailedMoveLocked(prep: ComparePrep, target: HostReach, sent: Boolean): Transport? {
+        val active = prep.current
+        var close: Transport? = null
+        if (sent && !stopped && session === active && !active.readEnded && !prep.trial.accepts(target)) {
+            // An outstanding keepalive may have been answered before the switch. Ask once more
+            // on this particular connection, keeping new and queued requests off it until then.
+            if (active.intentionalClose || ownRelayWithdrawn(active.reach) || active.version < KEEPALIVE_VERSION ||
+                uploads?.ping(null, verifiesRoute = true) != true
+            ) {
+                active.readEnded = true
+                close = active.transport
+            } else {
+                active.routeCheck = scope.launch {
+                    delay(timing.waitingAnswerMs)
+                    val timer = coroutineContext[Job]
+                    synchronized(lock) {
+                        if (stopped || session !== active || active.routeCheck !== timer) return@launch
+                        active.readEnded = true
+                    }
+                    active.transport.close()
+                }
+            }
+        }
+        endMovingLocked()
+        return close
     }
 
     private fun endMovingLocked() {
@@ -4301,7 +4332,8 @@ class RemoteChannel private constructor(
         }
     }
 
-    private fun holdsRequestsLocked(): Boolean = moving || reclaiming || promoting != null
+    private fun holdsRequestsLocked(): Boolean =
+        moving || reclaiming || promoting != null || session?.readEnded == true || session?.routeCheck != null
 
     private fun flushQueuedLocked() {
         if (session == null || holdsRequestsLocked() || queuedCallIds.isEmpty()) return
@@ -4325,7 +4357,7 @@ class RemoteChannel private constructor(
         }
     }
 
-    private suspend fun promoteAside(kept: AsideConnection): PendingMove? {
+    private suspend fun promoteAside(kept: AsideConnection, onSent: () -> Unit = {}): PendingMove? {
         val resume = synchronized(lock) {
             if (stopped || ownRelayWithdrawn(kept.reach)) null else resumeToken?.let { ResumeRequest(it, receivedCount) }
         }
@@ -4339,6 +4371,7 @@ class RemoteChannel private constructor(
             return null
         }
         val (transport, channel) = promoted
+        onSent()
         val welcomed = awaitWelcome(transport, channel, timing.promoteMs)
         if (welcomed == null) {
             transport.close()
@@ -4633,6 +4666,7 @@ class RemoteChannel private constructor(
         resume: ResumeRequest?,
         standby: StandbyRequest?,
         limitMs: Long,
+        onSent: () -> Unit,
     ): Triple<NoiseChannel, Welcome, String?>? {
         val transport = target.transport
         val channel = target.channel
@@ -4654,6 +4688,7 @@ class RemoteChannel private constructor(
             synchronized(lock) {
                 if (trial.cancelled || !trial.accepts(target.reach) || regions?.bars(target.reach) == true) return null
                 for (frame in channel.seal(NoiseChannel.Message.Json(hello))) transport.send(frame)
+                onSent()
             }
         } catch (_: Throwable) {
             return null
@@ -4713,7 +4748,11 @@ class RemoteChannel private constructor(
                 null
             }
 
-            val gate = synchronized(lock) { if (moving) moveGate else null }
+            val gate = synchronized(lock) {
+                // A failed move must never flush unsent calls to a connection already lost.
+                if (moving && frame == null) session?.readEnded = true
+                if (moving) moveGate else null
+            }
             gate?.await()
 
             var sponsorsToForward: Pair<RelayRegionService, Pair<String, JsonElement>>? = null
@@ -4954,7 +4993,17 @@ class RemoteChannel private constructor(
                                 if (active.version >= KEEPALIVE_VERSION) sendJsonLocked(pongMessage())
                             }
                             "pong" -> if (!isPadded(value)) {
-                                uploads?.pong(pings, behindOf(value))
+                                if (uploads?.pong(pings, behindOf(value)) == true) {
+                                    if (active.readEnded || active.intentionalClose || ownRelayWithdrawn(active.reach)) {
+                                        return@synchronized Ending.Dropped
+                                    }
+                                    active.routeCheck?.cancel()
+                                    active.routeCheck = null
+                                    tellRdEndedLocked()
+                                    flushQueuedLocked()
+                                    useEndedLocked()
+                                    if (asked) compareSoonLocked(0L)
+                                }
                                 relayPong = active.relaySinceMs != null
                             }
                             "closing" -> {
@@ -5914,7 +5963,7 @@ class RemoteChannel private constructor(
         }
     }
 
-    private fun sendMessageLocked(message: NoiseChannel.Message): Boolean {
+    private fun sendMessageLocked(message: NoiseChannel.Message, closeOnFailure: Boolean = true): Boolean {
         val active = session ?: return false
         return try {
             for (frame in active.channel.seal(message)) {
@@ -5923,7 +5972,7 @@ class RemoteChannel private constructor(
             sentLocked()
             true
         } catch (_: Throwable) {
-            active.transport.close()
+            if (closeOnFailure) active.transport.close()
             false
         }
     }
@@ -6512,6 +6561,7 @@ class RemoteChannel private constructor(
         compareAtMs = null
         wanted.clear()
         val previous = session
+        previous?.routeCheck?.cancel()
         uploads?.close()
         uploads = null
         sidebarPinsConnection = null
