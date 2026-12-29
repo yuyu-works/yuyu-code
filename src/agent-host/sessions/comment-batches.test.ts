@@ -428,7 +428,8 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
           },
         ),
       ).rejects.toMatchObject({ code: 'unavailable' })
-      expect(sessions.sends.storedReceipt(sessionId, 'send')?.pendingBatch?.batchId).toBe(meta.batchId)
+      const receipt = sessions.sends.storedReceipt(sessionId, 'send')
+      expect(receipt?.pendingBatch?.batchId).toBe(meta.batchId)
       h.releaseTurn1()
       await vi.waitFor(() => expect(h.promptsSent).toHaveLength(2))
       await vi.waitFor(() => expect(sessions.runningTurn(sessionId)).toBeNull())

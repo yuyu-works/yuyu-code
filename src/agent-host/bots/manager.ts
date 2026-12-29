@@ -4834,7 +4834,8 @@ export class BotManager {
           await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
             this.deps.log('warn', `Could not reopen a held approval: ${String(error)}`)
           })
-          if (tracked.targetHostId !== null && current()) void this.syncRemoteWorkPermissions(request)
+          if (tracked.targetHostId !== null && current())
+            void this.syncRemoteWorkPermissions(request)
         },
       )
       return
@@ -11547,7 +11548,10 @@ export class BotManager {
     return this.remoteHandoffs.acceptInbound(input)
   }
 
-  async readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult> {
+  async readRemoteAgentHandoffResult(
+    id: string,
+    botId?: string,
+  ): Promise<RemoteAgentHandoffResult> {
     await this.load()
     return this.remoteHandoffs.readInboundResult(id, botId)
   }
@@ -18574,17 +18578,13 @@ export class BotManager {
    */
   private async noteRemoteResume(request: BotRequest, event: WorkSessionUpdate): Promise<void> {
     const { resumedAt } = event
-    const { sessionId } = request
+    const { sessionId, status, archivedAt } = request
     if (!sessionId || !isNewRunnerResume(request, resumedAt)) return
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
-    noteRunnerResume(request, resumedAt, request.status === 'waiting_user' && isLeftToUser(request))
-    if (
-      request.status !== 'paused' &&
-      !BOT_TERMINAL_STATUSES.has(request.status) &&
-      request.archivedAt === null
-    ) {
+    noteRunnerResume(request, resumedAt, status === 'waiting_user' && isLeftToUser(request))
+    if (status !== 'paused' && !BOT_TERMINAL_STATUSES.has(status) && archivedAt === null) {
       const pending = this.pendingRework.get(request.id)
       if (pending) pending.resumedAt = resumedAt
       if (publishStart) this.touchRequest(request)

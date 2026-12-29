@@ -11,8 +11,7 @@ export function commentHandlers(
       artifacts.addThread(id, { anchor, body, author: { person: OWNER, session: null } }),
     'artifacts.reply': ({ id, threadId, body }) =>
       artifacts.reply(id, threadId, { body, author: { person: OWNER, session: null } }),
-    'artifacts.resolve': ({ id, threadId, resolved }) =>
-      artifacts.resolve(id, threadId, resolved),
+    'artifacts.resolve': ({ id, threadId, resolved }) => artifacts.resolve(id, threadId, resolved),
     'artifacts.deleteComment': ({ id, threadId }) => artifacts.deleteThread(id, threadId),
     'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
       artifacts.deleteComment(id, threadId, commentN),
