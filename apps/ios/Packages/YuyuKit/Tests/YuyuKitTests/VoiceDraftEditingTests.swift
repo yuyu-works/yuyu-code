@@ -191,6 +191,66 @@ import Testing
     #expect(cold.draft(bot.draftKey, on: bot.hostId) == nil)
   }
 
+  enum QueuedEdit: CaseIterable, Sendable { case previewOnly, speaker, otherAccount }
+
+  @Test(arguments: QueuedEdit.allCases)
+  func failedCoalescedWriteRollsBackOnlyUntouchedSpeech(_ edit: QueuedEdit) async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    defer { resume.signal() }
+    let first = Mutex(true)
+    let blocked = Mutex<URL?>(nil)
+    let current = Mutex("account-a")
+    let store = DraftStore(
+      folder: folder,
+      beforeWrite: { file in
+        if first.withLock({ value in
+          defer { value = false }; return value
+        }) {
+          signal.yield(())
+          _ = resume.wait(timeout: .now() + 10)
+        } else {
+          // The other host has created the root. Block this host's first write only.
+          blocked.withLock { path in
+            guard path == nil else { return }
+            let host = file.deletingLastPathComponent().lastPathComponent
+            let obstruction = folder.appending(path: host, directoryHint: .notDirectory)
+            try? Data("busy".utf8).write(to: obstruction)
+            path = obstruction
+          }
+        }
+      }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
+    store.save(SessionDraft(text: "occupy writer"), for: "other", on: "other-host", immediate: true)
+    for await _ in started { break }
+    let target = DraftStore.VoiceTarget.session("thread", on: "host")
+    let address = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(address.keep("partial", editing: true))
+    store.save(SessionDraft(text: "partial"), for: "thread", on: "host")
+    switch edit {
+    case .previewOnly: break
+    case .speaker:
+      store.save(SessionDraft(text: "partial continued"), for: "thread", on: "host")
+    case .otherAccount:
+      current.withLock { $0 = "account-b" }
+      #expect(store.reopenVoice(target, for: "account-b")?.draft.text == "")
+      store.save(SessionDraft(text: "other words"), for: "thread", on: "host")
+    }
+    resume.signal()
+    #expect(await !receipt.value)
+    let obstruction = try #require(blocked.withLock { $0 })
+    try FileManager.default.removeItem(at: obstruction)
+    #expect(await store.flushAndWait())
+    let speaker = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    let other = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
+    let saved = speaker.draft("thread", on: "host")
+    if edit == .previewOnly { #expect(saved == nil) }
+    #expect((saved?.text ?? "") == (edit == .speaker ? "partial continued" : ""))
+    #expect((other.draft("thread", on: "host")?.text ?? "") == (edit == .otherAccount ? "other words" : ""))
+  }
+
   enum Editor: CaseIterable, Sendable { case session, newSession, bot }
 
   @Test(arguments: Editor.allCases)

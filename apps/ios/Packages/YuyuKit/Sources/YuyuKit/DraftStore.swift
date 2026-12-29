@@ -326,12 +326,14 @@ public final class DraftStore: Sendable {
     let saved = Mutex(false)
 
     let previous: Pending?
-    let original: SessionDraft.VoiceCopy?
+    let original: [String: SessionDraft.VoiceCopy]
+    let preview: String
 
-    init(account: String, previous: Pending?, original: SessionDraft.VoiceCopy?) {
+    init(account: String, previous: Pending?, original: [String: SessionDraft.VoiceCopy], preview: String) {
       self.account = account
       self.previous = previous
       self.original = original
+      self.preview = preview
     }
   }
 
@@ -823,13 +825,13 @@ public final class DraftStore: Sendable {
       else { return nil }
       let key = Self.voiceKey(target.owner.id)
       var voices = target.original?.interruptedVoice ?? [:]
+      if voices.isEmpty, let original = target.original {
+        voices[key] = .init(hostId: target.hostId, draft: original)
+      }
       let prior = state.pending[file] ?? state.writing[file]
       let previous = prior?.voiceReceipts.isEmpty == false ? prior?.voiceReceipts.last?.previous : prior
-      let receipt = VoiceReceipt(
-        account: key, previous: previous,
-        original: voices[key]
-          ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
-      var copy = voices[key]?.draft ?? (voices.isEmpty ? target.original : nil) ?? SessionDraft(text: "")
+      let receipt = VoiceReceipt(account: key, previous: previous, original: voices, preview: inserted.text)
+      var copy = voices[key]?.draft ?? SessionDraft(text: "")
       copy.text = inserted.text
       voices[key] = .init(hostId: target.hostId, draft: copy)
       var draft = SessionDraft(text: "")
@@ -991,8 +993,9 @@ public final class DraftStore: Sendable {
         if original.isEmpty, state.voiceEditors[file]?.scoped == true {
           // A failed first dictation can leave a private editor but no file. A new Bot
           // writer starts empty. Keep the rejected preview check in editVoice below.
-          guard latest(file, state: state)?.isEmpty == true
-            || (state.rejectedSpeech[file] != nil && Self.canReceive(file, state: state))
+          guard
+            latest(file, state: state)?.isEmpty == true
+              || (state.rejectedSpeech[file] != nil && Self.canReceive(file, state: state))
           else { return .refused }
         } else if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
           guard Self.canReceive(file, state: state) else { return .refused }
@@ -1203,21 +1206,25 @@ public final class DraftStore: Sendable {
             // A negative receipt is final. Another user's next flush must not retry these words.
             state.writing[file] = nil
             guard current else { return }
-            if var later = state.pending[file] {
-              // Another account can have opened the same file during the failed write.
-              for failed in item.voiceReceipts {
-                let key = failed.account
-                if let copy = item.draft?.interruptedVoice?[key], later.draft?.interruptedVoice?[key] == copy {
-                  later.draft?.interruptedVoice?[key] = failed.original
-                }
+            // An edit can join the preview before the writer takes it, or arrive during I/O.
+            // Unwind only unchanged insertions, newest first. Keep actual edits private and
+            // retryable without ever acknowledging the failed receipts on a later flush.
+            let later = state.pending[file]
+            var retry = later ?? item
+            if later == nil { retry.voiceReceipts = [] }
+            for failed in item.voiceReceipts {
+              let key = failed.account
+              guard retry.draft?.interruptedVoice?[key]?.draft.text == failed.preview else { continue }
+              retry.draft?.interruptedVoice?[key] = failed.original[key]
+              if state.rejectedSpeech[file] == nil {
+                state.rejectedSpeech[file] = (key, failed.preview)
               }
-              state.pending[file] = later
-            } else {
+            }
+            if later == nil, retry.draft?.interruptedVoice == receipt.original {
               state.pending[file] = receipt.previous
-              if let text = item.draft?.interruptedVoice?[receipt.account]?.draft.text {
-                state.rejectedSpeech[file] = (receipt.account, text)
-                if state.voiceEditors[file] == .interrupted { state.voiceEditors[file] = .opened(receipt.account) }
-              }
+              if state.voiceEditors[file] == .interrupted { state.voiceEditors[file] = .opened(receipt.account) }
+            } else {
+              state.pending[file] = retry
             }
             return
           }
