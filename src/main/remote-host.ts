@@ -159,9 +159,7 @@ export interface RemoteHostDeps {
   relayUrl: string
   /** The push gateway's origin. */
   pushUrl: string
-  /**
-   * The relays to sign in to, as the settings and per-ID access keys are now.
-   */
+  /** The relays to sign in to, as the settings and per-ID access keys are now. */
   relay(): {
     enabled: boolean
     officialEnabled?: boolean
