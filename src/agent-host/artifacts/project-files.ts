@@ -102,6 +102,7 @@ export interface ProjectFilesData {
 export const DOCUMENTS_FOLDER = 'docs'
 /** The most names tried for a new document's file before giving up. */
 const FREE_NAMES = 50
+const LEGACY_CONFIRM_MS = 5 * 60_000
 const ARTIFACT_ID = /^art_[0-9A-HJKMNP-TV-Z]{26}$/
 const IMAGES_FOLDER_MAX_CHARS = 64
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
@@ -474,6 +475,11 @@ export class ArtifactProjectFiles {
   private readonly reservedImages = new Map<string, string>()
   /** Monotonic per-artifact counter incremented by stop() to cancel pre-stop sync writes. */
   private readonly stopGeneration = new Map<string, number>()
+  // The pending object belongs to one artifact and goes away when the link changes.
+  private readonly legacyConflicts = new WeakMap<
+    ProjectFilePending,
+    { portId: string; version: number; at: number }
+  >()
 
   constructor(private readonly deps: ProjectFilesDeps) {
     this.file = new JsonFile<ProjectFilesData>({
@@ -618,6 +624,7 @@ export class ArtifactProjectFiles {
     sync: boolean
     replace: boolean
     confirmedHash?: string
+    portId?: string
   }): Promise<string> {
     const problem = projectFileProblem(input.file)
     if (problem) throw new HostError('invalid_params', `path ${problem}`)
@@ -633,7 +640,25 @@ export class ArtifactProjectFiles {
         const existing = this.data.synced[input.id]
         const synced = existing?.path === requested ? existing : undefined
         const paused = this.data.pending?.[input.id]
-        const confirmed = input.replace ? input.confirmedHash : undefined
+        let confirmed = input.replace ? input.confirmedHash : undefined
+        // Only a recent conflict shown to this caller distinguishes a legacy Replace
+        // from an ordinary Save in a dialog opened before the link was paused.
+        if (paused && input.portId) {
+          const seen = this.legacyConflicts.get(paused)
+          if (seen?.portId === input.portId) {
+            this.legacyConflicts.delete(paused)
+            const age = (this.deps.now ?? Date.now)() - seen.at
+            if (
+              input.replace &&
+              paused.path === requested &&
+              seen.version === input.version &&
+              age >= 0 &&
+              age <= LEGACY_CONFIRM_MS
+            ) {
+              confirmed ??= paused.currentHash
+            }
+          }
+        }
         // yuyu: Old dialogs send replace implicitly only for their linked path. At any
         // other path it means the user clicked Replace after seeing a conflict.
         const implicit =
@@ -656,9 +681,21 @@ export class ArtifactProjectFiles {
                 : confirmed
                   ? 'changed'
                   : undefined
-            const conflict = await this.describeConflict(found.artifact.project, requested, reason)
+            const conflict = await this.describeConflict(
+              found.artifact.project,
+              requested,
+              reason,
+              'manual',
+            )
             if (reason && (synced || paused?.path === requested)) {
               await this.pause(input.id, conflict, gen)
+              if (!input.replace && input.portId && conflict.currentHash) {
+                this.legacyConflicts.set(conflict, {
+                  portId: input.portId,
+                  version: input.version,
+                  at: (this.deps.now ?? Date.now)(),
+                })
+              }
             }
             throw new HostError(
               'conflict',
@@ -872,12 +909,21 @@ export class ArtifactProjectFiles {
     })
   }
 
+  /** Only a manual save may stream a larger target, bounded by its observed size. */
+  private async manualStamp(project: string, file: string): Promise<FileStamp | null> {
+    const current = await this.deps.exportStamp(project, file)
+    return current?.hash === '' ? this.deps.exportStamp(project, file, current.size) : current
+  }
+
   private async describeConflict(
     project: string,
     file: string,
     reason: ProjectFilePending['reason'] = 'changed',
+    mode: 'automatic' | 'manual' = 'automatic',
   ): Promise<ProjectFilePending> {
-    const now = await this.deps.exportStamp(project, file).catch(() => undefined)
+    const read =
+      mode === 'manual' ? this.manualStamp(project, file) : this.deps.exportStamp(project, file)
+    const now = await read.catch(() => undefined)
     const currentHash = now === null ? 'missing' : now?.hash
     if (!isProjectFileHash(currentHash)) return { path: file, reason: 'unverified' }
     return { path: file, reason, currentHash }
@@ -1310,13 +1356,10 @@ export class ArtifactProjectFiles {
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
-      let current = await this.deps.exportStamp(project, file).catch((error: unknown) => {
+      const current = await this.manualStamp(project, file).catch((error: unknown) => {
         if (confirmed === undefined) throw error
         throw new ExternalChangeConflictError(file, 'unverified')
       })
-      if (confirmed === undefined && current?.hash === '') {
-        current = await this.deps.exportStamp(project, file, current.size)
-      }
       if (confirmed !== undefined && (current === null ? 'missing' : current.hash) !== confirmed) {
         throw new ExternalChangeConflictError(file)
       }

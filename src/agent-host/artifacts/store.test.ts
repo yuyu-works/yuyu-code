@@ -1939,6 +1939,68 @@ describe('the version its owner has looked at', () => {
 })
 
 describe('comment batches, active thread tracking, stop, queueing, and reload recovery', () => {
+  it('keeps a delayed comment batch when the previous turn ends before delivery', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-comment-delay-'))
+    dirs.push(folder)
+    let now = 1_000
+    const threads = threadsAt(folder)
+    const running = new Set<string>()
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      now: () => now,
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      runningCommentBatchIds: () => running,
+      queuedCommentBatchIds: () => new Set(),
+    })
+    closers.push(async () => {
+      store.stop()
+      await threads.close()
+    })
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Page',
+      files: [{ path: 'index.html', data: Buffer.from('<body><p>Alpha</p></body>') }],
+      pages: 1,
+      note: null,
+    })
+    const thread = await store.addThread(id, {
+      anchor: anchor('Alpha', 6),
+      author: { person: 'owner', session: null },
+      body: 'Change alpha',
+    })
+    const batch = await store.startCommentBatch({
+      id,
+      threadIds: [thread.id],
+      sessionId: 's1',
+      requestId: 'slow',
+    })
+    now += 6_000
+    await store.commentBatchesTracker.onTurnEnded('s1', [])
+    expect((await store.commentBatches(id))[0]?.status).toBe('queued')
+    running.add(batch.id)
+    await store.commentBatchesTracker.onBatchTurnStarted('s1', batch.id)
+    expect((await store.commentBatches(id))[0]?.status).toBe('running')
+    expect((await store.threads(id))[0]?.sentAt).not.toBeNull()
+
+    // Only a process restart proves an unbound request cannot still be arriving.
+    const orphan = await store.startCommentBatch({
+      id,
+      threadIds: [thread.id],
+      sessionId: 'idle',
+      requestId: 'lost',
+    })
+    now += 1_000
+    store.commentBatchesTracker.clear()
+    const recovered = await store.commentBatches(id)
+    expect(recovered.find((b) => b.id === orphan.id)?.status).toBe('stopped')
+    expect(recovered.find((b) => b.id === batch.id)?.status).toBe('running')
+  })
+
   const anchor = (text: string, offset: number) => ({
     version: 1,
     path: 'index.html',
@@ -2228,6 +2290,7 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     const runningIds = new Set<string>()
     const queuedIds = new Set<string>()
     const delivered = new Set<string>()
+    const arriving = 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D5'
     let paused = false
     const cancelled: string[] = []
     const threads = threadsAt(folder)
@@ -2249,7 +2312,13 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
       runningCommentBatchIds: () => new Set(runningIds),
       queuedCommentBatchIds: () => new Set(queuedIds),
       isQueuePaused: () => paused,
-      wasRequestDelivered: async (_sid, reqId) => delivered.has(reqId),
+      wasRequestDelivered: async (_sid, reqId) => {
+        if (reqId === 'req-arriving') {
+          queuedIds.add(arriving)
+          delivered.add(reqId)
+        }
+        return delivered.has(reqId)
+      },
     })
     closers.push(async () => {
       store.stop()
@@ -2387,8 +2456,20 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     })
     const reconciled = await store.reconcileCommentBatch(id, b4.id, 'req-never-arrived')
     expect(reconciled?.status).toBe('stopped')
+    expect(store.isCommentBatchStopped(b4.id)).toBe(true)
     const threadsAfterReconcile = await store.threads(id)
     expect(threadsAfterReconcile.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+
+    // The receipt can resolve while the send is entering the queue.
+    const b5 = await store.startCommentBatch({
+      id,
+      batchId: arriving,
+      threadIds: [t1.id],
+      sessionId: 's1',
+      requestId: 'req-arriving',
+    })
+    expect((await store.reconcileCommentBatch(id, b5.id))?.status).toBe('queued')
+    expect(store.isCommentBatchStopped(b5.id)).toBe(false)
   })
 
   it('removes a stopped queued comment batch from the session queue without cancelling an unrelated turn (#11430)', async () => {

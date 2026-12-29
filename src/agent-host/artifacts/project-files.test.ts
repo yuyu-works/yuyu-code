@@ -55,6 +55,7 @@ async function setup(
     text?: () => string
     unavailable?: number
     beforeWrite?: (relative: string) => Promise<void>
+    now?: () => number
   } = {},
 ) {
   const base = options.base ?? (await realpath(await tempFolder('kettu-project-files-')))
@@ -83,6 +84,7 @@ async function setup(
   const stopped: string[] = []
   const store = new ArtifactProjectFiles({
     userDataPath: base,
+    now: options.now,
     log: () => {},
     read: async (_id, version) => {
       if (version && version === options.unavailable) throw new Error('Version unavailable')
@@ -1063,6 +1065,46 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, copy), 'utf8')).toBe('third')
   })
 
+  it.each(['same', 'edited', 'other port', 'other version', 'expired'])(
+    'binds a legacy replacement after sync paused to the reported conflict (%s)',
+    async (scenario) => {
+      let now = 1
+      const { project, store, newVersion } = await setup({ now: () => now })
+      const save = { id: ID, file: 'plan.md', sync: true, portId: 'first', version: 2 }
+      const file = path.join(project, save.file)
+      await store.save({ ...save, version: 1, replace: false })
+      await writeFile(file, 'mine')
+      await newVersion('second')
+      expect(await store.synced(ID)).toBeNull()
+      await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+        code: 'conflict',
+        data: { currentHash: contentHash(Buffer.from('mine')) },
+      })
+      if (scenario === 'edited') await writeFile(file, 'more')
+      if (scenario === 'other port') save.portId = 'second'
+      if (scenario === 'other version') save.version = 1
+      if (scenario === 'expired') now += 60 * 60_000
+      const result = store.save({ ...save, replace: true })
+      if (scenario === 'same') {
+        expect(await result).toBe(save.file)
+        expect(await readFile(file, 'utf8')).toBe('second')
+        expect(await store.synced(ID)).toBe(save.file)
+        await newVersion('third')
+        expect(await readFile(file, 'utf8')).toBe('third')
+      } else if (scenario === 'edited') {
+        await expect(result).rejects.toMatchObject({
+          code: 'conflict',
+          data: { currentHash: contentHash(Buffer.from('more')) },
+        })
+        expect(await readFile(file, 'utf8')).toBe('more')
+        expect(await store.synced(ID)).toBeNull()
+      } else {
+        expect(await result).toBe('plan 2.md')
+        expect(await readFile(file, 'utf8')).toBe('mine')
+      }
+    },
+  )
+
   it('binds replacement to the confirmed bytes even during a picture write', async () => {
     const { project, store, newVersion } = await setup({
       beforeWrite: async (relative) => {
@@ -1198,6 +1240,54 @@ describe('ArtifactProjectFiles', () => {
     files.exportStamp = (root, name, limit = 4) => read(root, name, limit)
     await store.save({ id: ID, version: 1, file: 'other.md', sync: false, replace: true })
     expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('confirms and rechecks a manual replacement above the default comparison limit', async () => {
+    const { files, project, store } = await setup()
+    const save = { id: ID, version: 1, file: 'other.md', sync: false }
+    const file = path.join(project, save.file)
+    await writeFile(file, 'original')
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = (root, name, limit = 4) => read(root, name, limit)
+    const first = contentHash(Buffer.from('original'))
+    const second = contentHash(Buffer.from('modified'))
+    await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: first },
+    })
+    await writeFile(file, 'modified')
+    const replace = { ...save, replace: true }
+    await expect(store.save({ ...replace, confirmedHash: first })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: second },
+    })
+    expect(await readFile(file, 'utf8')).toBe('modified')
+    expect(await store.save({ ...replace, confirmedHash: second })).toBe(save.file)
+    expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('keeps automatic reads bounded until the user requests a manual replacement', async () => {
+    const { files, project, store, newVersion } = await setup()
+    const save = { id: ID, file: 'plan.md', sync: true, replace: false }
+    await store.save({ ...save, version: 1 })
+    const file = path.join(project, save.file)
+    const external = 'larger than the first export'
+    await writeFile(file, external)
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = (root, name, limit = 4) => read(root, name, limit)
+    await newVersion('second')
+    expect((await store.summaries())(ID).projectFilePending).toEqual({
+      path: save.file,
+      reason: 'unverified',
+    })
+    const confirmedHash = contentHash(Buffer.from(external))
+    await expect(store.save({ ...save, version: 2 })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: confirmedHash },
+    })
+    expect(await readFile(file, 'utf8')).toBe(external)
+    await store.save({ ...save, version: 2, replace: true, confirmedHash })
+    expect(await readFile(file, 'utf8')).toBe('second')
   })
 
   it('keeps pictures referenced by Markdown already committed before a backup conflict', async () => {

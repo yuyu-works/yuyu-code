@@ -173,7 +173,6 @@ export interface CommentBatchMessage {
 const COMMENT_BATCH_ID_RE = /^bat_[0-9A-HJKMNP-TV-Z]{26}$/
 const COMMENT_ARTIFACT_ID_RE = /^art_[0-9A-HJKMNP-TV-Z]{26}$/
 const COMMENT_THREAD_ID_RE = /^thr_[0-9A-HJKMNP-TV-Z]{26}$/
-const MAX_COMMENT_BATCH_MESSAGE_ITEMS = 200
 const MAX_COMMENT_BATCH_TITLE_CHARS = 240
 const MAX_COMMENT_BATCH_NOTE_CHARS = 4_000
 const MAX_COMMENT_BATCH_ITEM_TEXT_CHARS = 400
@@ -190,7 +189,7 @@ export function parseCommentBatchMessage(value: unknown): CommentBatchMessage | 
     typeof raw.title !== 'string' ||
     !Array.isArray(raw.items) ||
     raw.items.length === 0 ||
-    raw.items.length > MAX_COMMENT_BATCH_MESSAGE_ITEMS
+    raw.items.length > THREADS_PER_ARTIFACT
   ) {
     return undefined
   }

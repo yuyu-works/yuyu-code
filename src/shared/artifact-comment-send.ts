@@ -1,8 +1,7 @@
 // Two-phase coordinator for sending artifact comment threads to a session.
 // Snapshots the exact prompt text and unsent comment indices at click time, tracks already-enqueued
 // operations across writeback failures so retries reconcile status without enqueueing duplicates,
-// and supports both comment-batch hosts (creating the batch before queueing with rollback on
-// definite send failure) and legacy hosts (`artifacts.markSent`).
+// and queues the batch with the message where supported. Older hosts use separate calls.
 
 import { mayHaveArrived } from './pending-send'
 import { randomId } from './random-id'
@@ -19,13 +18,13 @@ export interface CommentSendArtifact {
 export interface CommentSendOperation {
   readonly opId: string
   /** Optional batch id when targeting a host that supports comment batches (`bat_<ulid>`). */
-  readonly batchId: string | null
+  batchId: string | null
   readonly artifactId: string
   readonly project: string
   readonly target: string
   readonly note: string | null
   readonly text: string
-  readonly commentBatch: CommentBatchMessage | null
+  commentBatch: CommentBatchMessage | null
   readonly threadIds: readonly string[]
   readonly sentComments: readonly SentThreadScope[] | undefined
   readonly signature: string
@@ -42,7 +41,10 @@ export interface CommentSendTransport {
     text: string,
     requestId: string,
     commentBatch?: CommentBatchMessage,
+    commentScopes?: SentThreadScope[],
   ) => Promise<'sent' | 'drafted'>
+  queuesBatch?: (artifactId: string) => boolean
+  confirmDelivery?: (target: string, requestId: string, current: () => boolean) => Promise<boolean>
   markSent: (params: {
     id: string
     threadIds: string[]
@@ -189,6 +191,7 @@ export function createCommentSendCoordinator(
   transport: CommentSendTransport,
 ): CommentSendCoordinator {
   const pendingMarkSent = new Map<string, CommentSendOperation>()
+  const sending = new Map<string, Promise<'sent' | 'drafted'>>()
   const nextOpId = transport.createOpId ?? randomId
 
   function rememberPendingSync(op: CommentSendOperation): void {
@@ -205,6 +208,14 @@ export function createCommentSendCoordinator(
   function clearPendingSync(op: CommentSendOperation): void {
     const key = syncKey(op.artifactId, op.target, op.signature)
     if (pendingMarkSent.get(key) === op) pendingMarkSent.delete(key)
+  }
+
+  // A stopped batch is terminal, including for late queue requests. Keep the send
+  // identity and the frozen selection, but give the next attempt its own batch.
+  function replaceStoppedBatch(op: CommentSendOperation): void {
+    op.batchStarted = false
+    op.batchId = transport.createBatchId?.() ?? null
+    if (op.commentBatch && op.batchId) op.commentBatch = { ...op.commentBatch, batchId: op.batchId }
   }
 
   function createOperation(
@@ -244,12 +255,59 @@ export function createCommentSendCoordinator(
     }
   }
 
-  async function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
+  function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
+    const key = syncKey(operation.artifactId, operation.target, operation.signature)
+    const running = sending.get(key)
+    if (running) return running
+    const result = submit(operation).finally(() => sending.delete(key))
+    sending.set(key, result)
+    return result
+  }
+
+  async function submit(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
     const usesBatch =
       !!transport.startBatch &&
       (transport.supportsBatches?.(operation.artifactId, operation.target) ?? false)
 
     if (usesBatch && transport.startBatch) {
+      if (operation.enqueued !== null) return operation.enqueued
+      if (
+        operation.commentBatch &&
+        operation.sentComments &&
+        !operation.batchStarted &&
+        transport.queuesBatch?.(operation.artifactId)
+      ) {
+        try {
+          operation.enqueued = await transport.sendToSession(
+            operation.project,
+            operation.target,
+            operation.text,
+            operation.opId,
+            operation.commentBatch,
+            cloneSentComments(operation.sentComments),
+          )
+        } catch (reason) {
+          if (mayHaveArrived(reason)) {
+            rememberPendingSync(operation)
+            const key = syncKey(operation.artifactId, operation.target, operation.signature)
+            const current = () => pendingMarkSent.get(key) === operation
+            void transport.confirmDelivery?.(operation.target, operation.opId, current).then(
+              (sent) => {
+                if (!sent || !current()) return
+                operation.enqueued = 'sent'
+                clearPendingSync(operation)
+              },
+              () => {},
+            )
+          } else {
+            clearPendingSync(operation)
+            replaceStoppedBatch(operation)
+          }
+          throw new CommentSendError(operation, 'enqueue', reason)
+        }
+        clearPendingSync(operation)
+        return operation.enqueued
+      }
       let startedBatchId: string | null = operation.batchId
       if (!operation.batchStarted) {
         const scoped = cloneSentComments(operation.sentComments)
@@ -266,6 +324,15 @@ export function createCommentSendCoordinator(
           startedBatchId = started.id
           operation.batchStarted = true
         } catch (reason) {
+          // Older batch hosts may have persisted the start even though we never
+          // received its answer. No queue request has left this operation yet.
+          if (startedBatchId && mayHaveArrived(reason) && transport.reconcileBatch) {
+            const batchId = startedBatchId
+            replaceStoppedBatch(operation)
+            void transport
+              .reconcileBatch({ id: operation.artifactId, batchId, requestId: operation.opId })
+              .catch(() => {})
+          }
           throw new CommentSendError(operation, 'markSent', reason)
         }
       }
@@ -284,27 +351,24 @@ export function createCommentSendCoordinator(
           )
         } catch (reason) {
           if (mayHaveArrived(reason)) {
+            rememberPendingSync(operation)
             if (startedBatchId && transport.reconcileBatch) {
-              const reconciled = await transport
-                .reconcileBatch({
-                  id: operation.artifactId,
-                  batchId: startedBatchId,
-                  requestId: operation.opId,
+              const batchId = startedBatchId
+              void transport
+                .reconcileBatch({ id: operation.artifactId, batchId, requestId: operation.opId })
+                .then((batch) => {
+                  if (operation.batchId !== batchId || operation.enqueued || !batch) return
+                  if (batch.status === 'stopped') replaceStoppedBatch(operation)
+                  else operation.enqueued = 'sent'
+                  clearPendingSync(operation)
                 })
-                .catch(() => null)
-              if (reconciled?.status === 'stopped') {
-                operation.batchStarted = false
-              } else {
-                rememberPendingSync(operation)
-              }
-            } else {
-              rememberPendingSync(operation)
+                .catch(() => {})
             }
           } else if (startedBatchId && transport.stopBatch) {
             await transport
               .stopBatch({ id: operation.artifactId, batchId: startedBatchId })
               .catch(() => {})
-            operation.batchStarted = false
+            replaceStoppedBatch(operation)
           }
           throw new CommentSendError(operation, 'enqueue', reason)
         }

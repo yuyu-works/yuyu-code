@@ -7,6 +7,7 @@ import {
   OWNER,
   isBatchActive,
   type CommentBatch,
+  type CommentBatchMessage,
   type CommentThread,
   type SentThreadScope,
 } from '@shared/artifact-comments'
@@ -16,6 +17,7 @@ import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { ArtifactFocus, ArtifactWriting } from '@shared/artifacts'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
+import { HostError } from '../errors'
 import { ulid } from './ids'
 import type { ArtifactCallName, ArtifactCalls } from './model'
 import type { FoundVersion } from './store'
@@ -48,10 +50,18 @@ export interface CommentBatchStoreHost {
   wasRequestDelivered?(sessionId: string, requestId: string): Promise<boolean>
 }
 
-/** Grace period for a newly created queued batch whose `sessions.queue` RPC is still in flight. */
-const ORPHAN_GRACE_MS = 5_000
 /** Maximum recently stopped batch ids remembered to ignore late-arriving `sessions.queue` RPCs. */
 const MAX_STOPPED_BATCH_IDS = 128
+
+interface StartBatch {
+  id: string
+  threadIds: string[]
+  sessionId: string
+  sentComments?: SentThreadScope[]
+  note?: string | null
+  batchId?: string
+  requestId?: string
+}
 
 interface ActiveKey {
   artifactId: string
@@ -246,10 +256,6 @@ export class CommentBatchTracker {
           this.remember(this.withQueueState(batch))
           continue
         }
-        if (batch.status === 'queued' && now - batch.createdAt < ORPHAN_GRACE_MS) {
-          this.remember(this.withQueueState(batch))
-          continue
-        }
         const settled = await this.host
           .call('settleCommentBatch', {
             id: batch.artifactId,
@@ -312,53 +318,88 @@ export class CommentBatchTracker {
     return batches
   }
 
-  async start(input: {
-    id: string
-    threadIds: string[]
-    sessionId: string
-    sentComments?: SentThreadScope[]
-    note?: string | null
-    batchId?: string
-    requestId?: string
-  }): Promise<CommentBatch> {
+  /** Queue first. The session records the receipt before we write any sent markers.
+   * Turn start, end and drop events wait behind this operation, even for a fast reply. */
+  async deliver<T>(
+    sessionId: string,
+    requestId: string,
+    message: CommentBatchMessage,
+    sentComments: SentThreadScope[],
+    enqueue: () => Promise<T>,
+  ): Promise<T> {
     await this.reconcile()
-    return this.enqueueSessionOp(input.sessionId, async () => {
-      const at = this.host.now()
-      const batchId = input.batchId ?? `bat_${ulid(at)}`
-      if (input.requestId) this.requestIds.set(batchId, input.requestId)
-      let queued: boolean
-      if (this.isBound()) {
-        // Bound batches stay `queued` until the session actually opens (or steers into) a turn for
-        // this exact `batchId`, so an unrelated turn ending before delivery cannot settle it.
-        queued = !this.host.runningCommentBatchIds!(input.sessionId).has(batchId)
-      } else {
-        const existingForSession = await this.host.call('activeCommentBatches', {
-          sessionId: input.sessionId,
-          accountId: this.host.account(),
-        })
-        queued =
-          existingForSession.some((b) => b.status === 'running' && b.id !== batchId) ||
-          (this.host.isSessionRunning?.(input.sessionId) ?? false)
+    return this.enqueueSessionOp(sessionId, async () => {
+      // A replay gets the saved answer from sessions.queue, without creating a second batch.
+      if (await this.host.wasRequestDelivered?.(sessionId, requestId)) return enqueue()
+      const id = message.artifactId
+      const accountId = this.host.account()
+      const threads = await this.host.call('threads', { id, project: null, accountId })
+      const available = new Set(threads.map((thread) => thread.id))
+      const threadIds = message.items.map((item) => item.threadId)
+      if (threadIds.some((threadId) => !available.has(threadId))) {
+        throw new HostError('not_found', 'Comment thread no longer exists')
       }
-      const created = await this.host.call('startCommentBatch', {
-        id: input.id,
-        batchId,
-        sentBy: OWNER,
-        sessionId: input.sessionId,
-        threadIds: input.threadIds,
-        note: input.note ?? null,
-        ...(input.sentComments !== undefined ? { sentComments: input.sentComments } : {}),
-        queued,
-        at,
-        accountId: this.host.account(),
+      if (this.isStopped(message.batchId) || accountId !== this.host.account()) {
+        throw new HostError('conflict', 'Comment batch is no longer available')
+      }
+      const answer = await enqueue()
+      await this.record({
+        id,
+        sessionId,
+        requestId,
+        batchId: message.batchId,
+        threadIds,
+        note: message.note,
+        sentComments,
+        accountId,
       })
-      const batch = this.withQueueState(created)
-      this.remember(batch)
-      this.host.commented(input.id)
-      this.host.sendActivity(input.id)
-      this.host.batchUpdated?.(input.id, batch)
-      return batch
+      return answer
     })
+  }
+
+  async start(input: StartBatch): Promise<CommentBatch> {
+    await this.reconcile()
+    return this.enqueueSessionOp(input.sessionId, () =>
+      this.record({ ...input, accountId: this.host.account() }),
+    )
+  }
+
+  private async record(input: StartBatch & { accountId: string | null }): Promise<CommentBatch> {
+    const at = this.host.now()
+    const batchId = input.batchId ?? `bat_${ulid(at)}`
+    let queued: boolean
+    if (this.isBound()) {
+      // Bound batches stay `queued` until the session actually opens (or steers into) a turn for
+      // this exact `batchId`, so an unrelated turn ending before delivery cannot settle it.
+      queued = !this.host.runningCommentBatchIds!(input.sessionId).has(batchId)
+    } else {
+      const existingForSession = await this.host.call('activeCommentBatches', {
+        sessionId: input.sessionId,
+        accountId: input.accountId,
+      })
+      queued =
+        existingForSession.some((b) => b.status === 'running' && b.id !== batchId) ||
+        (this.host.isSessionRunning?.(input.sessionId) ?? false)
+    }
+    const created = await this.host.call('startCommentBatch', {
+      id: input.id,
+      batchId,
+      sentBy: OWNER,
+      sessionId: input.sessionId,
+      threadIds: input.threadIds,
+      note: input.note ?? null,
+      ...(input.sentComments !== undefined ? { sentComments: input.sentComments } : {}),
+      queued,
+      at,
+      accountId: input.accountId,
+    })
+    if (input.requestId) this.requestIds.set(batchId, input.requestId)
+    const batch = this.withQueueState(created)
+    this.remember(batch)
+    this.host.commented(input.id)
+    this.host.sendActivity(input.id)
+    this.host.batchUpdated?.(input.id, batch)
+    return batch
   }
 
   /** Whether `batchId` was explicitly stopped, so late-arriving queue RPCs drop it. */
@@ -453,6 +494,10 @@ export class CommentBatchTracker {
       const fresh = freshList.find((b) => b.id === batchId)
       if (!fresh || !isBatchActive(fresh)) return fresh ?? null
 
+      // The receipt waits for a running send. Read the live ids afterwards so
+      // a prompt that arrived during the wait cannot be settled as completed.
+      const rid = requestId ?? this.requestIds.get(batchId)
+      const delivered = rid && (await this.host.wasRequestDelivered?.(fresh.sessionId, rid))
       const runningIds = this.host.runningCommentBatchIds!(fresh.sessionId)
       if (runningIds.has(batchId)) {
         const live =
@@ -477,11 +522,7 @@ export class CommentBatchTracker {
         this.host.batchUpdated?.(artifactId, enriched)
         return enriched
       }
-      const rid = requestId ?? this.requestIds.get(batchId)
-      const delivered = rid
-        ? ((await this.host.wasRequestDelivered?.(fresh.sessionId, rid).catch(() => false)) ??
-          false)
-        : false
+      if (!delivered) this.rememberStopped(batchId)
       const status = delivered ? 'completed' : 'stopped'
       const { batch: settled } = await this.host.call('settleCommentBatch', {
         id: artifactId,
@@ -724,27 +765,9 @@ export class CommentBatchTracker {
             const enriched = this.withQueueState(batch)
             this.remember(enriched)
             this.host.batchUpdated?.(enriched.artifactId, enriched)
-            continue
           }
-          // Leave very fresh queued batches alone while their `sessions.queue` RPC may still be
-          // in flight during an unrelated turn's completion.
-          if (at - batch.createdAt < ORPHAN_GRACE_MS) continue
-          const settled = await this.host
-            .call('settleCommentBatch', {
-              id: batch.artifactId,
-              batchId: batch.id,
-              status: 'stopped',
-              at,
-              accountId: this.host.account(),
-            })
-            .catch(() => null)
-          this.forget(batch.artifactId, sessionId, batch.id)
-          this.requestIds.delete(batch.id)
-          if (settled) {
-            this.host.commented(batch.artifactId)
-            this.host.sendActivity(batch.artifactId)
-            this.host.batchUpdated?.(batch.artifactId, settled.batch)
-          }
+          // A different turn ending tells us nothing about a delayed queue request.
+          // Stop, queue removal and delivery reconciliation settle those batches.
         }
         return
       }

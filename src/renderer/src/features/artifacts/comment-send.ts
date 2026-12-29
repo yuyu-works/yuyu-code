@@ -9,8 +9,10 @@ import {
 } from '@shared/artifact-comment-send'
 import type { CommentThread } from '@shared/artifact-comments'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
-import { host } from '@renderer/lib/host'
-import { hasArtifactRecordNow } from './artifact-host'
+import { mayHaveArrived } from '@shared/pending-send'
+import { artifactHost, host, rawSessionId, sessionHost } from '@renderer/lib/host'
+import { askWhetherSent } from '@renderer/lib/send-once'
+import { hasArtifactRecordNow, whenArtifactHostConnected } from './artifact-host'
 import { anchorLabel, commentsPrompt } from './anchors'
 import { threadNumbers } from './comment-threads'
 import { NEW_SESSION, sendToSession } from './send-targets'
@@ -66,14 +68,31 @@ function buildBatchMessage(
 let activeAllThreads: readonly CommentThread[] | undefined
 
 const coordinator = createCommentSendCoordinator({
-  sendToSession: (project, target, text, requestId, commentBatch) =>
-    sendToSession(project, target, text, [], { requestId, commentBatch }),
+  sendToSession: (project, target, text, requestId, commentBatch, commentScopes) =>
+    sendToSession(project, target, text, [], { requestId, commentBatch, commentScopes }),
+  queuesBatch: (id) => hasArtifactRecordNow(id, 'queueCommentBatches'),
+  confirmDelivery: (target, requestId, current) =>
+    askWhetherSent(
+      sessionHost(target),
+      { scope: rawSessionId(target), requestId, message: '', options: '' },
+      current,
+    ),
   markSent: (params) => host('artifacts.markSent', params),
   startBatch: (params) => host('artifacts.startCommentBatch', params),
   stopBatch: (params) => host('artifacts.stopCommentBatch', params),
-  reconcileBatch: (params) => host('artifacts.reconcileCommentBatch', params),
+  reconcileBatch: async (params) => {
+    try {
+      return await host('artifacts.reconcileCommentBatch', params)
+    } catch (error) {
+      if (!mayHaveArrived(error)) throw error
+      await whenArtifactHostConnected(params.id)
+      return host('artifacts.reconcileCommentBatch', params)
+    }
+  },
   supportsBatches: (artifactId, target) =>
-    target !== NEW_SESSION && hasArtifactRecordNow(artifactId, 'commentBatches'),
+    target !== NEW_SESSION &&
+    artifactHost(artifactId) === sessionHost(target) &&
+    hasArtifactRecordNow(artifactId, 'commentBatches'),
   createBatchId: newBatchId,
   formatBatchMessage: (artifact, threads, batchId, note) =>
     buildBatchMessage(artifact, threads, batchId, note, activeAllThreads),
@@ -102,7 +121,7 @@ export function sendThreads(
 
 /**
  * Retries a failed comment send operation without re-enqueueing when Phase 1 already succeeded,
- * and reusing the original `requestId` / `batchId` when Phase 1 failed on the same target session.
+ * keeping the request id on the same target even when a rejected batch needs a new id.
  */
 export function retrySendOperation(
   operation: CommentSendOperation,
