@@ -1058,6 +1058,27 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(vault.puts).toBe(after)
   })
 
+  it('keeps quick reply chosen while pulling a legacy send setting', async () => {
+    const { device, cloud, vault } = setup()
+    const key = 'general.runningSend'
+    const choice = key + '.choice'
+    const a = await device('dev_a', { general: { runningSend: 'queue' } })
+    await a.sync()
+    await cloud('general', (fields) => ({
+      ...fields,
+      [key]: { ...written('steer'), lamport: fields[choice]!.lamport + 1 },
+    }))
+    vault.beforeGet = () => a.set(key, 'quickReply')
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    const fields = await cloud('general')
+    expect(fields[key]?.value).toBe('steer')
+    expect(fields[choice]?.value).toBe('quickReply')
+    const puts = vault.puts
+    await a.sync()
+    expect(vault.puts).toBe(puts)
+  })
+
   it('takes a switch of the winning clock even when neither stored value changes', async () => {
     const { device, cloud, vault } = setup()
     const key = 'general.runningSend'

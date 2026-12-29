@@ -4731,6 +4731,14 @@ export class ConfigSyncManager {
     for (const key of Object.keys(batch.settings)) {
       const was = checksumOf(first.exported.settings[key])
       if (checksumOf(before.exported.settings[key]) === was) continue
+      // Choosing quick reply removes the legacy parent. That disappearance is a local edit.
+      if (
+        key === 'general.runningSend' &&
+        before.exported.settings['general.runningSend.choice'] === 'quickReply'
+      ) {
+        delete batch.settings[key]
+        continue
+      }
       const current = this.ownSetting(state, before, key)
       if (current === undefined) continue
       delete batch.settings[key]
