@@ -279,6 +279,27 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it.each([
+    new AccountServiceError('account_disabled', 'Disabled', 403),
+    new AccountServiceError('signed_out', 'Signed out', 401),
+  ])('blocks the rejected access after $code even if the next renewal fails', async (error) => {
+    const t = tokens({ relayTokens: true })
+    t.current.mockResolvedValue({ token: 'old', expiresAt: 2 * HOUR })
+    t.exchange
+      .mockResolvedValueOnce({ token: 'first', expiresAt: HOUR })
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(new AccountServiceError('unavailable', 'Service unavailable', 503))
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(HOUR - RELAY_TOKEN_RENEW_MS + 60_000)
+    expect(t.sent.at(-1)).toEqual([null, null])
+    expect(t.current).toHaveBeenLastCalledWith('old')
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.current.mockResolvedValue({ token: 'new', expiresAt: 2 * HOUR })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(t.sent.at(-1)).toEqual(['new', null])
+    t.token.stop()
+  })
+
   it('clears the previous account on a direct switch and ignores its late exchange', async () => {
     let account = 'a'
     const send = vi.fn()

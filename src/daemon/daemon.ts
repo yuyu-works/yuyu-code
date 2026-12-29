@@ -1069,6 +1069,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         failureText: () => '',
         // The daemon has no switch for Kettu's services.
         cloud: () => true,
+        relayAccessRejected: (access) => relayToken?.rejectAccess(access),
         changed: () => {
           relayToken?.update()
           hosts?.accountChanged()
@@ -1380,7 +1381,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       relayToken = new RelayToken({
         current: (refused) => signed.currentToken(refused, 'relay'),
         ...mainRelay.exchanges(signed),
-        signedIn: accountId,
+        signedIn: () => (accountId() ? signed.relayLogin() : null),
         needed: () => true,
         send: (...args) => running.setToken(...args),
       })

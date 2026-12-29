@@ -43,6 +43,7 @@ function service() {
 describe("the Kettu account with Kettu's services off", () => {
   let dir: string
   let file: string
+  const rejected = vi.fn()
   let cloud: boolean
   let fetch: ReturnType<typeof service>
   let openBrowser: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>
@@ -67,6 +68,7 @@ describe("the Kettu account with Kettu's services off", () => {
       failureText: () => 'Failed',
       cloud: () => cloud,
       changed: () => {},
+      relayAccessRejected: rejected,
       log: silent,
     })
 
@@ -109,6 +111,21 @@ describe("the Kettu account with Kettu's services off", () => {
     fetch.mockResolvedValueOnce(Response.json({ error: 'invalid_token' }, { status: 401 }))
     await expect(account.currentToken('access-1', 'relay')).rejects.toMatchObject({ status: 401 })
     expect(account.status().state).toBe('signed-in')
+  })
+
+  it.each([401, 408, 429, 503])('applies final /me refusals to relay access (%s)', async (status) => {
+    const account = await signedIn()
+    rejected.mockClear()
+    fetch.mockResolvedValueOnce(Response.json({ error: 'signed_out' }, { status }))
+    await account.check()
+    if (status === 401) {
+      expect(rejected).toHaveBeenCalledWith('access-1')
+      fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+      await expect(account.currentToken(null, 'relay')).resolves.toBeNull()
+    } else {
+      expect(rejected).not.toHaveBeenCalled()
+      expect((await account.currentToken(null, 'relay'))?.token).toBe('access-1')
+    }
   })
 
   it('never retries a late relay refusal with another account', async () => {

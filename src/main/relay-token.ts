@@ -198,6 +198,7 @@ export class RelayToken {
   private access: string | null = null
   /** An in-flight renewal may return the very same credential a relay just refused. */
   private refusedAccess: string | undefined
+  private deniedAccess: string | undefined
   private readonly refused = new RelayRefusals()
   private renewAt: RelayDeadline | null = null
   /** Whether the pending timer is retrying a refusal. */
@@ -247,6 +248,7 @@ export class RelayToken {
     this.relay = null
     this.access = null
     this.refusedAccess = undefined
+    this.deniedAccess = undefined
     this.refused.clear()
     this.cooldownUntil = 0
     this.lastUnauthorizedAt = -Infinity
@@ -384,6 +386,23 @@ export class RelayToken {
     void this.read(false, true)
   }
 
+  /** A final account refusal also invalidates any pending exchange for this login. */
+  rejectAccess(token: string): void {
+    if (!this.active()) return
+    this.epoch++
+    this.reading = null
+    this.deny(token)
+    this.schedule(Math.max(RETRY_MS, this.rateLimitedUntil - performance.now()))
+  }
+
+  private deny(token?: string): void {
+    this.deniedAccess = token ?? this.access ?? this.refusedAccess
+    this.refusedAccess = this.deniedAccess
+    this.suspended = false
+    this.relay = this.ordinary = this.ordinaryDue = null
+    this.send(null)
+  }
+
   stop(): void {
     this.stopped = true
     this.reset()
@@ -442,6 +461,7 @@ export class RelayToken {
         return null
       })
       if (!isCurrent()) return
+      if (access && access.token === this.deniedAccess) access = null
       // A push access renewal can be due before another exchange is allowed.
       const cooldown = this.cooldownUntil - performance.now()
       if (!rejected && cooldown > 0) {
@@ -461,7 +481,7 @@ export class RelayToken {
         if (recovering) {
           this.access = null
           this.options.send(null, null, undefined, undefined, false, undefined, true)
-        } else this.send(null)
+        } else this.deny(attempted)
       }
       const recovered = async (): Promise<void> => {
         access = await this.options.current()
@@ -564,12 +584,8 @@ export class RelayToken {
       }
       this.reading = null
       if (rejected) {
-        this.relay = this.ordinary = null
-        this.ordinaryDue = null
-        if (this.access || this.suspended) {
-          this.suspended = false
-          this.send(null)
-        }
+        if (!this.deniedAccess || this.access || this.suspended)
+          this.deny(this.suspended ? this.refusedAccess : access?.token)
         return this.schedule(Math.max(RETRY_MS, this.rateLimitedUntil - performance.now()))
       }
       const now = this.now()
@@ -580,6 +596,7 @@ export class RelayToken {
         if (changed) this.send(this.access)
         return this.schedule(RETRY_MS, refused)
       }
+      this.deniedAccess = undefined
       if (this.refusedAccess !== access.token) this.refusedAccess = undefined
       this.send(access.token)
       const deadline = this.relay?.token ? this.relay.deadline : null
@@ -601,7 +618,7 @@ export class RelayToken {
   }
 
   private send(access: string | null): void {
-    if (this.suspended) return
+    if (this.suspended || (access && access === this.deniedAccess)) return
     const relay = this.relay
     // A refused access token still identifies the account for other nodes and push.
     const standalone = !this.ordinary && !relay?.token && !Object.keys(relay?.nodeTokens ?? {}).length

@@ -280,7 +280,8 @@ export class AccountNetworkError extends Error {
 export function isRelaySignInError(error: unknown): boolean {
   if (!(error instanceof AccountServiceError)) return false
   if (error.status === 401) return true
-  if (error.status < 400 || error.status >= 500 || error.status === 429) return false
+  if (error.status < 400 || error.status >= 500 || error.status === 429 || error.status === 408)
+    return false
   return (
     error.code === 'signed_out' || error.code === 'invalid_token' || isRevokedRefreshError(error)
   )
@@ -1120,7 +1121,8 @@ export function isTransientRefreshError(error: unknown): boolean {
  */
 export function isRevokedRefreshError(error: unknown): error is AccountServiceError {
   if (!(error instanceof AccountServiceError)) return false
-  if (error.status < 400 || error.status >= 500) return false
+  if (error.status < 400 || error.status >= 500 || error.status === 408 || error.status === 429)
+    return false
   return error.code === 'invalid_grant' || error.code === 'account_disabled'
 }
 

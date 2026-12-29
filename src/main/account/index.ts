@@ -106,6 +106,7 @@ export interface AccountOptions {
   cloud: () => boolean
   changed: (status: AccountStatus) => void
   daemonLoginChanged?: () => void
+  relayAccessRejected?: (access: string) => void
   log: Logger
   timeoutMs?: number
   now?: () => number
@@ -274,6 +275,12 @@ export class Account {
   private checkSequence = 0
   /** Changes whenever the stored sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
+  private rejectedRelayAccess?: string
+
+  /** Distinguish replacing a login from rotating access for the same login. */
+  relayLogin(): string | null {
+    return this.stored ? `${this.stored.profile.id}:${this.generation}` : null
+  }
   private daemonInvalidations = 0
   /** Sign-ins ended here; a request sent before the last one gets no token of a later sign-in. */
   private endedSignIns = 0
@@ -751,7 +758,9 @@ export class Account {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const generation = this.generation
     try {
-      const token = await this.accessToken(refused ?? null)
+      const blocked = consumer === 'relay' ? this.rejectedRelayAccess : undefined
+      const token = await this.accessToken(blocked ?? refused ?? null)
+      if (consumer === 'relay' && token === this.rejectedRelayAccess) return null
       const access = this.access
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
@@ -773,6 +782,7 @@ export class Account {
     const result = await this.withAccessToken(
       (token) => {
         if (generation !== this.generation) throw new NotSignedIn()
+        if (token === this.rejectedRelayAccess) throw new NotSignedIn()
         attempted = token
         return this.options.api.relayToken(token, rd)
       },
@@ -782,7 +792,11 @@ export class Account {
           error instanceof AccountServiceError &&
           error.status === 401 &&
           error.code === 'invalid_token'
-        if (isRelaySignInError(error)) invalidate?.(retry && !retried, attempted)
+        if (isRelaySignInError(error)) {
+          if ((!retry || retried) && attempted === this.access?.token)
+            this.rejectedRelayAccess = attempted
+          invalidate?.(retry && !retried, attempted)
+        }
         retried = true
         return retry
       },
@@ -966,6 +980,7 @@ export class Account {
           return
         }
         this.generation++
+        this.rejectedRelayAccess = undefined
         this.stored = stored
         this.lastPersistedToken = stored?.token ?? null
         this.clearPendingPersist()
@@ -1192,6 +1207,7 @@ export class Account {
         return null
       }
       this.generation++
+      this.rejectedRelayAccess = undefined
       this.stored = stored
       this.lastPersistedToken = stored.token
       this.clearPendingPersist()
@@ -1409,12 +1425,32 @@ export class Account {
 
   /** Runs `call` with an access token, refreshing it once more if the service refused it. */
   private async withToken<T>(call: (token: string) => Promise<T>): Promise<T> {
-    const token = await this.accessToken(null)
+    const generation = this.generation
+    let token = await this.accessToken(null)
     try {
-      return await call(token)
+      try {
+        return await call(token)
+      } catch (error) {
+        if (
+          generation !== this.generation ||
+          !(error instanceof AccountServiceError) ||
+          error.status !== 401 ||
+          error.code !== 'invalid_token'
+        ) throw error
+        token = await this.accessToken(token)
+        if (generation !== this.generation) throw new NotSignedIn()
+        return await call(token)
+      }
     } catch (error) {
-      if (!(error instanceof AccountServiceError) || error.code !== 'invalid_token') throw error
-      return call(await this.accessToken(token))
+      if (
+        generation === this.generation &&
+        this.access?.token === token &&
+        isRelaySignInError(error)
+      ) {
+        this.rejectedRelayAccess = token
+        this.options.relayAccessRejected?.(token)
+      }
+      throw error
     }
   }
 
@@ -1958,6 +1994,7 @@ export class Account {
     this.resetClientNameSync()
     if (!this.stored && this.signedOut.reason === reason && this.signedOut.failure === null) return
     this.generation++
+    this.rejectedRelayAccess = undefined
     this.endedSignIns++
     this.stored = null
     // The next sign-in must not join a refresh of this one.

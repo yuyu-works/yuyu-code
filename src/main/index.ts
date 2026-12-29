@@ -2144,6 +2144,7 @@ async function start(): Promise<void> {
   const account = await Account.load({
     file: accountFile(userDataPath),
     daemonLoginChanged: () => remoteHostRef?.accountChanged(),
+    relayAccessRejected: (access) => relayToken.rejectAccess(access),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
     clientInfo: async () => {
@@ -2237,7 +2238,7 @@ async function start(): Promise<void> {
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused, 'relay'),
     ...mainRelay.exchanges(account),
-    signedIn: () => (signedIn() ? activeAccountId() : null),
+    signedIn: () => (accountInUse() ? account.relayLogin() : null),
     needed: () =>
       settings.get().remote.enabled ||
       remoteHost.pairingHosts ||
