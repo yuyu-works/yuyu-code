@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createServer } from 'node:net'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { loopbackFetch } from '../network'
@@ -7,6 +6,7 @@ import { processControl } from '../process-tree'
 import {
   amountLimit,
   balance,
+  freePort,
   number,
   object,
   time,
@@ -44,21 +44,6 @@ export function parseKiloProfile(value: unknown): VendorUsage | null {
   return { limits, balances }
 }
 
-async function freePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const address = server.address()
-  if (!address || typeof address === 'string') throw new Error(t('usageRead.kilo.noPort'))
-  const { port } = address
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  )
-  return port
-}
-
 /** A final answer, unlike a failed connection while the server is still starting. */
 class ProfileRefused extends Error {}
 
@@ -90,7 +75,7 @@ export async function readKiloProfile(
   env: NodeJS.ProcessEnv,
   options: ReadKiloProfileOptions = {},
 ): Promise<VendorUsage | null> {
-  const port = await (options.pickPort ?? freePort)()
+  const port = await (options.pickPort?.() ?? freePort(t('usageRead.kilo.noPort')))
   const {
     file,
     args: spawnArgs,
