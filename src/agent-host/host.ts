@@ -1992,28 +1992,20 @@ export class AgentHost {
           this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-        deliverInboxAnswer: (id, prompt, event, portId, device) => {
-          if (event.kind !== 'inbox_answer')
-            return this.sessions.deliverInboxAnswer(id, prompt, event, portId, device)
-          const madeAt = this.agentInbox.answerMadeAt(event.inboxId)
-          const done = this.agentInbox.get(event.inboxId)?.done
+        deliverInboxAnswer: (id, prompt, event, portId, device, opts) => {
+          const inboxId = event.kind === 'inbox_answer' ? event.inboxId : undefined
+          const madeAt = inboxId ? this.agentInbox.answerMadeAt(inboxId) : undefined
+          const done = inboxId ? this.agentInbox.get(inboxId)?.done : undefined
           return this.sessions.deliverInboxAnswer(
             id,
             prompt,
-            done ? { ...event, answeredAt: done.at } : event,
+            done && event.kind === 'inbox_answer' ? { ...event, answeredAt: done.at } : event,
             portId,
             device,
             madeAt,
+            opts,
           )
         },
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        deliverInboxAnswer: (id, prompt, event, portId, device) =>
-          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device),
-=======
-        deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
-          this.sessions.deliverInboxAnswer(id, prompt, event, portId, device, opts),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         isMarkedUnread: (id) => this.sessions.isMarkedUnread(id),
         markUnread: (id, unread, byUser) => this.sessions.markUnread(id, unread, byUser),
         senderOf: (id) => this.sessions.decisions.senderOf(id),
@@ -4792,12 +4784,8 @@ export class AgentHost {
         turnStarted: (sessionId) => void this.workflowSuggestions.turnStarted(sessionId),
       },
       agentInbox: {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         isUnattendedInboxSession,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
         get: (id) => this.agentInbox.get(id),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         hasTurnItem: (sessionId, turnId, kinds) =>
           this.agentInbox.hasTurnItem(sessionId, turnId, kinds),
         add: (input) => {
@@ -7391,224 +7379,6 @@ export class AgentHost {
     await this.agents.openCodeSkillsChanged()
   }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  /**
-   * The Marketplace entry a workflow names a tool by, as its card shows it: a Kettu Marketplace
-   * listing, an MCP Registry server or a skill of the catalog; null when there is none.
-   */
-  private async marketTool(kind: 'mcp' | 'skill', ref: string): Promise<SuggestedTool | null> {
-    const listing = listingIdOf(ref)
-    if (kind === 'mcp') {
-      let server: CatalogServer | null
-      if (listing) {
-        const found = await this.marketCommunity.listing(listing)
-        server =
-          found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
-      } else {
-        server = (await this.marketCatalog.search(ref)).items.find((s) => s.id === ref) ?? null
-      }
-      if (!server) return null
-      const setup =
-        server.spec.type === 'http' && server.spec.oauth
-          ? 'sign-in'
-          : specInputs(server.spec).some((input) => input.required)
-            ? 'keys'
-            : 'none'
-      return {
-        kind,
-        ref,
-        title: server.title,
-        description: server.description || null,
-        server,
-        skill: null,
-        setup,
-      }
-    }
-    if (listing) {
-      const found = await this.marketCommunity.listing(listing)
-      if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
-      return {
-        kind,
-        ref,
-        title: found.listing.name,
-        description: found.listing.description || null,
-        server: null,
-        skill: { kind: 'kettu', id: listing },
-        setup: 'none',
-      }
-    }
-    const skill = (await this.marketSkills.skills()).catalog.find((s) => s.id === ref)
-    if (!skill) return null
-    return {
-      kind,
-      ref,
-      title: skill.name,
-      description: skill.description || null,
-      server: null,
-      skill: { kind: 'catalog', id: ref },
-      setup: 'none',
-    }
-  }
-
-  /**
-   * Installs a tool a workflow card's Start names, for every agent as the Marketplace installs by
-   * default, or turns on the one Kettu keeps off. The change is an edit of the list its owner
-   * holds, so it never writes over another install made meanwhile.
-   */
-  private async installMarketTool(tool: SuggestedTool): Promise<void> {
-    const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
-    if (tool.kind === 'skill') {
-      const own = keptTool(marketplace.skills, tool.ref)
-      if (own?.on) return
-      let entry: MarketSkill
-      if (own) {
-        entry = { ...own, on: true }
-      } else {
-        if (!tool.skill) throw notFound(t('workflow.toolGone', { name: tool.title }))
-        entry = { ...(await this.marketSkills.add(tool.skill)), agents: 'all', on: true }
-      }
-      await this.settingsCall({
-        kind: 'change',
-        patch: { marketplace: { skillsEdit: { put: [entry] } } },
-      })
-      return
-    }
-    const own = keptTool(marketplace.mcp, tool.ref)
-    if (own?.on) return
-    let entry: MarketServer
-    if (own) {
-      entry = { ...own, on: true }
-    } else {
-      const server = tool.server
-      if (!server) throw notFound(t('workflow.toolGone', { name: tool.title }))
-      const kettu = listingIdOf(server.id) !== null
-      entry = {
-        id: server.id,
-        name: serverName(kettu ? server.title : server.id, marketplace.mcp),
-        title: server.title,
-        source: kettu ? 'kettu' : 'registry',
-        version: server.version,
-        spec: server.spec,
-        agents: 'all',
-        on: true,
-      }
-    }
-    await this.settingsCall({
-      kind: 'change',
-      patch: { marketplace: { mcpEdit: { put: [entry] } } },
-    })
-  }
-
-=======
-  /**
-   * The Marketplace entry a workflow names a tool by, as its card shows it: a Kettu Marketplace
-   * listing, an MCP Registry server or a skill of the catalog; null when there is none.
-   */
-  private async marketTool(kind: 'mcp' | 'skill', ref: string): Promise<SuggestedTool | null> {
-    const listing = listingIdOf(ref)
-    if (kind === 'mcp') {
-      let server: CatalogServer | null
-      if (listing) {
-        const found = await this.marketCommunity.listing(listing)
-        server =
-          found.state === 'listed' && found.listing.kind === 'mcp-server' ? found.server : null
-      } else {
-        server = (await this.marketCatalog.search(ref)).items.find((s) => s.id === ref) ?? null
-      }
-      if (!server) return null
-      const setup =
-        server.spec.type === 'http' && server.spec.oauth
-          ? 'sign-in'
-          : specInputs(server.spec).some((input) => input.required)
-            ? 'keys'
-            : 'none'
-      return {
-        kind,
-        ref,
-        title: server.title,
-        description: server.description || null,
-        server,
-        skill: null,
-        setup,
-      }
-    }
-    if (listing) {
-      const found = await this.marketCommunity.listing(listing)
-      if (found.state !== 'listed' || found.listing.kind !== 'skill') return null
-      return {
-        kind,
-        ref,
-        title: found.listing.name,
-        description: found.listing.description || null,
-        server: null,
-        skill: { kind: 'kettu', id: listing },
-        setup: 'none',
-      }
-    }
-    const skill = (await this.marketSkills.skills()).catalog.find((s) => s.id === ref)
-    if (!skill) return null
-    return {
-      kind,
-      ref,
-      title: skill.name,
-      description: skill.description || null,
-      server: null,
-      skill: { kind: 'catalog', id: ref },
-      setup: 'none',
-    }
-  }
-
-  /**
-   * Installs a tool a workflow card's Start names, for every agent as the Marketplace installs by
-   * default, or turns on the one Kettu keeps off. The change is an edit of the list its owner
-   * holds, so it never writes over another install made meanwhile.
-   */
-  private async installMarketTool(tool: SuggestedTool): Promise<void> {
-    const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
-    if (tool.kind === 'skill') {
-      const own = keptTool(marketplace.skills, tool.ref)
-      if (own?.on) return
-      let entry: MarketSkill
-      if (own) {
-        entry = { ...own, on: true }
-      } else {
-        if (!tool.skill) throw notFound(t('workflow.toolGone', { name: tool.title }))
-        entry = { ...(await this.marketSkills.add(tool.skill)), agents: 'all', on: true }
-      }
-      await this.settingsCall({
-        kind: 'change',
-        patch: { marketplace: { skillsEdit: { put: [entry] } } },
-      })
-      return
-    }
-    const own = keptTool(marketplace.mcp, tool.ref)
-    if (own?.on) return
-    let entry: MarketServer
-    if (own) {
-      entry = { ...own, on: true }
-    } else {
-      const server = tool.server
-      if (!server) throw notFound(t('workflow.toolGone', { name: tool.title }))
-      const kettu = listingIdOf(server.id) !== null
-      entry = {
-        id: server.id,
-        name: serverName(kettu ? server.title : server.id, marketplace.mcp, server.title),
-        title: server.title,
-        source: kettu ? 'kettu' : 'registry',
-        version: server.version,
-        spec: server.spec,
-        agents: 'all',
-        on: true,
-      }
-    }
-    await this.settingsCall({
-      kind: 'change',
-      patch: { marketplace: { mcpEdit: { put: [entry] } } },
-    })
-  }
-
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** Makes a Marketplace API call through main or the daemon, which hold the access token. */
   private marketCall<K extends MarketCall['kind']>(
     call: Extract<MarketCall, { kind: K }>,
@@ -12250,12 +12020,10 @@ export class AgentHost {
 
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const writableId = (id: string): string => {
       sessions.assertUserWritable(id)
       return id
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
+    }
     const sendRpcDeps: SessionSendRpcDeps = {
       sessions,
       shareSurfaces: (id, content) => this.shareSurfaces(id, content),
@@ -12263,7 +12031,6 @@ export class AgentHost {
       fromDevice,
       isCommentBatchStopped: (batchId) => artifacts.isCommentBatchStopped(batchId),
       noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     }
     return {
       'agents.list': () => {
@@ -13066,29 +12833,8 @@ export class AgentHost {
         sessions.show(sessionIds, portId, focused, opened)
         for (const id of opened ?? []) this.inboxController.onSessionSeen(id)
       },
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        const send = () =>
-          sessions.prompt(sessionId, content, portId, fromDevice(device), language, 'user')
-        const run = () => this.userSends.run(sessionId, send)
-        return sessions.sends.onceVoid(sessionId, requestId, run)
-      },
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        const send = () => sessions.prompt(sessionId, content, portId, fromDevice(device), language)
-        const run = () => this.userSends.run(sessionId, send)
-        return sessions.sends.onceVoid(sessionId, requestId, run)
-      },
-=======
       'sessions.prompt': (params, ctx) => runSessionPromptRpc(sendRpcDeps, params, ctx),
       'sessions.send': (params, ctx) => runSessionSendRpc(sendRpcDeps, params, ctx),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -13222,27 +12968,7 @@ export class AgentHost {
           return worktree
         })
       },
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      'sessions.switchAgent': async ({ requestId, ...params }, { portId, device }) => {
-        sessions.assertUserWritable(params.sessionId)
-        this.shareSurfaces(params.sessionId, params.content)
-        const send = () => sessions.switchAgent(params, portId, fromDevice(device), 'user')
-        const run = () => this.userSends.run(params.sessionId, send)
-        await sessions.sends.onceVoid(params.sessionId, requestId, run)
-        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
-      },
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      'sessions.switchAgent': async ({ requestId, ...params }, { portId, device }) => {
-        sessions.assertUserWritable(params.sessionId)
-        this.shareSurfaces(params.sessionId, params.content)
-        const send = () => sessions.switchAgent(params, portId, fromDevice(device))
-        const run = () => this.userSends.run(params.sessionId, send)
-        await sessions.sends.onceVoid(params.sessionId, requestId, run)
-        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
-      },
-=======
       'sessions.switchAgent': (params, ctx) => runSessionSwitchAgentRpc(sendRpcDeps, params, ctx),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
@@ -13362,7 +13088,6 @@ export class AgentHost {
           { sessions, dispatcher: this.dispatcher, bots: this.bots },
           sessionId,
           cascade !== false,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         )
         if (routineAccessRevoked && sessions.botRefOf(sessionId)?.sourceKind === 'routine') {
           sessions.dismissInterrupted(sessionId)
@@ -13370,23 +13095,14 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        ),
-      'sessions.toolArchive': ({ sessionId, subSessions }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true),
-=======
-        ),
-      'sessions.toolArchive': ({ sessionId, subSessions, summary }) =>
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused, summary }) =>
         summary
           ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
-              sessions.archiveFromTool(sessionId, subSessions ?? true, {
+              sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused, {
                 autoArchive: { inboxItemId },
               }),
             )
-          : sessions.archiveFromTool(sessionId, subSessions ?? true),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+          : sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) =>
         renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
@@ -13449,67 +13165,7 @@ export class AgentHost {
         }),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      'sessions.queue': (
-        { sessionId, content, comments, commentBatch, language, requestId },
-        { portId, device },
-      ) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        const queueOptions = {
-          ...(language !== undefined ? { language } : {}),
-          ...(requestId !== undefined ? { requestId } : {}),
-          ...(commentBatch !== undefined ? { commentBatch } : {}),
-          source: 'user' as const,
-        }
-        sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () => {
-          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
-            return Promise.resolve({ itemId: null })
-          }
-          return sessions.queue(
-            sessionId,
-            content,
-            portId,
-            fromDevice(device),
-            comments,
-            queueOptions,
-          )
-        })
-      },
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      'sessions.queue': (
-        { sessionId, content, comments, commentBatch, language, requestId },
-        { portId, device },
-      ) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        const queueOptions =
-          language !== undefined || requestId !== undefined || commentBatch !== undefined
-            ? {
-                ...(language !== undefined ? { language } : {}),
-                ...(requestId !== undefined ? { requestId } : {}),
-                ...(commentBatch !== undefined ? { commentBatch } : {}),
-              }
-            : undefined
-        sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () => {
-          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
-            return Promise.resolve({ itemId: null })
-          }
-          return sessions.queue(
-            sessionId,
-            content,
-            portId,
-            fromDevice(device),
-            comments,
-            queueOptions,
-          )
-        })
-      },
-=======
       'sessions.queue': (params, ctx) => runSessionQueueRpc(sendRpcDeps, params, ctx),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         return this.terminalRuns.command(params, portId, device)

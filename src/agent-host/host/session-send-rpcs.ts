@@ -25,7 +25,7 @@ export function runSessionPromptRpc(
   sessions.dropUnreadMark(sessionId)
   const send = () =>
     sessions.sendWithOptionalUnarchive(sessionId, unarchive, () =>
-      sessions.prompt(sessionId, content, portId, deps.fromDevice(device), language),
+      sessions.prompt(sessionId, content, portId, deps.fromDevice(device), language, 'user'),
     )
   return sessions.sends.onceVoid(sessionId, requestId, () => deps.runUserSend(sessionId, send))
 }
@@ -39,13 +39,11 @@ export function runSessionSendRpc(
   sessions.assertUserWritable(sessionId)
   deps.shareSurfaces(sessionId, content)
   sessions.dropUnreadMark(sessionId)
-  const queueOptions =
-    language !== undefined || requestId !== undefined
-      ? {
-          ...(language !== undefined ? { language } : {}),
-          ...(requestId !== undefined ? { requestId } : {}),
-        }
-      : undefined
+  const queueOptions = {
+    ...(language !== undefined ? { language } : {}),
+    ...(requestId !== undefined ? { requestId } : {}),
+    source: 'user' as const,
+  }
   return deps.runUserSend(sessionId, () =>
     sessions.sendWithOptionalUnarchive(sessionId, unarchive, () =>
       sessions.queue(sessionId, content, portId, deps.fromDevice(device), undefined, queueOptions),
@@ -69,14 +67,12 @@ export function runSessionQueueRpc(
   const { sessions } = deps
   sessions.assertUserWritable(sessionId)
   deps.shareSurfaces(sessionId, content)
-  const queueOptions =
-    language !== undefined || requestId !== undefined || commentBatch !== undefined
-      ? {
-          ...(language !== undefined ? { language } : {}),
-          ...(requestId !== undefined ? { requestId } : {}),
-          ...(commentBatch !== undefined ? { commentBatch } : {}),
-        }
-      : undefined
+  const queueOptions = {
+    ...(language !== undefined ? { language } : {}),
+    ...(requestId !== undefined ? { requestId } : {}),
+    ...(commentBatch !== undefined ? { commentBatch } : {}),
+    source: 'user' as const,
+  }
   sessions.dropUnreadMark(sessionId)
   return deps.runUserSend(sessionId, () => {
     if (commentBatch && deps.isCommentBatchStopped(commentBatch.batchId)) {
@@ -100,7 +96,7 @@ export async function runSessionSwitchAgentRpc(
     sessions.sendWithOptionalUnarchive(
       params.sessionId,
       unarchive,
-      () => sessions.switchAgent(params, portId, deps.fromDevice(device)),
+      () => sessions.switchAgent(params, portId, deps.fromDevice(device), 'user'),
       { skipAgentEnabledCheck: true },
     )
   await sessions.sends.onceVoid(params.sessionId, requestId, () =>
