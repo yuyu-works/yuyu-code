@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  access,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1197,6 +1207,108 @@ describe('saved jobs that cannot be read', () => {
         request: { prompt: 'unread', count: 1 },
       }),
     ).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('deletes no orphan input directories when jobs.json cannot be opened', async () => {
+    const env = await setup()
+    const file = path.join(env.dir, 'jobs.json')
+    await rm(file, { force: true })
+    await mkdir(file)
+
+    const orphanDir = path.join(env.dir, 'inputs', 'job_orphan_unreadable01')
+    await mkdir(orphanDir, { recursive: true })
+    await writeFile(path.join(orphanDir, 'ref-0.png'), SAMPLE_IMAGE.data)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+
+    await expect(access(path.join(orphanDir, 'ref-0.png'))).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['cut short', '{"version":1,"jobs":[{"job":"job_01'],
+    ['of another shape', JSON.stringify({ version: 1, jobs: [{ job: 'job_0123456789' }] })],
+  ])('deletes no orphan input directories when jobs.json is %s', async (_name, text) => {
+    const env = await setup()
+    await writeFile(path.join(env.dir, 'jobs.json'), text)
+
+    const orphanDir = path.join(env.dir, 'inputs', 'job_orphan_damaged00001')
+    await mkdir(orphanDir, { recursive: true })
+    await writeFile(path.join(orphanDir, 'ref-0.png'), SAMPLE_IMAGE.data)
+
+    const jobs = new PluginJobs(env.makeDeps())
+    activeInstances.push(jobs)
+    await jobs.recover()
+
+    await expect(access(path.join(orphanDir, 'ref-0.png'))).resolves.toBeUndefined()
+  })
+
+  it('removes orphan input dirs on recovery while keeping live jobs and symlinks', async () => {
+    const env = await setup()
+    const submitted = await env.jobs.submit(env.actionCtx('live-with-ref'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'edit',
+      request: { prompt: 'keep my ref' },
+      refs: ['pm_ref00000001'],
+    })
+    await env.jobs.flush()
+    env.jobs.stop()
+
+    const inputsRoot = path.join(env.dir, 'inputs')
+    const liveRef = path.join(inputsRoot, submitted.job, 'ref-0.png')
+    await expect(access(liveRef)).resolves.toBeUndefined()
+
+    const orphanDir = path.join(inputsRoot, 'job_orphan_crash000001')
+    await mkdir(orphanDir, { recursive: true })
+    await writeFile(path.join(orphanDir, 'ref-0.png'), SAMPLE_IMAGE.data)
+
+    const unrelatedDir = path.join(inputsRoot, 'notes')
+    await mkdir(unrelatedDir, { recursive: true })
+    await writeFile(path.join(unrelatedDir, 'keep.txt'), 'keep')
+
+    const externalTarget = path.join(env.dir, 'external-dir')
+    await mkdir(externalTarget, { recursive: true })
+    await writeFile(path.join(externalTarget, 'keep.txt'), 'keep')
+    const linkedJobDir = path.join(inputsRoot, 'job_symlinked000000001')
+    await symlink(externalTarget, linkedJobDir)
+
+    const restarted = new PluginJobs(env.makeDeps())
+    activeInstances.push(restarted)
+    await restarted.recover()
+
+    await expect(access(orphanDir)).rejects.toThrow()
+    await expect(access(liveRef)).resolves.toBeUndefined()
+    await expect(access(path.join(unrelatedDir, 'keep.txt'))).resolves.toBeUndefined()
+    expect((await lstat(linkedJobDir)).isSymbolicLink()).toBe(true)
+    await expect(access(path.join(externalTarget, 'keep.txt'))).resolves.toBeUndefined()
+  })
+
+  it('cleans orphan input dirs without jobs.json and skips a symlinked inputs root', async () => {
+    const env = await setup()
+    await rm(path.join(env.dir, 'jobs.json'), { force: true })
+    const orphanDir = path.join(env.dir, 'inputs', 'job_first_crash0000001')
+    await mkdir(orphanDir, { recursive: true })
+    await writeFile(path.join(orphanDir, 'ref-0.png'), SAMPLE_IMAGE.data)
+
+    const fresh = new PluginJobs(env.makeDeps())
+    activeInstances.push(fresh)
+    await fresh.recover()
+    await expect(access(orphanDir)).rejects.toThrow()
+
+    // If inputs itself is a symlink, never traverse or delete inside its target.
+    const outside = path.join(env.dir, 'outside-inputs')
+    const outsideJob = path.join(outside, 'job_outside00000000001')
+    await mkdir(outsideJob, { recursive: true })
+    await writeFile(path.join(outsideJob, 'ref-0.png'), SAMPLE_IMAGE.data)
+    await rm(path.join(env.dir, 'inputs'), { recursive: true, force: true })
+    await symlink(outside, path.join(env.dir, 'inputs'))
+
+    const second = new PluginJobs(env.makeDeps())
+    activeInstances.push(second)
+    await second.recover()
+    await expect(access(path.join(outsideJob, 'ref-0.png'))).resolves.toBeUndefined()
   })
 })
 

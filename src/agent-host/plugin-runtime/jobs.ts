@@ -3,7 +3,7 @@
 // crash/restart recovery without duplicate billing.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { AttachmentBytes, HostEvent } from '@shared/agent-host'
 import { PluginCallError } from '@shared/plugin-host'
@@ -32,6 +32,13 @@ import { hasPermission, type PluginSource } from '@shared/plugins'
 import { toArrayBuffer } from '../attachments'
 import { corruptName, renameWithRetry } from '../storage'
 import type { PluginCallContext } from './call'
+import {
+  cleanupOrphanJobInputs,
+  JOB_ID_RE,
+  readJsonSafe,
+  removeLeftover,
+  writeAtomic,
+} from './job-inputs'
 import type { MediaOrigin } from './media'
 
 export interface JobPluginOwner {
@@ -221,7 +228,6 @@ interface PendingUrlEntry {
 
 type PendingUrlsStore = Record<string, Record<string, PendingUrlEntry>>
 
-const JOB_ID_RE = /^job_[A-Za-z0-9_-]{8,64}$/
 const COLLECTION_RE = /^[a-z][a-z0-9-]{0,31}$/
 const PROFILE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
 const OP_ID_RE = /^[a-z][a-z0-9-]{0,31}$/
@@ -261,39 +267,6 @@ function extForMime(mime: ProcessedImage['mime']): string {
   if (mime === 'image/jpeg') return 'jpg'
   if (mime === 'image/webp') return 'webp'
   return 'png'
-}
-
-/** Flushes before the rename, so that a file in place is a whole one. Only the user can read it. */
-async function writeAtomic(filePath: string, data: string | Uint8Array): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${randomBytes(6).toString('hex')}.tmp`
-  try {
-    const file = await open(tmp, 'w', 0o600)
-    try {
-      await file.writeFile(data)
-      await file.sync()
-    } finally {
-      await file.close()
-    }
-    await renameWithRetry(tmp, filePath)
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw error
-  }
-}
-
-/** One that cannot be removed now is tried again at the next start. */
-async function removeLeftover(file: string): Promise<void> {
-  await rm(file, { force: true }).catch(() => {})
-}
-
-async function readJsonSafe<T>(filePath: string): Promise<T | null> {
-  try {
-    const raw = await readFile(filePath, 'utf8')
-    return JSON.parse(raw) as T
-  } catch {
-    return null
-  }
 }
 
 function isStoredJob(value: unknown): value is StoredJob {
@@ -342,6 +315,7 @@ export class PluginJobs {
   private readonly submitTails = new Map<string, Promise<void>>()
   private readonly retryTails = new Map<string, Promise<void>>()
   private persistChain = Promise.resolve()
+  private recovering: Promise<void> | null = null
   private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private pumping = false
   private pumpAgain = false
@@ -390,28 +364,38 @@ export class PluginJobs {
     this.deps.log?.('warn', `${message}: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  /** The saved jobs, or null for none. A file with anything else in it is moved aside. */
-  private async readState(): Promise<PersistedState | null> {
+  /** The saved jobs, or whether the file was missing or damaged and moved aside. */
+  private async readState(): Promise<
+    { kind: 'ok'; state: PersistedState } | { kind: 'missing' } | { kind: 'corrupt' }
+  > {
     let text: string
     try {
       text = await readFile(this.stateFile, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
       throw error
     }
     const state = parseState(text)
-    if (state) return state
+    if (state) return { kind: 'ok', state }
     const aside = corruptName(this.stateFile, this.now())
     await renameWithRetry(this.stateFile, aside)
     this.deps.log?.('warn', `The saved plugin jobs are damaged; kept as ${path.basename(aside)}`)
-    return null
+    return { kind: 'corrupt' }
   }
 
   /** Loads persisted jobs & dedup table and reconciles interrupted states without duplicate billing. */
-  async recover(): Promise<void> {
-    let stored: PersistedState | null
+  recover(): Promise<void> {
+    const run = this.runRecover().finally(() => {
+      if (this.recovering === run) this.recovering = null
+    })
+    this.recovering = run
+    return run
+  }
+
+  private async runRecover(): Promise<void> {
+    let read: Awaited<ReturnType<PluginJobs['readState']>>
     try {
-      stored = await this.readState()
+      read = await this.readState()
     } catch (error) {
       this.unreadable = true
       this.warn('Could not read the plugin jobs', error)
@@ -421,7 +405,8 @@ export class PluginJobs {
     if (urls && isPlainRecord(urls)) this.pendingUrls = urls
 
     const now = this.now()
-    if (stored) {
+    if (read.kind === 'ok') {
+      const stored = read.state
       if (isPlainRecord(stored.dedup)) {
         for (const [k, v] of Object.entries(stored.dedup)) {
           if (v && typeof v.jobId === 'string' && typeof v.contentDigest === 'string') {
@@ -447,6 +432,7 @@ export class PluginJobs {
     for (const name of await readdir(this.deps.dir).catch(() => [] as string[])) {
       if (name.endsWith('.tmp')) await removeLeftover(path.join(this.deps.dir, name))
     }
+    if (read.kind !== 'corrupt') await cleanupOrphanJobInputs(this.deps.dir, this.jobs)
 
     const toResumePoll: StoredJob[] = []
     const toResumeDownload: StoredJob[] = []
@@ -554,6 +540,7 @@ export class PluginJobs {
     context: PluginCallContext,
     rawInput: unknown,
   ): Promise<PluginJobSubmitResult> {
+    if (this.recovering) await this.recovering
     if (this.stopped) {
       throw new PluginCallError('unavailable', 'Plugin host is stopping')
     }
