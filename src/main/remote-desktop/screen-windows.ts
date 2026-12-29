@@ -37,6 +37,7 @@ interface Entry {
   window: BrowserWindow
   target: ScreenHandover
   taken: boolean
+  deferred: boolean
   readyToShow: boolean
 }
 
@@ -57,13 +58,14 @@ export class ScreenWindows {
   open(target: ScreenHandover): void {
     const open = this.byHost.get(target.hostId)
     if (open) {
-      if (open.taken || !open.target.deferShow) this.focus(target.hostId)
+      if (!open.deferred) this.focus(target.hostId)
       return
     }
     const entry: Entry = {
       window: null as unknown as BrowserWindow,
       target,
       taken: false,
+      deferred: target.deferShow === true,
       readyToShow: false,
     }
     const window = this.create(target, entry)
@@ -107,11 +109,19 @@ export class ScreenWindows {
     const entry = this.entryOf(contents)
     if (!entry || entry.taken) return
     entry.taken = true
-    if (entry.target.deferShow && entry.readyToShow && !entry.window.isDestroyed()) {
+    this.reveal(contents)
+    this.changed()
+  }
+
+  /** A question needs a visible window, but only a live connection takes over the screen. */
+  reveal(contents: WebContents): void {
+    const entry = this.entryOf(contents)
+    if (!entry?.deferred) return
+    entry.deferred = false
+    if (entry.readyToShow) {
       entry.window.show()
       entry.window.focus()
     }
-    this.changed()
   }
 
   /** Closes a deferred window that failed before going live and reports the failure to the main window. */
@@ -196,7 +206,7 @@ export class ScreenWindows {
     contents.on('render-process-gone', () => window.destroy())
     window.once('ready-to-show', () => {
       entry.readyToShow = true
-      if (!target.deferShow || entry.taken) window.show()
+      if (!entry.deferred) window.show()
     })
     return window
   }
@@ -240,6 +250,7 @@ export function registerScreenWindowIpc(
     const hostId = screenHostId(value)
     if (hostId) screenWindows.close(hostId)
   })
+  on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
   on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
   on('screen-window:failed', (event, value) => {
     const error = parseScreenWindowError(value)
