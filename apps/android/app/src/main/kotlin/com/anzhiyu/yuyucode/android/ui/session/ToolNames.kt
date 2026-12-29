@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PluginToolName
+import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
@@ -133,6 +134,14 @@ internal val BotWorkRequestEntry.displayTitle: String
 internal val BotRequest.shownWaitingTitle: String?
     get() = waitingTitle?.trim()?.takeIf { it.isNotEmpty() }
         ?.let { waitingTitleTemplate?.text ?: McpCall.displayTitle(it) }
+
+/** Display-only request text for a plugin denial line: renames only explicit built-in MCP tool ids. */
+internal fun pluginDenialDisplayRequest(request: String): String =
+    McpCall.displayTitle(request, toolKind = ToolEntry.Kind.EXECUTE)
+
+/** Display-only title for a side-chat step (renames only `other` steps matching `kettu <tool>`). */
+internal fun sideChatStepDisplayTitle(step: SideChatEntry.Step): String =
+    YuyuBrand.displaySideChatStepTitle(step.kind, step.title, YuyuStrings.isChinese())
 
 /**
  * Short localized display name, optional argument target, monospace hint, and icon for a tool call.

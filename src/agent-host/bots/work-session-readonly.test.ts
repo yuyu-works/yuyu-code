@@ -50,6 +50,8 @@ import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
+import { currentLocale, setLocale } from '../i18n'
+import { workAskEvent, workWaitingTitle } from './work-permissions'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -6497,5 +6499,152 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       remoteSessions.shutdown()
       await remoteSessions.flush()
     }
+  })
+})
+
+describe('workWaitingTitle and workAskEvent locale-neutral storage (#2227)', () => {
+  it('stores built-in kettu elicitation waiting titles without host branding and renders per viewer locale', async () => {
+    // Named by variables so the Node TS project stays isolated from renderer modules.
+    const HOST_WORDS_MODULE = '@renderer/lib/host-words'
+    const I18N_MODULE = '@renderer/lib/i18n'
+    const { waitingWords } = (await import(HOST_WORDS_MODULE)) as {
+      waitingWords(request: {
+        waitingTitle?: string | null
+        waitingTitleTemplate?: unknown
+      }): string | null
+    }
+    const { applyLanguage, currentLocale: rendererLocale } = (await import(I18N_MODULE)) as {
+      applyLanguage(locale: 'en' | 'zh-CN'): void
+      currentLocale(): string
+    }
+    const prev = currentLocale()
+    const prevRenderer = rendererLocale()
+    try {
+      const form = { key: 'elicitation.formTitle' as const, params: { server: 'kettu' } }
+      const ownSnap = makePermissionSnapshot({
+        workSessionId: 'ws-elicit-own',
+        botId: 'bot-1',
+        requestId: 'req-elicit-own',
+        toolTitle: 'kettu needs some details',
+        toolTitleTemplate: form,
+        permission: {
+          requestId: 'req-elicit-own',
+          options: ALLOW_AND_DENY,
+          elicitation: { kind: 'form', server: 'kettu', message: 'Confirm', fields: [] },
+        },
+      })
+      setLocale('en')
+      const storedEn = workWaitingTitle(ownSnap, 'Fallback')
+      setLocale('zh-CN')
+      const storedZh = workWaitingTitle(ownSnap, 'Fallback')
+
+      // Identical regardless of host locale, with no app name baked into title or template.
+      expect(storedEn).toEqual(storedZh)
+      expect(storedEn.title).toBe('kettu needs some details')
+      expect(storedEn.titleTemplate).toEqual(form)
+      expect(JSON.stringify(storedEn)).not.toContain('Yuyu Code')
+      expect(JSON.stringify(storedEn)).not.toContain('鱼鱼 Code')
+      expect(ownSnap.permission.elicitation?.server).toBe('kettu')
+
+      for (const [viewerLocale, expected] of [
+        ['en', 'Yuyu Code needs some details'],
+        ['zh-CN', '鱼鱼 Code 需要一些信息'],
+      ] as const) {
+        applyLanguage(viewerLocale)
+        const shown = waitingWords({
+          waitingTitle: storedEn.title,
+          waitingTitleTemplate: storedEn.titleTemplate,
+        })
+        expect(shown).toBe(expected)
+        expect(shown).not.toMatch(/kettu/i)
+      }
+
+      // Third-party servers keep the `server · title` prefix and `joined.dot` template as on dev.
+      for (const otherServer of ['github', 'kettu-fork'] as const) {
+        const otherForm = {
+          key: 'elicitation.formTitle' as const,
+          params: { server: otherServer },
+        }
+        const otherSnap = makePermissionSnapshot({
+          workSessionId: `ws-elicit-${otherServer}`,
+          botId: 'bot-1',
+          requestId: `req-elicit-${otherServer}`,
+          toolTitle: 'Confirm details',
+          toolTitleTemplate: otherForm,
+          permission: {
+            requestId: `req-elicit-${otherServer}`,
+            options: ALLOW_AND_DENY,
+            elicitation: { kind: 'form', server: otherServer, message: 'Confirm', fields: [] },
+          },
+        })
+        setLocale('en')
+        const other = workWaitingTitle(otherSnap, 'Fallback')
+        expect(other.title).toBe(`${otherServer} · Confirm details`)
+        expect(other.titleTemplate).toEqual({
+          key: 'joined.dot',
+          params: { first: otherServer, rest: otherForm },
+        })
+        expect(otherSnap.permission.elicitation?.server).toBe(otherServer)
+      }
+
+      // Claude Code, Droid, and OMP forms that carry their own title without a template store
+      // that title verbatim without a kettu or host-language prefix.
+      for (const agentId of ['claude-code', 'droid', 'omp'] as const) {
+        const customSnap = makePermissionSnapshot({
+          agentId,
+          workSessionId: `ws-elicit-${agentId}`,
+          botId: 'bot-1',
+          requestId: `req-elicit-${agentId}`,
+          toolTitle: `Confirm ${agentId} settings`,
+          permission: {
+            requestId: `req-elicit-${agentId}`,
+            options: ALLOW_AND_DENY,
+            elicitation: { kind: 'form', server: 'kettu', message: 'Confirm', fields: [] },
+          },
+        })
+        setLocale('en')
+        const enCustom = workWaitingTitle(customSnap, 'Fallback')
+        setLocale('zh-CN')
+        const zhCustom = workWaitingTitle(customSnap, 'Fallback')
+        expect(enCustom).toEqual(zhCustom)
+        expect(enCustom).toEqual({ title: `Confirm ${agentId} settings`, titleTemplate: undefined })
+        for (const viewerLocale of ['en', 'zh-CN'] as const) {
+          applyLanguage(viewerLocale)
+          const shown = waitingWords({
+            waitingTitle: enCustom.title,
+            waitingTitleTemplate: enCustom.titleTemplate,
+          })
+          expect(shown).toBe(`Confirm ${agentId} settings`)
+          expect(shown).not.toMatch(/kettu/i)
+        }
+      }
+    } finally {
+      setLocale(prev === 'zh-CN' ? 'zh-CN' : 'en')
+      applyLanguage(prevRenderer === 'zh-CN' ? 'zh-CN' : 'en')
+    }
+  })
+
+  it('normalizes ambiguous built-in tool titles in workAskEvent only when toolKind allows it', () => {
+    const allowed = workAskEvent(
+      makePermissionSnapshot({
+        workSessionId: 'ws-ask-other',
+        botId: 'bot-1',
+        requestId: 'req-ask-other',
+        toolKind: 'other',
+        toolTitle: 'kettu_browser_tabs',
+      }),
+    )
+    expect(allowed).toEqual({ kind: 'work_asks', ask: 'permission', label: 'kettu: browser_tabs' })
+
+    const blocked = workAskEvent(
+      makePermissionSnapshot({
+        workSessionId: 'ws-ask-exec',
+        botId: 'bot-1',
+        requestId: 'req-ask-exec',
+        toolKind: 'execute',
+        toolTitle: 'kettu_sync',
+      }),
+    )
+    expect(blocked).toEqual({ kind: 'work_asks', ask: 'permission', label: 'kettu_sync' })
   })
 })

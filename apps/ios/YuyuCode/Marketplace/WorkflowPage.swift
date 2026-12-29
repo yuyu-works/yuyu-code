@@ -359,15 +359,18 @@ struct WorkflowPage: View {
       Section {
         ForEach(servers, id: \.self) { name in
           let server = kept?.mcp.first { $0.name == name || $0.id == name }
+          let shown = YuyuBrand.workflowServerUse(name: name, installedTitle: server?.title)
           useRow(
             art: server.map { MarketTileArt.of(.kept($0)) } ?? .glyph(MarketTileArt.server),
-            name: server?.title ?? name, state: serverState(server))
+            name: shown.displayName, state: shown.isBuiltinReady ? Text("Ready") : serverState(server))
         }
         ForEach(skills, id: \.self) { name in
           let skill = kept?.skills.first { $0.name == name || $0.id == name }
+          let shown = YuyuBrand.workflowSkillUse(name: name, installedName: skill?.name)
           useRow(
-            art: MarketTileArt.skillArt(skill?.name ?? name), name: MarketText.title(skill?.name ?? name),
-            state: skill == nil ? Text("Not installed").foregroundStyle(Palette.warning) : Text("Ready"))
+            art: MarketTileArt.skillArt(skill?.name ?? name), name: MarketText.title(shown.displayName),
+            state: (skill != nil || shown.isBuiltinReady)
+              ? Text("Ready") : Text("Not installed").foregroundStyle(Palette.warning))
         }
       } header: {
         Text("Uses")

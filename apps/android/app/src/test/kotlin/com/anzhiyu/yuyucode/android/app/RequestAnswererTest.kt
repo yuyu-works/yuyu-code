@@ -1439,7 +1439,7 @@ class RequestAnswererTest {
                 "Device name can't be empty." to "设备名称不能为空。"
             ),
             HostRpcException("forbidden", "Host-only setting", reason = HostRpcException.REASON_HOST_ONLY_SETTING) to (
-                "Change remote access, permissions, direct connections and relays on the host computer." to
+                "Change remote access, permissions, direct connections and relays on the computer." to
                     "请在电脑上修改远程访问开关、权限、直连和中继设置。"
             ),
             HostRpcException("not_found", "File not found", reason = HostRpcException.REASON_FILE_NOT_FOUND) to (

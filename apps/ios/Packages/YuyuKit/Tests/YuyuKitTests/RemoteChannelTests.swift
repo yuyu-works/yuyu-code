@@ -73,6 +73,7 @@ actor TestHost {
   /// Streams the device gave up, in order.
   private(set) var cancelled: [UInt32] = []
   private(set) var cancelledUploadSizes: [UInt32: Int] = [:]
+  private(set) var uploadTrace: [UploadFrame] = []
   var maxUploads = 8
   /// The files `media.read` reads, by path.
   var media: [String: Data] = [:]
@@ -483,7 +484,11 @@ actor TestHost {
         let frame = try await transport.receive()
         switch try channels[id]!.open(frame) {
         case .json(let value)?: try receive(value, on: transport, via: origin)
-        case .bytes(let stream, let data)?: if !deaf { uploads[stream]?.data.append(data) }
+        case .bytes(let stream, let data)?:
+          if !deaf {
+            uploadTrace.append(.piece(stream, data.count))
+            uploads[stream]?.data.append(data)
+          }
         case nil: continue
         }
       }
@@ -637,8 +642,11 @@ actor TestHost {
     }
     if let stream = value["stream"]?.intValue.flatMap(UInt32.init(exactly:)) {
       switch value["type"]?.stringValue {
-      case "stream.open": return try opened(stream, size: value["size"]?.intValue ?? -1, on: transport)
+      case "stream.open":
+        uploadTrace.append(.open(stream))
+        return try opened(stream, size: value["size"]?.intValue ?? -1, on: transport)
       case "stream.end":
+        uploadTrace.append(.end(stream))
         uploads[stream]?.ended = true
         return try answerWaiting()
       case "stream.cancel":
@@ -650,6 +658,7 @@ actor TestHost {
       }
     }
     requests.append(value)
+    if let method = value["method"]?.stringValue { uploadTrace.append(.request(method)) }
     if !Self.uploadRefs(value["params"] ?? .null).isEmpty {
       waiting.append((value, transport))
       return try answerWaiting()

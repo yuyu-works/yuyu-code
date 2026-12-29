@@ -709,6 +709,8 @@ class RelayTransport(
     private val socket: RelaySocket,
     private val onDrained: () -> Unit = {},
 ) : Transport {
+    internal val queuedBytes: Long get() = socket.queuedBytes
+
     override fun send(message: ByteArray) {
         if (message.size > MAX_NOISE_MESSAGE) {
             throw TransportException(TransportException.Reason.TOO_LONG, "Noise message exceeds 65535 bytes")

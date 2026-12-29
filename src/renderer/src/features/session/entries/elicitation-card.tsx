@@ -17,6 +17,7 @@ import {
 } from '@shared/ime-guard'
 import { markHidden } from '@shared/hidden-text'
 import type { FormField, FormValues, PendingElicitation, ToolEntry } from '@shared/thread'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -29,6 +30,7 @@ import { Input } from '@renderer/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Switch } from '@renderer/components/ui/switch'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { SettingSelect } from '@renderer/features/settings/controls'
@@ -364,6 +366,7 @@ function FormCard({
   respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
+  const server = displayServerName(request.server, currentLocale())
   const permission = entry.permission!
   const targetSessionId = respondSessionId ?? sessionId
   const [draft, setDraft] = useState(() =>
@@ -429,7 +432,7 @@ function FormCard({
         >
           <ApprovalCard
             className="ks-plan"
-            title={markHidden(request.server)}
+            title={markHidden(server)}
             description={t('elicitation.inAgent', { agent: agentName })}
             icon={<Icon icon={Plug01Icon} size={15} />}
             label={t('question.asksYou')}
@@ -499,7 +502,7 @@ function FormCard({
                   })}
                 </div>
                 <span className="ks-plan__label">
-                  {t('elicitation.sentTo', { server: markHidden(request.server) })}
+                  {t('elicitation.sentTo', { server: markHidden(server) })}
                 </span>
               </div>
             }
@@ -533,6 +536,7 @@ function LinkCard({
   respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
+  const server = displayServerName(request.server, currentLocale())
   const permission = entry.permission!
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -555,7 +559,7 @@ function LinkCard({
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <ApprovalCard
           className="ks-plan"
-          title={markHidden(request.server)}
+          title={markHidden(server)}
           description={t('elicitation.inAgent', { agent: agentName })}
           icon={<Icon icon={Plug01Icon} size={15} />}
           label={t('question.asksYou')}
@@ -644,7 +648,7 @@ export function ElicitationSettled({ sessionId, entry }: { sessionId: string; en
         <div className="ks-answered__head ks-answered__head--alone">
           <Icon icon={Plug01Icon} size={16} />
           <span className="ks-answered__title" data-search-body="">
-            {asked.server}
+            {displayServerName(asked.server, currentLocale())}
           </span>
           <span className="ks-answered__device">· {state}</span>
           {finishing && <Spinner aria-hidden className="size-3.5 shrink-0" />}

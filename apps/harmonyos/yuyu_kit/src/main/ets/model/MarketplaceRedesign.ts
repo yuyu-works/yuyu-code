@@ -967,7 +967,7 @@ export function buildBeforeYouInstallFacts(
       icon: 'lock',
       title: zh ? `需要填写 ${inputs.length} 项密钥或参数` : `Asks for ${inputs.length} ${inputs.length === 1 ? 'key' : 'keys'}`,
       subtitle: zh
-        ? `加密保存在 ${computer} 的系统钥匙串中，不暴露给智能体。`
+        ? `加密保存在 ${computer} 的系统安全存储中，不暴露给智能体。`
         : `Stored encrypted on ${computer}; never handed to agents.`,
     });
   } else {

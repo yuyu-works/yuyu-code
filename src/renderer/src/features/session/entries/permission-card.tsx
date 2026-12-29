@@ -1,5 +1,4 @@
 import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
@@ -16,6 +15,7 @@ import { Trans } from '@renderer/components/trans'
 import { approvalInputOf } from '@shared/command-input'
 import { markHidden } from '@shared/hidden-text'
 import { isMcpToolDisplay } from '@shared/mcp-call'
+import { hasBlockedAmbiguousBuiltinTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -65,7 +65,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useOptionNames } from '../composer/option-names'
 import { Clamp } from '../clamp'
-import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
+import { labelText, plainOptionName, respondToPermission, toolLabel } from './helpers'
 import { isRealCommandInput, unshownRawParams } from './raw-params'
 import { useWorkChangesNotice } from './work-changes-state'
 import { isCommandEcho } from './shell'
@@ -228,15 +228,7 @@ function answersOf(options: readonly PermissionOption[]): Answers {
   return { scopes, allows, deny, others }
 }
 
-/** An option's name as plain words, for a button that sets no code. */
-const plainName = (name: string): string =>
-  codeSpans(name)
-    .map((part) =>
-      part.code && part.text.startsWith('mcp__kettu__')
-        ? displayToolTitle(part.text, currentLocale())
-        : part.text,
-    )
-    .join('')
+const plainName = plainOptionName
 
 const isAllow = (option: PermissionOption): boolean =>
   option.kind === 'allow_once' || option.kind === 'allow_always'
@@ -379,7 +371,11 @@ export function PermissionEntry({
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' && isRealCommandInput(entry) ? label.target : null
   const displayKind =
-    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+    entry.toolKind === 'execute' &&
+    !hasBlockedAmbiguousBuiltinTitle(entry) &&
+    isMcpToolDisplay(entry)
+      ? 'other'
+      : entry.toolKind
   const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
   const title = toolTitle(entry)
   const target =

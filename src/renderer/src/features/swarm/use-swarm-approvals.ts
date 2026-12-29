@@ -40,6 +40,7 @@ import {
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
 import { errorMessage, host } from '@renderer/lib/host'
+import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -152,7 +153,7 @@ function extractEntryApproval(
   ) {
     const label = toolLabel(entry, binding.summary.projectPath)
     const title =
-      labelText(label).trim() || inbox?.title.trim() || entry.title.trim() || fallbackTitle
+      labelText(label).trim() || inbox?.title.trim() || toolTitle(entry).trim() || fallbackTitle
     const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {
@@ -176,7 +177,15 @@ function extractEntryApproval(
     !entry.permission.elicitation &&
     !entry.permission.questions
   ) {
-    const title = inbox?.title.trim() || entry.toolTitle.trim() || fallbackTitle
+    const title =
+      inbox?.title.trim() ||
+      toolTitle({
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        toolKind: entry.toolKind,
+        rawInput: entry.rawInput,
+      }).trim() ||
+      fallbackTitle
     const allow = pickAllowOption(entry, binding.summary.projectPath)
     const reject = pickRejectOption(entry.permission.options)
     return {

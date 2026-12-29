@@ -4,13 +4,15 @@
 
 import {
   diffPlanLines,
+  displayWorkflowUsedTool,
   planDiffStats,
   wordedText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
   workflowStepDisplayName,
-  workflowToolsUsed,
+  workflowUsedToolKey,
+  workflowUsedTools,
 } from '@yuyu/kit';
 import type {
   PlanDiffLine,
@@ -20,6 +22,7 @@ import type {
   WorkflowFile,
   WorkflowProblem,
   WorkflowStep,
+  WorkflowUsedTool,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
@@ -698,7 +701,7 @@ export struct WorkflowDetailPage {
         }
 
         // Tools used section
-        if (e.workflow !== undefined && workflowToolsUsed(e.workflow).length > 0) {
+        if (e.workflow !== undefined && workflowUsedTools(e.workflow).length > 0) {
           Column({ space: 8 }) {
             Text(workflowCopy(this.lang).workflowToolsSection)
               .fontSize(12.5)
@@ -708,9 +711,9 @@ export struct WorkflowDetailPage {
 
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(
-                workflowToolsUsed(e.workflow),
-                (tool: string) => {
-                  Text(tool)
+                workflowUsedTools(e.workflow),
+                (tool: WorkflowUsedTool) => {
+                  Text(displayWorkflowUsedTool(tool, this.lang === 'zh-CN'))
                     .fontSize(12)
                     .fontFamily('monospace')
                     .fontColor(this.palette.ink2)
@@ -720,7 +723,7 @@ export struct WorkflowDetailPage {
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.75, color: this.palette.lineSubtle });
                 },
-                (tool: string): string => tool,
+                (tool: WorkflowUsedTool): string => workflowUsedToolKey(tool, this.lang),
               );
             }
             .width('100%');

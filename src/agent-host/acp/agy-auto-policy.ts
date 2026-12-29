@@ -25,7 +25,8 @@ import {
   stepWrites,
   type Shell,
 } from '../command-safety'
-import { t } from '../i18n'
+import { builtinToolName, builtinToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale, t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import { withoutEnvironmentReads } from './agy-inline-env'
 import { ENV_ASSIGN, SAFE_ENV_VAR, withoutHarmlessAssignments } from './agy-shell-variables'
@@ -4271,6 +4272,11 @@ function hintsFromToolCall(toolCall: acp.ToolCallUpdate): McpToolHints | undefin
   }
 }
 
+function formatMcpDisplayLabel(server: string, tool: string, fallback: string): string {
+  if (!server) return fallback
+  return server === SERVICE_NAME ? builtinToolTitle(tool, currentLocale()) : `${server}/${tool}`
+}
+
 /** 评估外部/第三方 MCP 工具在 Auto 模式下的安全性。 */
 function evaluateExternalMcp(
   agyName: string,
@@ -4281,7 +4287,7 @@ function evaluateExternalMcp(
   const { server, tool } = unresolved
     ? { server: '', tool: agyName.slice('mcp_'.length) }
     : (ctx.mcp ?? agyMcpOrigin(toolCall) ?? splitMcpName(agyName))
-  const displayLabel = server ? `${server}/${tool}` : agyName
+  const displayLabel = formatMcpDisplayLabel(server, tool, agyName)
   const tokens = tokenizeToolName(tool)
   const hints = ctx.mcpHints?.get(agyName) ?? hintsFromToolCall(toolCall)
 
@@ -4595,7 +4601,7 @@ function decideAgyPermission(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
         action: 'ask',
         risk: 'risky',
         reason: t('antigravity.auto.reason.writeArtifactData'),
-        sessionGrant: { kind: 'mcp_tool', tool: name, label: ownTool },
+        sessionGrant: { kind: 'mcp_tool', tool: name, label: builtinToolName(ownTool) },
       }
     }
     return { action: 'ask', risk: 'risky', sessionGrant: null }
@@ -4800,11 +4806,15 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
   if ((externalOrigin !== null || name.startsWith('mcp_')) && !isAgyOwnKettuTool(toolCall)) {
     const ext = evaluateExternalMcp(name, toolCall, ctx)
     if (ext.action === 'ask') return ext
-    const { server, tool } = externalOrigin ?? splitMcpName(name)
+    const { server, tool } = ctx.mcp ?? externalOrigin ?? splitMcpName(name)
     return {
       action: 'ask',
       risk: 'safe',
-      sessionGrant: { kind: 'mcp_tool', tool: name, label: server ? `${server}/${tool}` : name },
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: name,
+        label: formatMcpDisplayLabel(server, tool, name),
+      },
     }
   }
   return { action: 'ask', risk: 'safe', sessionGrant: null }

@@ -97,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.setMarketServers
 import com.anzhiyu.yuyucode.kit.client.setMarketSkills
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CatalogSkill
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
@@ -758,9 +759,10 @@ private fun CommunityWorkflowPreviewCard(
                     style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink2,
                 )
+                val zh = YuyuStrings.isChinese()
                 val reqs = buildList {
-                    neededMcp.forEach { add("MCP · $it") }
-                    neededSkills.forEach { add("Skill · $it") }
+                    neededMcp.forEach { add("MCP · ${YuyuBrand.workflowServerName(it, zh)}") }
+                    neededSkills.forEach { add("Skill · ${YuyuBrand.workflowSkillName(it)}") }
                 }
                 Text(text = reqs.joinToString("  ·  "), style = YuyuType.tag, color = colors.ink3)
             }
