@@ -51,6 +51,7 @@ import type { IdentityCipher } from '../remote-identity'
 import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
 import { forgetUnread, noteUnread } from '../unread-files'
 import { ServerCleanup } from './cleanup'
+import { InstanceDiscovery } from './discovery'
 import { RelayPolicy } from './relay-policy'
 import { newSessionSeed, sessionPublicKey } from './session-proof'
 import {
@@ -248,6 +249,7 @@ export class InstanceManager {
   private readonly store: SessionStore
   private readonly cleanup: ServerCleanup
   private readonly renewal: SessionRenewal
+  private readonly discovery: InstanceDiscovery
   private readonly relays = new RelayPolicy()
   /** Sign-ins that a new one took the place of, until their servers hear of it. */
   private readonly replaced = new Map<
@@ -263,6 +265,7 @@ export class InstanceManager {
   private readonly makeProbedFetch: typeof createProbedInstanceFetch
 
   private constructor(private readonly options: InstanceManagerOptions) {
+    this.discovery = new InstanceDiscovery(options.originOptions)
     this.now = options.now ?? Date.now
     this.monotonic = options.monotonic ?? (() => performance.now())
     this.inspectCert = options.inspectCertificate ?? inspectServerCertificate
@@ -287,12 +290,14 @@ export class InstanceManager {
       now: this.now,
       monotonic: this.monotonic,
       instance: (id) => this.usableInstance(id),
+      refreshPolicy: (id) => this.refreshRelayPolicy(id),
       fetch: (instance, timeoutMs) => this.instanceFetch(instance, timeoutMs),
       revoke: (instance, refreshToken) => this.revokeTokenBestEffort(instance, refreshToken),
       accessLeftMs: (id) => this.accessLeftMs(id),
       renewed: (id, accessToken, lifetimeMs) => {
         if (this.stopped) return
         this.setMemoryToken(id, accessToken, this.now() + lifetimeMs)
+        void this.refreshRelayPolicy(id)
         const current = this.accounts.get(id)
         if (current) this.accounts.set(id, { ...current, lastConnectedAt: this.now() })
       },
@@ -613,6 +618,20 @@ export class InstanceManager {
       managedPolicyError: this.managedPolicyError,
       clientVersion: this.options.clientVersion,
     }
+  }
+
+  private refreshRelayPolicy(id: string) {
+    const active = this.activeInstance()
+    if (this.stopped || !active || active.id !== id || !this.holdsSignIn(id)) return
+    // Only the server's own expiry can be ignored for this public request.
+    const policy = active.policy ? { ...active.policy, expiresAt: undefined } : null
+    if (this.policyFor({ ...active, policy }).blockedReason) return
+    return this.relays.refresh(
+      active,
+      this.monotonic(),
+      () => this.discovery.read(active.origin, this.instanceFetch(active)),
+      (doc, order) => this.takePolicy(active, doc, order),
+    )
   }
 
   private refreshRelays(): void {
@@ -964,7 +983,9 @@ export class InstanceManager {
       return { ok: false, code: 'server-limit' }
     }
     const previousCert = existing?.certificate ?? null
-    if (existing && !probe.discovery.policy && this.relays.outdated(existing, probe.order))
+    // A refresh at the old address cannot supersede a probe of a different address.
+    const sameOrigin = existing?.origin === normalizedOrigin
+    if (sameOrigin && !probe.discovery.policy && this.relays.outdated(existing, probe.order))
       return { ok: false, code: 'not-probed' }
 
     const policyEval = this.policyFor(existing, probe.discovery)
@@ -1621,23 +1642,6 @@ export class InstanceManager {
     return failure
   }
 
-  /** What a server says of itself, which is null when this app cannot make sense of it. */
-  private async askDiscovery(
-    origin: string,
-    fetcher: InstanceFetch,
-    signal: AbortSignal,
-  ): Promise<{ status: number; document: InstanceDiscoveryDocument | null }> {
-    const response = await fetcher(`${origin}/api/v1/instance`, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      redirect: 'error',
-      signal,
-    })
-    const body = response.ok ? await readJson(response) : null
-    const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
-    return { status: response.status, document: parsed.ok ? parsed.document : null }
-  }
-
   /**
    * Asks the server, right before a sign-in, whether it renews sign-ins, which it can start or stop
    * doing at any time. An older server turns away a sign-in with a parameter it does not know. Only
@@ -1650,7 +1654,7 @@ export class InstanceManager {
   ): Promise<ServerInfo | SignInFailed> {
     const order = this.relays.sent()
     try {
-      const { status, document } = await this.askDiscovery(
+      const { status, document } = await this.discovery.ask(
         instance.origin,
         this.instanceFetch(instance, SERVER_INFO_TIMEOUT_MS),
         AbortSignal.any([signal, AbortSignal.timeout(SERVER_INFO_TIMEOUT_MS)]),
@@ -2000,6 +2004,9 @@ export class InstanceManager {
   async checkSession(instanceId: string): Promise<InstancesSnapshot> {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
+    if (this.policyFor(instance).blockedReason === 'policy-expired') {
+      await this.refreshRelayPolicy(instanceId)
+    }
     await within(CHECK_RENEWAL_MS, this.renewal.wake(instanceId))
     const token = this.getAccessToken(instanceId)
     if (!token) {
@@ -2058,6 +2065,7 @@ export class InstanceManager {
    */
   wake(): void {
     this.refreshRelays()
+    void this.refreshRelayPolicy(this.activeInstanceId)
     void this.renewal.wake()
   }
 
@@ -2451,17 +2459,6 @@ export class InstanceManager {
     return accounts
   }
 
-  /** What a server says of itself now. Null when it did not answer. */
-  private readDiscovery(
-    origin: string,
-    fetcher: InstanceFetch,
-  ): Promise<InstanceDiscoveryDocument | null> {
-    return this.askDiscovery(origin, fetcher, AbortSignal.timeout(10_000)).then(
-      ({ document }) => document,
-      () => null,
-    )
-  }
-
   /**
    * Asks a server which keys it names for its receipts now, since it may change them as planned.
    * The same trusted discovery can supply a newer policy. Null when it did not answer, or
@@ -2475,7 +2472,7 @@ export class InstanceManager {
     const company = this.instances.find((item) => item.id === instanceId)
     // Open to everyone, so it is asked without the account.
     const fetcher = company ? this.instanceFetch(company) : transport.fetcher
-    const named = await this.readDiscovery(origin, fetcher)
+    const named = await this.discovery.read(origin, fetcher)
     if (!named || named.instanceId !== instanceUuid || named.mode !== mode) return null
     const { receiptPk, receiptVerifyKeys } = named
     if (instanceId === OFFICIAL_INSTANCE_ID) {
@@ -2503,7 +2500,7 @@ export class InstanceManager {
         this.options.originOptions,
       )
       if (!origin) return null
-      this.officialDiscovery ??= await this.readDiscovery(origin, fetcher)
+      this.officialDiscovery ??= await this.discovery.read(origin, fetcher)
       const disc = this.officialDiscovery
       if (!disc) return null
       const policy = this.effectivePolicy()
@@ -2588,7 +2585,10 @@ export class InstanceManager {
       void this.revokeTokenBestEffort(instance, before.refreshToken, FLUSH_MS)
     }
     this.replaced.clear()
-    const saved = this.renewal.settled().then(() => this.store.settled())
+    const saved = this.renewal
+      .settled()
+      .then(() => this.relays.settled())
+      .then(() => this.store.settled())
     await within(FLUSH_MS, Promise.all([saved, ...this.closing]))
   }
 }

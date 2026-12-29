@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   OFFICIAL_INSTANCE_ID,
   type InstanceAccountSession,
+  type InstancePolicyDocument,
   type InstanceSignInFailure,
 } from '@shared/instances'
 import { InstanceManager } from './manager'
@@ -26,6 +27,9 @@ import {
 const MINUTE = 60_000
 const TOKEN_PATH = '/api/oauth/token'
 const ME_PATH = '/api/v1/me'
+const INFO_PATH = '/api/v1/instance'
+const A = 'https://a.corp.example'
+const B = 'https://b.corp.example'
 
 let server: FakeCompanyServer
 let id: string
@@ -83,6 +87,21 @@ async function startSignedIn(): Promise<{ seed: Uint8Array; refreshToken: string
   return kept
 }
 
+function publish(policy: InstancePolicyDocument): void {
+  server.answer = ({ path }) =>
+    path === INFO_PATH
+      ? reply(200, { ...server.saved, schemaVersion: 1, instanceId: id, policy })
+      : null
+}
+
+async function startWithRelays(expiresAt?: string): Promise<void> {
+  server.saved.policy = { policyVersion: 1, allowedRelayOrigins: [A, B], expiresAt }
+  server.saved.lastPolicyVersion = 1
+  publish(server.saved.policy)
+  await startSignedIn()
+  expect(app.allowedRelayOrigins()).toEqual([A, B])
+}
+
 /** Lets time go by, and what it set off come to its end. */
 async function pass(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms)
@@ -133,6 +152,93 @@ afterEach(async () => {
 })
 
 describe('a company sign-in that its server renews', () => {
+  it('picks up a withdrawn relay at renewal even without a policy expiry', async () => {
+    await startWithRelays()
+    publish({ policyVersion: 2, allowedRelayOrigins: [B] })
+    const before = server.to(INFO_PATH).length
+    await pass(12 * MINUTE)
+    expect(app.allowedRelayOrigins()).toEqual([B])
+    expect(server.to(INFO_PATH)).toHaveLength(before + 1)
+    expect(server.to(INFO_PATH).at(-1)?.headers).toEqual({ accept: 'application/json' })
+  })
+
+  it('refreshes once on repeated wake without waiting for the next renewal', async () => {
+    await startWithRelays()
+    publish({ policyVersion: 2, allowedRelayOrigins: [] })
+    await pass(6 * MINUTE)
+    const before = server.to(INFO_PATH).length
+    app.wake()
+    app.wake()
+    await app.flush()
+    app.wake()
+    await app.flush()
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(server.to(INFO_PATH)).toHaveLength(before + 1)
+    expect(server.renewals()).toHaveLength(1)
+  })
+
+  it.each(['online', 'retry'])('recovers an expired server policy on %s', async (event) => {
+    await startWithRelays(new Date(Date.now() + MINUTE).toISOString())
+    server.offline = true
+    await pass(13 * MINUTE)
+    expect(app.allowedRelayOrigins()).toEqual([])
+    publish({
+      policyVersion: 2,
+      allowedRelayOrigins: [B],
+      expiresAt: new Date(Date.now() + 60 * MINUTE).toISOString(),
+    })
+    server.offline = false
+    if (event === 'online') await app.checkSession(id)
+    else await pass(6 * MINUTE)
+    await app.flush()
+    expect(app.allowedRelayOrigins()).toEqual([B])
+    expect(app.getAccessToken(id)).not.toBeNull()
+  })
+
+  it('drops the old expiry when the next server policy omits it', async () => {
+    await startWithRelays(new Date(Date.now() + MINUTE).toISOString())
+    publish({ policyVersion: 2, allowedRelayOrigins: [B] })
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([B])
+    await pass(2 * MINUTE)
+    expect(app.allowedRelayOrigins()).toEqual([B])
+    expect(app.effectivePolicy().blockedReason).toBeNull()
+  })
+
+  it('keeps a current grant through a failed read but not a successful withdrawal', async () => {
+    await startWithRelays()
+    server.answer = ({ path }) => (path === INFO_PATH ? reply(503, {}) : null)
+    await pass(MINUTE)
+    app.wake()
+    await app.flush()
+    expect(app.allowedRelayOrigins()).toEqual([A, B])
+    // The default reply names this company but has no policy.
+    server.answer = null
+    await pass(MINUTE)
+    app.wake()
+    await app.flush()
+    expect(app.allowedRelayOrigins()).toEqual([])
+  })
+
+  it('ignores discovery that returns after signing out and stops refreshing', async () => {
+    await startWithRelays()
+    const pending = Promise.withResolvers<void>()
+    publish({ policyVersion: 2, allowedRelayOrigins: [B] })
+    server.wayBack = ({ path }) => (path === INFO_PATH ? pending.promise : undefined)
+    await pass(MINUTE)
+    const before = server.to(INFO_PATH).length
+    app.wake()
+    expect(server.to(INFO_PATH)).toHaveLength(before + 1)
+    await app.signOut(id)
+    pending.resolve()
+    await pass(MINUTE)
+    app.wake()
+    await app.flush()
+    expect(app.activeInstance()?.lastPolicyVersion).toBe(1)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(server.to(INFO_PATH)).toHaveLength(before + 1)
+  })
+
   it.each(['server', 'device'])(
     'revokes relay access when the %s policy expires without a new request',
     async (source) => {
@@ -141,6 +247,7 @@ describe('a company sign-in that its server renews', () => {
       const policy = { policyVersion: 1, allowedRelayOrigins: [origin] }
       server.saved.policy = source === 'server' ? { ...policy, expiresAt } : policy
       server.saved.lastPolicyVersion = 1
+      publish(server.saved.policy)
       if (source === 'device') {
         writeFileSync(policyFile, JSON.stringify({ ...policy, schemaVersion: 1, expiresAt }))
       }
@@ -152,6 +259,11 @@ describe('a company sign-in that its server renews', () => {
       expect(policyChanges).toBe(before + 1)
       expect(app.allowedRelayOrigins()).toEqual([])
       expect(server.seen).toHaveLength(requests)
+      if (source === 'device') {
+        app.wake()
+        await app.flush()
+        expect(server.seen).toHaveLength(requests)
+      }
     },
   )
 

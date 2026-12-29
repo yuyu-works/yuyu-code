@@ -37,7 +37,7 @@ import { isOwnFailure } from './pair-failure'
 import { OwnFailureText, PairExpiredStep, PairQuestionStep } from './pair-steps'
 import { relayHostName, relayNotAllowed } from './relay-text'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { useRereadDiscovered } from './use-discovered'
+import { useOwnDiscoveryBlocked, useRereadDiscovered } from './use-discovered'
 import { EmptyRow, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
 import {
   SettingsDialogBody,
@@ -141,10 +141,12 @@ export function AccountComputerRow({ computer }: { computer: AccountComputer }) 
 export function AccountHostsState({ discovered }: { discovered: DiscoveredHosts | null }) {
   const { t } = useTranslation('settings')
   const refresh = useRefresh()
+  const blocked = useOwnDiscoveryBlocked()
   if (discovered === null) {
     return <PendingItemRow nameWidth={132} detailWidth={64} />
   }
   if (discovered.state === 'signed_out') {
+    if (blocked) return <EmptyRow title={relayNotAllowed()} />
     return (
       <RowLine
         text={

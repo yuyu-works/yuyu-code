@@ -4,12 +4,45 @@ import type {
   SavedInstanceRecord,
 } from '@shared/instances'
 
+// Waking, checking the account and renewing it can all happen together.
+const REFRESH_GAP_MS = 30_000
+
 /** The network guards also need to hear about expiry while the app is otherwise idle. */
 export class RelayPolicy {
   private previous?: string
   private timer?: ReturnType<typeof setTimeout>
   private serial = 0
   private readonly seen = new WeakMap<SavedInstanceRecord, number>()
+  private refreshFor?: SavedInstanceRecord
+  private flight?: Promise<void>
+  private readonly nextRead = new WeakMap<SavedInstanceRecord, number>()
+
+  /** Share one public discovery request. The caller supplies the trusted instance transport. */
+  refresh(
+    instance: SavedInstanceRecord,
+    tick: number,
+    read: () => Promise<InstanceDiscoveryDocument | null>,
+    apply: (document: InstanceDiscoveryDocument, order: number) => Promise<void>,
+  ): Promise<void> | undefined {
+    if (instance === this.refreshFor && this.flight) return this.flight
+    if (tick < (this.nextRead.get(instance) ?? 0)) return
+    this.refreshFor = instance
+    this.nextRead.set(instance, tick + REFRESH_GAP_MS)
+    const order = this.sent()
+    const work = read()
+      .then(async (doc) => {
+        if (doc && this.flight === work) await apply(doc, order)
+      })
+      .finally(() => {
+        if (this.flight === work) this.flight = undefined
+      })
+    this.flight = work
+    return work
+  }
+
+  settled(): Promise<void> | undefined {
+    return this.flight
+  }
 
   sent(): number {
     return ++this.serial
@@ -38,6 +71,7 @@ export class RelayPolicy {
     if (policy?.allowedRelayOrigins) next.allowedRelayOrigins = policy.allowedRelayOrigins
     else delete next.allowedRelayOrigins
     if (policy?.expiresAt) next.expiresAt = policy.expiresAt
+    else if (policy && latest > revision) delete next.expiresAt
     instance.policy = next
     instance.lastPolicyVersion = latest
     return true
@@ -54,7 +88,8 @@ export class RelayPolicy {
     const next = origins && JSON.stringify([active?.id, accountId, origins])
     const changed = next !== this.previous
     this.previous = next
-    this.stop()
+    if (!origins || active !== this.refreshFor) this.stop()
+    else clearTimeout(this.timer)
     if (origins?.length) {
       const end = Math.min(
         ...[active?.policy?.expiresAt, managed?.expiresAt].flatMap((date) =>
@@ -73,5 +108,7 @@ export class RelayPolicy {
   stop(): void {
     clearTimeout(this.timer)
     this.timer = undefined
+    this.refreshFor = undefined
+    this.flight = undefined
   }
 }
