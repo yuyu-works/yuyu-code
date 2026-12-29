@@ -35,6 +35,11 @@ function pairingCodeMask(text: string): Uint8Array {
   return mask;
 }
 
+// Without a separator, require a known root or drive so a list of languages
+// separated by slashes stays readable.
+const INLINE_PATH = /[「『“‘《【（，、：；。！？](?:[a-z]:)?[\\/]\S|[\u3400-\u9fff](?:[a-z]:[\\/]|\/(?:volumes|private|var|tmp|mnt|storage|sdcard)\/)\S/i;
+const DIRECT_ENDPOINT = /\bdirect\s+[a-z\d][\w-]*(?::|\s+)\d{1,5}\b/i;
+
 export function safeReportText(value: string): string {
   const text = value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi,
     '[redacted]').replace(/\r\n?/g, '\n');
@@ -44,6 +49,7 @@ export function safeReportText(value: string): string {
   let nextValue = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (INLINE_PATH.test(line) || DIRECT_ENDPOINT.test(line)) lines[i] = '[redacted]';
     const paired = mask.subarray(offset, offset + line.length).includes(1);
     offset += line.length + 1;
     if (line.trim().length === 0) continue;
