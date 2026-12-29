@@ -39,7 +39,8 @@ const parts = {
   homeWaitingCount,
 };
 for (const path of [
-  'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets',
+  'theme/OverviewStrings.ets', 'theme/ProjectStrings.ets', 'theme/RequestStrings.ets',
+  'theme/RoutineStrings.ets', 'theme/WorkflowStrings.ets',
   'theme/BotStrings.ets', 'theme/BotV2Strings.ets', 'theme/WorktreeStrings.ets', 'yuyu/YuyuBotDiscard.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
@@ -905,7 +906,7 @@ test('RequestSheet blocks stale answers when question or Bot request ids change 
   }
 });
 
-test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Allow always on destructive permissions', async () => {
+test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Allow always on destructive permissions', async t => {
   // Case A: only allow_always (no allow_once) -> must NOT show "Allow once" button.
   const storeAlwaysOnly = waiting();
   storeAlwaysOnly.sessions.length = 0;
@@ -934,6 +935,9 @@ test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Al
   const storeDestructive = waiting();
   storeDestructive.sessions.length = 0;
   storeDestructive.pendingAsksBySession = {};
+  const answers = [];
+  storeDestructive.resolvePermissionWithReason = async (session, request, option, note, check) =>
+    kit.sendAnswer(request, check, async () => { answers.push([session, request, option]); });
   storeDestructive.ask('DropDb', 'r-destr', 10, {
     kind: 'permission',
     permission: {
@@ -943,7 +947,7 @@ test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Al
       summary: '',
       risk: 'destructive',
       options: [
-        { optionId: 'once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
+        { optionId: 'host-once', label: 'Allow once', kind: 'allow_once', tone: 'primary' },
         { optionId: 'always', label: 'Always allow', kind: 'allow_always', tone: 'secondary' },
         { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
       ],
@@ -952,12 +956,22 @@ test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Al
   const pageDestructive = open(YuyuInboxDetailPage, {
     store: storeDestructive, rowId: storeDestructive.globalNeedItems()[0].id, palette: {}, lang: 'en',
   });
-  assert.ok(!controls(pageDestructive).some(c => c.label === 'Allow once'));
+  const actions = () => controls(pageDestructive).map(c => c.label);
+  assert.ok(!actions().includes('Allow once'));
+  assert.ok(!actions().includes('Always allow'));
   await press(pageDestructive, parts.requestStrings('en').targetOpen);
-  const destrLabels = controls(pageDestructive).map(c => c.label);
+  // Opening the details arms a fresh pause so a second tap cannot approve the command.
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS - 1);
+  assert.ok(!actions().includes('Allow once'));
+  assert.deepEqual(answers, []);
+  t.mock.timers.tick(1);
+  const destrLabels = actions();
   assert.ok(!destrLabels.includes('Always allow'), `must hide Always allow on destructive permission, got: ${destrLabels}`);
   assert.ok(destrLabels.includes('Allow once'), 'Allow once remains available when allow_once exists');
   assert.ok(destrLabels.includes('Deny'), 'Deny remains available');
+  controls(pageDestructive).find(c => c.label === 'Allow once').press();
+  await new Promise(setImmediate);
+  assert.deepEqual(answers, [['mac/DropDb', 'r-destr', 'host-once']]);
 
   // Case C: allow_once with takesNote: true -> must NOT show Allow once.
   const storeNote = waiting();
