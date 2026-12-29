@@ -156,3 +156,18 @@ test('phone log labels use the filter clock, local midnight and the recorded bou
     { from: now - 5000, to: now });
   assert.equal(kit.phoneLogBounds({ kind: 'span' }, now), undefined);
 });
+
+test('report text screens network destinations and local files while preserving versions and times', () => {
+  const status = '2026-12-29T05:09:17.000Z connection connected\nApp 0.1.30';
+  const destinations = [
+    'remote 192.0.2.1:445', 'remote [2001:db8::1]:123', 'remote fe80::f%eth0', 'remote ::1',
+    'host printer.local', 'host desk.ts.net', 'host machine.lan', 'direct my.work.example 1234',
+    'file /tmp/test.png', 'file ~/Desktop/log', 'file D:\\Work\\clip', 'file \\\\shared\\folder',
+  ];
+  const text = [status, ...destinations].join('\n');
+  const report = kit.makePhoneReport(text, text, []);
+  const expected = status + '\n[redacted]'.repeat(destinations.length);
+  assert.equal(report.description, expected);
+  assert.equal(report.log, expected);
+  assert.ok(Buffer.from(report.bytes).includes(expected));
+});

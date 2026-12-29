@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import { openApp } from './app-store.mjs';
 import * as protocol from '../main/ets/state/ArtifactsProtocol.ts';
 import * as host from '../main/ets/state/HostSessions.ts';
@@ -26,6 +27,9 @@ Object.assign(parts, load('components/MarkdownText.ets', {
   inlineMathStore: { ensureStorageInitialized() {} },
 }));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);
+const { ArtifactCommentsSheet } = load('components/ArtifactSheets.ets', {
+  ...parts, ...load('theme/ArtifactStrings.ets'), scaledFont: size => size,
+});
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 function button(page, label, index = 0) {
   const actions = controls(page);
@@ -268,6 +272,217 @@ const markBoth = 'Retry marking 2 as sent';
 
 const queues = f => f.writes.filter(w => w.method === 'sessions.queue').map(w => w.p);
 
+async function artifactSheet(f, target = 'unrelated') {
+  const sheet = open(ArtifactCommentsSheet, {
+    store: f.store, art: f.store.artifacts[0], headVersion: f.doc.version, language: 'en', palette: {},
+  });
+  await tick();
+  sheet.selectedSessionId = 'h1/' + target;
+  return sheet;
+}
+
+test('the artifact sheet clears only the submitted edit of a comment, even after typing the same words again', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  const held = Promise.withResolvers();
+  f.beforeWrite = () => held.promise;
+  const type = value => all(sheet, 'TextInput').at(-1).onChange[0](value);
+  type('A');
+  await press(sheet, 'send-up');
+  type('B');
+  type('A');
+  held.resolve();
+  await tick();
+  assert.equal(sheet.newBody, 'A');
+  const original = sheet.art;
+  sheet.art = { ...original, id: 'another' };
+  textOn(sheet);
+  await tick();
+  assert.equal(sheet.newBody, '');
+  type('B');
+  sheet.art = original;
+  textOn(sheet);
+  await tick();
+  assert.equal(sheet.newBody, 'A');
+  await press(sheet, 'send-up');
+  assert.equal(sheet.newBody, '');
+  assert.deepEqual(f.writes.map(w => [w.p.id, w.p.body]), [['doc', 'A'], ['doc', 'A']]);
+});
+
+test('late replies keep the active editor and separate drafts in each artifact thread', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  const held = Promise.withResolvers();
+  f.beforeWrite = () => held.promise;
+  const type = value => all(sheet, 'TextInput')[0].onChange[0](value);
+  await press(sheet, 'Reply');
+  type('A');
+  await press(sheet, 'Send');
+  type('B');
+  await press(sheet, 'Reply', 1);
+  assert.equal(sheet.replyBody, '');
+  type('C');
+  held.resolve();
+  await tick();
+  assert.equal(sheet.replyingThreadId, 'second');
+  assert.equal(sheet.replyBody, 'C');
+  await press(sheet, 'Reply');
+  assert.equal(sheet.replyBody, 'B');
+  await press(sheet, 'Send');
+  assert.equal(sheet.replyingThreadId, '');
+  await press(sheet, 'Reply', 1);
+  assert.equal(sheet.replyBody, 'C');
+  assert.deepEqual(f.writes.map(w => [w.p.threadId, w.p.body]), [['first', 'A'], ['first', 'B']]);
+});
+
+for (const partial of [false, true]) {
+  test('an artifact receipt releases a deleted reply and marks ' + (partial ? 'only its surviving sibling' : 'no replacement'), async () => {
+    const f = await fixture();
+    f.threads.length = 1;
+    const row = f.threads[0];
+    row.comments[0].sentAt = 800;
+    if (partial) row.comments.push(note('Still here', 1));
+    row.comments.push(note('Removed reply', 2));
+    f.reject = 'artifacts.markSent';
+    await (await artifactSheet(f)).sendPendingToAgent();
+    assert.equal(queues(f).length, 1);
+    row.comments.pop();
+    row.comments.push({ ...note('Replacement reply', 2), createdAt: 300 });
+    f.threads.push(thread('more', 'New thread'));
+    const next = await fixture(false, undefined, f);
+    await (await artifactSheet(next)).sendPendingToAgent();
+    assert.equal(queues(next).length, 2);
+    assert.match(queues(next)[1].content[0].text, /Replacement reply[\s\S]*New thread/);
+    assert.doesNotMatch(queues(next)[1].content[0].text, /First note|Still here|Removed reply/);
+    if (partial) assert.deepEqual(next.writes[2].p.sentComments, [{ threadId: 'first', comments: [{ n: 1, createdAt: 101 }] }]);
+    else assert.equal(next.writes[2].method, 'sessions.queue');
+    assert.deepEqual(next.writes.at(-1).p.sentComments, [
+      { threadId: 'first', comments: [{ n: 2, createdAt: 300 }] },
+      { threadId: 'more', comments: [{ n: 0, createdAt: 100 }] },
+    ]);
+    assert.equal(next.disk.size, 0);
+  });
+}
+
+test('an incomplete artifact reread keeps the receipt until the computer can identify every reply', async () => {
+  const f = await fixture();
+  f.reject = 'artifacts.markSent';
+  await (await artifactSheet(f)).sendPendingToAgent();
+  f.reject = '';
+  const original = f.threads[0].comments[0];
+  delete original.n;
+  f.threads[0].comments.push(note('New reply', 1));
+  await (await artifactSheet(f)).sendPendingToAgent();
+  assert.equal(queues(f).length, 1);
+  assert.equal(f.disk.size, 1);
+  original.n = 0;
+  await (await artifactSheet(f)).sendPendingToAgent();
+  assert.equal(queues(f).length, 2);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note|Second note/);
+  assert.equal(f.disk.size, 0);
+});
+
+test('the artifact sheet marks only queued comments in the chosen session', async () => {
+  const f = await fixture();
+  const { sentCommentsList } = await hostModule('agent-host/validate/artifacts.ts');
+  f.threads = [thread('thr_' + 'A'.repeat(26), 'First note')];
+  const sheet = await artifactSheet(f);
+  f.beforeWrite = ({ method }) => {
+    if (method === 'artifacts.markSent') f.threads[0].comments.push(note('Later reply', 1));
+  };
+  await sheet.sendPendingToAgent();
+  assert.equal(queues(f)[0].sessionId, 'unrelated');
+  const mark = f.writes[1].p;
+  assert.equal(mark.sessionId, 'unrelated');
+  assert.deepEqual(sentCommentsList(mark.sentComments, mark.threadIds),
+    [{ threadId: f.threads[0].id, comments: [{ n: 0, createdAt: 100 }] }]);
+  assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
+  assert.doesNotMatch(queues(f)[0].content[0].text, /Later reply/);
+  assert.equal(sheet.pendingUnsentThreads().length, 1);
+});
+
+test('reopening the artifact sheet retries only the sent mark for the original target', async () => {
+  const f = await fixture();
+  f.reject = 'artifacts.markSent';
+  await (await artifactSheet(f)).sendPendingToAgent();
+  const next = await fixture(false, undefined, f);
+  await (await artifactSheet(next, 'original')).sendPendingToAgent();
+  assert.deepEqual(next.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'unrelated'], ['artifacts.markSent', 'unrelated'], ['artifacts.markSent', 'unrelated'],
+  ]);
+});
+
+test('the artifact sheet shares delivery receipts with the document and sends only a new reply', async () => {
+  const f = await fixture();
+  await comments(f);
+  f.reject = 'artifacts.markSent';
+  await press(f.page, sendBoth);
+  f.reject = '';
+  f.threads[0].comments.push(note('New reply', 1));
+  await (await artifactSheet(f, 'original')).sendPendingToAgent();
+  assert.equal(queues(f).length, 2);
+  assert.match(queues(f)[1].content[0].text, /New reply/);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note|Second note/);
+  assert.ok(f.threads.every(t => t.sentAt === 900));
+});
+
+test('retrying an artifact send reuses the original request id even with a new prompt boundary', async () => {
+  const f = await fixture();
+  f.lost = 'sessions.queue';
+  f.store.checkSend = async () => { throw Object.assign(new Error('offline'), { code: 'unknown_method' }); };
+  await (await artifactSheet(f)).sendPendingToAgent();
+  const next = await fixture(false, undefined, f);
+  await (await artifactSheet(next)).sendPendingToAgent();
+  const [first, retry] = queues(next);
+  assert.ok(first.requestId);
+  assert.equal(next.checks[0].requestId, first.requestId);
+  assert.equal(retry.requestId, first.requestId);
+  assert.notEqual(first.content[0].text, retry.content[0].text);
+  for (const request of [first, retry]) assert.match(request.content[0].text, /First note[\s\S]*Second note/);
+});
+
+test('the artifact sheet reconciles a missing receipt before sending more comments', async () => {
+  const f = await fixture();
+  f.lost = 'sessions.queue';
+  f.store.checkSend = async () => { throw Object.assign(new Error('offline'), { code: 'unknown_method' }); };
+  await (await artifactSheet(f)).sendPendingToAgent();
+  const next = await fixture(false, undefined, f);
+  next.arrived = queues(f)[0].requestId;
+  next.threads.push(thread('more', 'One more'));
+  await (await artifactSheet(next)).sendPendingToAgent();
+  assert.equal(next.checks[0].requestId, next.arrived);
+  assert.equal(queues(next).length, 2);
+  assert.match(queues(next)[1].content[0].text, /One more/);
+  assert.doesNotMatch(queues(next)[1].content[0].text, /First note|Second note/);
+  assert.ok(next.threads.every(t => t.sentAt === 900));
+});
+
+test('a late artifact receipt marks only the original comments at their selected destination', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  f.lost = 'sessions.queue';
+  const held = Promise.withResolvers();
+  f.onCheck = () => held.promise;
+  await sheet.sendPendingToAgent();
+  sheet.selectedSessionId = 'h1/original';
+  f.threads[0].comments.push(note('Added later', 1));
+  held.resolve({ sent: true });
+  await tick();
+  assert.deepEqual(f.checks, [{ scope: 'unrelated', requestId: queues(f)[0].requestId }]);
+  assert.deepEqual(f.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'unrelated'], ['artifacts.markSent', 'unrelated'],
+  ]);
+  assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
+});
+
+test('the artifact sheet can still forward an unchanged comment whose original passage has moved', async () => {
+  const f = await fixture();
+  f.threads[0].anchor.missing = true;
+  await (await artifactSheet(f)).sendPendingToAgent();
+  assert.equal(queues(f).length, 1);
+  assert.ok(f.threads.every(t => t.sentAt === 900));
+});
+
 test('the sent notice flags a reply added during marking until the user forwards it', async () => {
   const f = await fixture();
   const page = await comments(f);
@@ -285,6 +500,7 @@ test('the sent notice flags a reply added during marking until the user forwards
   await press(page, '发到会话');
   assert.equal(queues(f).length, 2);
   assert.match(queues(f)[1].content[0].text, /Later reply/);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note/);
   assert.deepEqual(f.writes.at(-1).p.sentComments, [{ threadId: 'first', comments: [{ n: 1, createdAt: 101 }] }]);
   assert.equal(f.toasts.at(-1), '已发到会话');
 });
@@ -417,8 +633,8 @@ test('an inconclusive check keeps a changed batch reserved until the original re
   f.lost = '';
   f.threads[0].comments.push(note('Follow up', 1));
   await press(page, 'Refresh comments');
-  for (const response of [{}, { sent: null }, { sent: false }]) {
-    const answers = [response, {}];
+  const pending = { sent: false, pending: true };
+  for (const answers of [[{}, {}], [{ sent: null }, {}], [{ sent: false }, {}], [pending, pending]]) {
     f.onCheck = () => answers.shift();
     await press(page, sendBoth);
     assert.equal(queues(f).length, 1);
@@ -728,7 +944,8 @@ test('send all queues one message for just the open unsent threads and marks the
   assert.equal(queue.p.sessionId, 'original');
   assert.equal(queue.p.content.length, 1);
   const text = queue.p.content[0].text;
-  assert.match(text, /First note[\s\S]*Second note[\s\S]*Further point/);
+  assert.match(text, /First note[\s\S]*Further point/);
+  assert.doesNotMatch(text, /Second note|Answer/);
   assert.match(text, /A short passage\.[\s\S]*Another quote/);
   assert.doesNotMatch(text, /Sent note|Resolved note|Later reply/);
   assert.deepEqual(mark.p, { id: 'doc', sessionId: 'original', threadIds: ['first', 'second'],

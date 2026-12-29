@@ -1389,3 +1389,66 @@ test('a question in a routine stays in place and cannot submit after its page ha
   await question.onSubmit('r1', []);
   assert.equal(submitted.length, 1);
 });
+
+for (const plan of [false, true]) {
+  test('Overview keeps ' + (plan ? 'plan' : 'permission') + ' feedback until that edit is delivered', async () => {
+    const store = waiting();
+    const ask = run(PUSH);
+    if (plan) ask.permission.plan = { markdown: '1. Push' };
+    ask.permission.options[1].takesNote = plan;
+    store.ask('Review', 'r2', 10, ask);
+    // Publish on this same computer also has request r2.
+    const review = () => store.globalNeedItems().find(n => n.sessionId === 'mac/Review').id;
+    const show = () => open(OverviewDetailPage, { store, rowId: review(), palette: {}, lang: 'en' });
+    const saved = store.pendingAsksBySession;
+    const reject = plan ? 'Request changes' : 'Deny';
+    const page = show();
+    const write = text => all(page, 'TextInput')[0].onChange[0](text);
+    const draft = '  wait for the build  ';
+    write(draft);
+    store.resolvePermissionOutcome = async () => ({ status: 'failed', error: 'offline' });
+    await press(page, reject);
+    await press(page, 'chevron-up');
+    assert.equal(page.noteText, '');
+    await press(page, 'chevron-down');
+    assert.equal(page.noteText, draft);
+    const other = store.globalNeedItems().find(n => n.sessionId === 'mac/Publish');
+    assert.equal(open(OverviewDetailPage, { store, rowId: other.id, palette: {}, lang: 'en' }).noteText, '');
+
+    const receipt = Promise.withResolvers();
+    store.resolvePermissionOutcome = () => receipt.promise;
+    await press(page, reject);
+    write('');
+    write(draft);
+    receipt.resolve({ status: 'answered' });
+    await new Promise(setImmediate);
+    store.pendingAsksBySession = saved;
+    const again = show();
+    assert.equal(again.noteText, draft);
+    await press(again, reject);
+    store.pendingAsksBySession = saved;
+    assert.equal(show().noteText, '');
+  });
+}
+
+test('Overview keeps the rejected request’s note through a failed follow-up and clears it on retry', async () => {
+  const store = waiting();
+  const saved = store.pendingAsksBySession;
+  const rowId = store.globalNeedItems()[1].id;
+  const show = () => open(OverviewDetailPage, { store, rowId, palette: {}, lang: 'en' });
+  const page = show();
+  const note = 'Keep the previous version';
+  all(page, 'TextInput')[0].onChange[0](note);
+  store.deliverOverviewDecisionNote = async () => ({
+    delivered: false, pendingItemId: 'q', pendingRequestId: 'send', error: new Error('offline'),
+  });
+  await press(page, 'Deny');
+  const remaining = store.pendingAsksBySession;
+  store.pendingAsksBySession = saved;
+  assert.equal(show().noteText, note);
+  store.pendingAsksBySession = remaining;
+  store.deliverOverviewDecisionNote = async () => ({ delivered: true, pendingItemId: null, pendingRequestId: null });
+  await press(page, 'Send note');
+  store.pendingAsksBySession = saved;
+  assert.equal(show().noteText, '');
+});

@@ -14,7 +14,10 @@ export function sameReportOwner(a: ReportOwner, b: ReportOwner): boolean {
 const SECRET_FIELD = /authorization|cookie|bearer\s|basic\s+[a-z\d+/]+=*|password|passwd|passphrase|(?:private|access|api)[ _-]?key|secret|session-proof|account[ _-]?id|user[ _-]?id|token|credential|pairing|pair[ _-]?(code|key)|session[ _-]?id|(?:^|[^\w])(?:key|auth|pwd|code|account|email|login|user|signature|secret)["']?\s*[:=]|密码|口令|密钥|令牌|配对|验证码|授权码|账号[:：]/i;
 const SECRET_VALUE = /:\/\/|@|%40|%3a%2f%2f|(?:sk[-_]|glpat-|gh[pousr]_|github_pat_|xox[baprs]-|yc[a-z]_|eyJ)[\w.-]+|(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z\d_+/-]{28,}|(?:^|\s)\d{6}(?:$|\s)/i;
 
-const LOCAL_PATH = /(?:^|[\\/])(?:users|home|accounts|data[\\/]storage)[\\/]/i;
+const LOCAL_PATH = /(?:^|[\\/])(?:users|home|accounts|data[\\/]storage)[\\/]|(?:^|[\s"'=:：(\[])(?:[~.]?|\.\.|[a-z]:)[\\/]\S/i;
+// Match four octets or IPv6 groups, keeping app versions and ISO timestamps readable.
+const IP_ADDRESS = /\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\da-f]{1,4}::|::[\da-f]{1,4}\b|\b(?:[\da-f]{1,4}:){3}[\da-f]{1,4}\b/i;
+const HOST_ADDRESS = /\blocalhost\b|\.(?:local|localdomain|lan|internal|ts\.net|home\.arpa)\b|\bdirect\s+[\w-]+(?:\.[\w-]+)+\b/i;
 
 // Mark before splitting so a wrapped code cannot leave a fragment on either line.
 // Keep the original lines for field detection, including fields whose value follows.
@@ -49,7 +52,8 @@ export function safeReportText(value: string): string {
     if (line.trim().length === 0) continue;
     const field = SECRET_FIELD.test(line);
     const shortCode = /^[2-9a-hjkmnp-z]{8}$/i.test(line.trim());
-    if (nextValue || field || shortCode || paired || LOCAL_PATH.test(line) || SECRET_VALUE.test(line)) {
+    if (nextValue || field || shortCode || paired || LOCAL_PATH.test(line) ||
+      IP_ADDRESS.test(line) || HOST_ADDRESS.test(line) || SECRET_VALUE.test(line)) {
       lines[i] = '[redacted]';
     }
     nextValue = field && /[:=：]\s*["']?\s*$/.test(line);

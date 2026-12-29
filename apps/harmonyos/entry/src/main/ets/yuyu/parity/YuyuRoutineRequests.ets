@@ -202,6 +202,7 @@ export struct YuyuRoutineRequests {
           ForEach(this.cards(), (card: RunRequest) => {
             RequestSheet({
               store: this.store, scopeHostId: this.hostId, initialItemId: card.id, inlineCurrent: card.current,
+              inlineLinkVisible: this.drafts.current,
               questionDraft: card.draft,
               palette: this.palette, lang: this.lang, isDark: this.isDark, textSizeIndex: this.store.textSizeIndex,
               onOpenItem: (item: NeedItem): void => {

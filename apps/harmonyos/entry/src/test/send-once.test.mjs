@@ -647,14 +647,12 @@ test('without a draft, the same message sent again runs once and one that arrive
   assert.equal(told, 1);
 });
 
-test('comments sent again are the same, though each prompt has a mark of its own', () => {
+test('the comment prompt reflects both the message and its boundary', () => {
   const threads = (body) => [{ id: 't1', anchor: { version: 2, path: 'index.html', page: null, offset: null, tag: null, text: 'Sign up', missing: false },
     comments: [{ body }] }];
   const prompt = (body, mark) => kit.buildArtifactCommentsPrompt('a1', 'Page', 2, threads(body), mark);
   assert.notEqual(prompt('Make it blue', '01'), prompt('Make it blue', '02'));
   assert.notEqual(prompt('Make it blue', ''), prompt('Make it green', ''));
-  const sheet = readFileSync(new URL('../main/ets/components/ArtifactSheets.ets', import.meta.url), 'utf8');
-  assert.match(sheet, /prompt,\s+buildArtifactCommentsPrompt\([^)]*pending, ''\)/);
 });
 
 test('a reply typed on a notification answers its request once, and is kept unless it was taken', async (t) => {
