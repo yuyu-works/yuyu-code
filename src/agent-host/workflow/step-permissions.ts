@@ -19,7 +19,7 @@ import { stepPermissionCapMode, type StepPick } from '@shared/workflow'
 import type { TaskEngineDeps } from './engine'
 import { stepOf } from './graph'
 import { effectiveWorkflowPin, type RoundRecord, type TaskRecord } from './model'
-import { remoteStepSettings } from './remote'
+import { remoteSessionKey, remoteStepSettings } from './remote'
 import { verifyRemoteStopOwnership } from './remote-stops'
 
 function overrideOf(task: TaskRecord, pins: Record<string, StepPick>, stepId: string) {
@@ -67,6 +67,36 @@ export class StepPermissions {
   remote(task: TaskRecord, stepId: string) {
     const override = overrideOf(task, this.deps.library.pins(task.workflowId), stepId)
     return stepPermissionOf(task, stepId, override)
+  }
+
+  /** Pre-ceiling records have the original pick but no creation grant. Read
+   * the pins once, before they can be cleared or replaced. A later round on
+   * the same session did not create it and cannot prove a narrower grant. */
+  restoreRemoteGrants(task: TaskRecord): boolean {
+    const grants = new Map<string, WorkflowPermissionMode>()
+    let pins: Record<string, StepPick> | undefined
+    let changed = false
+    for (const round of task.rounds) {
+      const { hostId, sessionId, by, stepId } = round
+      if (!hostId || !by || !isRankedHarness(harnessOf(by.agentId))) continue
+      if (
+        !sessionId &&
+        !round.launch &&
+        !task.waiting.some((w) => w.stepId === stepId && w.launch?.hostId === hostId)
+      )
+        continue
+      const key = sessionId ? remoteSessionKey(hostId, sessionId) : null
+      if (!round.remoteGrant) {
+        pins ??= this.deps.library.pins(task.workflowId)
+        const pinned = overrideOf(task, pins, stepId)
+        // Older hosts sent the explicit pin itself as the creation permission.
+        const original = pinned && pinned === by.permissionMode ? pinned : 'full-access'
+        round.remoteGrant = (key ? grants.get(key) : undefined) ?? original
+        changed = true
+      }
+      if (key) grants.set(key, round.remoteGrant)
+    }
+    return changed
   }
 
   /** Compare with the grant made to this session, even when a pin has since disappeared. */

@@ -257,6 +257,7 @@ async function harness(
   options: {
     projectPath?: string
     workflows?: Record<string, string>
+    workflowPins?: Record<string, Record<string, StepPick>>
     agents?: WorkflowAgent[]
     stored?: TaskRecord[]
     /** Loads with the running tasks paused. */
@@ -341,6 +342,8 @@ async function harness(
   for (const [name, text] of Object.entries(options.workflows ?? {})) {
     const entry = await library.add({ kind: 'file', name: `${name}.yaml`, text })
     await library.approve(entry.id, entry.hash)
+    for (const [step, pick] of Object.entries(options.workflowPins?.[name] ?? {}))
+      await library.setPin(entry.id, step, pick)
     workflowIds[name] = entry.id
   }
   const store = new Map<string, TaskRecord>(
@@ -11926,6 +11929,8 @@ steps:
 `
   async function remoteReview(
     options: {
+      workflow?: string
+      taskPin?: boolean
       agentId?: AgentId
       start?: WorkflowPermissionMode
       cap?: string
@@ -12076,14 +12081,16 @@ steps:
         }
       },
     }
-    const deps = { workflows: { workflow }, remote, lowerStepMode, storePut: options.storePut }
+    const deps = {
+      workflows: { workflow: options.workflow ?? workflow },
+      remote,
+      lowerStepMode,
+      storePut: options.storePut,
+    }
     let h = await harness(deps)
     const pin = { agentId, model: 'gpt', effort: null }
-    if (options.fixed)
-      await h.library.setPin(h.workflowIds.workflow!, 'inspect', {
-        ...pin,
-        permissionMode: 'full-access',
-      })
+    const fixedPin: StepPick = { ...pin, permissionMode: options.start ?? 'full-access' }
+    if (options.fixed) await h.library.setPin(h.workflowIds.workflow!, 'inspect', fixedPin)
     const { id } = await h.engine.start({
       projectPath: '/repo',
       workflowId: h.workflowIds.workflow!,
@@ -12091,6 +12098,7 @@ steps:
       agentId: 'codex',
       options: { model: 'gpt' },
       permissionMode: options.start ?? 'full-access',
+      ...(options.taskPin ? { pins: { inspect: fixedPin } } : {}),
     })
     await settle()
     const first = h.engine.get(id).rounds[0]!
@@ -12100,7 +12108,10 @@ steps:
     return {
       peer,
       id,
-      follow: () => h.library.setPin(h.workflowIds.workflow!, 'inspect', pin),
+      follow: () =>
+        options.taskPin
+          ? h.engine.pinStep(id, 'inspect', { ...pin, permissionMode: null })
+          : h.library.setPin(h.workflowIds.workflow!, 'inspect', pin),
       idle: () => {
         peer.running = false
         h.engine.onRemoteEvent({
@@ -12124,12 +12135,18 @@ steps:
         expect(h.engine.get(id).rounds[index]!.state).toBe('reviewing')
         calls.length = 0
       },
-      restart: async () => {
+      restart: async (prepare?: (record: TaskRecord) => void) => {
         await settle()
         h.engine.close()
-        const stored = taskRecordOf(structuredClone(h.store.get(id)!))
+        const record = structuredClone(h.store.get(id)!)
+        prepare?.(record)
+        const stored = taskRecordOf(record)
         expect(stored).not.toBeNull()
-        h = await harness({ ...deps, stored: [stored!] })
+        h = await harness({
+          ...deps,
+          stored: [stored!],
+          workflowPins: { workflow: h.library.pins(record.workflowId) },
+        })
         await settle()
       },
       update: (permissionMode: WorkflowPermissionMode) => h.engine.update(id, { permissionMode }),
@@ -12139,8 +12156,11 @@ steps:
       },
       note: (text = 'Check undo') => h.engine.note(id, text),
       view: () => h.engine.get(id),
+      savedGrant: () => h.store.get(id)?.rounds[0]?.remoteGrant,
       cancel: () => h.engine.cancel(id),
       reopen: () => h.engine.reopenRound(id, first.id, 'Cover undo'),
+      answer: (roundId: string, outcome: string) =>
+        h.engine.answer(id, roundId, outcome, 'Cover undo'),
       again: async (index = 0) => {
         await h.engine.review(id, h.engine.get(id).rounds[index]!.id, false, 'Cover undo')
         await settle()
@@ -12215,6 +12235,97 @@ steps:
       h.close()
     },
   )
+
+  describe('upgrading a 0.2.17 remote step', () => {
+    function as017(record: TaskRecord) {
+      for (const round of record.rounds) {
+        delete round.remoteGrant
+        delete round.remoteMessages
+        delete round.remoteTurn
+        delete round.missingTools
+        expect(round).not.toHaveProperty('remoteModeBefore')
+      }
+    }
+
+    // A decision after the remote step leaves it completed and available for repinning.
+    const workflow = `format: 1
+name: Remote approval
+steps:
+  - id: inspect
+    name: Inspect
+    prompt: Inspect the changes.
+    host: mac-mini
+    project: repo
+    outcomes:
+      - name: Done
+        to: check
+  - id: check
+    name: Check
+    by: you
+    prompt: Approve?
+    outcomes:
+      - name: Yes
+        end: done
+      - name: Again
+        to: inspect
+`
+
+    it.each(['task', 'workflow'])('remembers the %s pin before it is removed', async (source) => {
+      const h = await remoteReview({
+        workflow,
+        taskPin: source === 'task',
+        fixed: source === 'workflow',
+      })
+      try {
+        h.idle()
+        await settle()
+        expect(h.view().rounds[0]!.state).toBe('done')
+        await h.restart(as017)
+        expect(h.savedGrant()).toBe('full-access')
+        await h.update('ask')
+        await h.follow()
+        h.calls.length = 0
+        await h.answer(h.view().rounds[1]!.id, 'Again')
+        await settle()
+        expect(h.calls.find((call) => call.kind === 'send_session')).toMatchObject({
+          sessionId: h.sessionId,
+          stepCeiling: { agentId: 'codex', level: 'ask', starterId: h.id },
+        })
+        expect(h.sentModes).toEqual(['read-only'])
+      } finally {
+        h.close()
+      }
+    })
+
+    it('assumes full access when the old policy cannot be recovered', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      await h.restart((record) => {
+        as017(record)
+        delete record.permission
+      })
+      expect(h.savedGrant()).toBe('full-access')
+      await h.update('ask')
+      expect(await h.again()).toBe(h.sessionId)
+      expect(h.sentModes).toEqual(['read-only'])
+      h.close()
+    })
+
+    it('keeps an unchanged known auto grant on the ordinary send path', async () => {
+      const h = await remoteReview({ fixed: true, start: 'auto' })
+      await h.finish()
+      await h.update('full-access')
+      await h.restart(as017)
+      expect(h.savedGrant()).toBe('auto')
+      await h.update('auto')
+      await h.follow()
+      h.calls.length = 0
+      expect(await h.again()).toBe(h.sessionId)
+      expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
+      expect(h.calls[1]).not.toHaveProperty('stepCeiling')
+      h.close()
+    })
+  })
 
   it('remembers a downgrade across restart even when inspection omits the mode', async () => {
     const h = await remoteReview()

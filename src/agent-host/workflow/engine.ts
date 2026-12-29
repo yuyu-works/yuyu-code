@@ -1033,6 +1033,7 @@ export class TaskEngine implements TaskSessionHooks {
     let hasRemoteWork = false
     for (const task of tasks) {
       this.tasks.set(task.id, task)
+      if (this.permissions.restoreRemoteGrants(task)) this.write(task)
       for (const round of task.rounds) {
         if (round.sessionId) {
           if (round.hostId) {
