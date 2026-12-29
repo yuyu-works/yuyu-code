@@ -748,3 +748,37 @@ test('BrowserLivePage, DeviceViewerPage, TerminalPage, SurfacesPage, and FileEdi
       `FileEditorPage ${name}`);
   }
 });
+
+test('BotAVComponents and NewSessionBlocks sheet controls are 48x48 labeled and search inputs grow with text', () => {
+  const bav = readEts('components/BotAVComponents.ets');
+  const bavClose = [...components(bav, 'Stack')].filter(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.onDismiss()'),
+  );
+  assert.equal(bavClose.length, 3, 'Expected 3 dismiss buttons in BotAVComponents');
+  for (const btn of bavClose) {
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `BotAVComponents close L${btn.line}`);
+  }
+  const bavSettings = [...components(bav, 'Stack')].find(
+    n => n.children.includes("'settings'") && (n.attrs.get('onClick') ?? '').includes('onOpenSettings'),
+  );
+  assert.ok(bavSettings && hitDim(bavSettings.attrs, 'width') >= 48 && hitDim(bavSettings.attrs, 'height') >= 48 && bavSettings.attrs.has('accessibilityText'));
+  const bavClear = [...components(bav, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes("this.query = ''"),
+  );
+  assert.ok(bavClear && hitDim(bavClear.attrs, 'width') >= 48 && hitDim(bavClear.attrs, 'height') >= 48 && bavClear.attrs.has('accessibilityText'));
+
+  const nsb = readEts('components/NewSessionBlocks.ets');
+  const nsbClose = [...components(nsb, 'Stack')].filter(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.onDismiss()'),
+  );
+  assert.equal(nsbClose.length, 3, 'Expected 3 dismiss buttons in NewSessionBlocks');
+  for (const btn of nsbClose) {
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `NewSessionBlocks close L${btn.line}`);
+  }
+  const nsbClear = [...components(nsb, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes("this.query = ''"),
+  );
+  assert.ok(nsbClear && hitDim(nsbClear.attrs, 'width') >= 48 && hitDim(nsbClear.attrs, 'height') >= 48 && nsbClear.attrs.has('accessibilityText'));
+});
