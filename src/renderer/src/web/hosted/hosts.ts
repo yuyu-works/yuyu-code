@@ -135,7 +135,8 @@ export class RelayMiss extends Error {
 
 /** The relay regions as a dial uses them: ranked, and told how each try went. */
 export interface DialRegions {
-  credentials?(token: string | null): {
+  credentials?(token: () => string | null): {
+    current?(): boolean
     tokenFor(url: string): string | null
     refused(url: string, sent?: string): void
   }
@@ -190,11 +191,12 @@ export function relayDial(
   const named = namedRelays(relay)
   return async () => {
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
-    const access = await token()
+    let access: string | null = null
+    const credentials = regions.credentials?.(() => access)
+    access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     // Asked after the token, which says which relays may get it.
     const endpoints = regions.endpoints(relay.id, named)
-    const credentials = regions.credentials?.(access)
     // A node grant may outlive the main grant. Own relays always dial without either one.
     const usable = endpoints.filter(
       ({ url, token }) => token === null || (credentials ? credentials.tokenFor(url) : access),

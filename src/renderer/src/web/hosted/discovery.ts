@@ -213,6 +213,8 @@ export async function listAccountHosts(
   options: ListAccountHostsOptions,
 ): Promise<HostedDiscoveredHosts> {
   const fetchJson = options.fetchJson ?? fetchRelayJsonDefault
+  let token: string | null = null
+  const credentials = options.credentials?.(() => token)
   let regions: RelayRegion[] = []
   try {
     const { status, body } = await fetchJson(
@@ -228,10 +230,9 @@ export async function listAccountHosts(
     // Fall back to querying the main relay directly.
   }
 
-  if (options.signal?.aborted) return { state: 'unavailable' }
-  const token = await options.token()
-  if (options.signal?.aborted) return { state: 'unavailable' }
-  const credentials = options.credentials?.(token)
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
+  token = await options.token()
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
   if (!token && !(credentials && options.isSignedIn?.())) {
     return options.isSignedIn?.() ? { state: 'unavailable' } : { state: 'signed_out' }
   }
@@ -257,7 +258,7 @@ export async function listAccountHosts(
       }
     }),
   )
-  if (options.signal?.aborted) return { state: 'unavailable' }
+  if (options.signal?.aborted || credentials?.current?.() === false) return { state: 'unavailable' }
 
   if (!answers.some(Array.isArray)) {
     if (answers.includes('unauthorized')) {

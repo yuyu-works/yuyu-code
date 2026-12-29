@@ -422,6 +422,27 @@ describe('listAccountHosts', () => {
     ).toEqual({ state: 'unavailable' })
   })
 
+  it('never borrows another login when the account changes during discovery', async () => {
+    let login = 'first'
+    const fetchJson = vi.fn(async () => {
+      login = 'second'
+      return { status: 503, body: null }
+    })
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => login,
+      credentials: () => {
+        const original = login
+        return { tokenFor: () => (login === original ? login : null), refused: () => {} }
+      },
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      fetchJson,
+    })
+    expect(fetchJson).toHaveBeenCalledTimes(1)
+  })
+
   it('uses a separate grant for discovery and scopes a node refusal to that grant', async () => {
     const relays = new FakeRelays()
     relays.relay(MAIN).regions = [{ id: 'sg', url: REGION }]

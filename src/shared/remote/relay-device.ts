@@ -152,12 +152,26 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       }
       sockets.add(socket)
       let opened = false
+      let withdrawn = false
       let sent: string | undefined
       const connectTimer = setTimeout(() => close(socket), CONNECT_TIMEOUT_MS + timeoutMs)
       const onMessage = (event: MessageEvent): void => {
         if (done || !isJoined(event.data)) return
         cleanup()
         options.attempted?.(relay, 'joined')
+        // Once joined, a forbidden close revokes the device's own grant. A revoked host
+        // appears offline. Only report the actual grant for this connection.
+        if (sent && options.tokenFor && options.refused) {
+          socket.addEventListener(
+            'close',
+            (event) => {
+              const reason = relayRefusal(event.code)
+              if (reason === 'unauthorized' || reason === 'forbidden')
+                options.refused?.(relay, sent)
+            },
+            { once: true },
+          )
+        }
         const { drained } = options
         if (drained) {
           const onDrain = (later: MessageEvent): void => {
@@ -178,7 +192,10 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
           : options.tokenFor
             ? options.tokenFor(relay)
             : (endpoint.token ?? token)
-        if (!own && options.tokenFor && !endpointToken) return close(socket)
+        if (!own && options.tokenFor && !endpointToken) {
+          withdrawn = true
+          return close(socket)
+        }
         opened = true
         sent = endpointToken ?? undefined
         socket.send(JSON.stringify(connectMessage(endpointToken)))
@@ -196,7 +213,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
           // A relay that closed without a reason answered, but said nothing of the host.
           refusals.push(reason ?? 'offline')
         }
-        if (!done) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
+        if (!done && !withdrawn) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
         unsettled--
         if (done) return
         if (unsettled === 0) return finish(verdict())

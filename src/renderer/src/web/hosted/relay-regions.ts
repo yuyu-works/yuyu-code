@@ -451,15 +451,19 @@ export class HostedRelay {
   }
 
   /** A delayed socket must never send the previous login or a grant for another region. */
-  credentials(token: string | null) {
+  credentials(read: () => string | null) {
     const epoch = this.relayEpoch
-    const access = () => (token && this.account.hasAccess?.(token) ? token : null)
+    const access = () => {
+      const token = read()
+      return token && this.account.hasAccess?.(token) ? token : null
+    }
     const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
     return {
+      current,
       tokenFor: (url: string) => {
         if (!current()) return null
         if (url === this.main) return this.cachedRelayToken() ?? access()
-        if (this.nodes !== undefined) return this.nodeToken(url)
+        if (this.relayOnly && this.nodes !== undefined) return this.nodeToken(url)
         if (!this.isOfficialUrl(url)) return null
         if (this.relayOnly) return this.cachedRelayToken()
         return this.allowed([url]).length ? access() : null
@@ -683,6 +687,7 @@ export class HostedRelay {
             !region.pin &&
             region.url !== this.main &&
             trustedRelay(region.url, this.main) &&
+            (this.nodes === undefined || this.nodeToken(region.url) !== null) &&
             groupPermitted(region.url, region.id, region.group),
         )
         .map((region, idx) => {

@@ -23,6 +23,39 @@ afterEach(() => {
 })
 
 describe('hosted relayDial when signed out', () => {
+  it('never borrows another login for a dial waiting on renewal', async () => {
+    let login = 'first'
+    const opened = vi.fn()
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        constructor() {
+          opened()
+          throw new Error('unexpected dial')
+        }
+      },
+    )
+    const dial = relayDial(
+      { id: 'a'.repeat(26), urls: [MAIN] },
+      async () => {
+        login = 'second'
+        return null
+      },
+      () => {},
+      {
+        credentials: () => {
+          const original = login
+          return { tokenFor: () => (original === login ? login : null), refused: () => {} }
+        },
+        endpoints: () => [{ url: MAIN }],
+        dialed: () => {},
+        drained: () => {},
+      },
+    )
+    await expect(dial()).rejects.toThrow(RelayMiss)
+    expect(opened).not.toHaveBeenCalled()
+  })
+
   it('dials with a remaining node grant alone and reports a refusal to its owner', async () => {
     const url = 'https://hk-1.relay.kettu.sh'
     const refused = vi.fn()

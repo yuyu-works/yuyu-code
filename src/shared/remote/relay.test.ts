@@ -45,6 +45,7 @@ describe('the relay protocol', () => {
       const url = 'https://node.relay.example.com'
       const socket = new FakeSocket(url)
       const refused: (string | undefined)[] = []
+      const attempts: string[] = []
       let current: string | null = 'previous'
       const dial = dialRelay({
         id: vectors.key.id,
@@ -53,6 +54,7 @@ describe('the relay protocol', () => {
         tokenFor: () => current,
         openSocket: () => socket as unknown as WebSocket,
         refused: (_, token) => refused.push(token),
+        attempted: (_, outcome) => attempts.push(outcome),
         timeoutMs: 1000,
       })
       current = fresh
@@ -64,6 +66,31 @@ describe('the relay protocol', () => {
         fresh ? [fresh] : [],
       )
       expect(refused).toEqual(fresh ? [fresh] : [])
+      expect(attempts).toEqual(fresh ? ['answered'] : [])
+    },
+  )
+
+  it.each([4403, 4404])(
+    'distinguishes device and host revocation after joining (%i)',
+    async (code) => {
+      const url = 'https://relay.example.com'
+      const socket = new FakeSocket(url)
+      const refused: (string | undefined)[] = []
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url }],
+        token: 'device',
+        tokenFor: () => 'device',
+        openSocket: () => socket as unknown as WebSocket,
+        refused: (_, token) => refused.push(token),
+        timeoutMs: 1000,
+      })
+      socket.opened()
+      socket.receive(JSON.stringify({ type: 'joined' }))
+      expect((await dial).kind).toBe('joined')
+      socket.closed(code)
+      await Promise.resolve()
+      expect(refused).toEqual(code === 4403 ? ['device'] : [])
     },
   )
 

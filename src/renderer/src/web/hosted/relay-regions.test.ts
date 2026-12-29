@@ -197,7 +197,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       KEYS,
       memoryStorage(),
     )
-    const dial = relay.credentials(await relay.token())
+    const credential = await relay.token()
+    const dial = relay.credentials(() => credential)
     expect(dial.tokenFor(MAIN)).toBe('main')
     expect(dial.tokenFor(HK)).toBeNull()
     at(1)
@@ -209,6 +210,25 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(await renewing).toBeNull()
     expect(dial.tokenFor(MAIN)).toBeNull()
     expect(await relay.token()).toBeNull()
+  })
+
+  it('restores trusted legacy regions after the main relay stops taking relay grants', async () => {
+    const at = exchangeClock()
+    mockNetwork({
+      exchange: async () =>
+        Response.json({
+          token: 'main',
+          expiresAt: Date.now() + 3_600_000,
+          nodeTokens: {},
+        }),
+    })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('main')
+    mockNetwork({ features: ['regions'] })
+    at(601_000)
+    const token = await relay.token()
+    expect(token).toBe('account-access-token')
+    expect(relay.credentials(() => token).tokenFor(HK)).toBe(token)
   })
 
   it('renews on schedule and uses each credential until its own cutoff while offline', async () => {
@@ -632,6 +652,44 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
       { url: HK },
       { url: MAIN },
     ])
+  })
+
+  it('counts only usable node grants towards the cold start limit', async () => {
+    const key = await importRelayKey(decodeRelayBytes(vectors.regions.key.seed)!)
+    const regions = ['c1', 'c2', 'c3', 'c4'].map((id) => ({
+      id,
+      name: id,
+      url: 'https://' + id + '.o.relay.kettu.sh:24443',
+      group: 'community',
+      state: 'active',
+    }))
+    const payload = encodeRelayBytes(
+      new TextEncoder().encode(
+        JSON.stringify({
+          v: 1,
+          serial: 3,
+          issuedAt: Date.now(),
+          place: { country: 'CN', asn: 4134 },
+          regions,
+          stun: [],
+        }),
+      ),
+    )
+    const signature = encodeRelayBytes(
+      await key.sign(new TextEncoder().encode(vectors.regions.context + payload)),
+    )
+    const token = 'kr2.' + encodeRelayBytes(new TextEncoder().encode('{"n":"c4"}')) + '.sig'
+    const expiresAt = Date.now() + 3_600_000
+    mockNetwork({
+      signedRegions: { key: vectors.regions.key.id, payload, signature },
+      exchange: async () =>
+        Response.json({ token: 'main', expiresAt, nodeTokens: { c4: { token, expiresAt } } }),
+    })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    await relay.token()
+    await relay.refreshSpeeds()
+    vi.spyOn(relay.times, 'rtt').mockReturnValue(5)
+    expect(relay.endpoints('host', [])).toContainEqual({ url: regions[3]!.url, token, node: true })
   })
 
   it('scores named non-main relays with measured RTT instead of leaving them unmeasured on cold start', async () => {
