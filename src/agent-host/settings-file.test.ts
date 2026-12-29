@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -46,6 +46,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 })
 
 import {
+  readSettings,
   uniqueAtomicTempPath,
   withSettingsFileLock,
   writeSettings,
@@ -64,6 +65,19 @@ describe('settings-file atomic writes (#6159)', () => {
   afterEach(async () => {
     hooks.onWriteFile = null
     await rm(dir, { recursive: true, force: true })
+  })
+
+  it('accepts one leading UTF-8 BOM without changing the file or stripping embedded marks', async () => {
+    const file = path.join(dir, 'settings.json')
+    const text = '\uFEFF{"label":"a\uFEFFb"}\n'
+    await writeFile(file, text)
+    expect(await readSettings(file)).toEqual({ label: 'a\uFEFFb' })
+    expect(await readFile(file, 'utf8')).toBe(text)
+
+    await writeFile(file, '\uFEFF \n')
+    expect(await readSettings(file)).toEqual({})
+    await writeFile(file, '\uFEFF' + text)
+    await expect(readSettings(file)).rejects.toThrow()
   })
 
   it('gives every concurrent writeSettings call its own temp file and commits its own snapshot', async () => {
