@@ -357,6 +357,7 @@ struct TeamInvitingTests {
     await join(.updating)
     world.change { ($0.renewals, $0.once["claim"]) = ([], .refusal(429, "rate_limited")) }
     await join(.tooOften)
+    world.pass(60)
     world.change { $0.invites[0].isOver = true }
     await join(.gone)
     await #expect(throws: TeamObstacle.gone) { _ = try await sync.preview(invitation) }
@@ -465,6 +466,7 @@ struct TeamInvitingTests {
       state.once["new team"] = .refusal(429, "rate_limited")
     }
     #expect(try await phone.look(sync).joining?.step == step)
+    world.pass(60)
     let team = try await phone.look(sync)
     #expect(team.isRestoring && team.joining?.step == step)
     #expect(try phone.request == request)
@@ -538,6 +540,27 @@ struct TeamInvitingTests {
     #expect(retry.followsDecline && !retry.isScannable && !retry.isByInvite)
     #expect(try setting.request.enrollment.mac == nil)
     #expect(await next.scanCode(in: world.id) == nil)
+  }
+
+  @Test func aRateLimitedInviteKeepsItsDeclineUntilANewClaim() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = try await setting.joined(world.invite().web)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    world.change { $0.once["requests"] = .limited(60) }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.pass(59)
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    #expect(await sync.step == .over(.declined(by: nil)))
+    #expect(try setting.phone.request == nil)
+    #expect(world.now.requests.count == 1)
+    world.pass(1)
+    let other = world.invite(setting.tang)
+    try await setting.take(other.app, sync)
+    let request = try #require(await sync.team?.joining?.request)
+    #expect(!request.followsDecline && request.isByInvite && !request.isScannable)
+    #expect(try setting.request.enrollment.invite.map(TeamIDs.text) == other.id)
   }
 
   @Test func aNewInviteDoesNotRetryTheDeclinedOne() async throws {

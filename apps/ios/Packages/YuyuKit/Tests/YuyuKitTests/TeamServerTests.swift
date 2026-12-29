@@ -107,6 +107,99 @@ struct TeamServerTests {
     #expect(error == .refused(TeamRefusal(status: 429, code: "rate_limited", retryAfter: 30)))
   }
 
+  @Test func onlyTheSameTeamAndOperationWaitAcrossRefreshes() async throws {
+    let world = TeamWorld()
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    let window = TeamRequestWindow()
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: window, time: world.time, owner: nil)
+    let sync = server.forOneSync()
+    let path = "/api/v1/teams/\(team)"
+    let ask = "\(path)/devices/requests"
+    _ = try? await sync.post(ask, [:], as: JSONValue.self)
+    // Checking pending devices, leaving, delivering keys and asking in another team remain independent.
+    _ = try await sync.get(ask, as: JSONValue.self)
+    let preview = UUID()
+    sync.budget.leaveScope.begin(preview)
+    let _: JSONValue = try await sync.send("POST", "\(path)/leave/preview", teamLeave: .preview(preview))
+    _ = try await sync.post("\(path)/projects/\(TeamWorld.id(10))/envelopes", [:], as: JSONValue.self)
+    _ = try await sync.post("/api/v1/teams/\(TeamWorld.id(3))/devices/requests", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 5)
+    world.pass(59)
+    _ = try? await server.forOneSync().post(ask, [:], as: JSONValue.self)
+    server.budget = TeamRequestBudget(window: window, time: world.time, owner: nil)
+    _ = try? await server.post(ask, [:], as: JSONValue.self)
+    #expect(wire.asked.count == 5)
+    // Another server or account has a separate window.
+    var other = wire.server()
+    other.budget = TeamRequestBudget(window: TeamRequestWindow(), time: world.time, owner: nil)
+    _ = try await other.post(ask, [:], as: JSONValue.self)
+    world.pass(1)
+    _ = try await server.post(ask, [:], as: JSONValue.self)
+    #expect(wire.asked.count == 7)
+  }
+
+  @Test func aRateLimitDuringAccessRenewalPreventsReplayingTheRequest() async {
+    let wire = TestWire(
+      .json(401, #"{"error":"invalid_token"}"#),
+      .json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]),
+      .json(200, #"{"members":[]}"#))
+    let budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
+    var server = wire.server { refused in
+      guard refused != nil else { return .token("a1") }
+      var other = wire.server()
+      other.budget = budget
+      _ = try? await other.members(team)
+      return .token("a2")
+    }
+    server.budget = budget
+    _ = try? await server.members(team)
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test(arguments: [true, false])
+  func anEnvelopeLimitIncludesOtherProjectsInThatTeam(_ hasDelay: Bool) async throws {
+    let world = TeamWorld()
+    let body = hasDelay ? #"{"error":"rate_limited","retryAfter":90}"# : #"{"error":"rate_limited"}"#
+    let wire = TestWire(.json(429, body), .json(200, "{}"))
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: TeamRequestWindow(), time: world.time, owner: nil)
+    let path = "/api/v1/teams/\(team)/projects"
+    _ = try? await server.post("\(path)/\(TeamWorld.id(10))/envelopes", [:], as: JSONValue.self)
+    world.pass(hasDelay ? 89 : 59)
+    _ = try? await server.post("\(path)/\(TeamWorld.id(11))/envelopes", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 1)
+    world.pass(1)
+    _ = try await server.post("\(path)/\(TeamWorld.id(11))/envelopes", [:], as: JSONValue.self)
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test func aTeamLeaveLimitDoesNotBlockAnotherTeam() async throws {
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    let budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
+    var server = wire.server()
+    server.budget = budget
+    let id = UUID()
+    budget.leaveScope.begin(id)
+    let _: JSONValue? = try? await server.send("POST", "/api/v1/teams/\(team)/leave/preview", teamLeave: .preview(id))
+    let next = UUID()
+    budget.leaveScope.begin(next)
+    let _: JSONValue = try await server.send(
+      "POST", "/api/v1/teams/\(TeamWorld.id(3))/leave/preview", teamLeave: .preview(next))
+    #expect(wire.asked.count == 2)
+  }
+
+  @Test func anUnknownTeamDoesNotHoldUpOtherInvitations() async throws {
+    let wire = TestWire(.json(429, #"{"error":"rate_limited"}"#, headers: ["Retry-After": "60"]), .json(200, "{}"))
+    var server = wire.server()
+    server.budget = TeamRequestBudget(window: TeamRequestWindow(), time: TeamWorld().time, owner: nil)
+    try? await server.forOneSync().turnDown("one")
+    try? await server.forOneSync().turnDown("one")
+    #expect(wire.asked.count == 1)
+    try await server.forOneSync().turnDown("two")
+    #expect(wire.asked.count == 2)
+  }
+
   @Test func accessTheServerDoesNotTakeIsReplacedOnce() async throws {
     let refusal = TestWire.Answer.json(401, #"{"error":"invalid_token"}"#)
     let wire = TestWire(refusal, .json(200, #"{"teams":[]}"#))
@@ -160,7 +253,7 @@ struct TeamServerTests {
     let busy = TestWire(.json(429, #"{"error":"rate_limited"}"#), .json(200, #"{"teams":[]}"#))
     let other = busy.server().forOneSync()
     for _ in 0..<2 { _ = await failure { () async throws(TeamServerError) in try await other.teams() } }
-    #expect(busy.asked.count == 1 && other.hasGivenUp)
+    #expect(busy.asked.count == 1 && !other.hasGivenUp)
   }
 
   @Test func theServersSamplesRead() throws {

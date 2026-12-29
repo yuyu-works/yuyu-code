@@ -218,7 +218,7 @@ struct TeamProjectBackfillTests {
 
   @Test func unfinishedDeliveriesResumeAfterAnotherLook() async throws {
     let unavailable: [TeamWorld.Answer] = [
-      .nothing, .busy, .refusal(409, "rekey_pending"), .page(404), .json(200, [:]),
+      .nothing, .refusal(409, "rekey_pending"), .page(404), .json(200, [:]),
     ]
     for answer in unavailable {
       let s = try Setting()
@@ -231,6 +231,22 @@ struct TeamProjectBackfillTests {
       await s.phone.start().refresh()
       #expect(s.uploads.count == 2)
     }
+  }
+
+  @Test(arguments: [false, true])
+  func aManualRefreshWaitsForTheDeliveryLimitAndRechecksAccess(_ revoked: Bool) async throws {
+    let s = try Setting()
+    let sync = s.phone.start()
+    s.world.change { $0.once["\(s.project)/envelopes"] = .limited(60) }
+    await sync.refresh()
+    #expect(s.epochs == [[4, 3]])
+    s.world.pass(59)
+    await sync.refresh(open: s.world.id)
+    #expect(s.epochs == [[4, 3]])
+    if revoked { s.world.revoke(s.replacement) }
+    s.world.pass(1)
+    await sync.refresh(open: s.world.id)
+    #expect(s.epochs == (revoked ? [[4, 3]] : [[4, 3], [4, 3]]))
   }
 
   @Test func aLostReceiptIsReconciledWithoutReplacingTheEnvelopes() async throws {

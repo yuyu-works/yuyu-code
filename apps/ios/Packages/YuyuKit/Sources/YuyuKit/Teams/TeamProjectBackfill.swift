@@ -200,7 +200,8 @@ extension TeamSync {
       let name = held.saved.detail.id
       // Reserve the entire final check before it starts. If access expires, a new
       // pass must verify both heads and removals again before any upload.
-      guard look.api.requestsLeft >= TeamServer.deliveryRequests, saveDelivery(held, look),
+      guard look.api.canDeliver(name, project: id),
+        look.api.requestsLeft >= TeamServer.deliveryRequests, saveDelivery(held, look),
         let reservation = await requests.reserve(TeamServer.deliveryRequests, forSync: true)
       else {
         look.retryBackfill = true

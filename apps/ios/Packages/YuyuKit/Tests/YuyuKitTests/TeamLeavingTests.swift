@@ -352,13 +352,14 @@ struct TeamLeavingTests {
     time.date = { Date(timeIntervalSince1970: 0) }
     let window = TeamRequestWindow()
     let first = TeamRequestBudget(window: window, time: time, owner: nil)
-    first.deferLeave(retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
+    first.deferRequests(for: TeamServer.leaveOperation(world.id), retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
     first.stop()
     let next = TeamRequestBudget(window: window, time: time, owner: nil)
     world.pass(29)
-    #expect(!next.canLeave)
+    #expect(!next.canLeave(world.id))
+    #expect(next.canLeave(TeamWorld.id(999)))
     world.pass(1)
-    #expect(next.canLeave)
+    #expect(next.canLeave(world.id))
   }
 
   @Test(arguments: [false, true])

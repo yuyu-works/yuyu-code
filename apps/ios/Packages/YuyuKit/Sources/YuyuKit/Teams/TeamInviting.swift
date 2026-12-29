@@ -128,7 +128,7 @@ extension TeamSync {
     do {
       told = try await api.preview(invitation.token)
       pulled = try await pull(from: 0) { (seq) async throws(TeamServerError) in
-        try await api.chain(for: invitation.token, from: seq)
+        try await api.chain(for: invitation.token, from: seq, in: told.teamId)
       }
     } catch { throw TeamObstacle(error) }
     guard let team = TeamIDs.bytes(told.teamId) else { throw .refused }
@@ -231,7 +231,7 @@ extension TeamSync {
     }
     var taken = held.invite
     do {
-      taken?.id = try await claim(invitation.token)
+      taken?.id = try await claim(invitation.token, in: preview.team)
     } catch {
       // Without an answer the server may well have taken it, and the next look at the team tells.
       guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
@@ -263,10 +263,10 @@ extension TeamSync {
   }
 
   /// - Returns: the invite's id.
-  private func claim(_ token: String) async throws(TeamServerError) -> String {
+  private func claim(_ token: String, in team: String) async throws(TeamServerError) -> String {
     var isAgain = false
     while true {
-      do throws(TeamServerError) { return try await account.api.forOneSync().claim(token).inviteId } catch {
+      do throws(TeamServerError) { return try await account.api.forOneSync().claim(token, in: team).inviteId } catch {
         guard case .refused(let refusal) = error, refusal.isBusy, !isAgain else { throw error }
         isAgain = true
         try? await time.sleep(time.now() + .seconds(1))

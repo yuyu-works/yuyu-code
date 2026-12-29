@@ -359,6 +359,7 @@ struct TeamSyncTests {
     }
     let unsure = try await phone.look(sync)
     #expect(unsure.ending == nil && unsure.reach == .unreached && phone.box.items == kept)
+    world.pass(60)
     let waiting = try await phone.look(sync)
     #expect(waiting.isRestoring && waiting.ending == nil && waiting.pause == nil && waiting.reach == .current)
     #expect(waiting.projects == before.projects && phone.box.items == kept)

@@ -58,7 +58,8 @@ public struct TeamServer: Sendable {
   private let fetch: AccountService.Fetch
   private let access: @Sendable (_ refused: String?) async -> Access
   private var patience: Patience?
-  var budget: TeamRequestBudget?
+  // TeamSync installs the window shared by this account across sign-ins.
+  var budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
   var finalPass: TeamRequestBudget.Batch?
 
   /// - Parameter access: gives an access token, another one than `refused`, which the server did not take.
@@ -70,9 +71,7 @@ public struct TeamServer: Sendable {
     self.access = access
   }
 
-  /// The same server, given up on after two requests in a row without an answer, or as soon as it asks for some
-  /// peace. It also stops short of the number of requests that the server takes in a minute, so the first sync of a
-  /// big team goes on in the next one.
+  /// Two unanswered requests stop a pass. A rate limit only defers the operation that received it.
   func forOneSync() -> TeamServer {
     var copy = self
     copy.patience = Patience()
@@ -89,18 +88,18 @@ public struct TeamServer: Sendable {
   var requestsLeft: Int { patience?.remaining ?? .max }
 
   private final class Patience: Sendable {
-    private let state = Mutex((left: TeamServer.requestsPerSync, unanswered: 0, isBusy: false))
-    var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
+    private let state = Mutex((left: TeamServer.requestsPerSync, unanswered: 0))
+    var isOver: Bool { state.withLock { $0.unanswered >= 2 } }
     var isSpent: Bool { state.withLock { $0.left < 0 } }
     var remaining: Int { state.withLock { max(0, $0.left) } }
     /// Counts one more request, and says whether it may go out.
     func allowsOneMore() -> Bool {
       state.withLock { state in
         state.left -= 1
-        return state.left >= 0 && state.unanswered < 2 && !state.isBusy
+        return state.left >= 0 && state.unanswered < 2
       }
     }
-    func answered(_ status: Int) { state.withLock { ($0.unanswered, $0.isBusy) = (0, $0.isBusy || status == 429) } }
+    func answered() { state.withLock { $0.unanswered = 0 } }
     func wentUnanswered() { state.withLock { $0.unanswered += 1 } }
   }
 
@@ -111,32 +110,62 @@ public struct TeamServer: Sendable {
   }
 
   func post<Answer: Decodable>(
-    _ path: String, _ body: JSONValue, as _: Answer.Type = Answer.self
+    _ path: String, _ body: JSONValue, as _: Answer.Type = Answer.self, inviteTeam: String? = nil
   ) async throws(TeamServerError) -> Answer {
-    try await send("POST", path, body: body)
+    try await send("POST", path, body: body, inviteTeam: inviteTeam)
   }
 
   enum TeamLeave: Sendable { case preview(UUID), confirm(UUID) }
 
+  func canAsk(_ team: String) -> Bool { budget.allows("POST \(Self.path(team))/devices/requests") }
+
+  func canDeliver(_ team: String, project: String?) -> Bool {
+    let path = "\(Self.path(team, project))/envelopes"
+    return budget.allows(Self.operation("POST", path, body: nil, inviteTeam: nil))
+  }
+
+  static func leaveOperation(_ team: String) -> String { "POST \(path(team))/leave" }
+
+  /// A request kind includes the verb and team, but not the particular project, device or page.
+  private static func operation(_ method: String, _ path: String, body: JSONValue?, inviteTeam: String?) -> String {
+    if path.hasPrefix("/api/v1/team-invites/"), let token = body?["token"]?.stringValue {
+      // Until preview identifies the team, isolate just this invitation without retaining its token.
+      let scope = inviteTeam ?? "invite-\(token.hashValue)"
+      return "\(method) \(path) \(scope)"
+    }
+    var parts = path.split(separator: "/")
+    if parts.count > 4, parts[2] == "teams" {
+      // Preview and confirmation are two steps of the same leave.
+      if parts[4] == "leave" { return leaveOperation(String(parts[3])) }
+      for i in 5..<parts.count where Int(parts[i]) != nil || UUID(uuidString: String(parts[i])) != nil {
+        parts[i] = ":id"
+      }
+    }
+    return "\(method) /" + parts.joined(separator: "/")
+  }
+
   /// - Parameter body: goes out as it is given, so a repeated request says the same.
   func send<Answer: Decodable>(
     _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
-    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil
+    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil, inviteTeam: String? = nil
   ) async throws(TeamServerError) -> Answer {
+    let operation = Self.operation(method, path, body: body, inviteTeam: inviteTeam)
+    let limited = TeamServerError.refused(TeamRefusal(status: 429, code: "rate_limited"))
     let bytes = try body.map(Self.encoded)
     var refused: String?
     while true {
+      guard budget.isCurrent else { throw .signInNeeded }
+      guard budget.allows(operation) else { throw limited }
       if patience?.allowsOneMore() == false { throw .unreached }
-      let batch: TeamRequestBudget.Batch?
-      if let budget, finalPass == nil {
-        guard budget.isCurrent else { throw .signInNeeded }
+      let batch: TeamRequestBudget.Batch
+      if let finalPass {
+        batch = finalPass
+      } else {
         guard let one = await budget.reserve(1, forSync: patience != nil) else { throw .unreached }
         batch = one
-      } else {
-        batch = finalPass
       }
       defer {
-        if finalPass == nil, let batch { budget?.window.release(batch.id) }
+        if finalPass == nil { budget.window.release(batch.id) }
       }
       let token: String
       switch await access(refused) {
@@ -146,25 +175,24 @@ public struct TeamServer: Sendable {
       }
       // The account had nothing better to show.
       if token == refused { throw .signInNeeded }
+      // Another attempt may have received a limit while we waited for access or renewed it.
+      guard budget.allows(operation) else { throw limited }
       var request = URLRequest(url: base.appending(path: String(path.drop(while: { $0 == "/" }))))
       request.httpMethod = method
       request.timeoutInterval = Self.timeout
       request.cachePolicy = .reloadIgnoringLocalCacheData
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-      if teamLeave != nil {
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        guard budget?.canLeave == true else { throw .refused(TeamRefusal(status: 429, code: "rate_limited")) }
-      }
+      if teamLeave != nil { request.setValue("no-store", forHTTPHeaderField: "Cache-Control") }
       var payload = bytes
       switch teamLeave {
       case .preview(let id):
-        guard budget?.leaveScope.contains(id) == true else {
+        guard budget.leaveScope.contains(id) else {
           throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
         }
       case .confirm(let id):
         // Do not put the scope in a request until access is ready. Dismissal and sign-out can still cancel it.
-        guard let token = budget?.leaveScope.take(id) else {
+        guard let token = budget.leaveScope.take(id) else {
           throw .refused(TeamRefusal(status: 409, code: "leave_scope_changed"))
         }
         payload = try Self.encoded(["scopeToken": .string(token)])
@@ -177,22 +205,29 @@ public struct TeamServer: Sendable {
       for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
       let data: Data
       let response: HTTPURLResponse
+      // Charge only actual attempts, including a renewed GET. A local wait is not a network failure.
+      guard budget.send(batch, operation: operation) else { throw .unreached }
       do {
-        // A denied access request spends no quota. Charge each actual attempt, including a renewed GET.
-        if let budget, let batch, !budget.send(batch) { throw TeamServerError.unreached }
         (data, response) = try await fetch(request)
-        patience?.answered(response.statusCode)
+        patience?.answered()
       } catch {
         patience?.wentUnanswered()
         throw .unreached
+      }
+      if response.statusCode == 429 {
+        let header = response.value(forHTTPHeaderField: "Retry-After")
+        let answer = try? JSONDecoder().decode(JSONValue.self, from: data)
+        let seconds = answer?["retryAfter"]?.intValue
+        // A full device roster is a capacity limit, not a request to wait.
+        if header != nil || seconds != nil || answer?["error"]?.stringValue != "quota_exceeded" {
+          budget.deferRequests(for: operation, retryAfter: header, seconds: seconds)
+        }
       }
       if teamLeave != nil {
         switch response.statusCode {
         case 401: throw .signInNeeded
         case 403: throw .refused(Self.refusal(data, response) ?? TeamRefusal(status: 403, code: "forbidden"))
-        case 429:
-          budget?.deferLeave(retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
-          throw .refused(TeamRefusal(status: 429, code: "rate_limited"))
+        case 429: throw limited
         case 201..<300: throw .unreached
         default: break
         }
@@ -381,13 +416,13 @@ extension TeamServer {
   }
 
   /// The record of the team that an invite is for, from commit `seq` on, a page of it.
-  func chain(for token: String, from seq: Int) async throws(TeamServerError) -> TeamWire.Chain {
-    try await post("/api/v1/team-invites/chain", Self.about(token, ["fromSeq": .int(seq)]))
+  func chain(for token: String, from seq: Int, in team: String? = nil) async throws(TeamServerError) -> TeamWire.Chain {
+    try await post("/api/v1/team-invites/chain", Self.about(token, ["fromSeq": .int(seq)]), inviteTeam: team)
   }
 
   /// Takes an invite, which works once.
-  func claim(_ token: String) async throws(TeamServerError) -> TeamWire.Claim {
-    try await post("/api/v1/team-invites/claim", Self.about(token))
+  func claim(_ token: String, in team: String? = nil) async throws(TeamServerError) -> TeamWire.Claim {
+    try await post("/api/v1/team-invites/claim", Self.about(token), inviteTeam: team)
   }
 
   func turnDown(_ token: String) async throws(TeamServerError) {

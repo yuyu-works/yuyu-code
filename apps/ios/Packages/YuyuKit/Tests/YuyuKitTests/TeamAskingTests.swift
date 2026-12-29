@@ -155,10 +155,12 @@ struct TeamAskingTests {
     world.change { $0.isRestoring = false }
     for _ in 0..<5 { world.ask(TeamSuite.generateDevice(), of: tang) }
     try await ask(.tooManyWaiting)
+    world.pass(60)
     for _ in 0..<5 { world.ask(TeamSuite.generateDevice(), of: tang) }
     world.change { state in for index in state.requests.indices { state.requests[index].status = "withdrawn" } }
     try await ask(.tooOften)
     // An older server takes no names.
+    world.pass(60)
     world.change { ($0.requests, $0.isOld) = ([], true) }
     try await sync.ask(world.id, model: "iPhone 17 Pro")
     #expect(world.now.requests.count == 1 && world.now.requests[0].model == nil)
@@ -184,6 +186,8 @@ struct TeamAskingTests {
     world.approve(ids[0], by: tang.device, method: 2)
     try await sync.withdraw(waiting[0], in: world.id)
     #expect(world.now.requests[0].status == "approved")
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.pass(60)
     try await sync.ask(world.id)
     #expect(await sync.step == .waiting)
   }
@@ -220,8 +224,15 @@ struct TeamAskingTests {
       (state.requests[0].status, state.requests[0].declinedBy) = ("declined", tang.id)
     }
     await sync.checkRequest(in: world.id)
-    world.change { $0.once["requests"] = .refusal(429, "rate_limited") }
+    world.change { $0.once["requests"] = .limited(60) }
     await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.change { $0.asked = [] }
+    world.pass(59)
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    #expect(!world.now.asked.contains("POST /\(world.id)/devices/requests"))
+    #expect(try phone.request == nil)
+    #expect(await sync.step == .over(.declined(by: tang.id)))
+    world.pass(1)
     let next = phone.start()
     #expect(await next.step == .over(.declined(by: tang.id)))
     try await next.ask(world.id)
@@ -280,6 +291,7 @@ struct TeamAskingTests {
     #expect(try await phone.look(sync).joining?.step == .waiting)
     await #expect(throws: TeamObstacle.self) { try await sync.withdraw(world.id) }
     #expect(try phone.request?.id == request)
+    if case .json(429, _) = answer { world.pass(60) }
     world.change { $0.instead = [:] }
     #expect(try await phone.look(sync).joining?.request?.id == request)
     #expect(world.now.requests.count == 1 && world.request(request).status == "pending")
@@ -427,6 +439,7 @@ struct TeamAskingTests {
       // Its keys are nowhere else, so another one does not take its place.
       await #expect(throws: TeamObstacle.unreached) { try await sync.ask(world.id) }
       #expect(try phone.request?.id == request)
+      if case .json(429, _) = answer { world.pass(60) }
     }
     #expect(world.now.requests.count == 1 && setting.alarms.isEmpty)
     world.change { $0.instead = [:] }

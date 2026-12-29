@@ -179,6 +179,8 @@ extension TeamSync {
   /// Makes a request with keys of its own and keeps it.
   func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
     guard held.request == nil else { throw .cannotKeep }
+    // Do not replace the previous outcome or generate a new request during a known wait.
+    guard account.api.canAsk(held.place.team) else { throw .tooOften }
     guard let identity = await identity(), let team = TeamIDs.bytes(held.saved.detail.id) else { throw .unreached }
     // A previous version may have recorded the decline without marking the next request for digits.
     var previousDecline: TeamJoining.End?
@@ -236,6 +238,7 @@ extension TeamSync {
   func send(_ held: Held, _ api: TeamServer) async throws(TeamObstacle) {
     guard let request = held.request else { return }
     let team = held.saved.detail.id
+    guard api.canAsk(team) else { throw .tooOften }
     do {
       let expiry = try await send(request, to: team, api)
       do { try change(held, request.id) { $0.expiresAt = TeamWire.date(expiry) } } catch {
@@ -256,7 +259,7 @@ extension TeamSync {
         return try await send(held, api)
       }
       guard refusal.code == "rate_limited" else { throw TeamObstacle(error) }
-      // Asked anew, since a server that wants some peace is left alone for the rest of a sync.
+      // Listing pending devices and submitting an application have separate limits.
       let waiting = (try? await account.api.forOneSync().requests(team))?.filter { $0.accountId == account.id }
       throw waiting.map { $0.count >= Self.mostWaiting } == true ? .tooManyWaiting : .tooOften
     }
