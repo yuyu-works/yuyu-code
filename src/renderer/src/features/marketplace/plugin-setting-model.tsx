@@ -60,13 +60,14 @@ export function ModelSetting({ setting, value, onCommit, pluginPermissions }: Fi
   const { t } = useTranslation(['marketplace', 'settings'])
   const { hostId, useAgentsStore } = useHostScope()
   const allowAgents = allowAgentModelsInPluginSetting(pluginPermissions)
+  const ask = pluginPermissions?.includes('models.ask') === true
   const agents = useAgentsStore(useShallow((s) => (allowAgents ? menuAgents(s.order, s.byId) : [])))
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
   const { providers, configs } = useHostModelProviders(hostId)
   const choice = modelChoice(value)
   const unsupported =
-    choice !== null && !isPluginModelChoiceSupported(choice, { providers, allowAgents })
+    choice !== null && !isPluginModelChoiceSupported(choice, { providers, allowAgents, ask })
   const current = keyOf(
     choice && 'agent' in choice
       ? { ...choice, model: rowValue(options[choice.agent as AgentId], choice.model) }
@@ -117,11 +118,12 @@ export function ModelSetting({ setting, value, onCommit, pluginPermissions }: Fi
   const pick = (next: PluginModelChoice | null): void => {
     if (keyOf(next) !== current) void onCommit(next)
   }
-  const offered = allowAgents
-    ? providers
-        .map((item) => ({ provider: item, models: offeredProviderModels(item) }))
-        .filter(({ models }) => models.length > 0)
-    : modelAskOfferedProviders(providers)
+  const offered =
+    allowAgents && !ask
+      ? providers
+          .map((item) => ({ provider: item, models: offeredProviderModels(item) }))
+          .filter(({ models }) => models.length > 0)
+      : modelAskOfferedProviders(providers)
   const origins = listedOrigins({ lists: null, account: null, ownName: '', bound: offered })
   const originOf = (providerId: string, modelId: string) =>
     origins.get(encodeProviderModelChoice(providerId, modelId))
