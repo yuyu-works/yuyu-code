@@ -36,6 +36,26 @@ import Testing
     #expect(parallelTarget == .botChat(hostId: "home-host", botId: "bot-1", chatId: "chat-2"))
   }
 
+  @Test func keepsTheOriginalSessionUntilTheBotChatIsLocated() {
+    let session = ArtifactSessionTarget.session(hostId: "work", sessionId: "old")
+    // The Bot may be absent or its first page of chats may omit an older session.
+    for home: String? in [nil, "home"] {
+      let target = ArtifactSessionNavigation.resolveTarget(
+        hostId: "work", sessionId: "old", isBotMain: true, botHomeHostId: home, botId: "b1")
+      #expect(target == session)
+      let below = ArtifactSessionNavigation.plan(target: target, currentPath: [session.route, .other])
+      #expect(below == .popBack)
+      let fromDefault = ArtifactSessionNavigation.plan(
+        target: target, currentPath: [.bot(hostId: "home", botId: "b1"), .other])
+      #expect(fromDefault == .push(session))
+    }
+
+    let located = ArtifactSessionNavigation.resolveTarget(
+      hostId: "work", sessionId: "old", isBotMain: true, botHomeHostId: "home", botId: "b1",
+      botChatId: "old-chat", isDefaultBotChat: false)
+    #expect(located == .botChat(hostId: "home", botId: "b1", chatId: "old-chat"))
+  }
+
   @Test func fallsBackToSessionWhenBotIdIsUnavailable() {
     let target = ArtifactSessionNavigation.resolveTarget(
       hostId: "h1",

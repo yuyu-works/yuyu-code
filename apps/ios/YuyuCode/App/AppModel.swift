@@ -1807,7 +1807,7 @@ final class AppModel {
     let resolvedBot = isBotMain ? summary?.bot.flatMap { resolveBot(for: $0, fallbackHost: host) } : nil
     let matchedChat = resolvedBot?.bot.chat(forSessionId: sessionId)
     let defaultChatId = resolvedBot?.bot.defaultChat?.id
-    let isDefaultChat = matchedChat == nil || matchedChat?.id == defaultChatId
+    let isDefaultChat = matchedChat != nil && matchedChat?.id == defaultChatId
     let target = ArtifactSessionNavigation.resolveTarget(
       hostId: hostId,
       sessionId: sessionId,
