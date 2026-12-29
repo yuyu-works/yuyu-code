@@ -34,7 +34,8 @@ export function externalPage(link: ExternalDeepLink, selectedHost: string): Pari
     const page: ParityRoute = { kind: link.inbox || link.itemId || link.requestId ? 'need' : 'overview' };
     if (link.hostId) page.hostId = link.hostId;
     if (page.kind === 'need') {
-      const key = link.itemId ?? link.requestId ?? link.sessionId;
+      const key = link.itemId ?? link.requestId ?? link.sessionId ??
+        (link.taskId ? 'task:' + link.taskId : link.routineId ? 'routine:' + link.routineId : '');
       if (key) page.targetId = key;
     } else if (link.taskId) page.targetId = 'task:' + link.taskId;
     else if (link.routineId) page.targetId = 'routine:' + link.routineId;

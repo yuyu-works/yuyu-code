@@ -347,3 +347,15 @@ test('overview and inbox links route to a host and item without executing public
   });
   assert.equal(parseExternalDeepLink('yuyu://overview?taskId=t1&hostId=h2').taskId, 't1');
 });
+
+test('inbox links keep the computer and task or routine even without a session or request id', () => {
+  for (const [uri, id] of [
+    ['yuyu://inbox?hostId=b&taskId=t', { taskId: 't' }],
+    ['yuyu://overview/inbox?kettuHostId=b&kettuRoutineId=r', { routineId: 'r' }],
+  ]) {
+    const target = { kind: 'overview', inbox: true, hostId: 'b', ...id };
+    assert.deepEqual(parseExternalDeepLink(uri), { ...target, rawUri: uri });
+    const notice = buildNotificationDeepLinkUri(target);
+    assert.deepEqual(parseExternalDeepLink(notice), { ...target, rawUri: notice });
+  }
+});

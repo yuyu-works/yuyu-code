@@ -2198,3 +2198,30 @@ test('a receipt for an earlier question leaves its replacement on the same entry
     assert.deepEqual(navigation, []);
   }
 });
+
+test('inbox task and routine links select only the matching computer and return to the list for ambiguous runs', async t => {
+  const { externalPage } = await import('../main/ets/yuyu/parity/YuyuShellModel.ts');
+  const rows = ['a', 'b'].flatMap(hostId => [
+    { ...request(hostId), id: hostId + '/task/t', kind: 'task', sessionId: undefined, request: undefined,
+      task: { id: 't', title: 'Check repo', updatedAt: 123, needsYou: true, steps: [] } },
+    { ...request(hostId), id: hostId + '/s::entry', kind: 'routine_run', routine: { id: 'r', name: 'Check repo' } },
+  ]);
+  const selections = [];
+  rows.push({ ...request('b'), id: 'b/other::other', sessionId: 'b/t' });
+  const { page } = mount(t, { globalNeedItems: () => rows, loadTaskView() {} },
+    { onSelectTarget: (...args) => selections.push(args) });
+  const follow = uri => {
+    const route = externalPage(kit.parseExternalDeepLink(uri), 'a');
+    assert.equal(route.kind, 'need');
+    page.targetHostId = route.hostId ?? '';
+    page.targetId = route.targetId ?? '';
+    page.sync();
+    return page.selected;
+  };
+  assert.deepEqual(follow('yuyu://inbox?hostId=b&taskId=t'), { hostId: 'b', key: 'b/task/t' });
+  assert.deepEqual(follow('yuyu://overview/inbox?hostId=b&routineId=r'), { hostId: 'b', key: 'b/s::entry' });
+  assert.equal(follow('yuyu://inbox?taskId=t').key, '');
+  rows.push({ ...rows[3], id: 'b/s::other', request: request('b', 'safe', 'other').request });
+  assert.equal(follow('yuyu://inbox?hostId=b&routineId=r').key, '');
+  assert.deepEqual(selections, [['', ''], ['', '']]);
+});

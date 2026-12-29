@@ -355,6 +355,8 @@ export struct YuyuNeedRoute {
         inner?.entry?.permission?.requestId ?? '', inner?.entry?.botWorkRequest?.permission?.requestId ?? '',
         inner?.entry?.botChannelReply?.replyId ?? '', item?.sessionId ?? '', row.botRequest?.id ?? '', item?.task?.id ?? ''];
       if (item?.sessionId && !request) placeholders.add(JSON.stringify([row.hostId, row.key]));
+      if (item?.task) aliases.push('task:' + item.task.id);
+      if (item?.routine) aliases.push('routine:' + item.routine.id);
       if (item?.sessionId?.startsWith(row.hostId + '/')) aliases.push(item.sessionId.slice(row.hostId.length + 1));
       candidates.push({ hostId: row.hostId, key: row.key, aliases });
     }
