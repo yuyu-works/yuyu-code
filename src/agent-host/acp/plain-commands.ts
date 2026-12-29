@@ -4,6 +4,7 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AnyMessage } from '@agentclientprotocol/sdk/unstable'
 import type { SessionTarget } from '../connection'
+import { findToolEntryId } from '../session-updates'
 import {
   findCommandRoots,
   findUniqueDirectChild,
@@ -62,7 +63,7 @@ export interface PlainBackgroundCommandsHost {
 }
 
 interface TrackedCommand {
-  toolCallId: string
+  entryId: string
   /** Null when a Monitor call carries no command string and cannot be matched in the process table. */
   command: string | null
   startedAt: number
@@ -140,11 +141,17 @@ export class PlainBackgroundCommands {
     this.onToolCall(sessionId, update, target)
   }
 
-  onToolCall(sessionId: string, update: acp.ToolCallUpdate, target: SessionTarget): void {
+  onToolCall(
+    sessionId: string,
+    update: acp.ToolCallUpdate,
+    target: SessionTarget,
+    explicitEntryId?: string,
+  ): void {
     if (this.stopped) return
+    const entryId = this.resolveEntryId(target, update.toolCallId, explicitEntryId)
     if (isFailedOrCancelled(update)) {
       const session = this.sessions.get(sessionId)
-      if (!session || !session.commands.delete(update.toolCallId)) return
+      if (!session || !session.commands.delete(entryId)) return
       session.generation++
       if (session.commands.size === 0) {
         this.sessions.delete(sessionId)
@@ -174,7 +181,7 @@ export class PlainBackgroundCommands {
       session.target = target
     }
 
-    const existing = session.commands.get(update.toolCallId)
+    const existing = session.commands.get(entryId)
     if (existing) {
       if (existing.command === null && spec.command !== null) {
         existing.command = spec.command
@@ -182,8 +189,8 @@ export class PlainBackgroundCommands {
       return
     }
 
-    session.commands.set(update.toolCallId, {
-      toolCallId: update.toolCallId,
+    session.commands.set(entryId, {
+      entryId,
       command: spec.command,
       startedAt: Date.now(),
       boundProcess: null,
@@ -194,6 +201,16 @@ export class PlainBackgroundCommands {
       session.nextCheckAt = Date.now() + this.delayForStep(0)
       this.schedule()
     }
+  }
+
+  private resolveEntryId(
+    target: SessionTarget,
+    toolCallId: string,
+    explicitEntryId?: string,
+  ): string {
+    if (explicitEntryId) return explicitEntryId
+    const ctx = target.context()
+    return findToolEntryId(ctx, toolCallId) ?? ctx.scope?.tools?.get(toolCallId) ?? toolCallId
   }
 
   onPromptStart(sessionId: string): void {
@@ -401,7 +418,7 @@ export class PlainBackgroundCommands {
 
     const rootGone = rows.length > 0 && !rows.some((row) => isProcess(row, root))
     if (rootGone) {
-      for (const cmd of candidates) session.commands.delete(cmd.toolCallId)
+      for (const cmd of candidates) session.commands.delete(cmd.entryId)
       return
     }
 
@@ -416,7 +433,7 @@ export class PlainBackgroundCommands {
     const unresolved: TrackedCommand[] = []
     for (const cmd of candidates) {
       if (cmd.command === null) {
-        session.commands.delete(cmd.toolCallId)
+        session.commands.delete(cmd.entryId)
         continue
       }
       if (cmd.boundProcess) {
@@ -427,7 +444,7 @@ export class PlainBackgroundCommands {
             row.pid !== process.pid &&
             isProcess(row, cmd.boundProcess!),
         )
-        if (!stillAlive) session.commands.delete(cmd.toolCallId)
+        if (!stillAlive) session.commands.delete(cmd.entryId)
         continue
       }
       const alreadyBound = boundList()
@@ -455,7 +472,7 @@ export class PlainBackgroundCommands {
     }
 
     for (const cmd of unresolved) {
-      session.commands.delete(cmd.toolCallId)
+      session.commands.delete(cmd.entryId)
     }
   }
 }

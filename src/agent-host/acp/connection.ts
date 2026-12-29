@@ -1558,7 +1558,7 @@ export class AcpConnection implements AgentConnection {
         const toolCall = askedCall(shaped, this.naming, context)
         const { entryId, output } = mapPermissionToolCall(toolCall, context)
         if (!context.replaying)
-          this.plainCommands?.onToolCall(ctx.params.sessionId, toolCall, target)
+          this.plainCommands?.onToolCall(ctx.params.sessionId, toolCall, target, entryId)
         const options =
           this.omp && ompDecision !== null
             ? ompPermissionOptions(ctx.params.options, ompDecision)

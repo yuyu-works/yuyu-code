@@ -8,7 +8,7 @@ import {
   type StopReason,
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
-import { threadFromSnapshot } from '@shared/thread'
+import { applyPatches, threadFromSnapshot } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 import type { ProcessControl, ProcessId, ProcessRow } from '../process-tree'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -845,4 +845,212 @@ describe('plain ACP v1 background command tracking', () => {
     }
     expect(listCalls).toBe(0)
   })
+
+  it('tracks reused toolCallIds across turns by mapped entryId without dropping live commands or losing new ones', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(1_400_000)
+    const root: ProcessId = { pid: 500, startedAt: 1_390_000 }
+    let rows: ProcessRow[] = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' },
+      { pid: 601, ppid: 500, pgid: 601, startedAt: 1_400_000, command: 'sleep 300' },
+    ]
+    const { connection, onPrompt } = await connectPlain({
+      process: root,
+      plainCommandPollDelaysMs: [100, 100],
+      processControl: makeControl(async () => rows),
+    })
+
+    const makeStatefulTarget = (sessionId: string) => {
+      const session = {
+        id: sessionId,
+        agentId: 'qoder',
+        acpSessionId: sessionId,
+        projectPath: '/repo',
+        title: null,
+        status: 'running',
+        createdAt: 0,
+        updatedAt: 0,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      } as const
+      let thread = threadFromSnapshot({ session, entries: [], seq: 0 } as never)
+      let scope = newTurnScope()
+      let seq = 0
+      const effects: MapperEffect[] = []
+      const target: SessionTarget = {
+        context: () => ({
+          thread,
+          scope,
+          replaying: false,
+          cancelling: false,
+          now: Date.now(),
+          nextId: () => `e:${++seq}`,
+          sessionIdFor: () => null,
+        }),
+        apply: (output) => {
+          thread = applyPatches(thread, output.patches)
+          effects.push(...output.effects)
+        },
+        requestPermission: async () => ({ optionId: 'allow' }),
+        send: () => {},
+        startMode: () => null,
+        readProjectFile: async () => null,
+      }
+      return {
+        target,
+        effects,
+        nextTurn: () => {
+          scope = newTurnScope()
+        },
+      }
+    }
+
+    // 1. Turn 1 call_1 starts a background command and completes; Turn 2 reuses call_1 for a failed
+    // foreground tool and Turn 3 reuses call_1 for a cancelled tool -> Turn 1 service stays tracked.
+    const s1 = (await connection.newSession('/repo')).sessionId
+    const t1 = makeStatefulTarget(s1)
+    connection.register(s1, t1.target)
+
+    onPrompt(async (client, id, turn) => {
+      if (turn === 1) {
+        await emitBgCommand(client, id, 'call_1', 'sleep 300')
+        return 'end_turn'
+      }
+      if (turn === 2) {
+        await sendUpdate(client, id, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_1',
+          title: 'Read',
+          status: 'failed',
+          rawInput: { path: '/missing' },
+        } as SessionUpdate)
+        return 'end_turn'
+      }
+      await sendUpdate(client, id, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_1',
+        title: 'Read',
+        status: 'cancelled',
+        rawInput: { path: '/missing' },
+      } as unknown as SessionUpdate)
+      return 'end_turn'
+    })
+
+    await connection.prompt(s1, [{ type: 'text', text: 'turn 1' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([])
+
+    t1.nextTurn()
+    await connection.prompt(s1, [{ type: 'text', text: 'turn 2' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([])
+
+    t1.nextTurn()
+    await connection.prompt(s1, [{ type: 'text', text: 'turn 3' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([])
+
+    // Only when sleep 300 actually exits does s1 release.
+    rows = [{ pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' }]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+
+    // 2. Turn 1 call_1 starts sleep 300; Turn 2 reuses call_1 to start node server.js ->
+    // both stay tracked; s2 only releases after both exit in turn.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' },
+      { pid: 701, ppid: 500, pgid: 701, startedAt: 1_400_500, command: 'sleep 300' },
+      { pid: 702, ppid: 500, pgid: 702, startedAt: 1_400_700, command: 'node server.js' },
+    ]
+    const s2 = (await connection.newSession('/repo')).sessionId
+    const t2 = makeStatefulTarget(s2)
+    connection.register(s2, t2.target)
+    let s2Turn = 0
+    onPrompt(async (client, id) => {
+      if (++s2Turn === 1) {
+        await emitBgCommand(client, id, 'call_1', 'sleep 300')
+        return 'end_turn'
+      }
+      await emitBgCommand(client, id, 'call_1', 'node server.js')
+      return 'end_turn'
+    })
+
+    await connection.prompt(s2, [{ type: 'text', text: 'first bg' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t2.effects)).toEqual([])
+
+    t2.nextTurn()
+    await connection.prompt(s2, [{ type: 'text', text: 'second bg' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t2.effects)).toEqual([])
+
+    // First command exits while second is still running -> must NOT release yet.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' },
+      { pid: 702, ppid: 500, pgid: 702, startedAt: 1_400_700, command: 'node server.js' },
+    ]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t2.effects)).toEqual([])
+
+    // Second command exits -> now s2 releases.
+    rows = [{ pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' }]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t2.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+
+    // 3. Unfinished (in_progress) call_1 receives a cross-turn update in Turn 2 -> remains one entry
+    // and is cleared cleanly if cancelled.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_390_000, command: 'qoder --acp' },
+      { pid: 801, ppid: 500, pgid: 801, startedAt: 1_401_000, command: 'tail -f app.log' },
+    ]
+    const s3 = (await connection.newSession('/repo')).sessionId
+    const t3 = makeStatefulTarget(s3)
+    connection.register(s3, t3.target)
+    let s3Turn = 0
+    onPrompt(async (client, id) => {
+      if (++s3Turn === 1) {
+        await sendUpdate(client, id, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call_open',
+          title: 'Bash',
+          status: 'in_progress',
+          rawInput: { command: 'tail -f app.log', run_in_background: true },
+        } as SessionUpdate)
+        return 'end_turn'
+      }
+      await sendUpdate(client, id, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_open',
+        status: 'cancelled',
+      } as unknown as SessionUpdate)
+      return 'end_turn'
+    })
+
+    await connection.prompt(s3, [{ type: 'text', text: 'open bg' }])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t3.effects)).toEqual([])
+
+    t3.nextTurn()
+    await connection.prompt(s3, [{ type: 'text', text: 'cancel open bg' }])
+    expect(bgRunning(t3.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+  })
+
 })
