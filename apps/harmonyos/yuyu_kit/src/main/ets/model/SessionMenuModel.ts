@@ -717,6 +717,8 @@ export interface ToolShortDisplay {
   name: string;
   server?: string;
   icon: string;
+  /** Show the name beside any target or summary even when the spelling stays the same. */
+  keepName?: boolean;
 }
 
 interface YuyuToolSpec {
@@ -952,6 +954,9 @@ export function formatToolShortName(
   const trimmed = rawTitle.trim();
   if (trimmed.length === 0) return { name: '', icon: 'tool' };
   const allowAmbiguous = allowsAmbiguousShortTool(toolKind, rawInput);
+  if (/(?:^|,)\s*mcp__?kettu_(?:[\s,]|$)/.test(trimmed)) {
+    return { name: rawTitle, icon: 'tool', keepName: allowAmbiguous };
+  }
 
   // Pattern 0: script call lists and joined plugin names.
   if (trimmed.includes(',') || unlistedJoinedTool(trimmed) !== undefined) {
@@ -964,7 +969,7 @@ export function formatToolShortName(
       const joined = unlistedJoinedTool(part);
       if (joined !== undefined) {
         const plugin = allowAmbiguous ? PLUGIN_TOOL_RE.exec(joined) : null;
-        if (plugin === null) return { name: rawTitle, icon: 'tool' };
+        if (plugin === null) return { name: rawTitle, icon: 'tool', keepName: allowAmbiguous };
         hasOwn = true;
         names.push(`${plugin[1]}: ${plugin[2]}`);
         continue;

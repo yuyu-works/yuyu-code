@@ -132,7 +132,7 @@ const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const COLON_KETTU_RE: RegExp = /^kettu[ \t]*[:：][ \t]*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
-const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
+const WRAPPED_KETTU_RE: RegExp = /^mcp__?(kettu_(?!_)[a-z0-9_]+)$/;
 const APPROVAL_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
 
 export function approvalDisplayTool(permission: PermissionRequest): McpToolRef | undefined {
@@ -435,9 +435,8 @@ function displayToolNames(title: string, chinese: boolean, allowAmbiguous: boole
     const name = parts[i].trim();
     if (!builtinServer && unlistedJoinedTool(name) !== undefined) return title;
     const direct = parseMcpCall(name, allowAmbiguous);
-    const call = direct ?? (allowAmbiguous && WRAPPED_KETTU_RE.test(name)
-      ? parseMcpCall(name.replace(WRAPPED_KETTU_RE, 'kettu: '), true)
-      : null);
+    const wrapped = direct === null && allowAmbiguous ? WRAPPED_KETTU_RE.exec(name)?.[1] : undefined;
+    const call = wrapped === undefined ? direct : parseMcpCall(wrapped);
     if (call !== null && call.server === KETTU_SERVER) {
       names.push(builtinYuyuToolTitle(call.tool, chinese));
     } else if (call !== null || (allowAmbiguous && builtinYuyuToolName(name) !== name)) {

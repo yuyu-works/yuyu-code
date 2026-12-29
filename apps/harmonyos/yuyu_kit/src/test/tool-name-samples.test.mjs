@@ -91,6 +91,24 @@ test('show joined plugin names as a pair only in the tool row', () => {
   }
 });
 
+test('wrapped names need one complete joined spelling', () => {
+  for (const { lang, zh } of LANGS) {
+    for (const prefix of ['mcp_kettu_', 'mcp__kettu_']) {
+      for (const suffix of [' notes_add', '\tlist_sessions', ' tidy__sort']) {
+        const title = prefix + suffix;
+        assert.equal(kit.displayYuyuToolTitle(title, zh), title);
+        assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), title);
+        assert.equal(kit.formatToolShortName(title, lang).name, title);
+        for (const list of [`kettu: browser_tabs, ${title}`, `mcp__github__search, ${title}`]) {
+          assert.equal(kit.displayYuyuToolTitle(list, zh), list);
+          assert.equal(kit.yuyuActivityTitle({ title: list, toolKind: 'other' }, zh), list);
+          assert.equal(kit.formatToolShortName(list, lang).name, list);
+        }
+      }
+    }
+  }
+});
+
 test('approval titles label listed dotted calls and keep the original action and line checks', () => {
   for (const { lang, zh } of LANGS) {
     const label = branded('list_sessions', zh);

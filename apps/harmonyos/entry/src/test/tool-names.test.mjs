@@ -548,6 +548,17 @@ test('WorkLine displays renamed tool rows and sanitizes tool screenshot filename
     });
     assert.doesNotMatch(listVerb, /kettu/i);
     assert.ok(listVerb.includes(appName) && listVerb.includes('github') && listVerb.includes('search_issues'), listVerb);
+    for (const name of samples.flatOthers) {
+      const named = { ...entry, tool: { ...entry.tool, name, summary: 'Notes' } };
+      assert.equal(line.stepVerb(named), name);
+      assert.equal(line.title(named), 'Notes');
+      named.tool.target = 'Page';
+      assert.equal(line.stepVerb(named), name);
+      assert.equal(line.title(named), 'Page');
+    }
+    const plugin = { ...entry, tool: { ...entry.tool, name: 'mcp__kettu_tidy__sort', summary: 'Items' } };
+    assert.equal(line.stepVerb(plugin), 'tidy: sort');
+    assert.equal(line.title(plugin), 'Items');
     const images = all(line, 'Image');
     assert.ok(images.length > 0, 'tool output image should render');
     images[0].onClick[0]();
