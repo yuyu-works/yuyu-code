@@ -5055,7 +5055,10 @@ export class BotManager {
     if (request.source.kind === 'channel' || request.source.kind === 'webhook') {
       this.exposedDetails.add(request.source)
     }
-    if (request.pendingRemoteStop) return { ...request, summary: tYuyu('botRemoteStopPending') }
+    if (request.pendingRemoteStop) {
+      const message = tYuyu('botRemoteStopPending')
+      return { ...request, summary: message, error: message }
+    }
     return request
   }
 
@@ -13894,18 +13897,10 @@ export class BotManager {
     else delete request.ignoredRemoteSessionIds
   }
 
-  /** Returns the normalized set of excluded prior remote session IDs for `request`, if any. */
-  private ignoredRemoteSessionSet(request: BotRequest): Set<string> | undefined {
-    const ids = normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds)
-    return ids ? new Set(ids) : undefined
-  }
-
   /** Whether `sessionId` was previously replaced on `request` and must never be re-adopted. */
   private isIgnoredRemoteSession(request: BotRequest, sessionId: string): boolean {
-    const clean = sessionId.trim()
-    if (!clean) return false
-    const excluded = this.ignoredRemoteSessionSet(request)
-    return excluded?.has(clean) === true
+    const ids = normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds)
+    return ids?.includes(sessionId.trim()) === true
   }
 
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
@@ -14963,7 +14958,7 @@ export class BotManager {
   async cancelRequest(requestId: string): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    return this.cancelRequestInternal(requestId, new Set())
+    return this.exposeRequest(await this.cancelRequestInternal(requestId, new Set()))
   }
 
   private async cancelRequestInternal(
@@ -14979,7 +14974,7 @@ export class BotManager {
 
   private async cancelWork(
     request: BotRequest,
-    reason: 'user' | 'revoked' | 'unsent',
+    reason: 'user' | 'revoked' | 'unsent' | 'cleanup',
     visited: Set<string> = new Set([request.id]),
   ): Promise<BotRequest> {
     const revoked = reason === 'revoked'
@@ -14993,7 +14988,7 @@ export class BotManager {
     this.remoteRetries.delete(request.id)
     if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
     const awaitingSession = request.remoteDispatchPending && !request.sessionId
-    if (reason === 'user' && request.targetHostId && (request.sessionId || awaitingSession)) {
+    if (!revoked && !unsent && request.targetHostId && (request.sessionId || awaitingSession)) {
       request.pendingRemoteStop = {
         resumedAt: request.remoteResumedAt ?? 0,
         turnEndedAt: this.knownTurnEnd(request),
@@ -15055,7 +15050,7 @@ export class BotManager {
         title: request.summary,
       })
     }
-    if (!unsent && !awaitingSession && !request.pendingRoutineStop && !request.pendingRemoteStop) {
+    if (reason !== 'cleanup' && !unsent && !awaitingSession && !request.pendingRoutineStop && !request.pendingRemoteStop) {
       this.cleanCancelledWork(request)
     }
     if (bot) {
@@ -15791,6 +15786,7 @@ export class BotManager {
       await this.persistRequests()
       options.checkSender?.()
     }
+    if (request.pendingRemoteStop) throw new HostError('conflict', tYuyu('botRemoteStopPending'))
     const before = { ...request }
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     const rearm = this.reworkRearmTokens.get(request)!
@@ -16131,7 +16127,12 @@ export class BotManager {
       }
 
       const wasActive = !BOT_TERMINAL_STATUSES.has(req.status)
-      if (wasActive) {
+      if (wasActive && req.targetHostId) await this.cancelWork(req, 'cleanup')
+      if (req.pendingRemoteStop) {
+        updated.push(this.exposeRequest(req))
+        continue
+      }
+      if (wasActive && req.targetHostId === null) {
         req.status = 'cancelled'
         req.waitingTitle = null
         req.escalatedEntryId = null
@@ -16162,19 +16163,11 @@ export class BotManager {
           this.dropQueuedMainReports(bot.id, chatSessionId, [req.sessionId], req.targetHostId)
         }
         await this.settleAllWorkPermissions(req, 'cancelled')
-        if (wasActive) {
-          if (req.targetHostId === null) {
-            if (this.deps.sessions.stopSession) {
-              await this.deps.sessions.stopSession(req.sessionId).catch(() => {})
-            } else {
-              await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-            }
+        if (wasActive && req.targetHostId === null) {
+          if (this.deps.sessions.stopSession) {
+            await this.deps.sessions.stopSession(req.sessionId).catch(() => {})
           } else {
-            await this.callRemote({
-              kind: 'stop_session',
-              hostId: req.targetHostId,
-              sessionId: req.sessionId,
-            }).catch(() => {})
+            await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
           }
         }
 
@@ -16355,6 +16348,7 @@ export class BotManager {
     // Validate before mutating: reject if any non-superseded record, child task, open work
     // permission, or live local work session is still active.
     for (const req of toDelete.values()) {
+      if (req.pendingRemoteStop) throw new HostError('conflict', tYuyu('botRemoteStopPending'))
       if (!req.supersededBy && !canDeleteBotRequest(req)) {
         throw new HostError('restricted', t('session.botWork.deleteRunning'))
       }

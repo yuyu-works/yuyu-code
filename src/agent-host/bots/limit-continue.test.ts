@@ -828,6 +828,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     { action: 'cancel', stop: true },
     { action: 'replace', stop: true },
     { action: 'restart', stop: true },
+    { action: 'delete', stop: true },
+    { action: 'stop and clean up', stop: true },
+    { action: 'offline follow-up', stop: true },
     { action: 'online', stop: true },
     { action: 'automatic continuation', stop: true },
     { action: 'takeover', stop: false },
@@ -912,18 +915,26 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
           retryOf: work.id,
         })
         expect(next.status).toBe('running')
+      } else if (action === 'stop and clean up') {
+        await h.bots.cleanupRequests([work.id])
       } else {
         await h.bots.cancelRequest(work.id)
       }
       await vi.waitFor(() => expect(attempts).toEqual([session.sessionId]))
       expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
+      if (action === 'delete') {
+        await expect(h.bots.deleteRequests([work.id])).rejects.toMatchObject({ code: 'conflict' })
+      }
+      if (action === 'offline follow-up') {
+        await expect(h.bots.sendToWorkSession(work.id, 'Follow up')).rejects.toThrow()
+      }
       if (action === 'restart') {
         await h.dispose()
         h = await startHost(dir, repo, options)
       }
       if (action === 'automatic continuation' || action === 'takeover') {
         summary.status = 'running'
-        summary.lastTurn!.continuesAt = null
+        summary.lastTurn = null
         if (action === 'takeover') summary.botResumedAt = clock + 1
       }
       if (action === 'detached') summary.bot = null
