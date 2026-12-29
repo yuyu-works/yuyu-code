@@ -35,6 +35,7 @@ class ServerTeams(
     /** What this phone is called where devices are listed. */
     private val model: String? = null,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val log: (String) -> Unit = {},
 ) {
@@ -60,7 +61,7 @@ class ServerTeams(
     val isKnown: StateFlow<Boolean> = known.asStateFlow()
 
     /** Takes the server into use over [line], and keeps to whoever is signed in there until it is cancelled. */
-    suspend fun follow(line: Line) {
+    suspend fun follow(line: Line, refresh: suspend (TeamDirectory) -> Unit = { it.refresh() }) {
         this.line = line
         try {
             line.account.status
@@ -69,7 +70,7 @@ class ServerTeams(
                 .distinctUntilChanged()
                 .collectLatest { account ->
                     showing.withLock { show(account) }
-                    shown.value?.refresh()
+                    shown.value?.let { refresh(it) }
                 }
         } finally {
             if (this.line === line) {
@@ -116,6 +117,7 @@ class ServerTeams(
         server = TeamServerSource(server.discovery?.let(TeamServer::of), ::readServer),
         model = model,
         nowMs = nowMs,
+        elapsedMs = elapsedMs,
         dispatcher = dispatcher,
         log = log,
     )

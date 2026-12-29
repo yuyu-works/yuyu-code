@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.teams.ServerTeams
+import com.anzhiyu.yuyucode.kit.teams.TeamDirectory
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,8 +122,8 @@ class InstanceScope internal constructor(
     }
 
     /** Reads and shows this server's teams until it is cancelled. */
-    suspend fun followTeams() {
-        teams?.follow(ServerTeams.Line(account, accountFetcher))
+    suspend fun followTeams(refresh: suspend (TeamDirectory) -> Unit = { it.refresh() }) {
+        teams?.follow(ServerTeams.Line(account, accountFetcher), refresh)
     }
 
     /** Drops the company server's idle connections, which a change of network leaves dead. */
@@ -312,6 +313,7 @@ class InstanceManager(
                 secrets = vaultFactory.teamStoreFor(layout),
                 model = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
                 nowMs = nowMs,
+                elapsedMs = SystemClock::elapsedRealtime,
                 log = log,
             )
         }

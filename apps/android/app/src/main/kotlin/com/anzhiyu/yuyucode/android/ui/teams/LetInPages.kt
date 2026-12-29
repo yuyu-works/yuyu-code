@@ -225,7 +225,7 @@ private fun AwaitDigitsPage(place: ErrandPlace, device: WaitingDevice, check: Ap
 private fun LookAtCheck(place: ErrandPlace, device: WaitingDevice) {
     val app = place.app
     val team = place.view.id
-    WhileShown(team, device.request) {
+    WhileShown(app, team, device.request) {
         while (true) {
             if (app.teams.lookAtCheck(team, device.request) == TeamTrouble.DIFFERENT) {
                 app.teams.endLettingIn(team, device.request, LettingInEnd.OTHER_DEVICE)
