@@ -1154,6 +1154,16 @@ describe('agent environment keys in the key store', () => {
 })
 
 describe('applySyncSecrets store limit parity', () => {
+  it('can save an installed server while 200 others await installation', async () => {
+    const keys = await load()
+    const waiting = Array.from({ length: 200 }, (_, i) => [`srv-${i}`, { TOKEN }] as const)
+    await keys.applySyncSecrets({ mcpValues: Object.fromEntries(waiting) })
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+    const { values } = keys.contentsForHost()
+    expect(Object.keys(values)).toHaveLength(201)
+    expect(values[github.id]?.Authorization).toBe(TOKEN)
+  })
+
   it('caps synced mcpValues, agentEnv, providerKeys, and botChannelSecrets to loadable limits', async () => {
     const keys = await load()
     await keys.setProviderKey('existing-provider', 'sk-existing-secret')
@@ -1182,13 +1192,6 @@ describe('applySyncSecrets store limit parity', () => {
         bcc_0123456789abcdefABCD: oversizedChannels,
       },
     })
-
-    // Inputs still waiting for their servers count toward the same limit on reload.
-    const before = await fileText()
-    await expect(
-      keys.set({ serverId: github.id, values: { Authorization: TOKEN } }),
-    ).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(await fileText()).toBe(before)
 
     // Deleting an entry and adding a replacement in the same patch works even at the limit.
     await keys.applySyncSecrets({

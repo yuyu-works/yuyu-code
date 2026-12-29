@@ -1897,9 +1897,6 @@ export class MarketKeys {
   }
 
   private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
-    if (contents.keys.size > MAX_MARKET_SERVERS) {
-      throw invalid(`At most ${MAX_MARKET_SERVERS} servers may keep inputs`)
-    }
     const { file, cipher, plainTextAllowed } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
