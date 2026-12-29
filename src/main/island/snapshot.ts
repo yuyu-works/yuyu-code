@@ -293,8 +293,15 @@ function safeFileToolActivity(
 }
 
 function safeMcpActivity(title: string): string | null {
+  if (hasUnlistedJoinedTool(title)) {
+    const identifiers = title.split(',').every((part) => {
+      if (joinedToolName(part.trim())) return true
+      const call = mcpCallOf(part)
+      return call && /^[\w.-]+$/.test(call.server) && /^[\w.-]+$/.test(call.tool)
+    })
+    return identifiers ? sanitizeText(title, MAX_ACTIVITY_CHARS) : null
+  }
   const joined = joinedToolName(title.trim())
-  if (joined && hasUnlistedJoinedTool(title)) return sanitizeText(title, MAX_ACTIVITY_CHARS)
   const call = mcpCallOf(title) ?? (joined ? { server: KETTU_SERVER, tool: joined } : null)
   if (!call) return null
   const server = sanitizeIdent(call.server)

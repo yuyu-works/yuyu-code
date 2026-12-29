@@ -1470,6 +1470,7 @@ export function buildView(
   const requests: IslandRequest[] = []
   const sent = new Map<string, SentRequest>()
   let room = wholeText ? MAX_WHOLE_TOTAL_CHARS : 0
+  let originalRoom = room
   const requestOwners = new Map<string, RequestOwner>()
   const listedIn = new Map<SessionSummary, IslandGroup>()
   for (const s of groups.needsYou) listedIn.set(s, 'needs_you')
@@ -1501,14 +1502,18 @@ export function buildView(
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
-        Math.min(room, MAX_WHOLE_CHARS),
       ] as const
-      const built = buildRequest(...args)
-      let used = wholeRequestBudget(built)
-      if (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title)) {
-        // A shorter label must fit both layouts, including the space left for later cards.
-        const original = buildRequest(...args, true)
-        used = Math.max(used, wholeRequestBudget(original))
+      const limit = Math.min(room, MAX_WHOLE_CHARS)
+      const originalLimit = Math.min(originalRoom, MAX_WHOLE_CHARS)
+      const built = buildRequest(...args, limit)
+      // Each layout charges only the cards it can show in full. Check later cards against both.
+      const original =
+        limit !== originalLimit || (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title))
+          ? buildRequest(...args, originalLimit, true)
+          : built
+      room -= wholeRequestBudget(built)
+      originalRoom -= wholeRequestBudget(original)
+      if (original !== built) {
         for (const [id, answer] of built.answers) {
           if (
             answerAllowsRequest(answer, pending) &&
@@ -1521,7 +1526,6 @@ export function buildView(
           built.answers.has(option.id),
         )
       }
-      room -= used
       const granting = new Set<string>()
       for (const [id, answer] of built.answers) {
         if (!answerAllowsRequest(answer, pending)) continue

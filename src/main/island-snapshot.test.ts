@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { PendingRequest } from '@shared/pending-requests'
+import samples from '@shared/yuyu/tool-name-samples.json'
 import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
 import { LiveActivityReport } from '../agent-host/live-activity'
@@ -1286,7 +1287,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
   })
 })
 
-it.each(['kettu_notes_add', 'kettu_tidy__sort', 'mcp_kettu_notes_add', 'mcp__kettu_notes_add'])(
+it.each([...samples.flatOthers, 'kettu_tidy__sort'])(
   'keeps the activity identifier %s',
   (title) => {
     const session = makeSession({

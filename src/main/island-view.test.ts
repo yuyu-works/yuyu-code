@@ -1379,7 +1379,7 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
 })
 
 describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
-  const buildFull = (
+  const toolEntry = (
     id: string,
     title: string,
     toolKind: ToolEntry['toolKind'],
@@ -1406,6 +1406,12 @@ describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
       },
       permissionResult: null,
     }
+    return entry
+  }
+
+  const buildFull = (...args: Parameters<typeof toolEntry>) => {
+    const entry = toolEntry(...args)
+    const { id } = entry
     const host: HostState = {
       ...makeHost([makeSession(`s-${id}`, { status: 'awaiting_permission', permissionCount: 1 })]),
       requests: new Map([[`s-${id}`, { requests: pendingRequests([entry]), askedAt: {} }]]),
@@ -1432,6 +1438,30 @@ describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
     ['en', 'Yuyu Code', ': ', 'List sessions', 'Run pnpm test', 'Edit a.ts'],
     ['zh-CN', '鱼鱼 Code', '：', '列出会话', '运行 pnpm test', '编辑 a.ts'],
   ] as const
+
+  it.each(locales)(
+    'reserves room for later cards across both title widths in %s',
+    (locale) => {
+      setLocale(locale)
+      const text = (length: number) => JSON.stringify({ arg: 'x'.repeat(length - 'arg: ""'.length) })
+      const entries = [
+        toolEntry('first', 'kettu_' + 'x'.repeat(35), 'other', '{"arg":1}'),
+        ...Array.from({ length: 10 }, (_, i) => toolEntry(`fill-${i}`, 'Fill', 'other', text(19_899))),
+        toolEntry('middle', 'Middle', 'other', text(980)),
+        toolEntry('last', 'Last', 'other', text(500)),
+      ]
+      const session = makeSession('cards', {
+        status: 'awaiting_permission',
+        permissionCount: entries.length,
+      })
+      const requests = new Map([[session.id, { requests: pendingRequests(entries), askedAt: {} }]])
+      const { view } = buildView([{ ...makeHost([session]), requests }], NOW, null, 'used', [], true)
+      expect(view.requests[0]?.lines[0]).toBe(entries[0]!.title)
+      for (const card of view.requests.slice(-2)) {
+        expect(card.options.map((option) => option.style)).toEqual(['deny'])
+      }
+    },
+  )
 
   it.each(locales)(
     'keeps joined tool names on cards and rows in %s',
