@@ -33,7 +33,7 @@ import {
 } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
-function summary(id: string, createdAt: number): AgentInboxItem {
+function summary(id: string, createdAt: number, archived = true): AgentInboxItem {
   return {
     id,
     sessionId: `session-${id}`,
@@ -45,8 +45,7 @@ function summary(id: string, createdAt: number): AgentInboxItem {
     updatedAt: createdAt,
     unread: false,
     status: 'open',
-    autoArchiveSummary: true,
-    sessionArchived: true,
+    ...(archived ? { autoArchiveSummary: true as const, sessionArchived: true } : {}),
   }
 }
 
@@ -103,8 +102,8 @@ it.each([540, 760, 1440])(
 it.each([false, true])(
   'keeps failed notices available and retries just their host (partial=%s)',
   async (partial) => {
-    const remote = { ...summary('remote', 3), autoArchiveSummary: false }
-    const local = { ...summary('local', 4), autoArchiveSummary: false }
+    const remote = summary('remote', 3, false)
+    const local = summary('local', 4, false)
     useAgentInboxStore.setState({
       byId: partial ? { remote, local } : { remote },
       hosts: { remote: 'studio', local: null },
@@ -116,8 +115,9 @@ it.each([false, true])(
     const calls: (string | null)[] = []
     let failing = true
     const original = bridge.hostAt
-    vi.spyOn(bridge, 'hostAt').mockImplementation((host, method, params) => {
-      if (method !== 'agentInbox.archiveReports') return original(host, method, params)
+    vi.spyOn(bridge, 'hostAt').mockImplementation((...args) => {
+      const [host, method] = args
+      if (method !== 'agentInbox.archiveReports') return original(...args)
       calls.push(host)
       if (host && failing) return Promise.reject(new Error('Remote timeout'))
       return Promise.resolve({ count: 1 } as never)
