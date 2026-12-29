@@ -324,6 +324,7 @@ public actor RemoteChannel: HostChannel {
   private struct Call {
     let method: String
     let params: JSONValue
+    let companyAccount: String?
     let pending: Pending
     let shareGate: ShareRequestGate?
     let notificationAnswer: NotificationAnswerScope.Pending?
@@ -772,6 +773,9 @@ public actor RemoteChannel: HostChannel {
     (try await asked(method, params, mark: mark), true)
   }
 
+  // A company account can change while a LAN connection stays open.
+  private var companyAccount: String? { relay?.recheckOwnRelay == nil ? nil : account() }
+
   private func asked(_ method: String, _ params: JSONValue, mark: UUID?) async throws -> JSONValue {
     guard !stopped, !ended, state == .connecting || state == .reconnecting || session != nil || quiet || promoting
     else {
@@ -792,11 +796,12 @@ public actor RemoteChannel: HostChannel {
     }
     defer { deadline?.cancel() }
     let answer = NotificationAnswerScope.forRequest(method)
+    let owner = companyAccount
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
-          method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method),
-          notificationAnswer: answer, mark: mark)
+          method: method, params: params, companyAccount: owner, pending: pending,
+          shareGate: ShareRequestGate.forRequest(method), notificationAnswer: answer, mark: mark)
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
@@ -813,11 +818,13 @@ public actor RemoteChannel: HostChannel {
     }
     let first = nextCall
     nextCall += list.count
+    let owner = companyAccount
     return await withTaskGroup(of: (Int, Result<JSONValue, any Error>).self) { group in
       for (offset, call) in list.enumerated() {
         group.addTask {
           do {
-            return (offset, .success(try await self.held(first + offset, call, batch: first, of: list.count)))
+            let result = try await self.held(first + offset, call, owner: owner, batch: first, of: list.count)
+            return (offset, .success(result))
           } catch {
             return (offset, .failure(error))
           }
@@ -831,7 +838,8 @@ public actor RemoteChannel: HostChannel {
 
   /// One call of `requests(_:)`. Its task may come after a later one's, so each waits until the
   /// whole batch has its calls, and the last to come sends them all in order.
-  private func held(_ id: Int, _ call: (method: String, params: JSONValue), batch: Int, of count: Int) async throws
+  private func held(_ id: Int, _ call: (method: String, params: JSONValue), owner: String?, batch: Int, of count: Int)
+    async throws
     -> JSONValue
   {
     let deadline = sessionDeadline(call.method, id: id)
@@ -840,7 +848,7 @@ public actor RemoteChannel: HostChannel {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
         calls[id] = Call(
-          method: call.method, params: call.params, pending: pending,
+          method: call.method, params: call.params, companyAccount: owner, pending: pending,
           shareGate: ShareRequestGate.forRequest(call.method), notificationAnswer: answer)
         holding[batch, default: 0] += 1
         guard holding[batch] == count else { return }
@@ -1212,6 +1220,11 @@ public actor RemoteChannel: HostChannel {
   private func refreshConnections(accountChanged: Bool) {
     guard !stopped, !ended else { return }
     let signedIn = account()
+    if accountChanged, relay?.recheckOwnRelay != nil {
+      for (id, call) in calls where !call.posted && call.companyAccount != signedIn {
+        finish(id, .failure(CancellationError()))
+      }
+    }
     relay?.recheckCompanyRelays()
     if let relay { comparison?.relays.closeWithdrawn(using: relay) }
     for (id, path) in relayLanes {
@@ -4179,6 +4192,11 @@ public actor RemoteChannel: HostChannel {
 
   /// Check only before writing. A request the host already read still waits for its receipt.
   private func maySend(_ id: Int, _ call: Call) -> Bool {
+    // A welcome can arrive before the account change notification.
+    guard call.companyAccount == companyAccount else {
+      finish(id, .failure(CancellationError()))
+      return false
+    }
     guard let gate = call.shareGate else { return true }
     let decision = gate.decision(for: ObjectIdentifier(self)) { [weak self] in
       Task { await self?.flushQueued() }

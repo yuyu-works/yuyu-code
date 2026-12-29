@@ -29,7 +29,14 @@ extension CompanyRelayDialTests {
     try await checkHandoff(standby: standby, slowWelcome: true)
   }
 
-  private func checkHandoff(standby: Bool, slowWelcome: Bool) async throws {
+  @Test(arguments: [true, false])
+  func queuedCallsStayWithTheCompanyAccountThatMadeThem(signOut: Bool) async throws {
+    try await checkHandoff(standby: true, slowWelcome: true, action: signOut ? .signOut : .switchAccount)
+  }
+
+  private enum Action { case keep, signOut, switchAccount }
+
+  private func checkHandoff(standby: Bool, slowWelcome: Bool, action: Action = .keep) async throws {
     let host = TestHost()
     let address = try #require(await host.addresses.first)
     let key = NoiseKeyPair()
@@ -43,8 +50,10 @@ extension CompanyRelayDialTests {
     relays.own(origin)
     relays.online(route.id, host: host)
     let allowed = Mutex(true)
+    let owner = Mutex<String?>("owner")
+    let account: @Sendable () -> String? = { owner.withLock { $0 } }
     let access = RemoteChannel.RelayAccess(
-      token: { _ in nil }, account: { "owner" }, allowed: { false },
+      token: { _ in nil }, account: account, allowed: { false },
       recheckOwnRelay: { _ in
         guard allowed.withLock({ $0 }) else { throw TransportError.closed }
       }, open: relays.open)
@@ -60,7 +69,7 @@ extension CompanyRelayDialTests {
     let channel = RemoteChannel(
       host: KnownHost(name: "Studio", publicKey: host.key.publicKey, addresses: [address]),
       client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { key }, relay: access,
-      account: { "owner" }, timing: timing,
+      account: account, timing: timing,
       connect: { _ in
         Direct(inner: await host.connect()) {
           clock.withLock { $0 = $0 + .milliseconds(800) }
@@ -85,15 +94,36 @@ extension CompanyRelayDialTests {
       try await waitFor { welcome.held == 1 && control.states.last == .unreachable }
       #expect(await channel.queuedRequestCount == 2)
       #expect(await host.requests.isEmpty)
+      switch action {
+      case .keep: break
+      case .signOut:
+        owner.withLock { $0 = nil }
+        await channel.accountChanged()
+        #expect(await channel.queuedRequestCount == 0)
+      case .switchAccount:
+        // The welcome can beat the account change notification to the channel.
+        owner.withLock { $0 = "other" }
+      }
       welcome.open()
     }
     try await waitFor { await host.hellos.count >= 3 && control.reaches.count >= 2 }
     await comparison.value
     let answers = await calls.value
-    #expect(try answers.map { try $0.get() } == ["first", "second"])
     #expect(control.reaches.last == .direct(address))
     #expect(relays.sockets.first?.isClosed == true)
-    #expect(await host.requests.map { $0["params"] } == ["first", "second"])
+    if action == .keep {
+      #expect(try answers.map { try $0.get() } == ["first", "second"])
+      #expect(await host.requests.map { $0["params"] } == ["first", "second"])
+    } else {
+      #expect(answers.count == 2)
+      for answer in answers {
+        guard case .failure(let error) = answer, error is CancellationError else {
+          Issue.record("An obsolete call survived the handoff")
+          continue
+        }
+      }
+      #expect(await host.requests.isEmpty)
+    }
     await channel.stop()
   }
 }
