@@ -1248,4 +1248,43 @@ describe('plain ACP v1 background command tracking', () => {
     await promptS4
   })
 
+  it('starts polling immediately when a background command update arrives outside an active prompt', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(1_600_000)
+    const root: ProcessId = { pid: 500, startedAt: 1_590_000 }
+    const { connection, onPrompt } = await connectPlain({
+      process: root,
+      plainCommandPollDelaysMs: [100],
+      processControl: makeControl(async () => [
+        { pid: 500, ppid: 1, pgid: 500, startedAt: 1_590_000, command: 'qoder --acp' },
+      ]),
+    })
+
+    const sid = (await connection.newSession('/repo')).sessionId
+    const t = makeTarget(sid)
+    connection.register(sid, t.target)
+
+    let agentClient: AgentContext | null = null
+    onPrompt(async (client) => {
+      agentClient = client
+      return 'end_turn'
+    })
+    await connection.prompt(sid, [{ type: 'text', text: 'hi' }])
+    expect(agentClient).not.toBeNull()
+
+    // Late background command update arrives after prompt already finished (not prompting, not replaying).
+    await sendUpdate(agentClient!, sid, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'bg-late',
+      status: 'completed',
+      rawInput: { command: 'sleep 5', run_in_background: true },
+    } as SessionUpdate)
+
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+  })
 })

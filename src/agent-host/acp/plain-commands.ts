@@ -191,6 +191,8 @@ export class PlainBackgroundCommands {
     if (existing) {
       if (existing.command === null && spec.command !== null) {
         existing.command = spec.command
+        session.generation++
+        this.armIdleWatch(sessionId, session)
       }
       return
     }
@@ -202,11 +204,7 @@ export class PlainBackgroundCommands {
       boundProcess: null,
     })
     session.generation++
-    if (session.watching && !this.host.isPrompting(sessionId)) {
-      session.step = 0
-      session.nextCheckAt = Date.now() + this.delayForStep(0)
-      this.schedule()
-    }
+    this.armIdleWatch(sessionId, session)
   }
 
   private resolveEntryId(
@@ -219,6 +217,13 @@ export class PlainBackgroundCommands {
     return findToolEntryId(ctx, toolCallId) ?? ctx.scope?.tools?.get(toolCallId) ?? toolCallId
   }
 
+  private armIdleWatch(sessionId: string, session: SessionRecord): void {
+    if (this.host.isPrompting(sessionId) || this.host.isClosed()) return
+    session.watching = true
+    session.step = 0
+    session.nextCheckAt = Date.now() + this.delayForStep(0)
+    this.schedule()
+  }
 
   onPromptStart(sessionId: string): void {
     if (this.stopped) return
