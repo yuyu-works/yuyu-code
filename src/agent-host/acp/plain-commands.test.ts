@@ -69,9 +69,7 @@ function makeTarget(sessionId: string, agentId = 'qoder') {
   return { target, effects }
 }
 
-function makeControl(
-  listWithCommand?: () => Promise<ProcessRow[]>,
-): ProcessControl {
+function makeControl(listWithCommand?: () => Promise<ProcessRow[]>): ProcessControl {
   return {
     platform: 'darwin',
     list: async () => [],
@@ -85,11 +83,7 @@ function makeControl(
 interface TestAgent {
   connection: AcpConnection
   onPrompt: (
-    handler: (
-      client: AgentContext,
-      sessionId: string,
-      turnIndex: number,
-    ) => Promise<StopReason>,
+    handler: (client: AgentContext, sessionId: string, turnIndex: number) => Promise<StopReason>,
   ) => void
 }
 
@@ -178,7 +172,9 @@ const bgRunning = (effects: readonly MapperEffect[]) =>
 
 describe('plain ACP v1 background command tracking', () => {
   it('clears background state after turn end when the command is absent from the process table', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(100_000)
     const root: ProcessId = { pid: 500, startedAt: 90_000 }
     let calls = 0
@@ -209,7 +205,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('keeps holding while the process lives, backs off, and clears once it exits', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(200_000)
     const root: ProcessId = { pid: 500, startedAt: 190_000 }
     let alive = true
@@ -260,18 +258,13 @@ describe('plain ACP v1 background command tracking', () => {
     expect(bgRunning(effects)).toEqual([
       { kind: 'backgroundRunning', running: false, listed: false },
     ])
-    expect(pollTimes).toEqual([
-      201_500,
-      206_500,
-      221_500,
-      251_500,
-      311_500,
-      371_500,
-    ])
+    expect(pollTimes).toEqual([201_500, 206_500, 221_500, 251_500, 311_500, 371_500])
   })
 
   it('keeps holding when one of two commands exits and releases once both exit', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(300_000)
     const root: ProcessId = { pid: 500, startedAt: 290_000 }
     let firstAlive = true
@@ -318,7 +311,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('does not treat a reused PID with a different startedAt as the same command', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(400_000)
     const root: ProcessId = { pid: 500, startedAt: 390_000 }
     let childStartedAt = 400_000
@@ -353,7 +348,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('falls back to findUniqueDirectChild when one unbound command does not match by text', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(500_000)
     const root: ProcessId = { pid: 500, startedAt: 490_000 }
     let alive = true
@@ -397,7 +394,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('releases on turn end when process listing fails, pid is missing, or platform cannot list', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(600_000)
     const root: ProcessId = { pid: 500, startedAt: 590_000 }
 
@@ -459,7 +458,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('tracks Monitor with a command and releases Monitor without a command on turn end', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(700_000)
     const root: ProcessId = { pid: 500, startedAt: 690_000 }
     let alive = true
@@ -531,7 +532,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('never holds for failed or cancelled calls and clears when a call fails mid-turn', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(800_000)
     const root: ProcessId = { pid: 500, startedAt: 790_000 }
     let listCalls = 0
@@ -562,7 +565,7 @@ describe('plain ACP v1 background command tracking', () => {
         toolCallId: 'cancel-1',
         title: 'npm run dev',
         kind: 'execute',
-        status: 'cancelled' as ToolCallUpdate['status'],
+        status: 'cancelled' as NonNullable<ToolCallUpdate['status']>,
         rawInput: { command: 'npm run dev', run_in_background: true },
       })
       return 'end_turn'
@@ -597,7 +600,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('does not clear a newer command started while a process poll is in flight', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(900_000)
     const root: ProcessId = { pid: 500, startedAt: 890_000 }
     let releaseFirstPoll: ((rows: ProcessRow[]) => void) | null = null
@@ -668,7 +673,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('stops timers and emits nothing after session close, unregister, or connection close', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(1_000_000)
     const root: ProcessId = { pid: 500, startedAt: 990_000 }
     let releasePoll: ((rows: ProcessRow[]) => void) | null = null
@@ -715,7 +722,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('shares one process list poll and one single-flight timer across sessions on the same connection', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(1_100_000)
     const root: ProcessId = { pid: 500, startedAt: 1_090_000 }
     let pollCalls = 0
@@ -766,7 +775,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('reconciles after cancelled and failing prompts too', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(1_200_000)
     const root: ProcessId = { pid: 500, startedAt: 1_190_000 }
     const { connection, onPrompt } = await connectPlain({
@@ -805,7 +816,9 @@ describe('plain ACP v1 background command tracking', () => {
   })
 
   it('does not attach plain background polling to antigravity or omp connections', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     vi.setSystemTime(1_300_000)
     const root: ProcessId = { pid: 500, startedAt: 1_290_000 }
     let listCalls = 0

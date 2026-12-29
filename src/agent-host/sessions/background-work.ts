@@ -14,9 +14,7 @@ type BackgroundLive = Pick<
  * idle auto-compaction (including Antigravity proactive compact) even for daemon or non-reporting
  * background commands.
  */
-export function hasActiveBackgroundWork(
-  live: Pick<Live, 'background' | 'thread'>,
-): boolean {
+export function hasActiveBackgroundWork(live: Pick<Live, 'background' | 'thread'>): boolean {
   if (live.background || live.thread.session.waitingBackground === true) return true
   return (live.thread.session.background ?? []).some(
     (task) =>
@@ -40,15 +38,16 @@ export function hasWorkOpenBackground(
   )
   const hasBlockingTask = runningTasks.some(
     (task) =>
-      task.daemon !== true &&
-      task.schedule?.mode !== 'timer' &&
-      task.schedule?.mode !== 'cron',
+      task.daemon !== true && task.schedule?.mode !== 'timer' && task.schedule?.mode !== 'cron',
   )
   if (hasBlockingTask) return true
   if (!live.background) return false
-  // When listed running tasks exist and all of them are daemon or scheduled tasks, do not re-count
-  // them via `live.background` unless the agent also reported unnamed background work.
-  if (runningTasks.length > 0) return live.backgroundUnnamed
+  // When listed running tasks exist and all of them are daemon tasks (including daemon schedules),
+  // do not re-count them via `live.background` unless the agent also reported unnamed work.
+  const allRunningAreDaemon =
+    runningTasks.length > 0 &&
+    runningTasks.every((task) => task.daemon === true || task.schedule?.daemon === true)
+  if (allRunningAreDaemon) return live.backgroundUnnamed
   return !live.backgroundSilent
 }
 
@@ -155,7 +154,8 @@ export function inspectIdleWorkActivity(
   ) {
     return fallback
   }
-  if (live.thread.session.waitingBackground === true || !hasWorkOpenBackground(live)) return fallback
+  if (live.thread.session.waitingBackground === true || !hasWorkOpenBackground(live))
+    return fallback
   const inspected = inspectThreadWorkActivity(live.thread, { hasRuntimeBlockingWait: false })
   if (inspected.hasBlockingWait || inspected.hasActiveForegroundTool) return fallback
   return {

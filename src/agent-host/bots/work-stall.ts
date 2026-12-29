@@ -281,7 +281,9 @@ export class WorkStall {
 
     // Never arm inactivityLimitMinutes for a finished session waiting on background commands, so
     // legitimate long background builds or test suites are not killed.
-    const inactivityMinutes = idleBackgroundOnly ? null : (bot.limits.inactivityLimitMinutes ?? null)
+    const inactivityMinutes = idleBackgroundOnly
+      ? null
+      : (bot.limits.inactivityLimitMinutes ?? null)
     if (inactivityMinutes !== null) {
       const limitMs = inactivityMinutes * (this.host.deps.minuteMs ?? 60_000)
       if (Number.isFinite(limitMs) && limitMs > 0) {
@@ -358,7 +360,10 @@ export class WorkStall {
     const expectedThresholdMs = this.noticeThresholdMs(idleBackgroundOnly)
     const now = this.host.now()
     const remaining = monitor.lastActivityAt + expectedThresholdMs - now
-    if ((monitor.activityEpoch !== armedEpoch || expectedThresholdMs !== thresholdMs) && remaining > 0) {
+    if (
+      (monitor.activityEpoch !== armedEpoch || expectedThresholdMs !== thresholdMs) &&
+      remaining > 0
+    ) {
       this.armWorkStallNoticeTimer(request, monitor, expectedThresholdMs, now, {
         forceDelayMs: remaining,
       })
@@ -372,7 +377,9 @@ export class WorkStall {
       hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
     const notifySelf =
       idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
-    const replyPreview = notifySelf ? null : await this.host.readWorkReply(request).catch(() => null)
+    const replyPreview = notifySelf
+      ? null
+      : await this.host.readWorkReply(request).catch(() => null)
     if (
       this.host.disposed() ||
       this.host.workStalls.get(requestId) !== monitor ||

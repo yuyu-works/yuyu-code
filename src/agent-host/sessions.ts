@@ -8707,10 +8707,11 @@ export class SessionManager {
         goesOnAfterRestart: this.goesOnAfterRestart(live),
         workingSubagents: this.workingSubagents(live).length,
         waitingCards: this.deps.cards?.waiting(live.id) ?? 0,
-        folderAsk:
+        folderAsk: Boolean(
           live.record.archivedAt === undefined &&
-          !live.prepared &&
-          this.folderQuestions.asks(live.id),
+            !live.prepared &&
+            this.folderQuestions.asks(live.id),
+        ),
       })
     }
     const hasRuntimeBlockingWait =

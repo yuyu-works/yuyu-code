@@ -50,11 +50,7 @@ export function preserveCancelledToolStatus(message: AnyMessage): AnyMessage {
 
 /** Backoff intervals (ms) after a turn ends before polling the process table again. */
 export const DEFAULT_PLAIN_COMMAND_POLL_DELAYS_MS: readonly number[] = [
-  1_500,
-  5_000,
-  15_000,
-  30_000,
-  60_000,
+  1_500, 5_000, 15_000, 30_000, 60_000,
 ]
 
 export interface PlainBackgroundCommandsHost {
@@ -392,7 +388,7 @@ export class PlainBackgroundCommands {
   private reconcileSession(
     session: SessionRecord,
     checkedIds: ReadonlySet<string>,
-    rows: readonly ProcessRow[],
+    rows: ProcessRow[],
     root: ProcessId,
     platform: ProcessControl['platform'],
   ): void {
@@ -446,16 +442,12 @@ export class PlainBackgroundCommands {
       // Multiple matching roots: at least one matching process is still alive; keep watching.
     }
 
-    const totalUnbound = [...session.commands.values()].filter((c) => c.boundProcess === null).length
+    const totalUnbound = [...session.commands.values()].filter(
+      (c) => c.boundProcess === null,
+    ).length
     if (unresolved.length === 1 && totalUnbound === 1) {
       const item = unresolved[0]!
-      const uniqueChild = findUniqueDirectChild(
-        rows,
-        root,
-        platform,
-        item.startedAt,
-        boundList(),
-      )
+      const uniqueChild = findUniqueDirectChild(rows, root, platform, item.startedAt, boundList())
       if (uniqueChild) {
         item.boundProcess = { pid: uniqueChild.pid, startedAt: uniqueChild.startedAt }
         unresolved.length = 0

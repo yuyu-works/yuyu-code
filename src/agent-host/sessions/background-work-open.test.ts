@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId, BackgroundTaskView, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { AgentConnection, PromptBlock, SessionTarget } from '../connection'
+import type { AgentConnection, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -74,7 +74,7 @@ function createConnection(reportsBack?: boolean) {
         ],
       }
     },
-    prompt(acpSessionId: string, _blocks: readonly PromptBlock[]) {
+    prompt(acpSessionId: string) {
       const done = deferred<{ stopReason: StopReason }>()
       prompts.push({ acpSessionId, done })
       return done.promise
@@ -337,6 +337,24 @@ describe('workOpen vs process hold for background work', () => {
     await finishTurn()
     expect(sessions.summary(work.sessionId).workPending).toBe(true)
 
+    // A non-daemon scheduled cron alongside an unlisted background command still keeps work open.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({
+              id: 'cron-1',
+              title: 'hourly check',
+              schedule: { mode: 'cron', cron: '0 * * * *', nextRunAt: 5_000 },
+            }),
+          ],
+        },
+      ],
+    })
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
     target.apply({
       patches: [],
       effects: [
@@ -559,7 +577,11 @@ describe('workOpen vs process hold for background work', () => {
     target.apply({
       patches: [],
       effects: [
-        { kind: 'subagent', sessionId: 'sub-bg', state: { kind: 'idle', stopReason: 'end_turn' } },
+        {
+          kind: 'subagent',
+          sessionId: 'sub-bg',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
       ],
     })
     expect(sessions.workActivity(work.sessionId)).toMatchObject({

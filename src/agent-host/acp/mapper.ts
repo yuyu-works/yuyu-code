@@ -739,7 +739,9 @@ function mapToolCall(
   }
   if (!ctx.replaying && startsBackgroundWork(update, effectiveStatus)) {
     out.effects.push(
-      hasClaudeCodeMeta(update) ? { kind: 'background' } : { kind: 'background', reportsBack: false },
+      hasClaudeCodeMeta(update)
+        ? { kind: 'background' }
+        : { kind: 'background', reportsBack: false },
     )
   }
 
