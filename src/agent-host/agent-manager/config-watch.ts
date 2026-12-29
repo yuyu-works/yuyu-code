@@ -867,7 +867,6 @@ export class ConfigWatch {
     slot.proxyRestartPending = true
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   /** Recycles idle processes (and defers busy ones) whose effective proxy changed in settings. */
   async reconcileSettingsProxyChanges(
     previous: HostSettings,
@@ -883,40 +882,20 @@ export class ConfigWatch {
     await Promise.all(affected.map((slot) => this.reconcileProxyRuntime(slot)))
   }
 
+  refreshProxyOnNetworkTrouble(slot: Slot, generation: number): void {
+    if (this.host.stopped() || slot.runGeneration !== generation) return
+    const { env } = this.host.deps
+    if (env.followsSystemProxy(slot.id)) {
+      void env.refreshSystemProxy({ force: true }).catch(() => {})
+    }
+  }
+
   /** Recycles idle processes (and defers busy ones) that follow the OS system proxy after a change. */
-=======
-  /** Recycle only processes following the system proxy, deferring work still in use. */
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   async reconcileSystemProxyChange(): Promise<void> {
     if (this.host.stopped()) return
     const affected = [...this.host.slots.values()].filter(
       (slot) =>
         !this.host.isDisabled(slot.id) &&
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        slot.runtime !== null &&
-        this.host.deps.env.followsSystemProxy(slot.id),
-    )
-    await Promise.all(affected.map((slot) => this.reconcileProxyRuntime(slot)))
-  }
-
-  /**
-   * Before reusing an idle process that follows the OS system proxy, checks whether the system
-   * proxy changed (e.g. VPN connected or disconnected) and recycles the stale process if so.
-   */
-  async checkSystemProxyBeforeReuse(slot: Slot): Promise<boolean> {
-    if (
-      !slot.runtime ||
-      this.host.stopped() ||
-      !this.host.deps.env.followsSystemProxy(slot.id) ||
-      liveSessionCount(slot, this.host.hooks()) > 0
-    ) {
-      return false
-    }
-    const changed = await this.host.deps.env.refreshSystemProxy()
-    if (!changed || !slot.runtime) return !slot.runtime
-    await this.reconcileProxyRuntime(slot)
-    return !slot.runtime
-=======
         (slot.runtime !== null || slot.starting !== null) &&
         !slot.stopping &&
         this.host.deps.env.followsSystemProxy(slot.id),
@@ -935,7 +914,6 @@ export class ConfigWatch {
   /** yuyu: detectAll already refreshes the proxy. Catch a change deferred during startup. */
   shouldRecycleProxyBeforeReuse(slot: Slot): boolean {
     return slot.proxyRestartPending && !slot.starting && !slot.signInAbort && !this.needed(slot)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   scheduleProxyPendingFlush(slot: Slot): void {
