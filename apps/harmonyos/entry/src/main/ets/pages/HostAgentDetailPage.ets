@@ -526,6 +526,7 @@ export struct HostAgentDetailPage {
           text: this.compactDraft,
           placeholder: hostAdminStrings(this.strings.language).agentCompactTypePercent,
         })
+          .placeholderColor(this.palette.faint)
           .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink)
           .enabled(this.agyAutoCompactUsable())
