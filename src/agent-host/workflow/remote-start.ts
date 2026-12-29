@@ -45,8 +45,15 @@ interface Started {
   again?: RemoteLaunch
 }
 
+async function redispatch(input: Start): Promise<'redispatch' | 'wait' | null> {
+  const { task, round, stops } = input
+  if (!input.active()) return null
+  if (round.sessionId && !(await stops.stopForReplacement(task, round))) return 'wait'
+  return 'redispatch'
+}
+
 /** A lost reply is not a refusal. Resolve the original request before considering replacement. */
-export async function startRemoteStep(input: Start): Promise<Started | 'wait' | null> {
+export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 'redispatch' | null> {
   const { task, round, hostId, where, options, permissions, messages, stops, active, call } = input
   const again = round.launch
   const sessionId = again ? again.sessionId : round.sessionId
@@ -56,6 +63,10 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     if (!active()) return null
     if (receipt.status === 'unknown') return 'wait'
     if (receipt.status === 'accepted') {
+      if (again.retrigger) {
+        round.sessionId = receipt.sessionId
+        return redispatch(input)
+      }
       const checked = await call({ kind: 'inspect_session', hostId, sessionId: receipt.sessionId })
       if (!checked.ok || !checked.data) return 'wait'
       const { summary } = checked.data as RemoteSessionInspect
@@ -72,6 +83,7 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     again.unsent = replace ? 'replace' : 'retry'
   }
 
+  if (again?.retrigger) return redispatch(input)
   const step = stepOf(task.workflow, round.stepId)!
   if (sessionId && !replace) {
     const inspect = await call({ kind: 'inspect_session', hostId, sessionId })

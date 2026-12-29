@@ -2706,6 +2706,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** 判断整条 Task 是否包含任何远端步骤或活跃远端轮次。 */
   private taskUsesRemote(task: TaskRecord): boolean {
+    if (task.waiting.some((w) => w.launch)) return true
     if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) return true
     return task.workflow.steps.some((step) => this.isRemoteStep(task, step))
   }
@@ -2807,6 +2808,7 @@ export class TaskEngine implements TaskSessionHooks {
           hostName: target.name,
           projectPath: previous.projectPath,
           merge: null,
+          ...(previous.remoteTurn ? { remoteTurn: previous.remoteTurn } : {}),
           ...(previous.remoteGrant ? { remoteGrant: previous.remoteGrant } : {}),
           ...(previous.remoteMessages
             ? { remoteMessages: structuredClone(previous.remoteMessages) }
@@ -5203,6 +5205,25 @@ export class TaskEngine implements TaskSessionHooks {
       }
       if (started === 'wait') {
         await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
+        return
+      }
+      if (started === 'redispatch') {
+        await this.locked(() => {
+          if (!this.isStartingRound(taskId, roundId, task, round)) return
+          round.state = 'stopped'
+          round.startedAt = null
+          round.endedAt = this.now()
+          delete round.launch
+          this.activate(task, round.stepId, round.lane, {
+            ...(round.sentBack ? { sentBack: round.sentBack } : {}),
+            retryNote: round.retryNote,
+            userInput: round.userInput,
+          })
+          this.advance(task)
+          this.save(task)
+          this.syncRemoteEvents()
+          this.pump()
+        })
         return
       }
       const {
@@ -7718,12 +7739,24 @@ export class TaskEngine implements TaskSessionHooks {
         reuseArrivals.push(MAIN)
       }
 
+      // The receipt may be waiting for a reconnect or already being queried.
+      // Retire that work on its original host before applying a new assignment.
+      const pending = currentWaiting?.launch ?? prevRound?.launch
+      if (prevRound?.launch && LIVE.has(prevRound.state)) {
+        prevRound.state = 'stopped'
+        prevRound.endedAt = this.now()
+        this.leaveWorking(prevRound)
+      }
       this.stopFrom(task, step.id, '', reuseArrivals)
       for (const arrival of reuseArrivals) {
         this.activate(task, step.id, arrival, {
           retryNote: text || null,
           userInput,
         })
+      }
+      if (pending) {
+        const waiting = task.waiting.find((w) => w.stepId === step.id)!
+        waiting.launch = { ...structuredClone(pending), retrigger: true }
       }
       this.advance(task)
 

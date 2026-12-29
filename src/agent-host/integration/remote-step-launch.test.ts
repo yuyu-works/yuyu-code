@@ -7,7 +7,7 @@ import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { StepPick } from '@shared/workflow'
 import { handleHostBridgeCall } from '../../main/host-bridge'
-import { startTestHost, type TestHost } from '../testing/harness'
+import { inProcessLauncher, loadFakeAgent, startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -51,8 +51,29 @@ async function setup(options?: {
   confirmsMissing?: boolean
   switchAgent?: boolean
   running?: boolean
+  runningSecond?: boolean
+  beforeStop?: Promise<void>
 }) {
+  let second = false
+  const agent = await loadFakeAgent()
   const there = await startTestHost({
+    ...(options?.runningSecond
+      ? {
+          launcher: inProcessLauncher({
+            createFakeAgent: (init) =>
+              agent.createFakeAgent({
+                ...init,
+                env: {
+                  ...init.env,
+                  FAKE_AGENT_DELAY_SCALE: '0.05',
+                  get FAKE_AGENT_SCENARIO() {
+                    return second ? 'cancel' : 'basic-turn'
+                  },
+                },
+              }),
+          }),
+        }
+      : {}),
     fakeAs: options?.switchAgent ? ['claude-code', 'codex'] : ['claude-code'],
     ...(options
       ? {
@@ -93,7 +114,11 @@ async function setup(options?: {
     ) {
       throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
     }
-    if (method === 'sessions.sendStep' || method === 'sessions.toolSend') await beforeSend?.()
+    if (method === 'sessions.sendStep' || method === 'sessions.toolSend') {
+      second = true
+      await beforeSend?.()
+    }
+    if (method === 'sessions.toolStop') await options?.beforeStop
     if (options?.running && method === 'sessions.create') {
       for (const session of await far.request('sessions.list', {})) {
         beforeReplacement.push(session.lastTurn?.reason ?? session.status)
@@ -143,6 +168,7 @@ async function setup(options?: {
     here = await startTestHost({
       userDataPath: folder,
       fakeAs: ['claude-code'],
+      agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default,acceptEdits,bypassPermissions' },
       hostBridge: bridge,
     })
     hosts.push(here)
@@ -671,6 +697,56 @@ describe('a step on a paired computer whose start got no answer (#10431)', () =>
       expect(await h.prompts()).toHaveLength(2)
     },
   )
+
+  it('waits for an accepted remote turn to stop before retriggering locally', async () => {
+    const stop = Promise.withResolvers<void>()
+    const h = await setup({ runningSecond: true, beforeStop: stop.promise })
+    const taskId = await h.start()
+    const roundId = await h.asks(taskId)
+    const sessionId = (await h.sessions())[0]!.id
+    h.fates.push('lost')
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.waits(taskId)
+    await vi.waitFor(async () => expect((await h.sessions())[0]?.status).toBe('running'), WAIT)
+    const requestId = h.launches[1]!.requestId
+    const stepId = 'build'
+    const text = 'Rerun locally and cover the offline path'
+    await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+    await h.request().request('tasks.pin', {
+      taskId,
+      stepId,
+      pick: { agentId: 'claude-code', model: null, effort: null, host: 'local' },
+    })
+    const local = () => h.request().request('tasks.sessions', { taskId })
+    try {
+      const pending = await h.request().request('tasks.retriggerStep', { taskId, stepId, text })
+      expect(pending.needs).toMatchObject([
+        { kind: 'blocked', stepId, reason: { kind: 'host_offline', hostId: THERE } },
+      ])
+      expect(await local()).toHaveLength(0)
+      h.online()
+      await vi.waitFor(() => {
+        expect(h.requests.map((r) => r.method)).toContain('sessions.toolStop')
+      }, WAIT)
+      expect(h.receipts()).toContainEqual({ sessionId, requestId })
+      expect((await h.sessions())[0]?.status).toBe('running')
+      expect(await local()).toHaveLength(0)
+    } finally {
+      stop.resolve()
+    }
+    await vi.waitFor(async () => {
+      const [next] = await local()
+      expect(next).toBeDefined()
+      const snapshot = await h.request().request('sessions.snapshot', { sessionId: next!.id })
+      expect(JSON.stringify(snapshot.entries)).toContain(text)
+    }, WAIT)
+    expect((await h.sessions())[0]?.lastTurn?.reason).toBe('cancelled')
+    const methods = h.requests.map((r) => r.method)
+    expect(methods.lastIndexOf('sessions.toolInspect')).toBeGreaterThan(
+      methods.indexOf('sessions.toolStop'),
+    )
+    expect(h.launches).toHaveLength(2)
+  })
 
   it('recovers on the original computer after a local repin and a restart', async () => {
     const h = await setup({})

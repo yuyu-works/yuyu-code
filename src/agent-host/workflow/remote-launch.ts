@@ -11,6 +11,8 @@ import type { RoundRecord } from './model'
 
 export interface RemoteLaunch {
   requestId: string
+  /** Resolve and retire the original work before starting the requested rerun. */
+  retrigger?: true
   /** The last attempt was definitely not delivered. */
   unsent?: 'retry' | 'replace'
   hostId: string
@@ -49,11 +51,12 @@ export function noteDuringLaunch(launch: RemoteLaunch | undefined, text: string)
 
 export function isRemoteLaunch(value: unknown): value is RemoteLaunch {
   if (typeof value !== 'object' || value === null) return false
-  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent, pendingNotes } =
+  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent, pendingNotes, retrigger } =
     value as Record<string, unknown>
   return (
     (pendingNotes === undefined ||
       (Array.isArray(pendingNotes) && pendingNotes.every((text) => typeof text === 'string'))) &&
+    (retrigger === undefined || retrigger === true) &&
     (unsent === undefined || unsent === 'retry' || unsent === 'replace') &&
     typeof requestId === 'string' &&
     requestId.trim() !== '' &&
