@@ -153,6 +153,17 @@ private let baseSettingsObject: [String: JSONValue] = [
       "missing": false,
     ]
 
+    var damaged = baseSummary
+    damaged["autoArchived"] = [:]
+    damaged["lastTurn"] = [
+      "reason": "limit", "endedAt": 1_700_000_100_000,
+      "continuesAt": "later", "continuesBy": false, "retryAt": "unknown", "failureReason": 7,
+    ]
+    let restored = try JSONValue.object(damaged).decode(as: SessionSummary.self)
+    #expect(restored.id == "s1" && restored.autoArchived == nil)
+    #expect(restored.lastTurn?.isQuotaLimit == true)
+    #expect(restored.lastTurn?.continueSchedule == nil && restored.lastTurn?.continuesBy == nil)
+
     // Waiting with continuesBy and session home.
     var waitingObj = baseSummary
     waitingObj["home"] = [
