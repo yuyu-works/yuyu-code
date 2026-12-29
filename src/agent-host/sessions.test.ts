@@ -80,6 +80,7 @@ import {
 import { Diagnostics } from './diagnostics'
 import { createExec } from './git/exec'
 import { createGitService } from './git/service'
+import { isUnattendedInboxSession } from './inbox/auto-report'
 import { agentInboxFile, AgentInboxStore } from './inbox/store'
 import type { HostedContext } from './driver'
 import { OpenCodeFolders } from './opencode/folders'
@@ -48989,7 +48990,10 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await mkdir(repo, { recursive: true })
     await mkdir(workspace, { recursive: true })
 
-    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    const inbox: AgentInboxStore = new AgentInboxStore({
+      file: agentInboxFile(dir, log),
+      isBotWork: (id: string) => sessions.isBotWork(id),
+    })
     cleanups.push(() => inbox.flush())
     await inbox.load()
 
@@ -49185,6 +49189,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
         events: { attention },
         botMainReportedWorkSessions: (sid) => (sid === mainId ? reportedWorkIds : []),
         agentInbox: {
+          isUnattendedInboxSession,
           hasTurnItem: (sid, turnId, kinds) => inbox.hasTurnItem(sid, turnId, kinds),
           add: (input) => {
             inbox.add(input)
@@ -49242,8 +49247,8 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       title: 'Main chat',
     })
 
-    // 1. Bot work sessions never post automatic Inbox messages of their own, even with botWorkNotifications=true.
-    for (const botWorkNotifications of [false, true]) {
+    // yuyu: Opted-in failures belong to each job, even inside the Bot's chat workspace (#6062).
+    for (const [run, botWorkNotifications] of [false, true, true].entries()) {
       hostSettings.botWorkNotifications = botWorkNotifications
       const { sessionId: workOk } = await sessions.createBotWorkSession({
         projectPath: repo,
@@ -49257,13 +49262,13 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
           botId: 'bot-inbox',
           role: 'work',
           homeHostId: null,
-          requestId: `req-ok-${String(botWorkNotifications)}`,
+          requestId: `req-ok-${run}`,
         },
       })
       await vi.waitFor(() => expect(sessions.summary(workOk).status).toBe('ready'))
 
       const { sessionId: workFail } = await sessions.createBotWorkSession({
-        projectPath: repo,
+        projectPath: workspace,
         agentId: 'codex',
         model: null,
         prompt: 'FAIL_TURN',
@@ -49274,18 +49279,48 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
           botId: 'bot-inbox',
           role: 'work',
           homeHostId: null,
-          requestId: `req-fail-${String(botWorkNotifications)}`,
+          requestId: `req-fail-${run}`,
         },
       })
       await vi.waitFor(() => expect(sessions.summary(workFail).lastTurn?.reason).toBe('failed'))
+      if (botWorkNotifications) reportedWorkIds.push(workFail)
+      const failures = inbox.list({ status: 'open' })
+      expect(failures.map((item) => item.sessionId).sort()).toEqual([...reportedWorkIds].sort())
     }
-    expect(inbox.list({ status: 'open' })).toEqual([])
+    const [archived, remaining] = reportedWorkIds as [string, string]
+    await sessions.archive(archived)
+    expect(inbox.hasOpenFor(archived)).toBe(false)
+    const explicitDecision = inbox.add({
+      sessionId: remaining,
+      kind: 'hand_off',
+      title: 'Need approval',
+      taskTitle: 'Opted-in work',
+      options: [{ id: 'yes', title: 'Yes' }],
+    })
+    await sessions.queue(
+      mainId,
+      [{ type: 'text', text: '[Bot work report]' }],
+      undefined,
+      undefined,
+      undefined,
+      {
+        kettu: true,
+        from: {
+          sessionId: remaining,
+          title: 'Opted-in work',
+          ended: { agent: 'Codex', stopReason: 'end_turn', completedAt: Date.now() },
+        },
+      },
+    )
+    await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).some((item) => item.kind === 'failed')).toBe(true)
 
     // 2. Bot main chat adds nothing on clean finish; repeated automatic failures merge with
     // `times: 2` and close on a later clean turn, while explicit `post_inbox` failures stay
     // separate from each other and from automatic failures, and stay open across normal chat turns.
     await sessions.queue(mainId, [{ type: 'text', text: 'Run main turn' }])
     await vi.waitFor(() => expect(sessions.summary(mainId).status).toBe('ready'))
+    expect(inbox.list({ status: 'open' }).map((item) => item.id)).toEqual([explicitDecision.id])
     expect(inbox.list({ status: 'all' }).filter((item) => item.sessionId === mainId)).toEqual([])
 
     await sessions.queue(mainId, [{ type: 'text', text: 'FAIL_TURN:First bot error' }])
