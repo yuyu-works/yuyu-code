@@ -707,13 +707,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const shownTag = shownId ? (tags.get(shownId) ?? null) : null
   // A refusal applies to the official account only. Keep its tag and the role guard.
   const officialStopped = shownTag?.subscription === 'stopped'
-  const providersOnly =
-    officialStopped &&
-    shownHarnessId !== null &&
-    hasUsableBoundProvider(shownHarnessId, shownProviderConfig, hostProviders)
-  const shownOfficialDisabled = officialDisabledInSettings || providersOnly
-  const stopped = officialStopped && !providersOnly
-  const listFocus = useStoppedListFocus(isOpen && stopped, focusRail)
+  const shownOfficialDisabled = officialDisabledInSettings || officialStopped
 
   const nameOf = useCallback(
     (id: AgentId) => agents.find((a) => a.id === id)?.name ?? lookupAgentName(id, hostId),
@@ -1995,6 +1989,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   }
 
   const hasBoundProviders = useGroupedMenu && boundProviders.length > 0
+  const stopped = officialStopped && !hasBoundProviders
+  const listFocus = useStoppedListFocus(isOpen && stopped, focusRail)
   const noModelSources = Boolean(providerCapable && shownOfficialDisabled && !hasBoundProviders)
   const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders && !shownOfficialDisabled
 
@@ -2742,7 +2738,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               gateway={shownGateway}
               aboutRow={pointing}
               hasProvider={hasBoundProviders}
-              officialDisabled={shownOfficialDisabled}
+              officialDisabled={officialDisabledInSettings}
               refresh={
                 shownStatus && !isRolesView && !cardBody && !shownOfficialDisabled ? (
                   <ModelRefreshButton key={shownStatus.id} hostId={hostId} status={shownStatus} />
