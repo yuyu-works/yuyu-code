@@ -6,6 +6,7 @@ import * as kit from '@yuyu/kit';
 import { all, load, controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
@@ -28,9 +29,10 @@ function pageWithMethods(path, names, deps = {}) {
 function detail(store) {
   const page = pageWithMethods('SessionDetailPage', [
     'toggleCard', 'refreshModels', 'onExternalActionChanged', 'canAttach', 'pickAttachment', 'closeCard',
+    'hasSideCommand', 'showSideChat', 'submitSideQuestion', 'openSheet', 'composerText', 'isBotWorkSession',
     'historyRows', 'pickHistory', 'leaveHistory', 'recalledText', 'editComposer', 'composerCommands', 'resolvedHostId',
-  ]);
-  return Object.assign(page, { store, sessionId: 'h1/s', card: 'none', modelRequest: 0, strings,
+  ], { formatAppActionFailure: () => 'failed', showAppToast: () => {} });
+  return Object.assign(page, { store, pending: new PendingActionTracker(() => {}), sessionId: 'h1/s', card: 'none', modelRequest: 0, strings,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }), getHostContext: () => ({}),
       getPromptAction: () => ({ showToast() {} }) }) });
 }
@@ -2093,4 +2095,76 @@ test('a folder session keeps its project and the computer browser on a split scr
   index.popRoute();
   assert.equal(index.topRoute(), folder);
   assert.deepEqual(disk.get(store.newSessionDraftId), draft);
+});
+
+
+function botDetail(text = '') {
+  const { store, calls } = openApp();
+  store.activeSessionId = 'h1/s';
+  store.activeSummary = { id: 'h1/s', hostId: 'h1', origin: 'bot_main' };
+  store.activeThread = { sessionId: 'h1/s', origin: 'bot_main', entries: [], commands: [],
+    sideChat: { route: 'native', entries: [] } };
+  store.setDraft('h1/s', text);
+  const page = detail(store);
+  page.botSideChat = true;
+  return { store, calls, page };
+}
+
+test('Bot slash suggestions keep /btw visible and respect the agent and host', () => {
+  const { store, page } = botDetail();
+  store.commandsByHost = { h1: Array.from({ length: 8 }, (_, i) =>
+    ({ name: i ? 'cmd' + i : 'btw', qualifier: 'kit', description: 'file' })) };
+  for (const language of ['zh-CN', 'en']) {
+    page.strings = { language };
+    const list = page.composerCommands();
+    assert.equal(list[0].name, 'btw');
+    assert.equal(list[0].description, parts.sessionStrings(language).sideChat);
+    assert.equal(list[1].name, 'kit:btw');
+    assert.equal(page.hasSideCommand(), true);
+  }
+  store.activeThread.commands = [{ name: 'btw', description: 'agent' }];
+  assert.equal(page.hasSideCommand(), false);
+  assert.deepEqual(page.composerCommands().filter(c => c.name === 'btw'), store.activeThread.commands);
+  store.commandsByHost = {};
+  store.activeThread.commands = [];
+  page.botSideChat = false;
+  assert.deepEqual(page.composerCommands(), []);
+  page.botSideChat = true;
+  store.activeThread.sideChat = undefined;
+  assert.deepEqual(page.composerCommands(), []);
+});
+
+test('Bot /btw sends just the question to sideAsk or opens the sheet alone', async () => {
+  for (const text of ['/btw', '  /btw  ', '/btw  one\ntwo ']) {
+    const { store, calls, page } = botDetail(text);
+    await page.submitSideQuestion(text);
+    assert.equal(page.activeSheetKind, 'sideChat');
+    assert.equal(page.sheetOpen, true);
+    assert.equal(store.draftText('h1/s'), '');
+    assert.deepEqual(store.activeThread.entries, []);
+    assert.deepEqual(calls.map(c => [c.method, c.params.sessionId, c.params.question]),
+      text.includes('one') ? [['sessions.sideAsk', 's', 'one\ntwo']] : []);
+  }
+});
+
+test('Bot /btw leaves the draft on refusal or while choosing another agent and protects later edits', async () => {
+  const text = '/btw why?';
+  const { store, page } = botDetail(text);
+  const sent = [];
+  store.sideAskResult = async (...args) => { sent.push(args); return { ok: false }; };
+  store.activeThread.sideChat.route = 'none';
+  await page.submitSideQuestion(text);
+  assert.equal(page.sheetOpen, true);
+  assert.deepEqual(sent, []);
+  assert.equal(store.draftText('h1/s'), text);
+  await page.submitSideQuestion(text, 'other');
+  assert.deepEqual(sent, [['h1/s', 'why?', undefined, 'other']]);
+  assert.equal(store.draftText('h1/s'), text);
+  store.activeThread.sideChat.route = 'native';
+  store.sideAskResult = async () => {
+    store.setDraft('h1/s', 'new text');
+    return { ok: true };
+  };
+  await page.submitSideQuestion(text);
+  assert.equal(store.draftText('h1/s'), 'new text');
 });
