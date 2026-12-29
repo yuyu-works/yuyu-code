@@ -11,11 +11,13 @@ interface HeadCheck {
   seq: number
   hash: string
   retryAt?: number
+  awaitingKey: boolean
 }
 interface Watch extends HeadCheck {
   timer?: ReturnType<typeof setTimeout>
   checking?: boolean
   nextHead: number
+  receiveDelay?: number
 }
 
 const TEN_MINUTES = 600_000
@@ -42,8 +44,17 @@ export class BackfillWatch {
 
   track(head: HeadCheck): void {
     if (this.stopped) return
+    const previous = this.watches.get(head.teamId)
     this.forget(head.teamId)
-    const watch = { ...head, nextHead: this.next() }
+    const watch: Watch = { ...head, nextHead: this.next() }
+    if (head.awaitingKey) {
+      const delay =
+        previous?.accountId === head.accountId && previous.storageKey === head.storageKey
+          ? previous.receiveDelay
+          : undefined
+      watch.receiveDelay = Math.min(TEN_MINUTES, (delay ?? MINUTE / 2) * 2)
+      watch.retryAt = Math.min(head.retryAt ?? Infinity, this.now() + watch.receiveDelay)
+    }
     this.watches.set(head.teamId, watch)
     this.arm(watch)
   }
@@ -60,7 +71,7 @@ export class BackfillWatch {
     w.timer.unref?.()
   }
 
-  private check(w: Watch): void {
+  private check(w: Watch, resumed = false): void {
     if (w.timer) clearTimeout(w.timer)
     if (w.checking || this.stopped || this.suspended) return
     w.checking = true
@@ -77,7 +88,7 @@ export class BackfillWatch {
         this.forget(w.teamId)
         return
       }
-      if ((w.retryAt ?? Infinity) <= this.now()) {
+      if ((resumed && w.awaitingKey) || (w.retryAt ?? Infinity) <= this.now()) {
         await this.sync(w.instanceId, w.teamId)
         return
       }
@@ -118,7 +129,7 @@ export class BackfillWatch {
 
   resumed(): void {
     this.suspended = false
-    for (const w of this.watches.values()) this.check(w)
+    for (const w of this.watches.values()) this.check(w, true)
   }
 
   forget(teamId: string): void {

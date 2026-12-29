@@ -6344,6 +6344,70 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it.each(['backoff', 'resume', 'removed'])(
+      'checks for a late project key without a team head change (%s)',
+      async (wake) => {
+        const {
+          owner,
+          member,
+          input: { teamId, projectId },
+        } = await setup()
+        owner.stop()
+        const next = makeManager(secondDevDir, memberId)
+        expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+        await member.syncTeam(server.instanceId, teamId)
+        const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+        const path = new RegExp('/projects/' + projectId + '/envelopes$')
+        drop = { path, how: 'network' }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        member.stop()
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        const name = () =>
+          next.snapshot().byTeamId[teamId]?.projects.find((p) => p.projectId === projectId)?.name
+        const drain = () => next.act(teamId, async () => ({ ok: true, data: undefined }))
+        try {
+          await next.syncAllTeams()
+          expect(name()).not.toBe('Checkout')
+          drop = null
+          const peer = makeManager(ownerDir, ownerId)
+          sent.length = 0
+          await peer.syncAllTeams()
+          expect(sent.filter((s) => path.test(s))).toHaveLength(1)
+          peer.stop()
+          sent.length = 0
+          if (wake === 'removed') server.teams.get(teamId)!.projects.delete(projectId)
+          if (wake === 'resume') {
+            next.suspend()
+            await next.resumed()
+          } else {
+            vi.advanceTimersByTime(59_999)
+            await drain()
+            expect(sent).toHaveLength(0)
+            vi.advanceTimersByTime(1)
+          }
+          await drain()
+          if (wake === 'removed') expect(name()).toBeUndefined()
+          else expect(name()).toBe('Checkout')
+          sent.length = 0
+          vi.advanceTimersByTime(650_000)
+          await drain()
+          expect(sent.some((s) => s.includes('/envelopes/from'))).toBe(false)
+        } finally {
+          next.stop()
+          vi.useRealTimers()
+        }
+      },
+    )
+
     it('creates no background work for an account without teams', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       const reader = makeManager(ownerDir, ownerId)

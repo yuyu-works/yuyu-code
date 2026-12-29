@@ -1,5 +1,5 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { lead, manager as isTeamManager } from '@shared/team-crypto/chain'
+import { active, lead, manager as isTeamManager } from '@shared/team-crypto/chain'
 import { toBase64, uuidToBytes, type TeamDetailSnapshot } from '@shared/teams'
 import { TeamHttpClient, type WireMemberRecord } from './http'
 import { isSignInOver, isShutOut, type TeamFailure } from './failures'
@@ -81,6 +81,17 @@ export async function finishHandoffs(
       !locked(s.projectId) &&
       !localState.unconfirmedProjectLeaves?.includes(s.projectId),
   )
+  // Receiving an envelope does not change the team head. Only wait for a verified,
+  // readable project whose current key is still absent on this approved device.
+  const awaitingKey =
+    listed &&
+    !pass.restoring &&
+    available.some(
+      (s) =>
+        active(s.state, replay.state, account) &&
+        !s.keys[String(s.state.epoch)] &&
+        !s.heldEpochs?.has(s.state.epoch),
+    )
   const result =
     canWrite && listed && members && watch.online()
       ? await backfillProjectKeys({
@@ -103,7 +114,7 @@ export async function finishHandoffs(
     pass.keyWork.failure = result.failure
   const refused = denied(result.failure)
   const retry = pass.keyWork.retryAt
-  if (!refused && (held || retry !== undefined || result.retryAt !== undefined)) {
+  if (!refused && (held || awaitingKey || retry !== undefined || result.retryAt !== undefined)) {
     // A new project task can clear without advancing the team chain. Revisit it on the slow pass.
     const due = result.retryAt
     const retryAt =
@@ -115,6 +126,7 @@ export async function finishHandoffs(
           ? now() + 600_000
           : undefined
     watch.track({
+      awaitingKey,
       teamId,
       instanceId: ctx.instanceId,
       accountId: ctx.accountId,
