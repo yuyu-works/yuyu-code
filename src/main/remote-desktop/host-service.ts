@@ -440,7 +440,8 @@ export class RemoteDesktopHostService {
           void this.disconnectAll('plugin_stopped')
         } else if (
           this.windowGates.size > 0 &&
-          (runState.state === 'failed' || !this.permissions.idleStopInFlight)
+          (runState.state === 'failed' ||
+            (!this.permissions.idleStopInFlight && !this.permissions.stoppingForGrant))
         ) {
           this.revokeComputerLive('remote_disabled')
         }
