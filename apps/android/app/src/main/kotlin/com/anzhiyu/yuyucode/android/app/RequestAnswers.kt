@@ -668,7 +668,7 @@ internal fun waitingRequests(
     if (botRequests.isEmpty()) return entries.mapNotNull { it.toPendingRequest() }
     val liveById = botRequests.associateBy { it.id }
     return entries.mapNotNull { entry ->
-        if (entry is ThreadEntry.BotDelivery && liveById[entry.entry.requestId]?.status?.isTerminal == false) {
+        if (entry is ThreadEntry.BotDelivery && liveById[entry.entry.requestId]?.blocksDeliveryActions == true) {
             return@mapNotNull null
         }
         entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }

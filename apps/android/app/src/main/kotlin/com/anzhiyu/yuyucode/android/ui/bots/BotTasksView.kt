@@ -1664,7 +1664,7 @@ fun BotTaskDetailScreen(
                             BotDeliveryDetailBlock(
                                 delivery = delivery,
                                 work = req.work(host),
-                                workActive = !req.status.isTerminal,
+                                workActive = req.blocksDeliveryActions,
                             )
                         }
                     }

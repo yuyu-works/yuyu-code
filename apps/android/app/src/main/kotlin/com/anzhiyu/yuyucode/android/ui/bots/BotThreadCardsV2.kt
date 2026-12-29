@@ -291,7 +291,7 @@ fun BotDeliveryCard(
         hostState.botRequests.firstOrNull { it.id == entry.requestId }
     }
     val liveDelivery = liveRequest?.delivery ?: entry.delivery
-    val workActive = liveRequest?.status?.isTerminal == false
+    val workActive = liveRequest?.blocksDeliveryActions == true
     val needsAction = !workActive && liveDelivery.waits
     val shape = RoundedCornerShape(14.dp)
 

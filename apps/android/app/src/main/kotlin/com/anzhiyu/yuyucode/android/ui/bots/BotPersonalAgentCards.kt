@@ -2039,7 +2039,7 @@ fun PersonalAgentDeliverablesCard(
                                         BotDeliveryDetailBlock(
                                             delivery = liveDelivery,
                                             work = codeWork,
-                                            workActive = liveReq?.status?.isTerminal == false,
+                                            workActive = liveReq?.blocksDeliveryActions == true,
                                         )
                                     } else {
                                         Row(
@@ -2079,7 +2079,7 @@ fun PersonalAgentDeliverablesCard(
                     BotDeliveryDetailBlock(
                         delivery = liveDelivery,
                         work = entry.work(host),
-                        workActive = liveReq?.status?.isTerminal == false,
+                        workActive = liveReq?.blocksDeliveryActions == true,
                     )
                 }
 
