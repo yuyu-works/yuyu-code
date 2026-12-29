@@ -20,7 +20,7 @@ import {
   parseJoined,
   readOnlyHostKeys,
   splitSettingsPatch,
-  withHostSettings,
+  withReportedHostSettings,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
   type HostAdminArgs,
@@ -847,7 +847,7 @@ function createScope(hostId: string): OtherScope {
   // The window's own keys stay this computer's; the host's come from the host, at their
   // defaults until it answers, never this computer's values in their place.
   const merged = (): SettingsFile =>
-    withHostSettings(
+    withReportedHostSettings(
       useSettingsStore.getState().settings,
       pending.reduce<HostSettingsPart>(
         (shown, patch) => overlay(shown, patch) as HostSettingsPart,
