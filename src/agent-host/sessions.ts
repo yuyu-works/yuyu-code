@@ -10063,7 +10063,8 @@ export class SessionManager {
       harness === 'grok' &&
       limit < FULL_ACCESS_RANK &&
       open?.connection &&
-      effectiveModeOf(agentId, open.thread.session.config)?.planning
+      effectiveModeOf(agentId, open.thread.session.config)?.planning &&
+      open.connection.modeBeforePlan?.(open.record.acpSessionId) !== 'default'
     // An agent that does not take it now lets go of the session, to come back in that mode.
     if (planning || (attached && wide())) {
       await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)

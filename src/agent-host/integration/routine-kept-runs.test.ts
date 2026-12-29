@@ -1023,6 +1023,32 @@ it.each([
   expect((await window.request('routines.list', undefined)).routines).toEqual([])
 })
 
+it('keeps a running Grok plan started with ordinary access', async () => {
+  const started = await start({
+    settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
+    fakeAs: ['grok'],
+    agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default' },
+  })
+  const { window, host } = started
+  const routineId = await createRoutine(window, { agentId: 'grok', permissionMode: 'ask' })
+  const sessionId = await runsOf(started, routineId).run('finished')
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('default')
+  await window.request('sessions.setConfigOption', { sessionId, optionId: 'mode', value: 'plan' })
+  await until(window, () => modeOf(window, sessionId) === 'plan')
+  await send(window, sessionId, '/cancel')
+  await untilStatus(window, sessionId, 'running')
+  await deleteElsewhere(started, routineId)
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({
+    origin: 'user',
+    routine: null,
+    status: 'running',
+  })
+  expect(modeOf(window, sessionId)).toBe('plan')
+  await window.request('sessions.cancel', { sessionId })
+  await untilStatus(window, sessionId, 'ready')
+})
+
 it('does not give it back once a plan of Grok ends', async () => {
   const started = await start({
     settings: { ...SETTINGS, agents: { grok: { enabled: true } } },
