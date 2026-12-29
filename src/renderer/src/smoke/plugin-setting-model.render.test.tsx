@@ -4,10 +4,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PluginSetting } from '@shared/plugin-settings'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import { ModelSetting } from '@renderer/features/marketplace/plugin-setting-model'
+import { PluginSettingRow } from '@renderer/features/marketplace/plugin-settings'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { agentProvidersHostOpened, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { seedStores, settle } from './fixtures'
 
@@ -183,6 +185,60 @@ describe('Plugin ModelSetting models.ask filtering (#13487)', () => {
     },
   )
 
+  it('retries a failed reconnect before trusting an old empty provider list', async () => {
+    const hostId = 'remote-reopened'
+    useAgentProvidersStore.setState({
+      byHost: { [hostId]: { providers: [], configs: {}, loaded: true, loading: false } },
+    })
+    const reconnect = Promise.withResolvers<ModelProvider[]>()
+    const read = vi
+      .fn<() => Promise<ModelProvider[]>>()
+      .mockReturnValueOnce(reconnect.promise)
+      .mockResolvedValue([makeProvider()])
+    const hosts = window.kettu.hosts
+    const request = async (target: string, method: string) => {
+      if (target !== hostId) throw new Error('Wrong computer')
+      if (method === 'providers.list') return read()
+      if (method === 'agentProviders.listAll') return {}
+      throw new Error(method)
+    }
+    Object.assign(window.kettu, { hosts: { ...hosts, request } })
+    onTestFinished(() => {
+      reconnect.resolve([])
+      Object.assign(window.kettu, { hosts })
+    })
+
+    const refreshing = agentProvidersHostOpened(hostId)
+    const onCommit = vi.fn(async () => null)
+    render(
+      <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId }}>
+        <ModelSetting
+          setting={SETTING}
+          value={{ provider: 'openrouter', model: 'claude-haiku' }}
+          onCommit={onCommit}
+          pluginPermissions={['models.ask']}
+        />
+      </HostScopeContext.Provider>,
+    )
+    await openMenu()
+    const trigger = screen.getByRole('button', { name: 'Summary model' })
+    expect(trigger.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.queryByText(/No ready model providers/i)).toBeNull()
+    await act(async () => {
+      reconnect.reject(new Error('Offline'))
+      await refreshing
+    })
+    expect(trigger.textContent).toContain('claude-haiku')
+    expect(trigger.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.queryByText(/not supported/i)).toBeNull()
+    expect(screen.queryByText(/No ready model providers/i)).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /retry/i }))
+    await settle()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(trigger.textContent).toContain('Claude Haiku')
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
   it('shows a clear empty-provider note when no ready model provider exists for models.ask', async () => {
     render(
       <ModelSetting
@@ -229,6 +285,27 @@ describe('Plugin ModelSetting models.ask filtering (#13487)', () => {
     await settle()
 
     expect(screen.queryByRole('alert')).toBeNull()
+    const trigger = screen.getByRole('button', { name: 'Summary model' })
+    expect(trigger.getAttribute('aria-invalid')).toBeNull()
+    await openMenu()
+    expect(screen.getByText('Agents')).toBeTruthy()
+    expect(screen.queryByText(/not supported/i)).toBeNull()
+  })
+
+  it('keeps agent models for a plugin that asks to control sessions on first use', async () => {
+    const plugin = {
+      id: 'optional-control',
+      enabled: true,
+      contents: {
+        permissions: ['models.ask'],
+        platform: { optionalPermissions: ['sessions.control'] },
+        settings: [SETTING],
+      },
+      values: { [SETTING.key]: { agent: 'codex', model: 'gpt-5-codex' } },
+    } as unknown as InstalledYuyuPlugin
+    render(<PluginSettingRow plugin={plugin} setting={SETTING} />)
+    await settle()
+
     const trigger = screen.getByRole('button', { name: 'Summary model' })
     expect(trigger.getAttribute('aria-invalid')).toBeNull()
     await openMenu()

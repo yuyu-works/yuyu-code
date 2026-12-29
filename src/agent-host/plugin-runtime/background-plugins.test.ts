@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBackgroundDecl } from '@shared/plugin-background'
 import { PluginRequestError } from '@shared/plugin-host'
-import { BackgroundPlugins, type BackgroundPlugin } from './background-plugins'
+import { BackgroundPlugins, type BackgroundDeps, type BackgroundPlugin } from './background-plugins'
 
 const MINUTE = 60_000
 const ID = 'p00000000000a'
@@ -18,6 +18,8 @@ const every15: PluginBackgroundDecl = {
 function computer(declared: PluginBackgroundDecl | null, read?: () => void) {
   const plugin = { id: ID, on: true, declared }
   const disk = new Map<string, unknown>()
+  // yuyu: let a test pause or fail the write before it reaches the disk.
+  const beforeWrite = vi.fn(async () => {})
   const wakes: { name: string; due: number; missed: number }[] = []
   let state: 'active' | 'disabled' | 'idle' = 'idle'
   let loads = 0
@@ -27,9 +29,9 @@ function computer(declared: PluginBackgroundDecl | null, read?: () => void) {
     new BackgroundPlugins({
       plugins: () => [plugin as BackgroundPlugin],
       read: (id) => Promise.resolve(disk.get(id) ?? null),
-      write: (id, kept) => {
+      write: async (id, kept) => {
+        await beforeWrite()
         disk.set(id, JSON.parse(JSON.stringify(kept)))
-        return Promise.resolve()
       },
       forget: () => {},
       state: () => state,
@@ -51,6 +53,7 @@ function computer(declared: PluginBackgroundDecl | null, read?: () => void) {
   return {
     plugin,
     disk,
+    beforeWrite,
     wakes,
     start,
     /** Loading takes until the promise settles. */
@@ -64,6 +67,86 @@ function computer(declared: PluginBackgroundDecl | null, read?: () => void) {
 const pass = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 
 describe('waking a plugin on its schedules', () => {
+  it('keeps other plugins on time when one schedule file cannot be read', async () => {
+    const other = 'p00000000000b'
+    const at = Date.now() + MINUTE
+    const wake = { name: 'once', due: at, missed: 0 }
+    let broken = true
+    const deliver = vi.fn<BackgroundDeps['deliver']>(async () => {})
+    const plugins = new BackgroundPlugins({
+      plugins: () => [ID, other].map((id) => ({ id, on: true, declared: null })),
+      read: async (id) => {
+        if (id === ID && broken) throw new Error('Cannot read schedules')
+        return { schedules: { once: { every: null, nextAt: at, own: true } } }
+      },
+      write: async () => {},
+      forget: () => {},
+      state: () => 'idle',
+      activate: async () => {},
+      deliver,
+      changed: () => {},
+      log: () => {},
+    })
+    await plugins.begin()
+    await pass(MINUTE)
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(deliver).toHaveBeenCalledWith(other, wake)
+    broken = false
+    await plugins.settle()
+    await pass(1)
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(deliver).toHaveBeenLastCalledWith(ID, wake)
+    plugins.dispose()
+  })
+
+  it('retries a failed write before a one-time wake without repeating it on restart', async () => {
+    const { start, beforeWrite, disk, wakes } = computer(null)
+    const plugins = start()
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'once', { at })
+    beforeWrite.mockRejectedValueOnce(new Error('File busy'))
+    await pass(MINUTE)
+    expect(wakes).toEqual([])
+    expect(plugins.info(ID)).toMatchObject({
+      lastWokeAt: null,
+      schedules: [{ name: 'once', nextAt: at }],
+    })
+    expect(disk.get(ID)).toMatchObject({ schedules: { once: { nextAt: at } } })
+    await pass(30_000)
+    const delivered = [{ name: 'once', due: at, missed: 0 }]
+    expect(wakes).toEqual(delivered)
+    plugins.dispose()
+    const after = start()
+    await after.begin()
+    await pass(MINUTE)
+    expect(wakes).toEqual(delivered)
+    after.dispose()
+  })
+
+  it('keeps a one-time wake when the plugin is turned off during its write', async () => {
+    const { start, plugin, beforeWrite, wakes } = computer(null)
+    const plugins = start()
+    await plugins.begin()
+    const at = Date.now() + MINUTE
+    await plugins.schedule(ID, 'once', { at })
+    const writing = Promise.withResolvers<void>()
+    beforeWrite.mockReturnValueOnce(writing.promise)
+    await pass(MINUTE)
+    expect(beforeWrite).toHaveBeenCalledTimes(2)
+    plugin.on = false
+    const stopped = plugins.settle()
+    writing.resolve()
+    await stopped
+    await pass(1)
+    expect(wakes).toEqual([])
+    plugin.on = true
+    await plugins.settle()
+    await pass(MINUTE)
+    expect(wakes).toEqual([{ name: 'once', due: at, missed: 0 }])
+    plugins.dispose()
+  })
+
   it.each(['keep', 'cancel', 'replace', 'turn off'] as const)(
     'rechecks a one-time wake after script read backoff (%s)',
     async (action) => {

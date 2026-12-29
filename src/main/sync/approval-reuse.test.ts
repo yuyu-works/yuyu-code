@@ -58,7 +58,8 @@ async function computers(initial = server) {
   return { b, syncB, send, open, installed: () => b.settings.get().marketplace.mcp[0]! }
 }
 
-it('keeps a legacy server approval when only the catalog version changes', async () => {
+// yuyu: exercise the same incoming changes with both generations of approval records.
+async function listedServer(useLegacy: boolean) {
   const item: MarketServer = {
     ...server,
     id: 'kettu:abcdefgh23',
@@ -67,6 +68,7 @@ it('keeps a legacy server approval when only the catalog version changes', async
   }
   const { b, syncB, send, open, installed } = await computers(item)
   expect(installed()).toMatchObject(item)
+  if (!useLegacy) return { item, send, installed }
   const itemId = `server:${item.id}`
   const previous = syncB.knownItem({ domain: 'mcp', itemId })
   await syncB.dispose()
@@ -80,10 +82,44 @@ it('keeps a legacy server approval when only the catalog version changes', async
   })
   expect(legacy.retriggered).toBe(true)
   await gate.approve([legacy.approval.id])
-  const updated = { ...item, version: '1.0.1' }
-  expect(await send(updated, open())).toEqual([])
-  expect(installed()).toMatchObject(updated)
-})
+  const receiver = open()
+  return { item, send: (next: MarketServer) => send(next, receiver), installed }
+}
+
+it.each(['legacy', 'current'])(
+  'keeps a %s server approval when only the catalog version changes',
+  async (approval) => {
+    const { item, send, installed } = await listedServer(approval === 'legacy')
+    const updated = { ...item, version: '1.0.1' }
+    expect(await send(updated)).toEqual([])
+    expect(installed()).toMatchObject(updated)
+  },
+)
+
+it.each(['legacy', 'current'])(
+  'applies a catalog update, project change and stop together with a %s approval',
+  async (approval) => {
+    const { item, send, installed } = await listedServer(approval === 'legacy')
+    const projects = { mode: 'only' as const, paths: ['/work/notes'] }
+    const stopped = { ...item, version: '1.0.1', on: false }
+    expect(await send({ ...stopped, projects })).toEqual([])
+    expect(installed()).toMatchObject(stopped)
+    expect(installed().projects).toBeUndefined()
+    expect(await send({ ...stopped, projects, on: true })).toHaveLength(1)
+    expect(installed().on).toBe(false)
+  },
+)
+
+it.each(['legacy', 'current'])(
+  'does not carry a %s approval through a catalog update and stop that change the command',
+  async (approval) => {
+    const { item, send, installed } = await listedServer(approval === 'legacy')
+    const projects = { mode: 'only' as const, paths: ['/work/notes'] }
+    const spec = { type: 'stdio' as const, command: 'other', args: ['serve'], env: [] }
+    expect(await send({ ...item, version: '1.0.1', on: false, projects, spec })).toHaveLength(1)
+    expect(installed()).toMatchObject(item)
+  },
+)
 
 it('stops an approved server immediately but holds reactivation for approval', async () => {
   const { send, installed } = await computers()

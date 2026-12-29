@@ -8659,7 +8659,11 @@ export class AgentHost {
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
+    const previous = this.mcpRouter.state(server)
     const changed = (check: McpCheck): McpCheck => {
+      if (check.state === 'connected' && previous.state === 'error') {
+        check = { ...check, sessionErrorAt: previous.at }
+      }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(server.id)

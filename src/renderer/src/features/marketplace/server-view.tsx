@@ -364,8 +364,7 @@ function useStanding(
     check?.state === 'connected' &&
     liveError !== null &&
     !liveError.held &&
-    checkedAfter !== undefined &&
-    checkedAfter === liveError.at
+    (check.sessionErrorAt ?? checkedAfter) === liveError.at
   const liveSignIn =
     !checking && connection?.state !== 'connected' && insight?.state.state === 'needs-sign-in'
   const standing: Standing = !server.on
