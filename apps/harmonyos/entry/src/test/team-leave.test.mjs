@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { TEAM_INSTANCES, TeamApi, TeamStore, teamInUse } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { DAY, HOUR, MINUTE, reply, withPhone } from '../../../yuyu_kit/src/test/company-server.mjs';
 import { OFFICIAL, SHANQUE, until } from '../../../yuyu_kit/src/test/team-app.mjs';
+import { teamLeaveText } from '../main/ets/yuyu/YuyuTeamLeave.ts';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 
 async function example(name = 'chen') {
@@ -169,7 +170,13 @@ test('an old server cannot fall back to a direct leave or clear the team', async
   const { app, server, prepare, current, store, teamId, posts } = await example();
   server.preview = () => reply(404, 'Not Found');
   const start = app.asked.length;
-  assert.ok((await prepare(null)).reason);
+  const problem = await prepare(null);
+  assert.equal(problem.reason, 'leave-unsupported');
+  const text = (lang) => teamLeaveText(current(), null, { problem }, lang);
+  assert.equal(text('zh').message, '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。');
+  assert.equal(text('en').message,
+    'This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.');
+  assert.equal(text('en').action, '');
   assert.deepEqual(app.asked.slice(start).map((line) => line.split(' ')[1]),
     [`/api/v1/teams/${teamId}/leave/preview`, '/api/v1/teams']);
   assert.equal(posts.length, 0);

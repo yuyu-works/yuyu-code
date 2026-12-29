@@ -451,6 +451,8 @@ export class TeamSync {
               if (!list.some((row: TeamListing): boolean => row.id === teamId)) {
                 throw new TeamObstacle('gone');
               }
+              // Only a missing preview for a confirmed member indicates an older server.
+              if (failure.status === 404) throw new TeamObstacle('leave-unsupported');
             }
             throw this.teamLeaveFailure(failure, view);
           }
