@@ -252,11 +252,7 @@ function displayDottedToolList(title: string, locale: string): string | null {
  * built-in alias), matching mainline's tool recognition without dotted-list fallback. Returns
  * null when any segment cannot be parsed as a named tool call.
  */
-export function displayNamedTools(
-  title: string,
-  locale: string,
-  forLayout = false,
-): string | null {
+export function displayNamedTools(title: string, locale: string, forLayout = false): string | null {
   if (!forLayout && hasUnlistedJoinedTool(title)) return title
   if (!title.includes(KETTU_SERVER)) return null
   const names: string[] = []

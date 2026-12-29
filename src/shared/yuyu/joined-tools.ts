@@ -4,7 +4,8 @@ export const KETTU_TOOLS: ReadonlySet<string> = new Set(names)
 
 /** A single underscore joins the names. The double separator names a server explicitly. */
 export function joinedToolName(name: string): string | undefined {
-  return /^(?:kettu_|mcp_kettu_|mcp__kettu_(?!_))([\w-]+)$/.exec(name)?.[1]
+  if (/^mcp__\S+?__\S+$/.test(name)) return undefined
+  return /^(?:mcp__?)?kettu_([\w-]+)$/.exec(name)?.[1]
 }
 
 export function hasUnlistedJoinedTool(title: string): boolean {

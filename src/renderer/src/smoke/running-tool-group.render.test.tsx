@@ -197,10 +197,22 @@ it.each(['en', 'zh-CN'] as const)('labels joined tools in %s', async (locale) =>
     const label = mcpLabel({ title }, '/repo')
     expect(label?.verb ?? label?.target, title).toBe(title)
   }
-  for (const start of ['kettu_', 'mcp_kettu_', 'mcp__kettu_']) {
+  for (const start of ['kettu_', 'mcp_kettu_']) {
     expect(mcpLabel({ title: start + 'tidy__sort' }, '/repo')).toMatchObject({
       verb: 'tidy',
       target: 'sort',
+    })
+  }
+  for (const title of [
+    'mcp__kettu_notes__add',
+    'mcp__kettu_notes__list_sessions',
+    'mcp__kettu_tidy__sort',
+  ]) {
+    const [, server, tool] = title.split('__')
+    expect(mcpLabel({ title }, '/repo')).toEqual({
+      verb: null,
+      target: server + (locale === 'en' ? ': ' : '：') + tool,
+      kind: 'title',
     })
   }
   expect(mcpLabel({ title: 'kettu_list_sessions' }, '/repo')?.verb).toBe(

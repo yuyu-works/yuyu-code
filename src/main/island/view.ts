@@ -1508,7 +1508,8 @@ export function buildView(
       const built = buildRequest(...args, limit)
       // Each layout charges only the cards it can show in full. Check later cards against both.
       const original =
-        limit !== originalLimit || (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title))
+        limit !== originalLimit ||
+        (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title))
           ? buildRequest(...args, originalLimit, true)
           : built
       room -= wholeRequestBudget(built)

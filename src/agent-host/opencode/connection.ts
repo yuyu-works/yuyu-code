@@ -2956,9 +2956,6 @@ export class OpenCodeConnection implements AgentConnection {
       await this.api.request('POST', route, { decision: 'reject' }).catch(() => {})
       return
     }
-    const ctx = target.context()
-    const { callId, output } = session.mapper.asked(request, ctx)
-    const entryId = toolEntryId(ctx, callId)
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
@@ -2981,7 +2978,6 @@ export class OpenCodeConnection implements AgentConnection {
     session.requests.set(request.id, abort)
     let answer: PermissionAnswer
     try {
-      const script = request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
       const ownTool = request.action.startsWith(`${SERVICE_NAME}_`)
         ? await ownToolAction(
             this.api,
@@ -2993,6 +2989,11 @@ export class OpenCodeConnection implements AgentConnection {
           )
         : false
       if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
+      // Replay may have supplied the call while the folder's servers were loading.
+      const ctx = target.context()
+      const { callId, output } = session.mapper.asked(request, ctx)
+      const entryId = toolEntryId(ctx, callId)
+      const script = request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
       const tool = request.action.slice(SERVICE_NAME.length + 1)
       const mcpTool =
         ownTool && !script && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined

@@ -3587,7 +3587,7 @@ describe('OpenCode folder tools', () => {
     const { id, thread } = await session(setup, { mcpServers: mounted.map(server) })
     const messageID = 'message'
     const name = script ? 'execute' : action
-    const call = { sessionID: id, messageID, id: 'call' }
+    const call = { sessionID: id, assistantMessageID: messageID, id: 'call' }
     thread.answer = () => ({ optionId: 'allow-once' })
     setup.server.push(
       { type: 'session.tool.input.started', data: { ...call, name } },
@@ -3629,9 +3629,7 @@ describe('OpenCode folder tools', () => {
     if (entry?.kind !== 'tool') throw new Error('Expected a tool')
     expect(sideVerdict('opencode', entry, request)).toBe(own ? 'go' : 'stop')
     const live = { id, record: { origin: 'user' }, thread: thread.state } as Live
-    const check = vi.fn(
-      async (_summary: unknown, _facts: unknown, _options: { approve: boolean }) => null,
-    )
+    const check = vi.fn().mockResolvedValue(null)
     const plugins = new PluginRequests({
       live: new Map([[id, live]]),
       isHeld: () => false,
@@ -3697,6 +3695,42 @@ describe('OpenCode folder tools', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('uses the script replayed while reading folder servers', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    const call = { sessionID: id, assistantMessageID: 'message', id: 'call' }
+    const code = 'tools.kettu.list_sessions(); tools.github.search()'
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: {
+        id: 'ask',
+        sessionID: id,
+        action: 'kettu_list_sessions',
+        resources: ['*'],
+        source: { type: 'tool', messageID: call.assistantMessageID, id: call.id },
+      },
+    })
+    expect(thread.asked).toEqual([])
+    setup.server.push(
+      { type: 'session.tool.input.started', data: { ...call, name: 'execute' } },
+      { type: 'session.tool.called', data: { ...call, input: { code } } },
+    )
+    pending.resolve(list(own))
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    const request = thread.asked[0]!
+    expect(request.ownTool).toBe(true)
+    expect(request.mcpTool).toBeUndefined()
+    expect(thread.state.byId[request.toolEntryId]).toMatchObject({
+      title: 'kettu.list_sessions, github.search',
+      toolKind: 'other',
+      rawInput: code,
+    })
   })
 
   it('honors an answer received while reading folder servers', async () => {

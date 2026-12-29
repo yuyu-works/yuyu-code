@@ -726,6 +726,16 @@ describe('the MCP server an agy call belongs to', () => {
 })
 
 describe('joined ACP tool names', () => {
+  it.each(['mcp__kettu_notes__add', 'mcp__kettu_notes__list_sessions', 'mcp__kettu_tidy__sort'])(
+    'keeps the explicit server of %s',
+    (name) => {
+      const [, server, tool] = name.split('__')
+      expect(titledMcpTool({ toolCallId: 'c' }, name)).toEqual({ server, tool })
+      const call: AgyUpdate = { toolCallId: 'c', name }
+      expect(titledMcpTool(call, 'kettu: list_sessions')).toEqual({ server, tool })
+    },
+  )
+
   it.each(['kettu_', 'mcp_kettu_', 'mcp__kettu_'])(
     'checks the name before the title for %s',
     (prefix) => {

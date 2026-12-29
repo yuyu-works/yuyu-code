@@ -1439,29 +1439,44 @@ describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
     ['zh-CN', '鱼鱼 Code', '：', '列出会话', '运行 pnpm test', '编辑 a.ts'],
   ] as const
 
-  it.each(locales)(
-    'reserves room for later cards across both title widths in %s',
-    (locale) => {
-      setLocale(locale)
-      const text = (length: number) => JSON.stringify({ arg: 'x'.repeat(length - 'arg: ""'.length) })
-      const entries = [
-        toolEntry('first', 'kettu_' + 'x'.repeat(35), 'other', '{"arg":1}'),
-        ...Array.from({ length: 10 }, (_, i) => toolEntry(`fill-${i}`, 'Fill', 'other', text(19_899))),
-        toolEntry('middle', 'Middle', 'other', text(980)),
-        toolEntry('last', 'Last', 'other', text(500)),
-      ]
-      const session = makeSession('cards', {
-        status: 'awaiting_permission',
-        permissionCount: entries.length,
-      })
-      const requests = new Map([[session.id, { requests: pendingRequests(entries), askedAt: {} }]])
-      const { view } = buildView([{ ...makeHost([session]), requests }], NOW, null, 'used', [], true)
-      expect(view.requests[0]?.lines[0]).toBe(entries[0]!.title)
-      for (const card of view.requests.slice(-2)) {
-        expect(card.options.map((option) => option.style)).toEqual(['deny'])
-      }
-    },
-  )
+  it.each(locales)('keeps explicit servers on cards and rows in %s', (locale, _app, sep) => {
+    setLocale(locale)
+    for (const title of [
+      'mcp__kettu_notes__add',
+      'mcp__kettu_notes__list_sessions',
+      'mcp__kettu_tidy__sort',
+    ]) {
+      const [, server, tool] = title.split('__')
+      const label = `${server}${sep}${tool}`
+      const view = buildFull('tool', title, 'other', '{"arg":1}')
+      expect(view.requests[0]?.title).toBe(label)
+      expect(view.rows[0]?.line).toBe(label)
+      expect(buildRunning('tool', 'other', title, null).rows[0]?.line).toBe(label)
+    }
+  })
+
+  it.each(locales)('reserves room for later cards across both title widths in %s', (locale) => {
+    setLocale(locale)
+    const text = (length: number) => JSON.stringify({ arg: 'x'.repeat(length - 'arg: ""'.length) })
+    const entries = [
+      toolEntry('first', 'kettu_' + 'x'.repeat(35), 'other', '{"arg":1}'),
+      ...Array.from({ length: 10 }, (_, i) =>
+        toolEntry(`fill-${i}`, 'Fill', 'other', text(19_899)),
+      ),
+      toolEntry('middle', 'Middle', 'other', text(980)),
+      toolEntry('last', 'Last', 'other', text(500)),
+    ]
+    const session = makeSession('cards', {
+      status: 'awaiting_permission',
+      permissionCount: entries.length,
+    })
+    const requests = new Map([[session.id, { requests: pendingRequests(entries), askedAt: {} }]])
+    const { view } = buildView([{ ...makeHost([session]), requests }], NOW, null, 'used', [], true)
+    expect(view.requests[0]?.lines[0]).toBe(entries[0]!.title)
+    for (const card of view.requests.slice(-2)) {
+      expect(card.options.map((option) => option.style)).toEqual(['deny'])
+    }
+  })
 
   it.each(locales)(
     'keeps joined tool names on cards and rows in %s',
