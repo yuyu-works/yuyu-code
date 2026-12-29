@@ -422,6 +422,7 @@ export interface AdminStorage {
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
+  agentStatuses?(): Promise<AgentStatus[]>
   platform: Platform
   remote: AdminRemote
   remoteStatus(): RemoteStatus
@@ -926,8 +927,8 @@ export class HostAdmin {
         return null
       }
       case 'settings.removeAgent': {
-        const { agentId, trash } = fields(params)
-        await agentFolders.remove(agentId, trash)
+        const { agentId, trash, expectedLoginId } = fields(params)
+        await agentFolders.remove(agentId, trash, expectedLoginId, this.deps.agentStatuses)
         return null
       }
       case 'settings.setAgentBinary': {

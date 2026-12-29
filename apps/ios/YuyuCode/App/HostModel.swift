@@ -2935,6 +2935,7 @@ final class HostModel: Identifiable {
     let latest = try await client.hostSettings()
     guard current(), revision == settingsRevision, change.accepts(confirmed, in: agents) else { throw failed }
     acceptSettings(latest)
+    var expectedLoginId: String?
     switch change {
     case .use(let id):
       if let id, !agents.contains(where: { $0.id == id && canUseForSessions($0) }) { throw failed }
@@ -2944,6 +2945,10 @@ final class HostModel: Identifiable {
       guard !ids.isEmpty, ids.allSatisfy(registered.contains) else { throw failed }
     case .disabled(let id, _), .remove(let id):
       guard confirmed.count == 1, confirmed.first?.id == id else { throw failed }
+      if case .remove = change {
+        expectedLoginId = confirmed.first?.sessionLoginID
+        guard expectedLoginId != nil else { throw failed }
+      }
     }
     let asked = settingsRevision
     let reply: HostSettings
@@ -2952,11 +2957,15 @@ final class HostModel: Identifiable {
         change,
         stillCurrent: { [self] in
           current() && asked == settingsRevision && change.accepts(confirmed, in: agents)
-        }, from: latest
+        }, from: latest, expectedLoginId: expectedLoginId
       ) { [self] removed in
         cache.invalidateRegistration(removed)
         saveLists()
       }
+    } catch let error as HostRequestError where expectedLoginId != nil && error.code == "stale" {
+      // A resumed connection has a new generation. Refresh the account before another confirmation.
+      if !wasRemoved, app?.host(id) === self { await refreshAgents() }
+      throw error
     } catch {
       if current(), let read = try? await client.hostSettings(), current() {
         acceptSettings(read, askedAt: asked)

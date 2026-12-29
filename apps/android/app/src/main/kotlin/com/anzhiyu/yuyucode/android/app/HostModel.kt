@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -5207,7 +5208,16 @@ class HostModel(
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)
-                    client.removeAgent(requireNotNull(id), trash = false)
+                    val login = target?.sessionLoginId() ?: throw AccountConfirmationChanged()
+                    try {
+                        client.removeAgent(requireNotNull(id), trash = false, expectedLoginId = login)
+                    } catch (error: HostRpcException) {
+                        if (error.code == "stale" || error.code == "invalid_params") {
+                            refreshIfIdle()
+                            throw AccountConfirmationChanged()
+                        }
+                        throw error
+                    }
                     client.hostSettings()
                 }
             }

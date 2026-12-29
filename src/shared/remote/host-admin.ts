@@ -1208,7 +1208,10 @@ export interface HostAdminContract {
     params: { agentId: AgentId; sharedConfig: boolean }
     result: null
   }
-  'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
+  'settings.removeAgent': {
+    params: { agentId: AgentId; trash: boolean; expectedLoginId?: string }
+    result: null
+  }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
     params: { harnessId: HarnessId; path: string }

@@ -3514,10 +3514,10 @@ async function start(): Promise<void> {
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
     log: createLogger('storage-cleanup'),
   })
-
   hostAdmin = new HostAdmin({
     settings,
     agentFolders,
+    agentStatuses: () => agentHost.agentStatuses(),
     platform: process.platform,
     remote: remoteHost,
     remoteStatus,

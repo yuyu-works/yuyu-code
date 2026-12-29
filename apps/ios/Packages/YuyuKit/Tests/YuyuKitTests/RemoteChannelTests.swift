@@ -1500,6 +1500,41 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func resumeKeepsReadRemovalsButRequiresConfirmationForUnreadOnes() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    await setup.host.onRequest { _, _, _ in .success(.null) }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let client = HostClient(channel: channel)
+    await setup.host.mute(true)
+    let read = Task { try await client.removeAgent("first", trash: false) }
+    try await waitFor { await setup.host.requests.contains { $0["method"] == "settings.removeAgent" } }
+    await setup.host.deafen(true)
+    let unread = Task { try await client.removeAgent("second", trash: false) }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "settings.removeAgent" } }
+    let other = Task { try await channel.request("echo", "other") }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "echo" } }
+    await setup.host.mute(false)
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    try await read.value
+    do {
+      try await unread.value
+      Issue.record("The second removal was replayed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(try await other.value == "other")
+    let removals = await setup.host.requests.filter { $0["method"] == "settings.removeAgent" }
+    #expect(removals.count == 1)
+    #expect(removals.first?["params"]?["agentId"] == "first")
+    await channel.stop()
+  }
+
   @Test func failsRequestsInFlightWhenTheConnectionDropsThenReconnects() async throws {
     let setup = await Setup()
     let channel = setup.channel()

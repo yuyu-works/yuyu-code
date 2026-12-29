@@ -756,6 +756,10 @@ public actor RemoteChannel: HostChannel {
     let answer = NotificationAnswerScope.forRequest(method)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
+        if method == "settings.removeAgent" && (session == nil || holdsRequests) {
+          pending.resume(throwing: HostRequestError.staleRemoval)
+          return
+        }
         calls[id] = Call(
           method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method),
           notificationAnswer: answer, mark: mark)
@@ -3977,6 +3981,10 @@ public actor RemoteChannel: HostChannel {
       calls[id]?.uploads = []
       if call.cancelled {
         finish(id, .failure(CancellationError()))
+        continue
+      }
+      if call.method == "settings.removeAgent" {
+        finish(id, .failure(HostRequestError.staleRemoval))
         continue
       }
       again.append(id)

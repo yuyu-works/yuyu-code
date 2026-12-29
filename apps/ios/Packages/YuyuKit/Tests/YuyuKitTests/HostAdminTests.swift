@@ -1294,6 +1294,29 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
   }
 
+  @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
+    var target = try account("codex~work")
+    let current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
+    #expect(channel.requests.first?.params == [
+      "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
+    ])
+    target.account?.id = nil
+    let legacy = try #require(target.sessionLoginID)
+    #expect(legacy.hasPrefix("legacy:"))
+    let refused = RecordingChannel(failure: "invalid_params")
+    do {
+      _ = try await HostClient(channel: refused).changeAccount(.remove(target.id), from: current, expectedLoginId: legacy)
+      Issue.record("A changed login was removed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(refused.requests.map(\.method) == ["settings.removeAgent"])
+    #expect(refused.requests.first?.params["expectedLoginId"]?.stringValue == legacy)
+  }
+
   @Test func disabledAccountsStartWithTheLatestComputerList() async throws {
     let stale = try settings.decode(as: HostSettings.self)
     var latest = stale

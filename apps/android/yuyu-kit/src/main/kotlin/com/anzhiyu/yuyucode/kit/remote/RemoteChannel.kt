@@ -896,6 +896,9 @@ class RemoteChannel private constructor(
             if (!canAccept) {
                 throw offlineError()
             }
+            if (method == "settings.removeAgent" && (session == null || holdsRequestsLocked())) {
+                throw staleRemoval()
+            }
             callId = nextCallId++
             call = PendingCall(
                 id = callId,
@@ -5347,6 +5350,11 @@ class RemoteChannel private constructor(
                 finishCallLocked(id, Result.failure(CancellationException("Request cancelled")))
                 continue
             }
+            // The registration may now belong to a different login.
+            if (call.method == "settings.removeAgent") {
+                finishCallLocked(id, Result.failure(staleRemoval()))
+                continue
+            }
             again.add(id)
         }
         return again
@@ -6662,6 +6670,9 @@ class RemoteChannel private constructor(
         private const val MAX_UPLOAD_DEPTH: Int = 64
 
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
+
+        private fun staleRemoval() =
+            HostRpcException("stale", "The account list changed. Check the account and confirm again.")
 
         private fun offlineError(): HostRpcException = HostRpcException(
             "offline",

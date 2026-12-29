@@ -521,6 +521,16 @@ class HostClientProtocolTest {
     }
 
     @Test
+    fun `removeAgent sends only an explicitly confirmed login`() = runTest {
+        val channel = FixtureChannel().respondOk("settings.removeAgent")
+        val client = HostClient(channel)
+        client.removeAgent("a", trash = false, expectedLoginId = "workspace")
+        assertEquals("workspace", channel.lastRequest?.params?.str("expectedLoginId"))
+        client.removeAgent("a", trash = false)
+        assertNull(channel.lastRequest?.params?.get("expectedLoginId"))
+    }
+
+    @Test
     fun `设置、记忆、诊断报告、Sharing、Marketplace、Plugins、Tasks、Routines、终端与设备 RPC 编解码正确`() = runTest {
         val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         val channel = FixtureChannel()

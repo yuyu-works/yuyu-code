@@ -136,10 +136,11 @@ suspend fun HostClient.renameAgent(agentId: String, name: String) {
     })
 }
 
-suspend fun HostClient.removeAgent(agentId: String, trash: Boolean) {
+suspend fun HostClient.removeAgent(agentId: String, trash: Boolean, expectedLoginId: String? = null) {
     send("settings.removeAgent", buildJsonObject {
         put("agentId", agentId)
         put("trash", trash)
+        if (expectedLoginId != null) put("expectedLoginId", expectedLoginId)
     })
 }
 

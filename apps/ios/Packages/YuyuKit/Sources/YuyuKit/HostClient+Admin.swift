@@ -23,6 +23,13 @@ public struct AccountAttachResult: Sendable, Hashable {
   }
 }
 
+extension HostRequestError {
+  static var staleRemoval: HostRequestError {
+    let message = ShownLanguage.localized("This request changed. Review it and confirm again.", table: "Yuyu")
+    return HostRequestError(code: "stale", message: message)
+  }
+}
+
 extension HostClient {
   // MARK: Settings
 
@@ -76,8 +83,14 @@ extension HostClient {
   }
 
   /// A default agent stops being registered; `trash` moves a folder Kettu made to the trash.
-  public func removeAgent(_ agentId: String, trash: Bool) async throws {
-    try await send("settings.removeAgent", ["agentId": .string(agentId), "trash": .bool(trash)])
+  public func removeAgent(_ agentId: String, trash: Bool, expectedLoginId: String? = nil) async throws {
+    var params: JSONObject = ["agentId": .string(agentId), "trash": .bool(trash)]
+    if let expectedLoginId { params["expectedLoginId"] = .string(expectedLoginId) }
+    do {
+      try await send("settings.removeAgent", .object(params))
+    } catch let error as HostRequestError where expectedLoginId != nil && error.code == "invalid_params" {
+      throw HostRequestError.staleRemoval
+    }
   }
 
   // MARK: Remote access

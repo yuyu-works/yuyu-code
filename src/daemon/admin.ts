@@ -5,7 +5,9 @@
 import { mkdir, rename } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { MAX_PINNED_MODELS } from '@shared/agent-host'
+import { MAX_PINNED_MODELS, type AgentStatus } from '@shared/agent-host'
+import { filterValidAgentStatuses } from '@shared/agents'
+import { connectPort } from '@shared/socket-port'
 import { logFolder } from '@shared/log/process-log'
 import { ARTIFACT_RECORDS, type HostUpdatesUnavailableReason } from '@shared/remote/host-admin'
 import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
@@ -33,11 +35,13 @@ import {
 } from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
+import { DaemonHostPool } from './host-pool'
 import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
 /** What of the hosts the owner's calls and the settings reach. */
 export type DaemonHosts = Pick<
   Hosts,
+  | 'socket'
   | 'remoteAccess'
   | 'onRemoteChanged'
   | 'pair'
@@ -209,6 +213,16 @@ export async function startDaemonAdmin({
   admin = new HostAdmin({
     settings,
     agentFolders,
+    agentStatuses: async () => {
+      const local = new DaemonHostPool()
+      try {
+        local.opened('local', await connectPort(await hosts.socket('agent')))
+        const list = await local.call('local', 'agents.list', undefined)
+        return filterValidAgentStatuses<AgentStatus>(list)
+      } finally {
+        await local.stop()
+      }
+    },
     platform: process.platform,
     remote: {
       pair: (listener) => unlessStopped(() => hosts.pair(listener)),

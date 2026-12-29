@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.removeAgent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
@@ -221,6 +222,59 @@ class RemoteChannelReconnectTest {
                 sendJson(after, resumed, jsonObj("type" to "response", "id" to next.int("id")!!, "result" to true))
                 compatible.await()
                 assertTrue(pending.await().exceptionOrNull() is HostRpcException)
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun `resume waits for read removals and requires confirmation for unread ones`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val client = HostClient(channel)
+                val read = async { client.removeAgent("a", trash = false) }
+                val accepted = nextRequest(before, initial)
+                assertEquals("settings.removeAgent", accepted.str("method"))
+                val unread = async { runCatching { client.removeAgent("b", trash = false) } }
+                assertEquals("settings.removeAgent", nextRequest(before, initial).str("method"))
+                val other = async { channel.request("settings.get", jsonObj()) }
+                assertEquals("settings.get", nextRequest(before, initial).str("method"))
+                before.close()
+
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                val queued = runCatching { client.removeAgent("c", trash = false) }
+                assertEquals("stale", (queued.exceptionOrNull() as? HostRpcException)?.code)
+                val lastRead = accepted.int("id")!!
+                sendJson(after, resumed, welcomeJson(resumedRequest = lastRead, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals("settings.get", replay.str("method"))
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to jsonObj()))
+                other.await()
+                assertEquals("stale", (unread.await().exceptionOrNull() as? HostRpcException)?.code)
+                assertFalse(read.isCompleted)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to lastRead))
+                read.await()
             }
         } finally {
             channel.stop()
