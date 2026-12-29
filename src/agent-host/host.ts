@@ -11662,6 +11662,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.dispatcher.stopReconciliation()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()

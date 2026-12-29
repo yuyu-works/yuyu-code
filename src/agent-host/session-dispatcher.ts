@@ -70,6 +70,7 @@ import {
   RemoteIdleCoordinator,
   supersedeAwaitingIdleForOrigin,
 } from './sessions/remote-idle-reports'
+import { RemoteReconcile } from './sessions/remote-reconcile'
 import { hostsUnanswered, requireReachable, wakeStandbyTarget } from './unreachable-host'
 
 const LEDGER_VERSION = 1
@@ -254,6 +255,19 @@ export class SessionDispatcher {
   /** In-flight `stopRemoteSession` guards keyed by `${originSessionId ?? '*'}\0${hostId}\0${sessionId}`. */
   private readonly stoppingRemote = new Map<string, number>()
   private readonly idleWatch: RemoteIdleCoordinator
+  private readonly reconcile = new RemoteReconcile({
+    dispatches: () => this.dispatches.values(),
+    list: (hostId) => this.listRemoteSessions(hostId),
+    unread: (hostId, id) => this.isUnreadThere(hostId, id),
+    update: (hostId, summary) => this.handleRemoteSessionSummary(hostId, summary),
+    missing: (item) =>
+      this.settleDispatch(
+        item,
+        'failed',
+        null,
+        'The delegated session is no longer present on the target host.',
+      ),
+  })
   /** Last known paired remote hosts, kept as stale while the bridge does not answer. */
   private remoteTargetsCache: HostBridgeTarget[] = []
   private remoteTargetsInFlight: Promise<HostBridgeTarget[]> | null = null
@@ -315,16 +329,17 @@ export class SessionDispatcher {
     )
   }
 
-  private replayCachedSummary(hostId: string, sessionId: string, minSeq = 0): void {
+  private replayCachedSummary(hostId: string, sessionId: string, minSeq = 0): boolean {
     const key = this.summaryCacheKey(hostId, sessionId)
     const cached = this.recentSummaries.get(key)
-    if (!cached) return
+    if (!cached) return false
     if (this.now() - cached.at > 15_000) {
       this.recentSummaries.delete(key)
-      return
+      return false
     }
-    if (cached.seq <= minSeq) return
+    if (cached.seq <= minSeq) return false
     void this.handleRemoteSessionSummary(hostId, cached.summary, cached.seq)
+    return true
   }
 
   /** Routines only wait for dispatches that can wake the parent with a report. */
@@ -1322,6 +1337,12 @@ export class SessionDispatcher {
   ): Promise<RemoteToolStopResult> {
     await this.load()
     const stopKey = this.stoppingRemoteKey(originSessionId ?? null, hostId, sessionId)
+    const since = this.summarySeq
+    const watched = [
+      ...this.activeTurnDispatches(hostId, sessionId),
+      ...awaitingIdleDispatches(this.dispatches.values(), hostId, sessionId),
+    ].filter((item) => !originSessionId || item.originSessionId === originSessionId)
+    let stopped = false
     this.stoppingRemote.set(stopKey, (this.stoppingRemote.get(stopKey) ?? 0) + 1)
     try {
       const outcome = await this.callBridge<RemoteToolStopResult>({
@@ -1330,6 +1351,7 @@ export class SessionDispatcher {
         sessionId,
         cascade,
       })
+      stopped = true
       const stoppedIds = new Set<string>([
         sessionId,
         ...outcome.stoppedSessions.map((item) => item.id),
@@ -1356,7 +1378,19 @@ export class SessionDispatcher {
     } finally {
       const next = (this.stoppingRemote.get(stopKey) ?? 1) - 1
       if (next > 0) this.stoppingRemote.set(stopKey, next)
-      else this.stoppingRemote.delete(stopKey)
+      else {
+        this.stoppingRemote.delete(stopKey)
+        if (
+          !stopped &&
+          watched.some(
+            (item) =>
+              !item.settled && !this.isStoppingRemote(item.originSessionId, hostId, sessionId),
+          ) &&
+          !this.replayCachedSummary(hostId, sessionId, since)
+        ) {
+          void this.reconcile.request(hostId, sessionId)
+        }
+      }
     }
   }
 
@@ -1769,6 +1803,7 @@ export class SessionDispatcher {
   async onHostBridgeEvent(event: HostBridgeEvent): Promise<void> {
     await this.load()
     if (event.kind === 'session_update') {
+      this.reconcile.observed(event.hostId, event.summary.id)
       const now = this.now()
       const key = this.summaryCacheKey(event.hostId, event.summary.id)
       const prev = this.recentSummaries.get(key)
@@ -1802,6 +1837,7 @@ export class SessionDispatcher {
       return
     }
     if (event.kind === 'session_removed') {
+      this.reconcile.observed(event.hostId, event.sessionId)
       const key = this.summaryCacheKey(event.hostId, event.sessionId)
       this.idleWatch.bumpTeardownEpoch(event.hostId, event.sessionId)
       this.recentSummaries.delete(key)
@@ -1828,6 +1864,7 @@ export class SessionDispatcher {
       return
     }
     if (event.kind === 'host_offline') {
+      this.reconcile.disconnect(event.hostId)
       this.remoteTargetsCache = this.remoteTargetsCache.map((target) =>
         target.hostId === event.hostId ? { ...seenHost(target, false), load: null } : target,
       )
@@ -1849,31 +1886,7 @@ export class SessionDispatcher {
         sessionId: '',
         kind: 'host_online',
       })
-      // Reconcile open dispatches on reconnect, in case one ended while the host was offline.
-      const pending = [...this.dispatches.values()].filter(
-        (item) => !item.settled && item.targetHostId === event.hostId,
-      )
-      if (pending.length === 0) return
-      const sessions = await this.listRemoteSessions(event.hostId).catch(() => null)
-      if (!sessions) return
-      const byId = new Map(sessions.map((s) => [s.id, s]))
-      const reconciledSessionIds = new Set<string>()
-      for (const item of pending) {
-        const live = byId.get(item.targetSessionId)
-        if (!live) {
-          // Whether it ended is not known: it stays open, as while its host is offline.
-          if (await this.isUnreadThere(event.hostId, item.targetSessionId)) continue
-          await this.settleDispatch(
-            item,
-            'failed',
-            null,
-            'The delegated session is no longer present on the target host.',
-          )
-        } else if (!reconciledSessionIds.has(item.targetSessionId)) {
-          reconciledSessionIds.add(item.targetSessionId)
-          await this.handleRemoteSessionSummary(event.hostId, live, ++this.summarySeq)
-        }
-      }
+      await this.reconcile.request(event.hostId)
     }
   }
 
@@ -2259,6 +2272,10 @@ export class SessionDispatcher {
       .catch((error: unknown) => {
         this.deps.log('warn', `Failed to persist dispatch ledger: ${formatPortErrorMessage(error)}`)
       })
+  }
+
+  stopReconciliation(): void {
+    this.reconcile.stop()
   }
 
   /** Waits for pending ledger writes, for tests and shutdown. */
