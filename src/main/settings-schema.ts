@@ -256,6 +256,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
+import { canRestoreServer, checkedRestore } from './market-restore'
 import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
@@ -2058,12 +2059,9 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const extra = extraKey(
-    value,
-    ['mcp', 'skills', 'mcpEdit', 'mcpProjects', 'skillsEdit', 'disabledBuiltinSkills'],
-    path,
-    true,
-  )
+  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision']
+  const allowed = ['mcp', 'skills', 'disabledBuiltinSkills', ...edits]
+  const extra = extraKey(value, allowed, path, true)
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
   if (value.mcpProjects !== undefined) {
@@ -2162,7 +2160,7 @@ function checkMarketplace(
     if (typeof disabled === 'string') return disabled
     checked.disabledBuiltinSkills = disabled
   }
-  return checked
+  return checkedRestore(checked, value.mcpExpectedRevision)
 }
 
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */
@@ -3086,6 +3084,9 @@ export function mergeSettings(
   }
   if (patch.marketplace?.mcpEdit) {
     const marketplace = edit('marketplace')
+    if (!canRestoreServer(marketplace.mcp, patch.marketplace)) {
+      throw new SettingsError(t('settings.mcpRestoreChanged'))
+    }
     marketplace.mcp = editedList(
       marketplace.mcp,
       structuredClone(patch.marketplace.mcpEdit),

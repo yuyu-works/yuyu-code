@@ -225,6 +225,8 @@ export interface HostSettingPatchOptions {
 export interface HostSettingsPart {
   /** Read-only destinations for key forms, kept outside the servers that devices edit. */
   mcpKeyTargetVersions?: Record<string, string>
+  /** A conditional mcpEdit can restore one server on hosts that provide these revisions. */
+  mcpServerRevisions?: Record<string, string>
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'

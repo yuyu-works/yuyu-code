@@ -6,6 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketServer } from '@shared/marketplace'
+import { mcpProjectRevision } from '@shared/mcp-server-edit'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { PortRequestError } from '@shared/port-rpc'
 import { MAX_MESSAGE } from '@shared/remote/channel'
@@ -2606,6 +2607,7 @@ describe('host-admin-remote', () => {
       const answer = await admin.answer(CALLER_ID, 'settings.get', undefined)
       const part = (answer as { result: HostSettingsPart }).result
       expect(part.mcpKeyTargetVersions?.[kept().id]).toMatch(/^[a-f0-9]{64}$/)
+      expect(part.mcpServerRevisions?.[kept().id]).toBe(mcpProjectRevision(kept()))
       const [shown] = part.marketplace.mcp
       expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
       expect(JSON.stringify(events)).toContain(JSON.stringify(shown))

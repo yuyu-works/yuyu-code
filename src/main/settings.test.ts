@@ -7,7 +7,7 @@ import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { MarketServer } from '@shared/marketplace'
-import { mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { mcpProjectRevision, mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { toggleServerForProject } from '@shared/project-mcp-view'
 import { withMaskedMcpServers } from '@shared/yuyu/mcp-server-mask'
 import {
@@ -1719,6 +1719,41 @@ describe('MCP project scope edits', () => {
   }
   const base = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [server] } }, { synced: true })
   const save = (mcpProjects: unknown) => validateSettingsPatch({ marketplace: { mcpProjects } })
+
+  it('rejects a pending MCP restore if the computer disabled or removed the replacement', () => {
+    const replacement = hostSettingsPart(base).marketplace.mcp[0]!
+    const previous = { ...replacement, title: 'Previous' }
+    const pending = {
+      marketplace: {
+        mcpEdit: { put: [previous] },
+        mcpExpectedRevision: mcpProjectRevision(replacement),
+      },
+    }
+    const disabled = mergeSettings(base, {
+      marketplace: { mcpEdit: { put: [{ ...replacement, on: false }] } },
+    })
+    expect(() => mergeSettings(disabled, pending)).toThrow(/changed/)
+    expect(disabled.marketplace.mcp[0]!.on).toBe(false)
+    expect(() => mergeSettings(DEFAULT_SETTINGS, pending)).toThrow(/changed/)
+    const restored = mergeSettings(base, validateSettingsPatch(pending))
+    expect(restored.marketplace.mcp[0]!.title).toBe('Previous')
+    const masked = JSON.stringify(withMaskedMcpServers(pending.marketplace))
+    expect(masked).not.toContain(pending.marketplace.mcpExpectedRevision)
+  })
+
+  it('requires exactly one MCP put for a conditional restore', () => {
+    const expected = mcpProjectRevision(server)
+    for (const patch of [
+      {},
+      { mcpEdit: { remove: [server.id] } },
+      { mcpEdit: { put: [server], remove: [server.id] } },
+      { mcpEdit: { put: [server] }, mcp: [] },
+      { mcpEdit: { put: [server] }, mcpExpectedRevision: '' },
+    ]) {
+      const marketplace = { mcpExpectedRevision: expected, ...patch }
+      expect(() => validateSettingsPatch({ marketplace })).toThrow()
+    }
+  })
 
   it('saves and restores only projects without sending or replacing stored keys', () => {
     const disabled = toggleServerForProject(server, folder, false)

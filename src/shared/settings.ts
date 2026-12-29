@@ -1757,6 +1757,8 @@ export interface SettingsPatch {
     mcp?: MarketServer[]
     skills?: MarketSkill[]
     mcpEdit?: ListEdit<MarketServer>
+    /** Require the server in a single put to still match the one the device saw. */
+    mcpExpectedRevision?: string
     mcpProjects?: McpProjectsEdit | McpSwitchEdit[]
     skillsEdit?: ListEdit<MarketSkill>
     disabledBuiltinSkills?: string[]
