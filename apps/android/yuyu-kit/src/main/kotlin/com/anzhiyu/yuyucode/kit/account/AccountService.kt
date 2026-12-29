@@ -476,10 +476,7 @@ class AccountService(
         ) {
             throw unexpected("/api/v1/relay/token")
         }
-        val now = if (rd) null else date?.let {
-            runCatching { ZonedDateTime.parse(it.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
-                .getOrNull()?.takeIf { time -> time in 1..(Long.MAX_VALUE - RelayToken.MAX_LIFETIME_MS) }
-        } ?: nowMs()
+        val now = if (rd) null else httpDateMs(date) ?: nowMs()
         val until = now?.let { RelayToken.validUntil(response, expiresAt, it) }
         val nodes = RelayToken.parseNodeTokens(response["nodeTokens"], now)
         val bodyGroups = AccountReading.parseRelayGroups(response) ?: Relay.relayTokenGroups(token)
@@ -605,6 +602,11 @@ class AccountService(
         return nowMs() + (maxOf(0.0, capped - marginSec) * 1000.0).toLong()
     }
 
+    private fun httpDateMs(value: String?): Long? = value?.let {
+        runCatching { ZonedDateTime.parse(it.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+            .getOrNull()?.takeIf { time -> time in 1..(Long.MAX_VALUE - RelayToken.MAX_LIFETIME_MS) }
+    }
+
     private suspend fun postForm(path: String, fields: Map<String, String>): JsonElement? =
         postForm(path, formBody(fields))
 
@@ -666,8 +668,13 @@ class AccountService(
             onSuccess?.invoke(response)
             return parsed
         }
-        val retryAfterMs = response.header("Retry-After")?.trim()?.toLongOrNull()
-            ?.takeIf { it > 0L }?.let { minOf(it, MAX_RETRY_AFTER_SECONDS) * 1000L }
+        val retryAfter = response.header("Retry-After")
+        val retryAfterMs = if (response.statusCode == 429 && !isSelfHosted && request.url == "$normalizedBase/api/v1/relay/token") {
+            // An HTTP date is relative to this same response, regardless of the phone's clock.
+            AccountAvatarStore.parseRetryAfterMs(retryAfter, httpDateMs(response.header("Date")) ?: nowMs())
+        } else {
+            retryAfter?.trim()?.toLongOrNull()?.takeIf { it > 0L }?.let { minOf(it, MAX_RETRY_AFTER_SECONDS) * 1000L }
+        }
         val requestId = response.header("X-Request-ID")
         val code = parsed.str("error")?.takeIf { it.isNotEmpty() }
             ?: throw AccountServiceException(

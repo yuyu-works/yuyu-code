@@ -43,6 +43,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountServiceException
 import com.anzhiyu.yuyucode.kit.account.RelayGrant
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
@@ -471,6 +472,9 @@ class RelayRegionService(
     @Volatile
     private var officialOnly: Boolean = initialOfficialOnly
     private var nodeTokensAskedAtMs: Long? = null
+    private var renewAfterMs = 0L
+    private var renewalBackoffMs = 0L
+    private var rateLimited = false
     private var features: Set<String>? = null
     private var featuresAtMs: Long? = null
     private var grant: RelayGrant? = null
@@ -731,6 +735,9 @@ class RelayRegionService(
                 recentRelayTokens.clear()
                 refusedGrants.clear()
                 nodeTokensAskedAtMs = null
+                renewAfterMs = 0L
+                renewalBackoffMs = 0L
+                rateLimited = false
                 val previous = sponsorList
                 sponsorList = previous?.withoutProRouting()
                 if (switched || previous !== sponsorList) saved.etag = null
@@ -1185,14 +1192,14 @@ class RelayRegionService(
 
     /** Asks for new tokens because a node had none or did not take it, once a minute at most. */
     private suspend fun askNodeTokens() {
-        val due = mutex.withLock {
-            val now = nowMs()
+        mutex.withLock {
+            val now = elapsedMs()
             val asked = nodeTokensAskedAtMs
-            if (asked != null && now - asked < NODE_TOKENS_GAP_MS) return@withLock false
+            if (asked != null && now - asked in 0L until NODE_TOKENS_GAP_MS) return
+            if (renewalDeferredLocked()) return
             nodeTokensAskedAtMs = now
-            true
+            renewInBackgroundLocked(force = true)
         }
-        if (due) scope.launch { renewRelayToken(force = true) }
     }
 
     /** Returns the current user relay preference. */
@@ -1557,6 +1564,7 @@ class RelayRegionService(
     /** Forces immediate measurement of official regions (when active) and registered own relays. */
     suspend fun measureAll() {
         val (isFg, isAct, officialList, ownList) = mutex.withLock {
+            if (foreground && active) retryRenewalLocked()
             data class State(val fg: Boolean, val act: Boolean, val regions: List<ListedRegion>, val own: List<OwnRelayEndpoint>)
             State(foreground, active, list?.regions ?: emptyList(), ownRelays.values.toList())
         }
@@ -1595,14 +1603,16 @@ class RelayRegionService(
             if (current != null) {
                 if (current.expiresAtMs - grantTimeLocked() > timing.renewMs) return current.token
                 // Legacy live responses keep their synchronous pre-expiry renewal.
-                if (current.validUntilMs != null || current.nodeTokens.values.any { it.validUntilMs != null }) {
+                if (grant?.extended == true) {
                     renewInBackgroundLocked()
                     return current.token
                 }
             }
             val wasRelay = refused != null && (refused.startsWith("kr1.") || fingerprint(refused) in recentRelayTokens)
             val supported = features?.contains(Relay.RELAY_TOKENS_FEATURE) != false
-            Triple(wasRelay, currentLoginLocked() && supported, activeGeneration)
+            val independent = current == null && hasRelayTokenLocked()
+            if (independent) renewInBackgroundLocked()
+            Triple(wasRelay, currentLoginLocked() && supported && !independent, activeGeneration)
         }
         if (eligible) {
             startReadFeaturesAsync()
@@ -1628,6 +1638,7 @@ class RelayRegionService(
      */
     suspend fun clearTransientCooldowns(refreshRegions: Boolean = false) {
         val (changed, shouldRefresh) = mutex.withLock {
+            retryRenewalLocked()
             val hadCooldowns = regionFailures.isNotEmpty() || regionRepeatedCooldownUntil.isNotEmpty()
             regionFailures.clear()
             regionRepeatedCooldownUntil.clear()
@@ -2974,8 +2985,39 @@ class RelayRegionService(
         independent
     }
 
+    /** A dial without a usable credential, and legacy synchronous renewal, never wait on backoff. */
+    private fun renewalDeferredLocked(): Boolean =
+        elapsedMs() < renewAfterMs && grant?.extended == true && hasRelayTokenLocked()
+
+    private fun recordRenewalLocked(success: Boolean, retryAfterMs: Long?) {
+        if (grant?.extended != true || !hasRelayTokenLocked()) return
+        renewalBackoffMs = when {
+            success -> 0L
+            renewalBackoffMs == 0L -> NODE_TOKENS_GAP_MS
+            else -> minOf(2 * renewalBackoffMs, 10 * 60_000L)
+        }
+        val requested = retryAfterMs?.takeIf { it > 0L }
+        rateLimited = requested != null
+        val delay = (requested ?: renewalBackoffMs).coerceIn(NODE_TOKENS_GAP_MS, RelayToken.MAX_LIFETIME_MS)
+        renewAfterMs = elapsedMs() + delay
+    }
+
+    /** A user retry or a new network can bypass local delays, but not the service's Retry-After. */
+    private fun retryRenewalLocked() {
+        if (grant?.extended != true || !hasRelayTokenLocked() || relayTokenJob != null) return
+        if (rateLimited && elapsedMs() < renewAfterMs) return
+        renewAfterMs = 0L
+        nodeTokensAskedAtMs = null
+        val current = mainGrantLocked()
+        if (renewalBackoffMs > 0L || current == null || current.expiresAtMs - grantTimeLocked() <= timing.renewMs) {
+            renewInBackgroundLocked(force = true)
+        }
+    }
+
     private fun renewInBackgroundLocked(force: Boolean = false) {
-        if (relayTokenJob == null) scope.launch { renewRelayToken(force) }
+        if (relayTokenJob != null || renewalDeferredLocked()) return
+        val generation = activeGeneration
+        scope.launch { renewRelayToken(force, generation) }
     }
 
     internal suspend fun stable(origin: String, elapsedMs: Long) {
@@ -3128,9 +3170,13 @@ class RelayRegionService(
             val explicitlyUnsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
             val ok = currentLoginLocked() && !explicitlyUnsupported
             val current = mainGrantLocked()
-            if (ok && current != null && (current.validUntilMs != null)) {
+            if (ok && current != null && grant?.extended == true) {
                 if (current.expiresAtMs - grantTimeLocked() <= timing.renewMs) renewInBackgroundLocked()
                 return current.token
+            }
+            if (ok && current == null && hasRelayTokenLocked()) {
+                renewInBackgroundLocked()
+                return null
             }
             val valid = if (current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) current.token else null
             ok to valid
@@ -3146,8 +3192,9 @@ class RelayRegionService(
      * never aborts an in-flight `POST /api/v1/relay/token` exchange. With [force], a token that is
      * still good is exchanged too, for the node tokens that come with it.
      */
-    private suspend fun renewRelayToken(force: Boolean = false): RelayToken? {
+    private suspend fun renewRelayToken(force: Boolean = false, expectedGeneration: Long? = null): RelayToken? {
         val deferred: CompletableDeferred<RelayToken?> = mutex.withLock {
+            if (expectedGeneration != null && expectedGeneration != activeGeneration) return null
             if (!currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return null
             val current = mainGrantLocked()
             if (!force && current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) {
@@ -3157,6 +3204,7 @@ class RelayRegionService(
             if (existing != null && relayTokenJobGen == activeGeneration) {
                 existing
             } else {
+                if (renewalDeferredLocked()) return current
                 val gen = activeGeneration
                 val created = CompletableDeferred<RelayToken?>()
                 relayTokenJob = created
@@ -3165,10 +3213,14 @@ class RelayRegionService(
                     var result: RelayToken? = null
                     var changed = false
                     try {
+                        var retryAfterMs: Long? = null
                         val fresh = try {
                             exchangeRelayToken()
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (e: AccountServiceException) {
+                            if (e.status == 429) retryAfterMs = e.retryAfterMs
+                            null
                         } catch (_: Throwable) {
                             null
                         }
@@ -3193,8 +3245,11 @@ class RelayRegionService(
                                     grant = RelayGrant(fresh.copy(nodeTokens = nodes), wall, elapsed, bootId())
                                     restored = false
                                     rememberMainLocked(fresh.token)
+                                    recordRenewalLocked(success = true, retryAfterMs = null)
                                     saveGrantLocked()
-                                } else if (!hadValid && grant != null) {
+                                } else if (hadValid) {
+                                    recordRenewalLocked(success = false, retryAfterMs = retryAfterMs)
+                                } else if (grant != null) {
                                     forgetGrantLocked()
                                 }
                                 mainGrantLocked() to (hadValid != hasRelayTokenLocked() || hadNodes != relay?.nodeTokens?.keys)

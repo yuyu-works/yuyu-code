@@ -22,7 +22,7 @@ internal class RelayGrant(
 ) {
     fun withTokens(tokens: RelayToken) = RelayGrant(tokens, receivedAt, elapsedAt, bootId)
 
-    private val extended: Boolean
+    val extended: Boolean
         get() = credentials.validUntilMs != null || credentials.nodeTokens.values.any { it.validUntilMs != null }
 
     fun rebooted(elapsed: Long, bootId: Int?): Boolean = extended &&
