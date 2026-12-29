@@ -215,6 +215,17 @@ export function webhookKeyHash(botId: string, webhookId: string, key: string): s
   return createHmac('sha256', webhookId).update(`${botId}\n${key}`).digest('hex')
 }
 
+// Calls without a key wait only during a move. A caller's key cannot contain a newline.
+function queueKey(call: WebhookWaitingCall): string {
+  return call.key ?? `\n${call.repeatId ?? call.deliveryId}`
+}
+
+// 0.1.97 kept only the hash of a conversation key. A missing key alone does not mark a move.
+function isUnkeyed(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+  if (call.key !== null) return false
+  return webhookKeyHash(bot.id, session.webhookId, queueKey(call)) === session.keyHash
+}
+
 function placeOf(hook: BotWebhook): string {
   return hook.project ? `${hook.project.hostId ?? ''}\n${hook.project.path}` : ''
 }
@@ -470,14 +481,11 @@ export class WebhookSessions {
    */
   async accept(bot: Bot, hook: BotWebhook, call: WebhookWaitingCall): Promise<WebhookCallOutcome> {
     const state = this.bots.get(bot.id) ?? { sessions: [], followUps: null }
-    // Calls without a key wait only during a move. Give each its own line, separate from
-    // user-supplied keys (which cannot contain a newline).
-    const key = call.key ?? `\n${call.repeatId ?? call.deliveryId}`
-    const keyHash = webhookKeyHash(bot.id, hook.id, key)
+    const keyHash = webhookKeyHash(bot.id, hook.id, queueKey(call))
     let session = state.sessions.find(
       (item) => item.webhookId === hook.id && item.keyHash === keyHash,
     )
-    if (session && this.isRepeat(session, call)) return { outcome: 'repeat' }
+    if (session && this.isRepeat(bot, session, call)) return { outcome: 'repeat' }
     if (!this.host.hasSlot(bot)) this.host.assertQueueRoom(bot)
     if (session && this.keyWaitingCount(session) >= BOT_QUEUE_MAX) {
       throw new HostError('conflict', t('bot.webhook.conversationFull'), {
@@ -614,9 +622,9 @@ export class WebhookSessions {
     if (requestId) this.byRequest.set(requestId, session)
   }
 
-  private isRepeat(session: WebhookKeySession, call: WebhookWaitingCall): boolean {
+  private isRepeat(bot: Bot, session: WebhookKeySession, call: WebhookWaitingCall): boolean {
     if (!call.repeatId) return false
-    const repeatKey = this.repeatIdOf(session, call)
+    const repeatKey = this.repeatIdOf(bot, session, call)
     const request = session.requestId ? this.host.request(session.requestId) : undefined
     const inJoined = repeatKey !== null && request?.joinedDedupKeys?.includes(repeatKey) === true
     if (!session.seen.includes(call.repeatId) && !inJoined) return false
@@ -629,9 +637,14 @@ export class WebhookSessions {
     return `webhook:${session.webhookId}:${session.keyHash.slice(0, 16)}:${repeatId}`
   }
 
-  private repeatIdOf(session: WebhookKeySession, call: WebhookWaitingCall): string | null {
-    if (call.key === null && call.repeatId) return `webhook:${session.webhookId}:${call.repeatId}`
-    return call.repeatId ? this.repeatKeyOf(session, call.repeatId) : null
+  private repeatIdOf(
+    bot: Bot,
+    session: WebhookKeySession,
+    call: WebhookWaitingCall,
+  ): string | null {
+    if (!call.repeatId) return null
+    if (isUnkeyed(bot, session, call)) return `webhook:${session.webhookId}:${call.repeatId}`
+    return this.repeatKeyOf(session, call.repeatId)
   }
 
   /** Older returning keys get the first chance at a slot, even when their probes take longer.
@@ -958,7 +971,7 @@ export class WebhookSessions {
         this.retryLater(session, call)
         return 'wait'
       }
-      await this.host.follow(bot, hook, request, call, this.repeatIdOf(session, call), level)
+      await this.host.follow(bot, hook, request, call, this.repeatIdOf(bot, session, call), level)
     } catch (error) {
       if (isHostOutdated(error) || this.isGone(bot.id, session)) {
         this.refuse(bot, session, call, error)
@@ -996,7 +1009,7 @@ export class WebhookSessions {
     requestId: string,
   ): Promise<void> {
     const request = this.host.request(requestId)
-    if (request) await this.host.joined(request, this.repeatIdOf(session, call))
+    if (request) await this.host.joined(request, this.repeatIdOf(bot, session, call))
     if (this.isGone(bot.id, session)) {
       this.callers.get(call)?.reject(webhookRemoved())
       return
@@ -1024,7 +1037,7 @@ export class WebhookSessions {
         bot,
         hook,
         call,
-        this.repeatIdOf(session, call),
+        this.repeatIdOf(bot, session, call),
         // The connector can get its early answer during dispatch, before the queue check.
         { alreadyAccepted: () => !this.callers.has(call) },
       )
@@ -1063,7 +1076,7 @@ export class WebhookSessions {
     const caller = this.callers.get(call)
     if (caller) caller.resolve(outcome)
     else this.host.led(bot, session.webhookId, call, outcome)
-    if (call.key === null && session.waiting.length === 0) this.forget(bot.id, session)
+    if (session.waiting.length === 0 && isUnkeyed(bot, session, call)) this.forget(bot.id, session)
     this.host.changed()
   }
 
