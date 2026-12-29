@@ -165,6 +165,7 @@ function createRemoteHost(options?: {
   hostsKnown?: () => Promise<boolean>
   hostsChanged?: () => void
   changed?: () => void
+  relayReconnect?: () => void
   relayTokenReady?: () => Promise<void>
 }) {
   const hostsChanged = vi.fn(options?.hostsChanged ?? (() => {}))
@@ -206,6 +207,7 @@ function createRemoteHost(options?: {
     ...(options?.account ? { account: options.account } : {}),
     ...(options?.relayPreference ? { relayPreference: options.relayPreference } : {}),
     relayTokenReady,
+    relayReconnect: options?.relayReconnect,
     openPort: () => null,
     computerLive: options?.computerLive,
     openTerminalPort: () => null,
@@ -843,6 +845,20 @@ describe('RemoteHost disconnects', () => {
     report({ state: 'connecting' })
     expect(restored()).not.toHaveProperty('disconnectedHosts')
   })
+})
+
+it('retries relay credentials on a manual retry and only on changes from the current host', async () => {
+  const relayReconnect = vi.fn()
+  const { host } = createRemoteHost({ relayReconnect })
+  await host.setEnabled(true)
+  const child = fakeHosts.instances[0]!
+  host.retryRelay()
+  expect(relayReconnect).toHaveBeenCalledTimes(1)
+  child.emit({ type: 'remote-host:network-changed' })
+  expect(relayReconnect).toHaveBeenCalledTimes(2)
+  await host.stop()
+  child.emit({ type: 'remote-host:network-changed' })
+  expect(relayReconnect).toHaveBeenCalledTimes(2)
 })
 
 describe('RemoteHost relayNodes lifecycle (#6810)', () => {
