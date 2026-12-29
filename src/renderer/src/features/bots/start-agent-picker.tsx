@@ -3,6 +3,7 @@
 import { useTranslation } from 'react-i18next'
 import type { BotChatStart, BotView } from '@shared/bots'
 import { SetButton } from '@renderer/features/settings/controls'
+import { botHost } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { AgentModelPicker } from './agent-model-picker'
 
@@ -17,7 +18,7 @@ export function StartAgentPicker({
   onChange: (start: BotChatStart | null) => void
 }) {
   const { t } = useTranslation('bots')
-  const home = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const home = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   return (
     <span className="kbm-pair">
       {start?.agentId && (
