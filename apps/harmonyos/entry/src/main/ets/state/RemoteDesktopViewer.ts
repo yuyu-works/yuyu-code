@@ -219,6 +219,41 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
 type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
 
 // A viewer belongs to one authenticated connection. Reopening always creates a new instance.
+interface ClipboardWriteJob {
+  run: () => Promise<void>;
+}
+
+// The system pasteboard is shared across viewers and cannot cancel an in-flight write.
+class DesktopClipboardQueue {
+  private writing = false;
+  private waiting?: ClipboardWriteJob;
+
+  enqueue(job: ClipboardWriteJob): void {
+    this.waiting = job;
+    if (this.writing) return;
+    void this.drain();
+  }
+
+  cancel(job: ClipboardWriteJob): void {
+    if (this.waiting === job) this.waiting = undefined;
+  }
+
+  private async drain(): Promise<void> {
+    this.writing = true;
+    try {
+      while (this.waiting !== undefined) {
+        const next = this.waiting;
+        this.waiting = undefined;
+        await next.run();
+      }
+    } finally {
+      this.writing = false;
+    }
+  }
+}
+
+const sharedClipboardQueue = new DesktopClipboardQueue();
+
 export class RemoteDesktopViewer {
   private readonly state = new DesktopViewState();
   private readonly keys = new RemoteDesktopKeyTracker();
@@ -235,8 +270,7 @@ export class RemoteDesktopViewer {
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
   private clipboardRevision = 0;
-  private waitingText?: string;
-  private writing = false;
+  private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
   private legacy = false;
   private modern = false;
@@ -999,26 +1033,29 @@ export class RemoteDesktopViewer {
   private resetClipboard(): void {
     this.clipboard.reset();
     this.clipboardRevision++;
-    this.waitingText = undefined;
+    if (this.pendingClipboard !== undefined) {
+      sharedClipboardQueue.cancel(this.pendingClipboard);
+      this.pendingClipboard = undefined;
+    }
   }
 
-  // The system cannot cancel a write. Keep only the newest text waiting behind it.
-  private async writeClipboard(text: string): Promise<void> {
-    this.waitingText = text;
-    if (this.writing) return;
-    this.writing = true;
-    while (this.waitingText) {
-      const next: string = this.waitingText;
-      this.waitingText = undefined;
-      const revision = this.clipboardRevision;
-      try {
-        await this.output.writeClipboard(next);
-        if (revision === this.clipboardRevision) this.clipboard.took(next);
-      } catch {
-        if (revision === this.clipboardRevision) this.output.clipboardNotice('writeFailed');
-      }
-    }
-    this.writing = false;
+  // The system cannot cancel a write. Serialize across viewers and keep only the newest waiting text.
+  private writeClipboard(text: string): void {
+    const revision = this.clipboardRevision;
+    const job: ClipboardWriteJob = {
+      run: async (): Promise<void> => {
+        if (this.pendingClipboard === job) this.pendingClipboard = undefined;
+        if (this.closed || revision !== this.clipboardRevision) return;
+        try {
+          await this.output.writeClipboard(text);
+          if (!this.closed && revision === this.clipboardRevision) this.clipboard.took(text);
+        } catch {
+          if (!this.closed && revision === this.clipboardRevision) this.output.clipboardNotice('writeFailed');
+        }
+      },
+    };
+    this.pendingClipboard = job;
+    sharedClipboardQueue.enqueue(job);
   }
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {

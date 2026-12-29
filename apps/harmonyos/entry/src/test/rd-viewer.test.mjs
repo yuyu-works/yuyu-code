@@ -3403,3 +3403,88 @@ test('legacy privacy notices never show or displace another notice', async t => 
     }
   }
 });
+
+test('a slow clipboard write from a closed or switched viewer never overwrites the new viewer copy', async t => {
+  for (const outcome of ['resolve', 'reject']) {
+    const board = { text: '', events: [] };
+    const slowA = Promise.withResolvers();
+    t.after(() => slowA.resolve());
+    const a = await clipboardLane(t);
+    a.write = async text => {
+      board.events.push('start:A');
+      await slowA.promise;
+      if (outcome === 'reject') {
+        board.events.push('err:A');
+        throw new Error('unavailable');
+      }
+      board.text = text;
+      board.events.push('end:A');
+    };
+    a.receive(1, 0, 1, 'from A');
+    await setImmediate();
+    assert.deepEqual(board.events, ['start:A']);
+    a.viewer.close('paused');
+
+    // Switch to another computer (fresh DesktopChoices) while A's pasteboard write is still in flight.
+    const b = await clipboardLane(t);
+    b.write = async text => {
+      board.events.push('start:B');
+      board.text = text;
+      board.events.push('end:B');
+    };
+    b.receive(1, 0, 1, 'from B');
+    await setImmediate();
+    assert.deepEqual(b.writes, []);
+
+    slowA.resolve();
+    await setImmediate();
+    await setImmediate();
+    assert.equal(board.text, 'from B');
+    assert.deepEqual(board.events, [
+      'start:A',
+      outcome === 'reject' ? 'err:A' : 'end:A',
+      'start:B',
+      'end:B',
+    ]);
+    assert.deepEqual(a.notices, []);
+    b.paste('from B');
+    await setImmediate();
+    assert.equal(b.actions()[0].event?.code, 'KeyV');
+    b.viewer.close('paused');
+  }
+
+  // Closing the old viewer after the new viewer already queued a write must not cancel the new write,
+  // and closing the new viewer before its queued write starts skips writing stale text.
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  let latest = '';
+  const oldV = await clipboardLane(t);
+  oldV.write = async text => { await gate.promise; latest = text; };
+  oldV.receive(1, 0, 1, 'old');
+  await setImmediate();
+
+  const newV = await clipboardLane(t, oldV.choices);
+  newV.write = async text => { latest = text; };
+  newV.receive(2, 0, 1, 'new');
+  oldV.viewer.close('paused');
+  gate.resolve();
+  await setImmediate();
+  await setImmediate();
+  assert.equal(latest, 'new');
+  newV.viewer.close('paused');
+
+  const gate2 = Promise.withResolvers();
+  t.after(() => gate2.resolve());
+  const first = await clipboardLane(t);
+  first.write = async () => { await gate2.promise; };
+  first.receive(1, 0, 1, 'hold');
+  await setImmediate();
+  const dropped = await clipboardLane(t);
+  dropped.receive(2, 0, 1, 'stale');
+  dropped.viewer.close('paused');
+  gate2.resolve();
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(dropped.writes, []);
+  first.viewer.close('paused');
+});
