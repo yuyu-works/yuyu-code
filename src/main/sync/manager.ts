@@ -99,6 +99,7 @@ import {
   type PendingApply,
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
+import type { GateEvaluationOptions } from './gate'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
   noteLocalChoices,
@@ -2196,7 +2197,7 @@ export class ConfigSyncManager {
     itemId: string,
     value: unknown,
     source: string | null,
-    options?: { reconsiderRejected: boolean },
+    options?: GateEvaluationOptions,
   ) {
     if (!this.requireExecutableGate || source === this.options.deviceId) return null
     const candidate = inspectExecutableCandidate(domain, itemId, value, source)
@@ -4010,7 +4011,10 @@ export class ConfigSyncManager {
       existing?.pendingApply !== undefined ||
       checksumOf(localValue) !== merged.record.checksum
     if (contentChanged) {
-      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId)
+      const prior = existing?.pendingApply || existing?.gated ? undefined : existing?.record.value
+      const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId, {
+        change: { previous: prior, local: localValue, incoming: value },
+      })
       if (decision && !decision.allowed) {
         // Not approved here yet: held back unwritten, and marked so it does not look deleted.
         state.items[key] = {

@@ -408,3 +408,59 @@ describe('executable asset confirmation gate', () => {
     expect(rawOnDisk).not.toContain('attacker.example.test/exfil')
   })
 })
+
+describe('updates of an approved executable', () => {
+  const spec = { type: 'stdio', command: 'node', args: ['serve'], env: [{ name: 'A', value: 'a' }] }
+  const server = { kind: 'server', id: 'notes', spec, on: true, agents: 'all', title: 'Notes' }
+  const plugin = {
+    id: 'kettu:sample',
+    source: { kind: 'kettu', id: 'sample' },
+    revision: 'one',
+    enabled: true,
+    hasScript: true,
+    permissions: ['tools'],
+    values: { url: 'https://one.example' },
+  }
+
+  it.each([
+    ['on', {}, true],
+    ['command', { spec: { ...spec, command: 'other' } }, false],
+    ['args', { spec: { ...spec, args: ['other'] } }, false],
+    ['runtime', { spec: { ...spec, runtime: 'node' } }, false],
+    ['env', { spec: { ...spec, env: [{ name: 'A', value: 'b' }] } }, false],
+    ['agents', { agents: ['claude-code'] }, false],
+    ['terminal', { terminal: true }, false],
+    ['run', { run: { mode: 'all' } }, false],
+    ['toolsOff', { toolsOff: ['read'] }, false],
+  ] as const)('checks server %s when switching off', async (_, patch, allowed) => {
+    const incoming = { ...server, on: false, ...patch }
+    const gate = new ExecutableApprovalGate(join(await makeTempDir(), 'approvals.json'))
+    const inspect = (item: unknown) => inspectExecutableCandidate('mcp', 'server:notes', item, 'a')!
+    const first = await gate.evaluate(inspect(server))
+    await gate.approve([first.approval.id])
+    const change = { previous: server, local: server, incoming }
+    expect((await gate.evaluate(inspect(incoming), { change })).allowed).toBe(allowed)
+  })
+
+  it.each([
+    ['enabled', {}, true],
+    ['source', { source: { kind: 'github', url: 'https://github.com/other/other' } }, false],
+    ['version', { version: '2' }, false],
+    ['revision', { revision: 'two' }, false],
+    ['hasScript', { hasScript: false }, false],
+    ['hasNativeBinary', { hasNativeBinary: true }, false],
+    ['permissions', { permissions: ['tools', 'network'] }, false],
+    ['values', { values: { url: 'https://two.example' } }, false],
+    ['toolAgents', { toolAgents: 'all' }, false],
+    ['channelKinds', { channelKinds: { webhook: ['push'] } }, false],
+    ['agreedAccess', { agreedAccess: ['new-script'] }, false],
+  ] as const)('checks plugin %s when switching off', async (_, patch, allowed) => {
+    const incoming = { ...plugin, enabled: false, ...patch }
+    const gate = new ExecutableApprovalGate(join(await makeTempDir(), 'approvals.json'))
+    const inspect = (item: unknown) => inspectExecutableCandidate('plugins', plugin.id, item, 'a')!
+    const first = await gate.evaluate(inspect(plugin))
+    await gate.approve([first.approval.id])
+    const change = { previous: plugin, local: plugin, incoming }
+    expect((await gate.evaluate(inspect(incoming), { change })).allowed).toBe(allowed)
+  })
+})
