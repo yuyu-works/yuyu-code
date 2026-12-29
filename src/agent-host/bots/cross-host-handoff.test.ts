@@ -366,6 +366,32 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     }
   })
 
+  it('includes remote Bots on the first list when no local Bot is visible', async () => {
+    const visible = makeBotView({ id: 'remote-public', handle: 'remote-helper' })
+    const hidden = makeBotView({ id: 'remote-private', handle: 'remote-secret' })
+    const callRemote = vi.fn(async (): Promise<BotRemoteAnswer> => ({
+      ok: true,
+      data: [{ hostId: 'host-b', hostName: 'B', online: true, bots: [visible, hidden] }],
+    }))
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const h = makeToolsHarness({
+      localBots: [makeBotView({ id: 'local-private' })],
+      canSeeBot: () => false,
+      canSeeRemoteBot: (_, bot) => bot.id === visible.id,
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+    })
+    const list = await h.tools.call(h.caller, LIST_BOTS, {})
+    expect(resultText(list)).toContain(visible.id)
+    expect(resultText(list)).not.toMatch(/local-private|remote-private/)
+    const again = await h.tools.call(h.caller, LIST_BOTS, {})
+    expect(resultText(again)).toContain(visible.id)
+    expect(callRemote).toHaveBeenCalledTimes(1)
+  })
+
   it('lists local and paired online remote Bots while hiding private remote Bots and supporting optional host filter', async () => {
     const localBot = makeBotView({ id: 'bot-a', name: 'Alpha', handle: 'alpha' })
     const remoteBot = makeBotView({ id: 'bot-b', name: 'Helper', handle: 'helper-bot' })

@@ -131,10 +131,10 @@ export async function listBotsAcrossHosts(
     })
   }
 
-  const [localBots, remoteHosts] = await Promise.all([
-    localVisible(),
-    deps.listRemoteBots?.({ background: true }) ?? [],
-  ])
+  // Only return early when the caller can already see at least one local Bot.
+  const localBots = await localVisible()
+  const remoteHosts =
+    (await deps.listRemoteBots?.({ allowCached: true, background: localBots.length > 0 })) ?? []
   const lines: string[] = localBots.map((b) => formatBotLine(b))
   const serialized: object[] = listedBots(localBots)
   for (const host of remoteHosts) {
