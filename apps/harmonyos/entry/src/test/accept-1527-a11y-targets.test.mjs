@@ -963,3 +963,12 @@ test('McpServerPage, ModelProvidersPage, HostMemoryPage, and HostPluginsSettings
   const hp = readEts('pages/HostPluginsSettingsPage.ets');
   assert.ok(!hp.includes("Button(hostAdminStrings(this.strings.language).save)\n              .height(36)"), 'HostPluginsSettingsPage save buttons should grow');
 });
+
+test('WelcomeView and SharePageView chrome buttons have 48x48 hit regions and button roles', () => {
+  const wv = readEts('pages/WelcomeView.ets');
+  assert.ok(wv.includes(".responseRegion({ x: -5, y: -5, width: 48, height: 48 })\n    .accessibilityRole(AccessibilityRoleType.BUTTON)\n    .accessibilityText(this.st().onbBack)"), 'WelcomeView BackButton should have 48x48 hit region and button role');
+  assert.ok(wv.includes(".responseRegion({ x: 0, y: -5, width: '100%', height: 48 })\n    .accessibilityRole(AccessibilityRoleType.BUTTON)\n    .bindMenu(this.LanguageMenu)"), 'WelcomeView LanguagePill should have 48vp hit height and button role');
+
+  const sp = readEts('yuyu/share/SharePageView.ets');
+  assert.ok(sp.includes(".responseRegion({ x: -2, y: -2, width: 48, height: 48 })\n      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.zh ? '关闭' : 'Close')"), 'SharePageView close button should have 48x48 hit region');
+});

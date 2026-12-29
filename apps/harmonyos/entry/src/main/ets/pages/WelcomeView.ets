@@ -527,6 +527,8 @@ export struct WelcomeView {
     })
     .border({ width: 0.5, color: this.glassBorder() })
     .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .bindMenu(this.LanguageMenu);
   }
 
@@ -568,6 +570,8 @@ export struct WelcomeView {
     })
     .border({ width: 0.5, color: this.glassBorder() })
     .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
+    .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .accessibilityText(this.st().onbBack)
     .onClick((): void => {
       this.goBack();
