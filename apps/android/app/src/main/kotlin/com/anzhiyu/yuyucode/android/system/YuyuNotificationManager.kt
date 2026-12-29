@@ -68,9 +68,6 @@ internal enum class NotificationActionDisposition {
     NOTIFY_OPEN_IN_APP,
 }
 
-private fun Context.questionReplyLocked(): Boolean =
-    getSystemService(KeyguardManager::class.java)?.let { it.isDeviceLocked || it.isKeyguardLocked } == true
-
 /**
  * Receiver-side gate re-checked when the user taps an action on an already-posted notification
  * or widget: turning on App Lock (or approval verification for Allow once) blocks stale external
@@ -657,7 +654,9 @@ class YuyuNotificationManager(
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
-     * - For a confirmed single choice question, shows concise options and inline reply when unlocked.
+     * - For single non-multi-select questions (either via [questionSpec] or inferred from an
+     *   `Asks:` summary when no permission allow-once is present), exposes concise option names as
+     *   action buttons plus an inline `RemoteInput` text reply that works without unlocking.
      */
     fun showApprovalNotification(
         hostId: String,
@@ -812,7 +811,7 @@ class YuyuNotificationManager(
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
-     * text reply action so the user can answer directly from the unlocked notification shade.
+     * text reply action so the user can answer directly from the lock screen or shade without unlocking.
      */
     fun showQuestionNotification(
         hostId: String,
@@ -1739,10 +1738,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val app = (appContext as? YuyuApplication)?.appModel
         val appLockOn = app?.lock?.lockApp?.value ?: AppLockController.isAppLockEnabled(appContext)
         val confirmApprovalsOn = app?.lock?.confirmApprovals?.value ?: AppLockController.isConfirmApprovalsEnabled(appContext)
-        val question = intent.action == YuyuNotificationManager.ACTION_QUESTION_REPLY ||
-            intent.action == YuyuNotificationManager.ACTION_QUESTION_CHOICE
-        val blockedByLock = appLockOn || (question && context.questionReplyLocked())
-        when (resolveNotificationActionDisposition(intent.action, blockedByLock, confirmApprovalsOn)) {
+        when (resolveNotificationActionDisposition(intent.action, appLockOn, confirmApprovalsOn)) {
             NotificationActionDisposition.OPEN_APP -> {
                 context.startActivity(
                     InternalIntentAuth.sign(

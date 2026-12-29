@@ -5,6 +5,10 @@ import android.app.Application
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
+import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import org.junit.After
@@ -100,32 +104,47 @@ class NotificationActionIdentityTest {
     }
 
     @Test
-    fun aQuestionReceivedWhileLockedCanBeAnsweredOnlyAfterUnlock() {
+    fun aLockedPhoneCanSendBothAChoiceAndTypedReplyWhenDetailsAreEnabled() {
         val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
-        fun post() = notices.showQuestionNotification("host", "Studio", "chat", "Chat", "Which color?", spec)
-        post()
-        val tap = shadowOf(actions().first()).savedIntent
+        fun post(appLock: Boolean = false) = notices.showQuestionNotification(
+            "host", "Studio", "chat", "Chat", "Which color?", spec, appLockEnabled = appLock,
+        )
         val lock = shadowOf(app.getSystemService(KeyguardManager::class.java))
         val saved = NotificationActionReceiver.onQuestionAnswer
-        var sent = 0
+        val sent = mutableListOf<QuestionAnswer>()
         try {
-            NotificationActionReceiver.onQuestionAnswer = { _, _, _, _, _ -> sent++ }
+            NotificationActionReceiver.onQuestionAnswer = { _, _, _, answer, _ -> sent.add(answer) }
             lock.setIsDeviceLocked(true)
-            NotificationActionReceiver().onReceive(app, tap)
-            assertEquals(0, sent)
             post()
-            val lockScreen = requireNotNull(manager.activeNotifications.single().notification.publicVersion)
+            val notification = manager.activeNotifications.single().notification
+            val lockScreen = requireNotNull(notification.publicVersion)
             assertTrue(lockScreen.actions.isNullOrEmpty())
             assertEquals(
                 YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
                 shadowOf(requireNotNull(lockScreen.contentIntent)).savedIntent.component,
             )
-            lock.setIsDeviceLocked(false)
+            assertTrue(notification.actions.none { it.isAuthenticationRequired })
             val (choice, reply) = actions()
-            assertEquals(YuyuNotificationManager.ACTION_QUESTION_REPLY, shadowOf(reply).savedIntent.action)
-            NotificationActionReceiver().onReceive(app, shadowOf(choice).savedIntent)
-            assertEquals(1, sent)
+            val receiver = NotificationActionReceiver()
+            receiver.onReceive(app, shadowOf(choice).savedIntent)
+            val typed = Intent(shadowOf(reply).savedIntent)
+            val inputs = requireNotNull(notification.actions.last().remoteInputs)
+            RemoteInput.addResultsToIntent(inputs, typed, Bundle().apply {
+                putCharSequence(YuyuNotificationManager.KEY_QUESTION_REPLY_TEXT, "Green")
+            })
+            receiver.onReceive(app, typed)
+            assertEquals(listOf(QuestionAnswer(0, listOf(0)), QuestionAnswer(0, emptyList(), "Green")), sent)
+
+            post(appLock = true)
+            assertEquals(
+                YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
+                shadowOf(actions().single()).savedIntent.component,
+            )
+            notices.showLockScreenDetails = false
+            post()
+            assertTrue(manager.activeNotifications.single().notification.actions.isNullOrEmpty())
         } finally {
+            notices.showLockScreenDetails = true
             lock.setIsDeviceLocked(false)
             NotificationActionReceiver.onQuestionAnswer = saved
         }
