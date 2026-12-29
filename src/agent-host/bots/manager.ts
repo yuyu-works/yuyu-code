@@ -586,6 +586,7 @@ import {
   awaitingRemoteTurn,
   completedAfterWait,
   noteInterruptedWait,
+  noteRunnerResume,
   noteTurnEnd,
   requestTimes,
 } from './request-times'
@@ -18479,7 +18480,7 @@ export class BotManager {
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
-    request.remoteResumedAt = resumedAt
+    noteRunnerResume(request, resumedAt, request.status === 'waiting_user' && isLeftToUser(request))
     if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
       const pending = this.pendingRework.get(request.id)
       if (pending) pending.resumedAt = resumedAt
@@ -20078,13 +20079,10 @@ export class BotManager {
     if (this.remoteRetries.priorFailure(request, update) || awaitingRemoteTurn(request, update)) {
       return
     }
-    if (
-      request.status === 'running' &&
-      request.targetHostId !== null &&
-      update.resumedAt !== undefined &&
-      update.resumedAt > (request.remoteResumedAt ?? 0)
-    ) {
-      request.remoteResumedAt = update.resumedAt
+    const waiting = request.status === 'waiting_user' && isLeftToUser(request)
+    const priorResume = request.remoteResumedAt
+    if (request.status === 'running' || waiting) {
+      noteRunnerResume(request, update.resumedAt, waiting)
     }
     const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt
@@ -20507,6 +20505,7 @@ export class BotManager {
       !cardDropped &&
       request.continuesAt === prevContinuesAt
     ) {
+      if (waiting && request.remoteResumedAt !== priorResume) await this.persistRequests()
       return
     }
     this.touchRequest(request)

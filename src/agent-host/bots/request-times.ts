@@ -6,6 +6,7 @@ import type { WorkSessionUpdate } from './manager-state'
 const times = Symbol('requestTimes')
 
 interface RequestTimes {
+  readonly resumedAfterWait?: number
   readonly lastTurnId?: string
   readonly remoteTurnEndedAt?: number
   readonly wait?: { readonly since: number; readonly priorTurnEndedAt: number | null }
@@ -19,13 +20,33 @@ export function requestTimes(request: TimedRequest): RequestTimes | undefined {
   return request[times]
 }
 
+// Older ledgers have no turn boundary. The runner can announce a new resume while
+// still showing the previous result, so keep the marker across reads and restarts.
+export function noteRunnerResume(
+  request: TimedRequest,
+  resumedAt: number | undefined,
+  waiting: boolean,
+): void {
+  if (request.targetHostId === null || resumedAt === undefined) return
+  if (resumedAt <= (request.remoteResumedAt ?? 0)) return
+  const timing = request[times]
+  if (waiting && (!timing || (!timing.wait && timing.resumedAfterWait !== undefined))) {
+    request[times] = { resumedAfterWait: resumedAt }
+  }
+  request.remoteResumedAt = resumedAt
+}
+
 export function completedAfterWait(request: BotRequest, update: WorkSessionUpdate): boolean {
   const { lastTurnEndedAt: ended, lastTurnId } = update
   if (typeof ended !== 'number') return false
   const timing = requestTimes(request)
   if (timing?.lastTurnId && lastTurnId) return lastTurnId !== timing.lastTurnId
   const prior = timing?.wait?.priorTurnEndedAt
-  if (request.targetHostId !== null) return prior !== undefined && ended !== prior
+  if (request.targetHostId !== null) {
+    if (prior !== undefined) return ended !== prior
+    const resumed = timing?.resumedAfterWait
+    return resumed !== undefined && resumed === update.resumedAt && ended >= resumed
+  }
   return ended > (timing?.wait?.since ?? request.updatedAt) && ended !== prior
 }
 
@@ -101,7 +122,7 @@ function isTime(value: unknown): value is number {
 export function parseRequestTimes(row: Record<string, unknown>): { [times]?: RequestTimes } {
   const raw = row.requestTimes
   if (!raw || typeof raw !== 'object') return {}
-  const { lastTurnId, remoteTurnEndedAt, wait } = raw as Record<string, unknown>
+  const { lastTurnId, remoteTurnEndedAt, wait, resumedAfterWait } = raw as Record<string, unknown>
   const timing: RequestTimes = {
     ...(typeof row.targetHostId === 'string' && isTime(remoteTurnEndedAt)
       ? { remoteTurnEndedAt }
@@ -113,6 +134,14 @@ export function parseRequestTimes(row: Record<string, unknown>): { [times]?: Req
     if (isTime(since) && (priorTurnEndedAt === null || isTime(priorTurnEndedAt))) {
       return { [times]: { ...timing, wait: { since, priorTurnEndedAt } } }
     }
+  }
+  if (
+    row.status === 'waiting_user' &&
+    typeof row.targetHostId === 'string' &&
+    isTime(resumedAfterWait) &&
+    resumedAfterWait === row.remoteResumedAt
+  ) {
+    return { [times]: { resumedAfterWait } }
   }
   return !timing.lastTurnId && timing.remoteTurnEndedAt === undefined ? {} : { [times]: timing }
 }
