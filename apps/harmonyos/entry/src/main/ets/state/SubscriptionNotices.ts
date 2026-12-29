@@ -93,11 +93,8 @@ export class SubscriptionInbox {
   }
 
   connected(hostId: string, requestId: number): void {
-    const previous = this.waiting.get(hostId);
-    // Keep a snapshot that raced the initial connection. A route change can skip
-    // disconnect, so discard one that was waiting on an older connection's read.
-    const event = previous?.requestId === undefined ? previous?.event : undefined;
-    this.waiting.set(hostId, { requestId, event });
+    // A resumed route has already acknowledged the snapshot. Only its choices need a fresh read.
+    this.waiting.set(hostId, { requestId, event: this.waiting.get(hostId)?.event });
   }
 
   hold(hostId: string, event: HostWireEvent, choices?: HostNotificationChoices): boolean {

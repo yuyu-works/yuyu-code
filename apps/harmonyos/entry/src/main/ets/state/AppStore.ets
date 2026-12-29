@@ -17746,6 +17746,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const newConnection = this.hostConnectionGenByHost.get(host.id) !== nextConnGen;
     if (newConnection) {
+      if (!resumed && this.hostConnectionGenByHost.has(host.id)) this.subscriptionInbox?.disconnect(host.id);
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, host.id);
       this.forgetComposerLists(host.id);

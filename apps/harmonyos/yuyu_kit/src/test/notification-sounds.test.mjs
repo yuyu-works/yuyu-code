@@ -475,10 +475,10 @@ function liveConnection(t, dates = true) {
   store.clients.set('one', client);
   const link = { connectionGeneration: 0, pushSupported: false };
   store.connections.set('one', link);
-  const connect = async () => {
+  const connect = async ({ resumed = link.connectionGeneration > 0, route = 'direct' } = {}) => {
     link.connectionGeneration++;
-    store.connected({ id: 'one', name: 'Studio', version: '0.1.70', platform: 'darwin', route: 'direct', addresses: [] },
-      link.connectionGeneration > 1, 'phone');
+    store.connected({ id: 'one', name: 'Studio', version: '0.1.70', platform: 'darwin', route, addresses: [] },
+      resumed, 'phone');
     await tick();
     assert.equal(requests.length, dates ? 1 : 0);
   };
@@ -524,16 +524,40 @@ test('connection without push reads choices and delays only the latest expiry sn
   assert.equal(phone.notices.length, 1);
 });
 
-test('a route change drops old snapshots and ignores old replies while waiting for the new choices', async t => {
+test('a resumed route keeps the latest expiry until the new connection confirms its choices', async t => {
   const { phone, connect, send, answer, requests } = liveConnection(t);
-  await connect();
+  await connect({ route: 'relay' });
+  send({ ...reminder(), away: true });
   send({ ...reminder(1), away: true });
   const stale = requests.shift();
   await connect();
-  answer(awayHost.choices);
   answer(awayHost.choices, stale);
   await tick();
-  assert.equal(phone.notices.length, 0, 'a route change discards a snapshot still waiting for the previous link');
+  assert.equal(phone.notices.length, 0, 'the old reply cannot release the retained snapshot');
+  answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  assert.ok(JSON.stringify([...phone.stored]).includes(reminder(1).key));
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
+});
+
+test('a withdrawal or a fresh session discards the previous route’s waiting expiry', async t => {
+  const { phone, connect, send, answer, requests } = liveConnection(t);
+  for (const resumed of [true, false]) {
+    await connect({ route: 'relay' });
+    send({ ...reminder(), away: true });
+    const stale = requests.shift();
+    await connect({ resumed });
+    if (resumed) send(withdrawn);
+    answer(awayHost.choices);
+    answer(awayHost.choices, stale);
+    await tick();
+    assert.equal(phone.notices.length, 0);
+  }
+});
+
+test('a route change ignores old replies while waiting for the new choices', async t => {
+  const { phone, connect, send, answer, requests } = liveConnection(t);
   await connect();
   const older = requests.shift();
   await connect();
