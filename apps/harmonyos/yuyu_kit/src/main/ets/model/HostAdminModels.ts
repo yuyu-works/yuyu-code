@@ -863,6 +863,7 @@ export interface AgentProviderAccount {
   label: string;
   email?: string;
   active: boolean;
+  needsAuth?: boolean;
 }
 
 export interface AgentProviderInfo {

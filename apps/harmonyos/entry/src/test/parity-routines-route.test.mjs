@@ -964,3 +964,80 @@ test('an unreadable computer list or a newly paired host invalidates the empty-s
     child.onAddComputer();
   }
 });
+
+test('a prompt edit while the cards menu is open blocks run, toggle, duplicate and delete until reopened', async t => {
+  const cardsModel = await import('../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts');
+  const cardsConfig = await import('../main/ets/yuyu/parity/YuyuRoutineCards.ts');
+  const needModel = await import('../main/ets/yuyu/parity/YuyuNeedModel.ts');
+  const needText = await import('../main/ets/yuyu/parity/YuyuNeedText.ts');
+  const cardsScope = {
+    ...scope, ...cardsModel, ...cardsConfig, ...needModel, ...needText,
+    AppStore: class {}, parseBotView: () => undefined, systemScaleStepIndex: () => 2,
+    BuildProfile: { DEBUG: false }, AppStorage: { get: () => '' },
+    backSteps: { close() {}, open() { return 1; } },
+    emptyInstanceSnapshot: () => ({ activeInstance: {} }),
+    i18n: { System: { is24HourClock: () => true } }, youProfile: () => ({}),
+    $r: name => name,
+  };
+  for (const p of ['theme/PullColors', 'theme/OverviewStrings', 'theme/SessionStrings', 'theme/AnswerColors',
+    'theme/Palette', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuNeedActions',
+    'yuyu/parity/YuyuRoutineCardParts', 'yuyu/parity/YuyuBotRoutinesPage', 'yuyu/parity/YuyuRoutineCardsPage']) {
+    Object.assign(cardsScope, load(p + '.ets', cardsScope));
+  }
+  const { YuyuRoutinesRoute: CardsRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
+    ...cardsScope, routineCardsEnabled: () => true,
+  });
+
+  const rect = { size: { width: 300, height: 48 }, windowOffset: { x: 0, y: 0 } };
+  const saved = [];
+  const write = action => async (hostId, id, arg) => {
+    saved.push([action, hostId, typeof id === 'string' ? id : id.id, arg]);
+    return action === 'run' ? { ...run('OK'), sessionId: 's' } : undefined;
+  };
+  const base = { ...routine('a', 'Sunrise'), prompt: 'Original prompt', projectPath: '/repo/app', sessions: 1 };
+  const store = {
+    hosts: [{ id: 'a', name: 'Mac a', online: true }], unreadableHostIds: [],
+    routines: [base], routinesLoadedByHost: { a: true }, routinesErrorByHost: {},
+    routineRunsByKey: { 'a/daily': [] }, pendingAsksBySession: {},
+    routineRunsFor: () => [], workflowSuggestionsFor: () => [], findRoutineSession() {},
+    readingPendingAsks: () => false, botById: () => undefined, botAvatarUrl: () => '',
+    agentDisplayName: () => 'Codex', workflowOwner: () => 'first',
+    hostPairingKey: id => id, hostConnectionGeneration: () => 1,
+    isHostConnected: () => true, hostOnline: () => true,
+    onHostEvent: () => () => {}, onHostConnectionChange: () => () => {}, globalNeedItems: () => [],
+    showToast() {}, fetchFreshRoutine: async () => store.routines[0],
+    runRoutineNow: write('run'), updateRoutine: write('toggle'),
+    duplicateRoutine: write('duplicate'), deleteRoutine: write('delete'),
+  };
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const route = open(CardsRoute, {
+    store, palette: LIGHT_PALETTE,
+    getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () => rect }), px2vp: n => n }),
+  });
+  const checklist = mountedComponent(route, cardsScope.RoutineChecklist);
+  t.after(() => { checklist?.aboutToDisappear(); route.aboutToDisappear(); });
+  assert.ok(checklist);
+
+  checklist.showMenu(checklist.view.rows[0]);
+  assert.equal(checklist.menuOpen, true);
+  const staleEntries = checklist.entries();
+
+  // Computer updates only the prompt and bumps updatedAt.
+  store.routines = [{ ...base, prompt: 'Changed prompt on computer', updatedAt: base.updatedAt + 1 }];
+  checklist.update();
+  assert.equal(checklist.menuOpen, false);
+
+  for (const label of ['Run now', 'Turn off', 'Duplicate', 'Delete…']) {
+    staleEntries.find(e => e.name === label).action();
+  }
+  await tick();
+  assert.deepEqual(saved, []);
+  assert.equal(route.pendingDelete, null);
+
+  // Reopening the menu after seeing the updated list allows running.
+  checklist.showMenu(checklist.view.rows[0]);
+  assert.equal(checklist.menuOpen, true);
+  checklist.entries().find(e => e.name === 'Run now').action();
+  await tick();
+  assert.deepEqual(saved.map(([action, hostId, id]) => [action, hostId, id]), [['run', 'a', 'daily']]);
+});

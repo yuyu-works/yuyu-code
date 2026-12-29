@@ -1883,3 +1883,52 @@ test('harness uninstall encodes agents patch, respects install state, and writes
   const page = read('pages/HostAgentDetailPage.ets');
   assert.match(page, /this\.change\([\s\S]*?uninstallHostAgent/);
 });
+
+test('OpenCode provider connection respects account needsAuth and legacy hosts without the field', () => {
+  const parsed = parseRichAgentStatus({
+    id: 'opencode', name: 'OpenCode', harnessId: 'opencode', isDefault: true, state: 'ready',
+    providers: [
+      {
+        id: 'expired-only', name: 'Expired Only',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [{ id: 'c1', label: 'Work', method: 'oauth', needsAuth: true }],
+      },
+      {
+        id: 'mixed', name: 'Mixed',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [
+          { id: 'c1', label: 'Expired', method: 'oauth', needsAuth: true },
+          { id: 'c2', label: 'Active', method: 'oauth', needsAuth: false, active: true },
+        ],
+      },
+      {
+        id: 'all-expired', name: 'All Expired',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [
+          { id: 'c1', label: 'One', method: 'oauth', needsAuth: true },
+          { id: 'c2', label: 'Two', method: 'oauth', needsAuth: true },
+        ],
+      },
+      {
+        id: 'legacy', name: 'Legacy',
+        methods: [{ type: 'key', label: 'API key' }],
+        accounts: [{ id: 'c1', label: 'Key', method: 'key' }],
+      },
+      {
+        id: 'empty', name: 'Empty',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [],
+      },
+    ],
+  });
+
+  const byId = new Map(parsed.providers.map((p) => [p.id, p]));
+  assert.equal(byId.get('expired-only').connected, false);
+  assert.equal(byId.get('expired-only').accounts[0].needsAuth, true);
+  assert.equal(byId.get('mixed').connected, true);
+  assert.deepEqual(byId.get('mixed').accounts.map((a) => a.needsAuth), [true, false]);
+  assert.equal(byId.get('all-expired').connected, false);
+  assert.equal(byId.get('legacy').connected, true);
+  assert.equal(byId.get('legacy').accounts[0].needsAuth, undefined);
+  assert.equal(byId.get('empty').connected, false);
+});
