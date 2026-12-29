@@ -40,6 +40,14 @@ public struct TeamInvitation: Hashable, Sendable {
     token = String(code.prefix { $0 != "." })
   }
 
+  /// A fragment pasted without its address cannot tell us which server to ask.
+  public static func isIncompleteLink(_ text: String) -> Bool {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.contains("://") { return TeamInvitation(text) == nil }
+    let fragment = text.hasPrefix("#") ? String(text.dropFirst()) : text
+    return (try? TeamIdentity.parseInviteCode(fragment, directed: false)) != nil
+  }
+
   private static func origin(of page: URLComponents) -> String? {
     guard page.user == nil, page.password == nil, page.query == nil,
       ["/team/invite", "/team/invite/"].contains(page.percentEncodedPath)

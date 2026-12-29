@@ -177,8 +177,19 @@ extension TeamSync {
   }
 
   /// Makes a request with keys of its own and keeps it.
-  func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
+  func begin(_ held: Held, model: String?, retryingDecline: Bool = false) async throws(TeamObstacle) {
     guard let identity = await identity(), let team = TeamIDs.bytes(held.saved.detail.id) else { throw .unreached }
+    // A previous version may have recorded the decline without marking the next request for digits.
+    var followsDecline = retryingDecline
+    if case .declined? = held.saved.end { followsDecline = true }
+    if followsDecline {
+      held.saved.needsDigits = true
+      if var invite = held.invite, invite.secret != nil {
+        // Keep the project and the anchor, but do not ask for one-tap approval again.
+        invite.secret = nil
+        do { try change(held, to: invite) } catch { throw .cannotKeep }
+      }
+    }
     let id = UUID().uuidString.lowercased()
     let device = TeamSuite.generateDevice()
     let nonce = Self.random()
@@ -198,8 +209,8 @@ extension TeamSync {
         seed: device.signSeed)
       let request = TeamVault.Request(
         id: id, isByInvite: mac != nil, device: TeamVault.Device(device), nonce: TeamSecret(nonce),
-        scan: takesDigits(held) ? nil : TeamSecret(Self.random()), body: signed.body, signature: signed.signature,
-        model: model)
+        scan: takesDigits(held) ? nil : TeamSecret(Self.random()), followsDecline: followsDecline ? true : nil,
+        body: signed.body, signature: signed.signature, model: model)
       try vault.write(request, as: .request, of: held.place)
       held.request = request
     } catch {
@@ -239,7 +250,7 @@ extension TeamSync {
         // An invite is good for two days, also for one who took it. Then it takes digits.
         (invite.id, invite.secret) = (nil, nil)
         do { try change(held, to: invite) } catch { throw .cannotKeep }
-        try await begin(held, model: request.model)
+        try await begin(held, model: request.model, retryingDecline: request.followsDecline == true)
         return try await send(held, api)
       }
       guard refusal.code == "rate_limited" else { throw TeamObstacle(error) }
@@ -390,6 +401,8 @@ extension TeamSync {
       if let account = asked.declinedBy, let name = Self.name(asked.declinedByDisplayName) {
         held.saved.detail.names[account] = name
       }
+      // This is a confirmed decline. Losing contact or timing out does not change how to ask again.
+      held.saved.needsDigits = true
       return finish(held, .declined(by: asked.declinedBy))
     case "withdrawn": return finish(held, nil)
     default: return finish(held, .expired)
@@ -530,7 +543,8 @@ extension TeamSync {
       step: step(of: request, held),
       request: TeamJoining.Request(
         id: request.id, fingerprint: TeamIdentity.fingerprint(request.device.publicKeys), expiresAt: expiry,
-        isScannable: request.scan != nil, isByInvite: request.isByInvite),
+        isScannable: request.scan != nil, isByInvite: request.isByInvite, followsDecline: request.followsDecline == true
+      ),
       inviter: held.invite?.inviter)
   }
 

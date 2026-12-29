@@ -221,6 +221,8 @@ struct TeamAskingTests {
     #expect(team.joining == TeamJoining(step: .over(.expired)))
     #expect(try phone.request == nil)
     try await sync.ask(world.id)
+    // An expired request alone still permits a scan.
+    #expect(await sync.scanCode(in: world.id) != nil)
     let second = try #require(world.now.requests.last)
     #expect(second.id != first && second.keys != world.request(first).keys)
     world.change { state in
@@ -234,7 +236,21 @@ struct TeamAskingTests {
     #expect(try await phone.look(next).joining?.step == .over(.declined(by: tang.id)))
     try await next.ask(world.id)
     #expect(await next.step == .waiting)
-    #expect(await next.scanCode(in: world.id) != nil)
+    #expect(await next.scanCode(in: world.id) == nil)
+    #expect(try phone.request?.scan == nil)
+    let restarted = phone.start()
+    let retry = try #require(await restarted.team?.joining?.request)
+    #expect(!retry.isScannable && retry.followsDecline)
+    #expect(await restarted.scanCode(in: world.id) == nil)
+    world.check(retry.id, by: tang)
+    await restarted.checkRequest(in: world.id)
+    try await restarted.reveal(to: Setting.id(of: tang.device), in: world.id)
+    let digits = try #require(try world.digits(retry.id, on: tang.device))
+    #expect(await restarted.comparison?.groups == digits)
+    try await restarted.answer(true, to: retry.id, in: world.id)
+    world.approve(retry.id, by: tang.device, method: 2)
+    await restarted.checkRequest(in: world.id)
+    #expect(await restarted.team?.phone == .approved)
     #expect(setting.alarms.isEmpty)
   }
 

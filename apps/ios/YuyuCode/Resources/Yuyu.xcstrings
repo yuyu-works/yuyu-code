@@ -17395,6 +17395,17 @@
         }
       }
     },
+    "Your last request was declined. Check the digits this time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次被拒绝了，这次核对数字"
+          }
+        }
+      }
+    },
     "Your new computer": {
       "extractionState": "manual",
       "localizations": {

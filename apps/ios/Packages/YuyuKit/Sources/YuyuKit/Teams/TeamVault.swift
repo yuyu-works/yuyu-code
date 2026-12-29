@@ -86,6 +86,8 @@ struct TeamVault: Sendable {
     /// Part of the code that another phone of the account scans, and never told to the server. Nil when only digits
     /// will do.
     var scan: TeamSecret?
+    /// Kept with this request so a restart shows why there is no code to scan.
+    var followsDecline: Bool?
     var body: Data
     var signature: Data
     var model: String?

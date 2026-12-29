@@ -59,6 +59,19 @@ struct TeamInvitingTests {
 
   // MARK: - Reading one
 
+  @Test func aFragmentAloneIsNotAnInviteCode() throws {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("River"))
+    let last = try #require(sent.code.split(separator: ".").last)
+    for fragment in [sent.token, String(last), "  #\(sent.token)\n"] {
+      #expect(TeamInvitation(fragment) == nil)
+      #expect(TeamInvitation.isIncompleteLink(fragment))
+    }
+    #expect(!TeamInvitation.isIncompleteLink(sent.code))
+    #expect(!TeamInvitation.isIncompleteLink("not a code"))
+    #expect(!TeamInvitation.isIncompleteLink(String(sent.token.dropLast())))
+  }
+
   @Test func onlyWholeInvitesAreRead() throws {
     let world = TeamWorld()
     let sent = world.invite(world.somebody("唐棠"))
@@ -483,6 +496,50 @@ struct TeamInvitingTests {
     let team = try #require(await sync.team)
     #expect(!team.isRestoring && team.joining?.step == .waiting)
     #expect(try setting.request.id != first.id && phone.request?.id == setting.request.id)
+  }
+
+  @Test func retryingAfterTheInviteExpiresStillExplainsTheDecline() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = try await setting.joined(world.invite(setting.tang).app)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    world.pass(48 * 3600)
+    try await sync.ask(world.id)
+    let retry = try #require(await sync.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable && !retry.isByInvite)
+    #expect(try setting.request.enrollment.invite == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func retryingADeclinedInviteNeedsDigits(_ compares: Bool) async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let sent = world.invite(setting.tang, project: setting.project)
+    let sync = try await setting.joined(sent.app)
+    world.change { state in
+      (state.requests[0].status, state.requests[0].declinedBy) = ("declined", setting.lin.id)
+    }
+    await sync.checkRequest(in: world.id)
+    #expect(await sync.step == .over(.declined(by: setting.lin.id)))
+
+    let next = phone.start()
+    try await next.ask(world.id)
+    let retry = try #require(await next.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable && !retry.isByInvite)
+    #expect(await next.scanCode(in: world.id) == nil)
+    let enrollment = try setting.request.enrollment
+    #expect(enrollment.invite.map(TeamIDs.text) == sent.id && enrollment.mac == nil)
+    #expect(setting.asked("claim") == 1)
+    if compares {
+      try await setting.compare(next)
+      try setting.approve(method: 4)
+      #expect(try await phone.look(next).phone == .approved)
+    } else {
+      try setting.approve(method: 3)
+      #expect(try await phone.look(next).joining?.step == .over(.unproven))
+      #expect(!setting.askedForKeys)
+    }
   }
 
   /// An invite is good for two days, and the account is in the team for longer.
