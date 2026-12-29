@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decisionCardDraftKey } from '@shared/card-drafts'
 import type { DecisionEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { readCardDraft, writeCardDraft } from '@renderer/features/session/composer/drafts'
 import {
   DecisionFullCard,
   DecisionThreadCard,
@@ -11,7 +13,7 @@ import { useWaitingPause } from '@renderer/features/session/use-waiting-pause'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { resetDecisionSelection } from '@renderer/stores/decision-selection'
-import { useThreadsStore } from '@renderer/stores/threads'
+import { reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
 
 const { kettu } = window
@@ -111,6 +113,35 @@ afterEach(() => {
   resetDecisionSelection(sessionId, entryId)
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+it('keeps a note for an older page until a complete snapshot confirms settlement', async () => {
+  const key = decisionCardDraftKey(entryId, 1)
+  const draft = { kind: 'decision' as const, note: 'Check the header' }
+  writeCardDraft(sessionId, key, draft)
+  let older: number | null = 4
+  const request = async (method: string) =>
+    method === 'sessions.open'
+      ? {
+          seq: older === null ? 2 : 1,
+          session: { id: sessionId, status: 'ready', config: [], queue: [] },
+          entries: older === null ? [decision(1, 1234)] : [],
+          older,
+          plan: null,
+        }
+      : undefined
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, key) => (key === 'agents' ? { request } : Reflect.get(target, key)),
+    }),
+  })
+  await reloadSession(sessionId)
+  expect(useThreadsStore.getState().replicas[sessionId]?.older).toBe(4)
+  expect(readCardDraft(sessionId, key)).toEqual(draft)
+  older = null
+  await reloadSession(sessionId)
+  expect(readCardDraft(sessionId, key)).toBeNull()
 })
 
 describe('Decision revisions', () => {
