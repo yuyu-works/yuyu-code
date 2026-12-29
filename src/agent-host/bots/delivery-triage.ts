@@ -50,6 +50,15 @@ export class DeliveryTriage {
     return this.pending.has(requestId)
   }
 
+  /** The queued report may have finished while a work message was being sent. */
+  tracks(requestId: string): boolean {
+    if (this.hasPending(requestId)) return true
+    for (const queue of this.queues.values()) {
+      if (queue.some((batch) => batch.ids.includes(requestId))) return true
+    }
+    return false
+  }
+
   /** Drops tracking for a request whose delivery moved on (re-reported, merged, discarded, etc.). */
   clear(requestId: string): void {
     this.pending.delete(requestId)
@@ -107,13 +116,12 @@ export class DeliveryTriage {
     report: string,
   ): (options?: { requeue?: boolean }) => Promise<void> {
     const ids = requestIds.filter(
-      (id) => this.pending.has(id) && this.host.requests.get(id)?.delivery?.triaging === true,
+      (id) => this.pending.delete(id) && this.host.requests.get(id)?.delivery?.triaging === true,
     )
     const queue = this.queues.get(sessionId) ?? []
     // Only bridges without queue visibility need a placeholder for an earlier turn.
     const running = !this.host.awaitsTurn && this.host.isChatRunning(sessionId)
     if (!ids.length && (this.host.awaitsTurn || (!queue.length && !running))) return async () => {}
-    for (const id of ids) this.pending.delete(id)
     const addedPlaceholder = queue.length === 0 && running
     if (addedPlaceholder) queue.push({ ids: [] })
     const slot = { ids, report }

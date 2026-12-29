@@ -333,6 +333,7 @@ import {
   CHECKS_FAILED_TEXT,
   deliveryAfterAction,
   deliveryContext,
+  deliveryEndTriage,
   deliveryFromReport,
   deliveryNextText,
   deliveryPassed,
@@ -15593,7 +15594,7 @@ export class BotManager {
     return true
   }
 
-  /** Restore the result and tell the caller whether clients saw the temporary running state. */
+  /** Restore the result and tell the caller whether clients need the corrected state. */
   private restoreReworkRearm(request: BotRequest, snapshot: BotRequestReworkSnapshot): boolean {
     const published = this.reworkRearmTokens.get(request)?.published === true
     this.reworkRearmTokens.delete(request)
@@ -15643,9 +15644,17 @@ export class BotManager {
     if (snapshot.heldAnswer !== undefined) this.heldAnswers.set(request.id, snapshot.heldAnswer)
     if (snapshot.hadPendingReport) {
       const bot = this.bots.get(request.botId)
-      if (bot && !bot.paused && request.archivedAt === null && request.status !== 'cancelled') {
+      const scheduled =
+        bot &&
+        request.archivedAt === null &&
+        request.status !== 'cancelled' &&
         this.scheduleMainReport(bot, request)
-      }
+      if (!scheduled) this.deliveryTriage.clear(request.id)
+    }
+    if (request.delivery?.triaging && !this.deliveryTriage.tracks(request.id)) {
+      request.delivery = deliveryEndTriage(request.delivery)
+      this.touchRequest(request)
+      return true
     }
     return published
   }

@@ -771,6 +771,42 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect((await reloaded.get(bot.id)).needsYouCount).toBe(2)
   })
 
+  it('returns a delivery when its summary finishes during a rejected work message', async () => {
+    const { h, mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+    await failPush()
+    vi.mocked(h.bridge.sendMessage).mockImplementationOnce(async () => {
+      await finish(main)
+      throw new Error('Cannot queue the follow-up')
+    })
+    await expect(mgr.sendToWorkSession(work.id, 'Try again')).rejects.toThrow('Cannot queue')
+    expect(botDeliveryWaits(await delivery())).toBe(true)
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+  })
+
+  it.each([true, false])(
+    'restores only tracked triage when rework fails to queue (summary finished: %s)',
+    async (finished) => {
+      const { mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+      await failPush()
+      expect((await delivery()).triaging).toBe(true)
+      const rework = await mgr.rearmForRework(null, work.sessionId!, { byUser: true })
+      expect(rework).not.toBeNull()
+      if (finished) await finish(main)
+      await rework!.rollback()
+
+      if (finished) {
+        expect(botDeliveryWaits(await delivery())).toBe(true)
+        expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+        expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+      } else {
+        expect((await delivery()).triaging).toBe(true)
+        await finish(main)
+        expect((await delivery()).passedInChat).toBe(true)
+        expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
+      }
+    },
+  )
+
   it('keeps merge and discard actions executable after a follow-up message in Bot chat, until the work session is reworked (#13184)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-13184-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))
