@@ -447,6 +447,94 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
 
     #expect(MarketUpdateOutcome.updatedCount([updatedOutcome, heldOutcome]) == 1)
   }
+
+  @Test func summarizesUpdateAllBatchOutcomesAcrossAllFiveStates() {
+    let updatedAndFailed = MarketUpdateOutcome.batchSummary([.updated, .failed, .needsConfirmation])
+    #expect(updatedAndFailed == .updatedAndFailed(updated: 1, failed: 1))
+    #expect(updatedAndFailed?.ok == false)
+
+    let failedOnly = MarketUpdateOutcome.batchSummary([.failed, .noUpdate, .needsConfirmation])
+    #expect(failedOnly == .failedOnly(1))
+    #expect(failedOnly?.ok == false)
+
+    let updatedAndConfirm = MarketUpdateOutcome.batchSummary([.updated, .updated, .needsConfirmation, .noUpdate])
+    #expect(updatedAndConfirm == .updatedAndNeedsConfirmation(updated: 2, needsConfirmation: 1))
+    #expect(updatedAndConfirm?.ok == true)
+
+    let confirmOnly = MarketUpdateOutcome.batchSummary([.needsConfirmation, .noUpdate])
+    #expect(confirmOnly == .needsConfirmationOnly(1))
+    #expect(confirmOnly?.ok == true)
+
+    let updatedOnly = MarketUpdateOutcome.batchSummary([.updated, .noUpdate])
+    #expect(updatedOnly == .updatedOnly(1))
+    #expect(updatedOnly?.ok == true)
+
+    #expect(MarketUpdateOutcome.batchSummary([.noUpdate, .noUpdate]) == nil)
+    #expect(MarketUpdateOutcome.batchSummary([]) == nil)
+  }
+
+  @Test func classifiesWorkflowAndThemeUpdateOutcomes() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1,
+      "name": "Ship",
+      "description": "Ship a release.",
+      "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build it.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func workflowEntry(
+      version: String,
+      approval: String,
+      enabled: Bool = true,
+      pending: JSONValue? = nil
+    ) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "ship",
+        "source": "community",
+        "workflow": sampleWorkflow,
+        "name": "Ship",
+        "problems": [],
+        "approval": .string(approval),
+        "hash": "hash-\(version)",
+        "origin": [
+          "kind": "community", "listingId": "wf1", "version": .string(version), "handle": "pub", "slug": "ship",
+        ],
+        "pins": [:],
+        "enabled": .bool(enabled),
+      ]
+      if let pending { obj["pending"] = pending }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let upgradedUsable = try workflowEntry(version: "1.1.0", approval: "approved")
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: upgradedUsable) == .updated)
+
+    let waitingApproval = try workflowEntry(version: "1.1.0", approval: "pending")
+    #expect(
+      MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: waitingApproval) == .needsConfirmation)
+
+    let stagedOnApproved = try workflowEntry(
+      version: "1.0.0",
+      approval: "approved",
+      pending: ["hash": "hash-1.1.0", "version": "1.1.0", "at": 100])
+    #expect(
+      MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: stagedOnApproved) == .needsConfirmation)
+
+    let unchangedApproved = try workflowEntry(version: "1.0.0", approval: "approved")
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: unchangedApproved) == .noUpdate)
+
+    let disabledUpgrade = try workflowEntry(version: "1.1.0", approval: "approved", enabled: false)
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: disabledUpgrade) == .noUpdate)
+
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "installed") == .updated)
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "conflict") == .needsConfirmation)
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "failed") == .failed)
+  }
 }
 
 @Suite struct PluginThreadShapes {

@@ -982,9 +982,81 @@ public enum MarketUpdateOutcome: Hashable, Sendable {
     afterVersion != beforeVersion ? .updated : .noUpdate
   }
 
+  /// Classifies a community workflow update by inspecting the returned entry.
+  public static func forWorkflowUpdate(
+    beforeVersion: String,
+    after: WorkflowEntry
+  ) -> MarketUpdateOutcome {
+    let afterVersion: String? =
+      if case .community(_, let version, _, _)? = after.origin { version } else { nil }
+    if let afterVersion, afterVersion != beforeVersion, after.usable {
+      return .updated
+    }
+    if after.approval == .pending || after.approval == .changed || after.pending != nil {
+      return .needsConfirmation
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a Marketplace theme update response status.
+  public static func forThemeUpdate(status: String) -> MarketUpdateOutcome {
+    switch status {
+    case "installed": .updated
+    case "conflict": .needsConfirmation
+    default: .failed
+    }
+  }
+
   /// Counts how many update outcomes actually installed a newer version.
   public static func updatedCount(_ outcomes: [MarketUpdateOutcome]) -> Int {
     outcomes.count { $0 == .updated }
+  }
+
+  /// Summarizes a batch of outcomes into the single toast to show after Update all,
+  /// or `nil` when every item was already up to date.
+  public static func batchSummary(_ outcomes: [MarketUpdateOutcome]) -> MarketUpdateBatchSummary? {
+    var updated = 0
+    var needsConfirmation = 0
+    var failed = 0
+    for outcome in outcomes {
+      switch outcome {
+      case .updated: updated += 1
+      case .needsConfirmation: needsConfirmation += 1
+      case .failed: failed += 1
+      case .noUpdate: break
+      }
+    }
+    if failed > 0 {
+      return updated > 0
+        ? .updatedAndFailed(updated: updated, failed: failed)
+        : .failedOnly(failed)
+    }
+    if needsConfirmation > 0 {
+      return updated > 0
+        ? .updatedAndNeedsConfirmation(updated: updated, needsConfirmation: needsConfirmation)
+        : .needsConfirmationOnly(needsConfirmation)
+    }
+    if updated > 0 {
+      return .updatedOnly(updated)
+    }
+    return nil
+  }
+}
+
+/// Summary toast choice for a batch Marketplace update run.
+public enum MarketUpdateBatchSummary: Hashable, Sendable {
+  case updatedOnly(Int)
+  case updatedAndNeedsConfirmation(updated: Int, needsConfirmation: Int)
+  case needsConfirmationOnly(Int)
+  case updatedAndFailed(updated: Int, failed: Int)
+  case failedOnly(Int)
+
+  /// Whether the toast uses the normal (non-error) style.
+  public var ok: Bool {
+    switch self {
+    case .updatedOnly, .updatedAndNeedsConfirmation, .needsConfirmationOnly: true
+    case .updatedAndFailed, .failedOnly: false
+    }
   }
 }
 

@@ -96,7 +96,7 @@ final class ShareModel {
       ?? self.choices.sessions.first.map(Target.session)
   }
 
-  /// Every project on the computers, the latest opened first.
+  /// Every project on the computers, pinned first then the latest opened.
   let places: [Place]
   let faces: BotFaces
   var selectedBot: ShareChoices.Bot? {

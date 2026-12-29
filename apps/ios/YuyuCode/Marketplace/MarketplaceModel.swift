@@ -628,22 +628,21 @@ final class MarketplaceModel {
       guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
         communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
       else { continue }
-      outcomes.append(await checkPluginUpdate(plugin))
+      outcomes.append(await checkPluginUpdate(plugin, announce: false))
     }
     for skill in kept?.skills ?? [] {
       if update(forKept: skill.id, version: skill.version) != nil {
-        outcomes.append(await updateCommunitySkill(skill))
+        outcomes.append(await updateCommunitySkill(skill, announce: false))
       } else if skillUpdates[skill.id]?.hasUpdate == true {
-        if let reloaded = try? await host.client.reloadSkill(skill.id) {
-          do {
-            try await editSkillsByID { skills in
-              guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
-              return [reloaded]
-            }
-            outcomes.append(.updated)
-          } catch {
-            outcomes.append(.failed)
+        do {
+          let reloaded = try await host.client.reloadSkill(skill.id)
+          try await editSkillsByID { skills in
+            guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
+            return [reloaded]
           }
+          outcomes.append(.updated)
+        } catch {
+          outcomes.append(.failed)
         }
       }
     }
@@ -651,8 +650,12 @@ final class MarketplaceModel {
       if case .community(let listingId, let version, _, _)? = entry.origin,
         communityInstalled?.standings[listingId]?.update(from: version) != nil
       {
-        if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
-          outcomes.append(.updated)
+        if busy.contains("community:\(listingId)") {
+          outcomes.append(.noUpdate)
+        } else if let updated = await addCommunityWorkflow(
+          listingId, name: entry.shownName, update: true, approve: true, announce: false)
+        {
+          outcomes.append(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: version, after: updated))
         } else {
           outcomes.append(.failed)
         }
@@ -663,21 +666,34 @@ final class MarketplaceModel {
         communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
       {
         let wasActive = ThemeStore.shared.selectedId == theme.id
-        if let response = try? await ThemeStore.shared.installMarketplace(
-          listingId: market.listingId, on: host, update: true, use: wasActive),
-          response.status == "installed"
-        {
-          outcomes.append(.updated)
-        } else {
+        do {
+          let response = try await ThemeStore.shared.installMarketplace(
+            listingId: market.listingId, on: host, update: true, use: wasActive)
+          outcomes.append(MarketUpdateOutcome.forThemeUpdate(status: response.status))
+        } catch {
           outcomes.append(.failed)
         }
       }
     }
     await checkSkillUpdates()
     await loadCommunityInstalled(refresh: true)
-    let updatedCount = MarketUpdateOutcome.updatedCount(outcomes)
-    if updatedCount > 0 {
-      show(String(counted: "Updated ^[\(updatedCount) item](inflect: true)."))
+    if let summary = MarketUpdateOutcome.batchSummary(outcomes) {
+      show(updateAllMessage(for: summary), ok: summary.ok)
+    }
+  }
+
+  private func updateAllMessage(for summary: MarketUpdateBatchSummary) -> String {
+    switch summary {
+    case .updatedOnly(let updated):
+      String(counted: "Updated ^[\(updated) item](inflect: true).")
+    case .updatedAndNeedsConfirmation(let updated, let needsConfirmation):
+      yuyuText("Updated \(updated) items, \(needsConfirmation) need confirmation.")
+    case .needsConfirmationOnly(let needsConfirmation):
+      yuyuText("\(needsConfirmation) items need confirmation.")
+    case .updatedAndFailed(let updated, let failed):
+      yuyuText("Updated \(updated) items, \(failed) failed to update.")
+    case .failedOnly(let failed):
+      yuyuText("\(failed) items failed to update.")
     }
   }
 

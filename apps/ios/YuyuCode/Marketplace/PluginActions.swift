@@ -307,7 +307,7 @@ extension MarketplaceModel {
 
   /// Looks for a newer version of one plugin and says what it found.
   @discardableResult
-  func checkPluginUpdate(_ plugin: InstalledYuyuPlugin) async -> MarketUpdateOutcome {
+  func checkPluginUpdate(_ plugin: InstalledYuyuPlugin, announce: Bool = true) async -> MarketUpdateOutcome {
     let key = Self.pluginBusy(plugin.id)
     guard !busy.contains(key) else { return .noUpdate }
     busy.insert(key)
@@ -328,21 +328,23 @@ extension MarketplaceModel {
       let now = found.first { $0.id == plugin.id }
       let result = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: now)
       if let error = now?.updateError {
-        show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false)
+        if announce { show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false) }
       } else if now?.held?.requiresDesktopUpdate == true {
-        show(yuyuText("Update on your computer."))
+        if announce { show(yuyuText("Update on your computer.")) }
       } else if now?.held != nil {
-        show(String(localized: "\(name) has an update that asks for more. Review it to update."))
+        if announce { show(String(localized: "\(name) has an update that asks for more. Review it to update.")) }
       } else if result == .updated, let now {
-        show(String(localized: "\(name) updated to \(now.contents.version ?? "")."))
+        if announce { show(String(localized: "\(name) updated to \(now.contents.version ?? "").")) }
         await loadKept()
       } else {
-        show(String(localized: "\(name) is up to date."))
+        if announce { show(String(localized: "\(name) is up to date.")) }
       }
       await loadCommunityInstalled(refresh: true)
       return result
     } catch {
-      show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+      if announce {
+        show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+      }
       return .failed
     }
   }
