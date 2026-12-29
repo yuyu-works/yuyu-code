@@ -241,6 +241,22 @@ export struct YuyuNewSessionPage {
   }
 
   @Builder
+  private ChoiceFade() {
+    Column()
+      .width(28)
+      .height(HomeSize.row)
+      .linearGradient({
+        angle: 90,
+        colors: [
+          [this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0],
+          [this.palette.app, 0.72],
+          [this.palette.app, 1],
+        ],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   private Choices() {
     Scroll(this.tray) {
       Row({ space: 6 }) {
@@ -261,7 +277,7 @@ export struct YuyuNewSessionPage {
           }
         }
       }
-      .padding({ left: HomeSize.edge, right: HomeSize.edge });
+      .padding({ left: HomeSize.edge, right: 28 });
     }
     .width('100%')
     .constraintSize({ maxWidth: 760 })
@@ -269,7 +285,8 @@ export struct YuyuNewSessionPage {
     .onDidScroll((): void => { this.sessionPosition.left = Math.max(0, this.tray.currentOffset().xOffset); })
     .scrollable(ScrollDirection.Horizontal)
     .align(Alignment.Start)
-    .scrollBar(BarState.Off);
+    .scrollBar(BarState.Off)
+    .overlay(this.ChoiceFade(), { align: Alignment.End });
   }
 
   @Builder

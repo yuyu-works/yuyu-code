@@ -140,7 +140,13 @@ export struct HostViewPage {
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
   @State showFiles: boolean = true;
+  @State private headerWidth: number = 0;
   private filesProbe: number = 0;
+
+  private stackHeaderButton(): boolean {
+    const threshold = this.store.textSizeIndex > 2 ? 520 : 440;
+    return this.headerWidth > 0 ? this.headerWidth < threshold : this.store.textSizeIndex > 2;
+  }
 
   probeRoles(): void {
     const probe = ++this.roleProbe;
@@ -314,6 +320,65 @@ export struct HostViewPage {
     if (sig === 'reconnecting') return s.reconnecting;
     if (sig === 'unreachable') return s.unreachable;
     return s.offline;
+  }
+
+  @Builder
+  private HostHeaderIdentity() {
+    Row({ space: 12 }) {
+      HostMarkTile({
+        platform: this.host()?.platform ?? '',
+        palette: this.palette,
+        tileSize: 44,
+      });
+      Column({ space: 4 }) {
+        Text(this.host()?.name ?? '')
+          .fontSize(scaledFont(17, this.store.textSizeIndex))
+          .fontWeight(600)
+          .fontColor(this.palette.ink)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .wordBreak(WordBreak.BREAK_WORD);
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Text(this.statusText(this.host()))
+            .fontSize(scaledFont(11, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.online() ? this.palette.success : this.palette.ink3)
+            .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+            .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
+            .borderRadius(999)
+            .maxLines(1)
+            .flexShrink(0)
+            .margin({ right: 6, top: 2 });
+          Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+            .margin({ top: 2 });
+        }
+        .width('100%');
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private HostRenameButton() {
+    Button(this.strings.raHostNameEditTitle)
+      .constraintSize({ minHeight: 36 })
+      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+      .fontSize(scaledFont(12, this.store.textSizeIndex))
+      .fontColor(this.palette.control)
+      .backgroundColor(this.palette.controlTint)
+      .borderRadius(15)
+      .flexShrink(0)
+      .onClick((): void => {
+        this.openRename();
+      });
   }
 
   @Builder
@@ -659,75 +724,39 @@ export struct HostViewPage {
             });
 
             // Host identity header card
-            Flex({
-              wrap: FlexWrap.Wrap,
-              justifyContent: FlexAlign.SpaceBetween,
-              alignItems: ItemAlign.Center,
-            }) {
-              Row({ space: 12 }) {
-                HostMarkTile({
-                  platform: this.host()?.platform ?? '',
-                  palette: this.palette,
-                  tileSize: 44,
-                });
-                Column({ space: 4 }) {
-                  Text(this.host()?.name ?? '')
-                    .fontSize(scaledFont(17, this.store.textSizeIndex))
-                    .fontWeight(600)
-                    .fontColor(this.palette.ink)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .wordBreak(WordBreak.BREAK_WORD);
-                  Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-                    Text(this.statusText(this.host()))
-                      .fontSize(scaledFont(11, this.store.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.online() ? this.palette.success : this.palette.ink3)
-                      .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
-                      .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
-                      .borderRadius(999)
-                      .maxLines(1)
-                      .flexShrink(0)
-                      .margin({ right: 6, top: 2 });
-                    Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink3)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1)
-                      .margin({ top: 2 });
+            Column() {
+              if (this.stackHeaderButton()) {
+                Column({ space: 12 }) {
+                  this.HostHeaderIdentity();
+                  if (this.online()) {
+                    this.HostRenameButton();
                   }
-                  .width('100%');
                 }
                 .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-              }
-              .constraintSize({ minWidth: 220 })
-              .flexGrow(1)
-              .flexShrink(1)
-              .margin({ right: 10, top: 2, bottom: 2 });
-
-              if (this.online()) {
-                Button(this.strings.raHostNameEditTitle)
-                  .constraintSize({ minHeight: 36 })
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.control)
-                  .backgroundColor(this.palette.controlTint)
-                  .borderRadius(15)
-                  .flexShrink(0)
-                  .margin({ top: 4, bottom: 2 })
-                  .onClick((): void => {
-                    this.openRename();
-                  });
+                .width('100%');
+              } else {
+                Row({ space: 12 }) {
+                  Row() {
+                    this.HostHeaderIdentity();
+                  }
+                  .layoutWeight(1);
+                  if (this.online()) {
+                    this.HostRenameButton();
+                  }
+                }
+                .alignItems(VerticalAlign.Center)
+                .width('100%');
               }
             }
             .padding(14)
             .borderRadius(16)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
-            .width('100%');
+            .width('100%')
+            .onAreaChange((_old: Area, area: Area): void => {
+              const w = Number(area.width);
+              if (w > 0 && Math.abs(w - this.headerWidth) > 1) this.headerWidth = w;
+            });
 
             // Figure strip: Running / Needs you / All
             Row({ space: 10 }) {

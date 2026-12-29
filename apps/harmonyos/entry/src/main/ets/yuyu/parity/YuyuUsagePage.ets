@@ -80,6 +80,8 @@ export struct YuyuUsagePage {
   @State private orderError: boolean = false;
   @State private exportError: boolean = false;
   @State private menuOpen: boolean = false;
+  @State private tileStatsHeight: number = 0;
+  @State private tileQuotaHeight: number = 0;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menu: UsageMenu = 'hosts';
   private list: Scroller = new Scroller();
@@ -326,25 +328,48 @@ export struct YuyuUsagePage {
       (this.board.unreported.length ? this.words().unreported : this.words().noPlan));
   }
 
+  private tileMinHeight(): number {
+    if (this.textSizeIndex > 3) return 0;
+    const tallest = Math.max(this.tileStatsHeight, this.tileQuotaHeight);
+    return tallest > 0 ? tallest + 28 : 0;
+  }
+
+  private recordTileHeight(stats: boolean, height: number): void {
+    if (!(height > 0)) return;
+    if (stats) {
+      if (Math.abs(height - this.tileStatsHeight) > 0.5) this.tileStatsHeight = height;
+    } else if (Math.abs(height - this.tileQuotaHeight) > 0.5) {
+      this.tileQuotaHeight = height;
+    }
+  }
+
   @Builder
   private Tile(stats: boolean) {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        YuyuIcon({ icon: stats ? 'chart-line' : 'speed', iconSize: 18, tint: this.palette.ink2 });
-        Text(stats ? this.words().stats : this.words().quota).fontColor(this.palette.ink2)
-          .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).layoutWeight(1);
-      }.width('100%');
-      Text(stats ? this.statsLine() : this.quotaLine()).fontColor(this.palette.ink)
-        .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
-      if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
-        Text((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ' +
-          UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
-      } else if (!stats && this.board.fullest?.card.readAt) {
-        Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
-          .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+    Column() {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          YuyuIcon({ icon: stats ? 'chart-line' : 'speed', iconSize: 18, tint: this.palette.ink2 });
+          Text(stats ? this.words().stats : this.words().quota).fontColor(this.palette.ink2)
+            .fontSize(scaledFont(TypeSize.facts, this.textSizeIndex)).layoutWeight(1);
+        }.width('100%');
+        Text(stats ? this.statsLine() : this.quotaLine()).fontColor(this.palette.ink)
+          .fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontWeight(FontWeight.Medium);
+        if (stats && (this.board.windowTotal !== null || this.board.month > 0)) {
+          Text((this.board.windowTotal !== null ? this.words().thisWindow : this.words().month) + ' · ' +
+            UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
+            .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        } else if (!stats && this.board.fullest?.card.readAt) {
+          Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
+            .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
+        }
       }
-    }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
+      .alignItems(HorizontalAlign.Start).width('100%')
+      .onAreaChange((_old: Area, area: Area): void => {
+        this.recordTileHeight(stats, Number(area.height));
+      });
+    }
+    .alignItems(HorizontalAlign.Start).padding(14).width('100%')
+    .constraintSize({ minHeight: this.tileMinHeight() })
     .backgroundColor(stats === this.stats ? this.palette.card : this.palette.subtle)
     .border({ color: stats === this.stats ? this.palette.control : this.palette.lineSubtle, width: 1 })
     .borderRadius(DrawerSize.groupRadius).accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)

@@ -34,6 +34,21 @@ import { YuyuRoutineResults } from './YuyuRoutineResults';
 import { DetailSwitch, projectTitle, YuyuRoutineSettings } from './YuyuRoutineSettings';
 import { RoutineSheetHeader, scheduleLine, YuyuRoutineTimeSheet, zoneClock, zoneDay, zoneOffset } from './YuyuRoutineTimeSheet';
 
+const CLOCK_RUN = /(?:(?:上午|下午|凌晨|中午|傍晚|晚上)[ \u00A0]*)?\d{1,2}:\d{2}(?:[ \u00A0]*(?:AM|PM|am|pm))?/g;
+
+export function keepClock(text: string): string {
+  return text.replace(CLOCK_RUN, (part: string): string => {
+    let out = '';
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      const isSpace = ch === ' ' || ch === '\u00A0';
+      if (i > 0 && !isSpace && part[i - 1] !== ' ' && part[i - 1] !== '\u00A0') out += '\u2060';
+      out += isSpace ? '\u00A0' : ch;
+    }
+    return out;
+  });
+}
+
 function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
   return schedulesEqual(a, b) && routineZone(a) === routineZone(b);
 }
@@ -935,20 +950,18 @@ export struct YuyuRoutineCardPage {
       Column({ space: 3 }) {
         if (this.next()) {
           Text(this.lang === 'zh-CN' ? '下一次' : 'Next').fontColor(this.palette.ink3).fontSize(this.font(13));
-          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Baseline }) {
-            if (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false)) {
-              Text(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false))
-                .fontSize(this.font(18)).fontColor(this.palette.ink).fontWeight(600)
-                .maxLines(1).margin({ right: 6 });
-            }
-            Text(zoneClock(this.wall(this.next()), this.lang, this.hour24))
-              .fontSize(this.font(30)).fontColor(this.palette.ink).fontWeight(600)
-              .fontFeature("'tnum' 1").maxLines(1);
-          }
+          Text() {
+            Span(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) +
+              (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) ? ' ' : ''))
+              .fontSize(this.font(18));
+            Span(keepClock(zoneClock(this.wall(this.next()), this.lang, this.hour24))).fontSize(this.font(30));
+          }.fontColor(this.palette.ink).fontWeight(600).fontFeature("'tnum' 1")
+          .accessibilityText(this.when(this.next(), false));
         } else {
           Text(this.title()).fontSize(this.font(30)).fontWeight(600).fontColor(this.palette.ink);
         }
-        Text(this.subtitle()).fontSize(this.font(14.5)).fontColor(this.palette.ink2);
+        Text(keepClock(this.subtitle())).fontSize(this.font(14.5)).fontColor(this.palette.ink2)
+          .accessibilityText(this.subtitle());
       }.layoutWeight(1).alignItems(HorizontalAlign.Start).accessibilityGroup(true)
       .onClick((): void => this.edit('time', this.grantRevision));
       if (this.routine()!.state !== 'done') {

@@ -97,3 +97,53 @@ test('V-02, V-07, V-08, N-01, N-04, N-05, N-06, N-09..N-20 visual & a11y guards'
   // N-20 WelcomeView greeting bubble does not scale
   assert.match(readEts('pages/WelcomeView.ets'), /onbGreeting[\s\S]{0,160}\.maxFontScale\(1\)/);
 });
+
+test('Round 3 polish: keepClock, Head baseline, HostView top card, Welcome tiles, NewSession fade, Usage tiles', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const routineMod = load('yuyu/parity/YuyuRoutineCardPage.ets', {});
+  const { keepClock } = routineMod;
+  assert.equal(keepClock('上午 9:30'), '上\u2060午\u00A09\u2060:\u20603\u20600');
+  assert.equal(keepClock('上午4:46'), '上\u2060午\u20604\u2060:\u20604\u20606');
+  assert.equal(keepClock('9:30 AM'), '9\u2060:\u20603\u20600\u00A0A\u2060M');
+  assert.equal(keepClock('21:30'), '2\u20601\u2060:\u20603\u20600');
+  assert.equal(
+    keepClock('22 小时后 · 每个工作日 上午9:30'),
+    '22 小时后 · 每个工作日 上\u2060午\u20609\u2060:\u20603\u20600',
+  );
+  assert.equal(
+    keepClock('In 22 h · Weekdays at 9:30 AM'),
+    'In 22 h · Weekdays at 9\u2060:\u20603\u20600\u00A0A\u2060M',
+  );
+  assert.equal(keepClock('No upcoming runs'), 'No upcoming runs');
+
+  // YuyuRoutineCardPage Head() uses one Text with two Spans for baseline alignment + plain accessibilityText
+  const rcp = readEts('yuyu/parity/YuyuRoutineCardPage.ets');
+  assert.match(rcp, /Span\(keepClock\(zoneClock\(/);
+  assert.match(rcp, /\.accessibilityText\(this\.when\(this\.next\(\),\s*false\)\)/);
+  assert.match(rcp, /Text\(keepClock\(this\.subtitle\(\)\)\)[\s\S]{0,120}\.accessibilityText\(this\.subtitle\(\)\)/);
+  // scheduleLine and zoneClock remain untouched in YuyuRoutineTimeSheet.ets
+  const rts = readEts('yuyu/parity/YuyuRoutineTimeSheet.ets');
+  assert.doesNotMatch(rts, /\\u2060|\\u00A0|keepClock/);
+
+  // HostViewPage top card avoids FlexWrap+flexGrow two-pass height inflation
+  const hv = readEts('pages/HostViewPage.ets');
+  assert.match(hv, /stackHeaderButton\(\)/);
+  assert.match(hv, /this\.HostHeaderIdentity\(\)/);
+  assert.match(hv, /this\.HostRenameButton\(\)/);
+
+  // WelcomeView AgentTile computes tilePosition reactively and Codex sits above the greeting bubble
+  const wv = readEts('pages/WelcomeView.ets');
+  assert.match(wv, /private AgentTile\(index: number\)/);
+  assert.match(wv, /\.position\(this\.tilePosition\(index,\s*this\.welcomeStageHeight\(\)\)\)/);
+  assert.match(wv, /case 1:\s*\n\s*return \{ x: w - padX - TILE_SIZE, y: Math\.round\(h \* 0\.14\) \}/);
+
+  // YuyuNewSessionPage horizontal chip rail fades smoothly on the right edge
+  const nsp = readEts('yuyu/parity/YuyuNewSessionPage.ets');
+  assert.match(nsp, /ChoiceFade\(\)/);
+  assert.match(nsp, /\.overlay\(this\.ChoiceFade\(\),\s*\{\s*align:\s*Alignment\.End\s*\}\)/);
+
+  // YuyuUsagePage equalizes side-by-side summary tile heights
+  const up = readEts('yuyu/parity/YuyuUsagePage.ets');
+  assert.match(up, /tileMinHeight\(\)/);
+  assert.match(up, /recordTileHeight\(stats/);
+});
