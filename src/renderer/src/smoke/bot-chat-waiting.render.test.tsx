@@ -23,11 +23,15 @@ import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
 import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
 import { entryToInboxItem, isEntryWaiting } from '@renderer/features/inbox/requests-model'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { BotList } from '@renderer/features/sidebar/bot-group'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { resetSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -260,6 +264,72 @@ function renderRow({
 }
 
 describe('ChatWaitingRow', () => {
+  it('opens the waiting Bot chat from both the sidebar and Overview', async () => {
+    await settle()
+    const summary = makeSummary({ title: 'Release thread', updatedAt: Date.now() })
+    useSessionsStore.getState().setAll([summary])
+    const { chatShown, byId } = useBotsStore.getState()
+    const { expandedBots } = useViewStore.getState()
+    const other = { ...makeChat('Planning'), id: 'other', kind: 'user' as const, sessionId: null }
+    useBotsStore.setState({
+      byId: { [BOT_ID]: { ...byId[BOT_ID]!, chats: [makeChat(), other] } },
+      chatShown: { [BOT_ID]: other.id },
+    })
+    useViewStore.setState({ expandedBots: { [BOT_ID]: true } })
+    useOverviewUiStore.getState().resetForTests()
+    openOverview()
+    installRequestsMock(async () => ({
+      entries: [questionEntry('release', 'Publish the release?')],
+      askedAt: { release: Date.now() },
+      suggestions: [],
+    }))
+    const expectChat = () => {
+      expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: BOT_ID })
+      expect(useBotsStore.getState().chatShown[BOT_ID]).toBe('main')
+    }
+    try {
+      const sidebar = render(
+        <TooltipProvider>
+          <BotList hostId={null} away={false} />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      const row = sidebar.container.querySelector('.kettu-bot-subchat[data-row-title="Main chat"]')!
+      expect(row.querySelector('[data-status="waiting"]')).toBeTruthy()
+      fireEvent.click(row)
+      await settle()
+      expectChat()
+      sidebar.unmount()
+
+      useBotsStore.getState().showChat(BOT_ID, other.id)
+      openOverview()
+      const overview = render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      const item = overview.container.querySelector('[data-overview-row="session:bot-main"]')!
+      expect(item.querySelector('[data-s="wait"]')).toBeTruthy()
+      expect(item.textContent).toContain('Release Bot')
+      const tag = item.querySelector('.k-ov-tag')
+      expect(tag?.textContent?.trim()).toBeTruthy()
+      expect(tag?.querySelector('.k-ov-dot')).toBeNull()
+      fireEvent.click(item)
+      await settle()
+      fireEvent.click(overview.container.querySelector('.k-ov-pane__open')!)
+      await settle()
+      expectChat()
+    } finally {
+      cleanup()
+      useBotsStore.setState({ chatShown, byId })
+      useViewStore.setState({ expandedBots })
+      useOverviewUiStore.getState().resetForTests()
+    }
+  })
+
   it('leaves cancelled Bot work out of the count for today, as its list does', () => {
     const now = new Date(2026, 11, 23, 15).getTime()
     function request(id: string, overrides: Partial<BotRequest>): BotRequest {
