@@ -59,4 +59,14 @@ struct AppActionBoundaryTests {
       "Media/AudioClip", from: "private func handleRouteOldDeviceUnavailable()", to: "guard playing")
     #expect(handler.contains("interruptedOrigin = nil"))
   }
+
+  @Test func reconnectReloadsBlockedArtifactBeforeOptionalReads() throws {
+    let reconnect = try source(
+      "Artifacts/ArtifactViewer", from: "private func reconnected(resumed:", to: "await refreshSummary(")
+    let watched = try #require(reconnect.range(of: "try await watch()"))
+    let reload = try #require(reconnect.range(of: "reloads += 1"))
+    #expect(watched.lowerBound < reload.lowerBound)
+    #expect(reconnect.contains("not_found"))
+    #expect(!reconnect.contains("guard watchedOnConnection"))
+  }
 }
