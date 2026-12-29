@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import type { WebContents } from 'electron'
+import type { BrowserWindow, WebContents } from 'electron'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { foldedHost, HOSTS_FILE, hostDisplayName, type DeviceKeyPrompt } from '@shared/remote/hosts'
 import { HOSTS_VERSION, parseHostsFile } from '../remote-host/hosts'
@@ -142,9 +142,23 @@ export function registerDeviceKeyIpc(
   handle('hosts:set-device-key-view', 1, ({ event }, visible) =>
     keyApprovals.setView(event.sender, visible),
   )
-  handle('hosts:retry-device-key', 1, (caller, prepare) =>
-    keyApprovals.retry(caller.event.sender, localOwner(caller, 'Recovery unavailable'), prepare),
-  )
+  // Share one listener per focus interval. A blur also revokes a decision
+  // already consumed by answer() while the system is unlocking storage.
+  const focus = new WeakMap<BrowserWindow, symbol>()
+  handle('hosts:retry-device-key', 1, (caller, prepare) => {
+    const local = localOwner(caller, 'Recovery unavailable')
+    const window = caller.window!
+    if (!focus.has(window)) {
+      focus.set(window, Symbol())
+      window.once('blur', () => focus.delete(window))
+    }
+    const started = focus.get(window)
+    return keyApprovals.retry(
+      caller.event.sender,
+      () => focus.get(window) === started && local(),
+      prepare,
+    )
+  })
   handle('hosts:answer-device-key-reset', 1, (caller, answer) => {
     localOwner(caller, 'Recovery unavailable')
     return keyApprovals.answer(caller.event.sender, answer)

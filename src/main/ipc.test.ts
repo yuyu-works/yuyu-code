@@ -1892,6 +1892,17 @@ describe('chooseProgramDialogOptions (#7495)', () => {
 })
 
 describe('outbound device key recovery', () => {
+  function recoveryWindow(page: FakeContents, isFocused = () => true) {
+    watch(page)
+    const window = Object.assign(new EventEmitter(), {
+      webContents: page,
+      isDestroyed: () => false,
+      isFocused,
+    })
+    windows.set(page, window)
+    return window
+  }
+
   async function savedHost(n: number, name: string) {
     const bytes = Buffer.alloc(32, n)
     return {
@@ -1912,8 +1923,7 @@ describe('outbound device key recovery', () => {
     await mkdir(join(dir, 'remote'))
     await writeFile(join(dir, 'remote', 'hosts.json'), JSON.stringify({ version: 1, hosts }))
     const page = new FakeContents()
-    watch(page)
-    windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => true })
+    recoveryWindow(page)
     let account: string | null = null
     registerIpcHandlers({
       account: { signedIn: () => (account === null ? null : { id: account }) },
@@ -1963,8 +1973,7 @@ describe('outbound device key recovery', () => {
 
   it('rejects direct recovery calls outside the local computer settings view', async () => {
     const page = new FakeContents()
-    watch(page)
-    windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => true })
+    recoveryWindow(page)
     const recoverDeviceKey = vi.fn(async () => new DeviceKeyDecryptionError('sealed'))
     const dir = await tempFolder('key-view-')
     registerIpcHandlers({
@@ -1988,16 +1997,46 @@ describe('outbound device key recovery', () => {
     expect(recoverDeviceKey).toHaveBeenCalledTimes(1)
   })
 
+  it('revokes a reset on blur even after the same window regains focus', async () => {
+    const page = new FakeContents()
+    let focused = true
+    const window = recoveryWindow(page, () => focused)
+    const event = eventFrom(page)
+    let writes = 0
+    const recoverDeviceKey = async (active: () => boolean, approved?: DeviceKeyDecryptionError) => {
+      if (!approved) return new DeviceKeyDecryptionError('sealed')
+      if (!active()) return 'failed'
+      writes++
+      return 'reset'
+    }
+    registerIpcHandlers({
+      account: { signedIn: () => null },
+      settings: { dataPath: await tempFolder('key-focus-') },
+      remoteHost: { recoverDeviceKey },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    await ipcHandlers.get('hosts:set-device-key-view')!(event, true)
+    const prepare = async () =>
+      (await ipcHandlers.get('hosts:retry-device-key')!(event, true)) as DeviceKeyPrompt
+    const approve = ({ approvalId }: DeviceKeyPrompt) =>
+      ipcHandlers.get('hosts:answer-device-key-reset')!(event, { approvalId, approve: true })
+    const old = await prepare()
+    focused = false
+    window.emit('blur')
+    focused = true
+    window.emit('focus')
+    expect(await approve(old)).toBe('failed')
+    expect(writes).toBe(0)
+    expect(await approve(await prepare())).toBe('reset')
+    expect(writes).toBe(1)
+  })
+
   it('requires the current local window and consumes only its own approval once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'key-confirm-'))
     try {
       const contents = new FakeContents()
       const other = new FakeContents()
       let focused = true
-      for (const page of [contents, other]) {
-        watch(page)
-        windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => focused })
-      }
+      for (const page of [contents, other]) recoveryWindow(page, () => focused)
       let account = 'alice'
       let writes = 0
       const recoverDeviceKey = vi.fn(

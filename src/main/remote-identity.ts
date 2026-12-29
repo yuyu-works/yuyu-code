@@ -12,6 +12,7 @@ import { stamped } from '@shared/file-stamp'
 import { generateKeyPair } from '@shared/remote/noise'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
+import { writeFileAtomicExclusive } from '../agent-host/storage'
 import { replaceFile } from './atomic-write'
 import { canProtectSecrets } from './secret-storage'
 import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from './json-file'
@@ -90,14 +91,18 @@ async function keep(
   path: string,
   privateKey: string,
   cipher: IdentityCipher,
+  write = writeFileAtomic,
 ): Promise<RemoteIdentity> {
   const encrypted = await cipher.available()
   const plainText = !encrypted || cipher.plainText()
   const stored = encrypted ? (await cipher.encrypt(privateKey)).toString('base64') : privateKey
   const file: IdentityFile = { version: VERSION, privateKey: stored, encrypted, plainText }
-  await writeFileAtomic(path, `${JSON.stringify(file, null, 2)}\n`, FILE_MODE)
+  await write(path, `${JSON.stringify(file, null, 2)}\n`, FILE_MODE)
   return { privateKey, plainText }
 }
+
+// Only an attempt to create a missing file can be resumed on retry.
+export class DeviceKeyCreationError extends Error {}
 
 /** A key file under `remote/`, made and kept on first use; `lost` says who has to pair again. */
 async function loadKey(
@@ -106,14 +111,24 @@ async function loadKey(
   cipher: IdentityCipher,
   lost: string,
   kind: KeyKind = 'x25519',
-  retry = false,
+  retry: boolean | 'first-use' = false,
 ): Promise<RemoteIdentity> {
   const path = join(userDataPath, 'remote', name)
   const read = await readJsonFile(path)
   // It is tried again when next asked for; a new one in its place would lose the one in the file.
   if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
-  if (retry && read.kind !== 'ok') throw new Error('Cannot read the existing device key')
-  if (read.kind === 'missing') return keep(path, await newKey(kind), cipher)
+  if (read.kind === 'missing') {
+    if (retry === true) throw new Error('Cannot read the existing device key')
+    // Storage may wait for an unlock while another process restores the key.
+    const write = retry === 'first-use' ? writeFileAtomicExclusive : writeFileAtomic
+    try {
+      return await keep(path, await newKey(kind), cipher, write)
+    } catch (cause) {
+      if (name !== DEVICE_KEY_FILE || (cause as NodeJS.ErrnoException)?.code === 'EEXIST')
+        throw cause
+      throw new DeviceKeyCreationError('Cannot create the connection key', { cause })
+    }
+  }
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
     if (typeof version === 'number' && version > VERSION) {
@@ -122,7 +137,7 @@ async function loadKey(
   }
   const file = read.kind === 'ok' ? parseFile(read.value) : null
   if (!file) {
-    if (name === DEVICE_KEY_FILE) throw new Error('Invalid device key file')
+    if (retry) throw new Error('Invalid device key file')
     const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
     log.warn(`remote/${name} is invalid${reason}; ${lost}`)
     log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
@@ -171,7 +186,7 @@ export function loadRelayKey(
 export function loadDeviceKey(
   userDataPath: string,
   cipher: IdentityCipher,
-  retry = false,
+  retry: boolean | 'first-use' = false,
 ): Promise<RemoteIdentity> {
   return loadKey(
     userDataPath,

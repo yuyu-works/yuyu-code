@@ -3,6 +3,7 @@ import { deviceId } from '@shared/remote/device'
 import type { RemoteHostDeps } from './remote-host'
 import { createLogger } from './log'
 import {
+  DeviceKeyCreationError,
   DeviceKeyDecryptionError,
   loadDeviceKey,
   resetDeviceKey,
@@ -16,8 +17,18 @@ export function deviceKeyStore(
   dir: string,
   cipher: IdentityCipher,
 ): Pick<RemoteHostDeps, 'deviceKey' | 'resetDeviceKey'> {
+  let creating = false
   return {
-    deviceKey: (retry) => loadDeviceKey(dir, cipher, retry),
+    deviceKey: async (retry) => {
+      const resume = retry && creating
+      creating = false
+      try {
+        return await loadDeviceKey(dir, cipher, resume ? 'first-use' : retry)
+      } catch (error) {
+        creating = error instanceof DeviceKeyCreationError
+        throw error
+      }
+    },
     resetDeviceKey: (failure, active) => resetDeviceKey(dir, cipher, failure, active),
   }
 }

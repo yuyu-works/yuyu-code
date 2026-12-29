@@ -819,9 +819,41 @@ describe('outbound device key recovery', () => {
     expect(await contents(path)).toEqual({ text: saved, beside: ['device-key.json'] })
   })
 
-  it('preserves an invalid device file on startup and never offers to reset it', async () => {
-    const { secure, path, saved } = await setup()
+  it.each(['', '{', '{}'])(
+    'quarantines a damaged desktop device key on startup (%j)',
+    async (text) => {
+      const path = join(dir, 'remote', 'device-key.json')
+      await mkdir(dirname(path))
+      await writeFile(path, text)
+      const secure = { ...cipher, available: async () => true, plainText: () => false }
+      const key = await loadDeviceKey(dir, secure)
+      expect(key.plainText).toBe(false)
+      expect(Buffer.from(key.privateKey, 'base64')).toHaveLength(32)
+      expect(await loadDeviceKey(dir, secure)).toEqual(key)
+      const beside = await readdir(dirname(path))
+      const copy = beside.find((name) => /^device-key\.corrupt-\d+\.json$/.test(name))
+      expect(copy).toBeDefined()
+      expect(await readFile(join(dirname(path), copy!), 'utf8')).toBe(text)
+    },
+  )
+
+  it('preserves a directory, read failure or future desktop device key on startup', async () => {
+    const path = join(dir, 'remote', 'device-key.json')
+    await mkdir(path, { recursive: true })
+    await expect(loadDeviceKey(dir, cipher)).rejects.toBeInstanceOf(UnreadFileError)
+    expect(await readdir(path)).toEqual([])
+    await rm(path, { recursive: true })
+    const text = await unreadable(path, { version: 2 })
+    await expect(loadDeviceKey(dir, cipher)).rejects.toBeInstanceOf(UnreadFileError)
+    failing.clear()
+    await expect(loadDeviceKey(dir, cipher)).rejects.toThrow('newer version')
+    expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
+  })
+
+  it('never quarantines malformed files or offers a reset on retry', async () => {
+    const { secure, path, saved, failure } = await setup()
     for (const text of [
+      '',
       '{',
       '{}',
       JSON.stringify({ ...JSON.parse(saved), privateKey: '!' }),
@@ -829,12 +861,11 @@ describe('outbound device key recovery', () => {
       JSON.stringify({ ...JSON.parse(saved), version: 2 }),
     ]) {
       await writeFile(path, text)
-      for (const retry of [false, true]) {
-        const error = await loadDeviceKey(dir, secure, retry).catch((reason: unknown) => reason)
-        expect(error).toBeInstanceOf(Error)
-        expect(error).not.toBeInstanceOf(DeviceKeyDecryptionError)
-        expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
-      }
+      const error = await loadDeviceKey(dir, secure, true).catch((reason: unknown) => reason)
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(DeviceKeyDecryptionError)
+      await expect(resetDeviceKey(dir, secure, failure, () => true)).rejects.toThrow()
+      expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
     }
   })
 

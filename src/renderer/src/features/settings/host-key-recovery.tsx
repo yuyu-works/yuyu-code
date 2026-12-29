@@ -34,6 +34,8 @@ export function HostKeyRecovery() {
 
   useEffect(() => {
     if (!prompt) return
+    const dismiss = () => setPrompt(null)
+    window.addEventListener('blur', dismiss)
     const timer = setTimeout(
       () => {
         setPrompt(null)
@@ -41,7 +43,10 @@ export function HostKeyRecovery() {
       },
       Math.max(0, prompt.expiresAt - Date.now()),
     )
-    return () => clearTimeout(timer)
+    return () => {
+      window.removeEventListener('blur', dismiss)
+      clearTimeout(timer)
+    }
   }, [prompt])
 
   if (!failed)
@@ -70,7 +75,7 @@ export function HostKeyRecovery() {
     <>
       <GroupNote>
         <span className="k-danger">
-          {resettable ? t('hosts.keyFailed') : t('hosts.recovery.unavailable')}
+          {resettable ? t('hosts.recovery.locked') : t('hosts.recovery.unavailable')}
         </span>
       </GroupNote>
       {retryDeviceKey && answerDeviceKeyReset && (

@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostStore } from '../remote-host/hosts'
 import { DeviceStore } from '../remote-host/devices'
@@ -9,6 +9,8 @@ import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { device, manager, removeDevices } from './sync/test-devices'
 import { beginDaemonPairing, type DaemonRetry } from './daemon-retry'
+import { tempFolder } from '../agent-host/testing/temp'
+import { deviceKeyStore } from './remote-device-key'
 import { DeviceKeyDecryptionError } from './remote-identity'
 import type { RemoteHostDeps } from './remote-host'
 import { deviceId } from '@shared/remote/device'
@@ -1930,6 +1932,64 @@ describe('outbound device key recovery', () => {
     plainText: false,
   })
   const active = () => true
+
+  async function lockedFirstUse(beforeEncrypt?: (path: string) => Promise<void>) {
+    const dir = await tempFolder('device-first-')
+    const path = join(dir, 'remote', 'device-key.json')
+    let locked = true
+    const store = deviceKeyStore(dir, {
+      available: async () => {
+        if (locked) throw new Error('locked')
+        return true
+      },
+      plainText: () => false,
+      encrypt: async (text) => {
+        await beforeEncrypt?.(path)
+        return Buffer.from(text)
+      },
+      decrypt: async (data) => ({ result: data.toString(), shouldReEncrypt: false }),
+    })
+    const resetDeviceKey = vi.fn(store.resetDeviceKey!)
+    const { host } = createRemoteHost({ ...store, resetDeviceKey })
+    expect(await host.discover()).toEqual({ state: 'unavailable' })
+    expect(host.deviceKeyFailed).toBe(true)
+    expect(host.deviceKeyResettable).toBe(false)
+    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    locked = false
+    return { host, path, store, resetDeviceKey }
+  }
+
+  it('finishes first device key creation after unlock without a reset', async () => {
+    const { host, path, store, resetDeviceKey } = await lockedFirstUse()
+    expect(await host.recoverDeviceKey(active)).toBe('recovered')
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).not.toBeNull()
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ encrypted: true })
+    expect((await store.deviceKey(true)).plainText).toBe(false)
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('keeps a file restored while first-use retry waits for encryption', async () => {
+    const { host, path } = await lockedFirstUse(async (file) => {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, '{}')
+    })
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(await readFile(path, 'utf8')).toBe('{}')
+  })
+
+  it('leaves a malformed file that appeared before first-use retry in place', async () => {
+    const { host, path, resetDeviceKey } = await lockedFirstUse()
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '{}')
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(host.deviceKeyResettable).toBe(false)
+    expect(await readFile(path, 'utf8')).toBe('{}')
+    await rm(path)
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
 
   it('retries after unlock and starts the waiting client with the original device id', async () => {
     const deviceKey = vi

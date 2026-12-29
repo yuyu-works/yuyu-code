@@ -238,6 +238,16 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     expect(tZh('usage:quota.failure.auth')).toBe('登录已失效，请重新登录')
   })
 
+  it.each(['en', 'zh-CN'] as const)(
+    'reserves reset advice for local key recovery (%s)',
+    (locale) => {
+      const t = createTranslator(locale, ['settings'])
+      const reset = /reset|重置/i
+      expect(t('hosts.keyFailed')).not.toMatch(reset)
+      expect(t('hosts.recovery.locked')).toMatch(reset)
+    },
+  )
+
   it('pluralizes live overview counts in English and Chinese', () => {
     const tEn = createTranslator('en', ['overview'])
     const tZh = createTranslator('zh-CN', ['overview'])
