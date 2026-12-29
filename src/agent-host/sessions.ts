@@ -5942,12 +5942,8 @@ export class SessionManager {
     return this.requestCards.settingsRecorded(sessionId, items)
   }
 
-  taskDelivered(
-    sessionId: string,
-    delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
-    report?: string,
-  ): Promise<void> {
-    return this.requestCards.taskDelivered(sessionId, delivery, report)
+  taskDelivered(...args: Parameters<RequestCards['taskDelivered']>): Promise<void> {
+    return this.requestCards.taskDelivered(...args)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
