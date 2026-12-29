@@ -873,8 +873,8 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       },
     )
 
-    it.each(['active', 'cancelled', 'archived'])(
-      'retries only the result read after a reconnect timeout (parent=%s)',
+    it.each(['active', 'cancelled', 'archived', 'offline', 'running', 'unpaired'])(
+      'retries only the result read after reconnect (%s)',
       async (state) => {
         currentMgrB = makeManagerB()
         const mgrA = makeManagerA(() => currentMgrB)
@@ -920,6 +920,15 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         let reads = 0
         mgrA['deps'].remote = async (call) => {
           if (call.kind === 'read_remote_handoff' && ++reads === 1) {
+            if (state === 'running') return { ok: true, data: { found: true, status: 'running' } }
+            if (state === 'offline' || state === 'unpaired') {
+              return {
+                ok: false,
+                code: 'offline',
+                message: 'Disconnected',
+                ...(state === 'unpaired' ? { unpaired: true as const } : {}),
+              }
+            }
             return { ok: false, code: 'timeout', message: 'Bridge timed out' }
           }
           return remote(call)
@@ -931,19 +940,21 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
           if (state === 'cancelled') await mgrA.cancelRequest(parent.id)
           await vi.advanceTimersByTimeAsync(120_000)
           // yuyu: An archived pause still needs its result read, but must never wake.
-          expect(reads).toBe(state === 'cancelled' ? 1 : 2)
+          expect(reads).toBe(state === 'cancelled' || state === 'unpaired' ? 1 : 2)
         } finally {
           vi.useRealTimers()
         }
         const reports = () => fakeA.reports.filter((report) => report.sessionId === sessionId)
-        if (state === 'active') await vi.waitFor(() => expect(reports()).toHaveLength(1))
+        const receives = state !== 'cancelled' && state !== 'archived'
+        if (receives) await vi.waitFor(() => expect(reports()).toHaveLength(1))
         if (state === 'archived') {
           await vi.waitFor(() => {
             expect(mgrA.hasUnfinishedRequestForWorkSession(sessionId)).toBe(false)
           })
         }
         await forwardLatestSettledEvent(mgrA)
-        expect(reports()).toHaveLength(state === 'active' ? 1 : 0)
+        expect(reports()).toHaveLength(receives ? 1 : 0)
+        if (state === 'unpaired') expect(reports()[0]?.from.handoff?.status).toBe('failed')
         expect(fakeB.createdWork).toHaveLength(1)
         expect(mgrA.remoteHandoffs.hasOpenOutboundForRequest(parent.id)).toBe(false)
       },
@@ -1083,7 +1094,8 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
 
       await currentMgrB.dispose()
       // Simulate upgrading from an older Host B that did not persist settledInbound yet.
-      await rm(path.join(tmpB, 'state', 'bots-remote-handoffs.json'), { force: true })
+      const remoteFile = path.join(tmpB, 'state', 'bots-remote-handoffs.json')
+      await rm(remoteFile, { force: true })
       currentMgrB = makeManagerB()
       await loadAndRecover(currentMgrB)
 
@@ -1091,6 +1103,16 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         found: true,
         status: 'completed',
       })
+      // A damaged remote ledger must not hide the separately saved completed handoff.
+      await currentMgrB.dispose()
+      await writeFile(remoteFile, '{')
+      currentMgrB = makeManagerB()
+      await loadAndRecover(currentMgrB)
+      expect(await currentMgrB.readRemoteAgentHandoffResult(handoffId)).toMatchObject({
+        found: true,
+        status: 'completed',
+      })
+      expect(await readFile(remoteFile, 'utf8')).toBe('{')
       await expect(
         currentMgrB.followUpRemoteAgentHandoff({
           handoffId,

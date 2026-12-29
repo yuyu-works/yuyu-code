@@ -1178,6 +1178,25 @@ export class RemoteBotHandoffs {
     this.resultRetries.delete(id)
   }
 
+  private retryResult(record: OutboundRemoteHandoff, delay: number): void {
+    if (this.resultRetries.has(record.id)) return
+    const timer = setTimeout(() => {
+      if (this.resultRetries.get(record.id) !== timer) return
+      this.resultRetries.delete(record.id)
+      if (record.sourceRequestId) {
+        const parent = this.host.requests.get(record.sourceRequestId)
+        const generation = this.host.requestGenerationOf?.(record.sourceRequestId) ?? 0
+        if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
+        if (!matchesRequestAttempt(record, parent, generation, 'tracking')) return
+      }
+      void this.readResult(record, Math.min(delay * 2, WAITING_LOOK_MAX_MS)).catch((error) =>
+        this.host.deps.log('warn', `Failed to reconcile remote handoff: ${String(error)}`),
+      )
+    }, delay)
+    timer.unref?.()
+    this.resultRetries.set(record.id, timer)
+  }
+
   private async readResult(record: OutboundRemoteHandoff, delay = WAITING_LOOK_MS): Promise<void> {
     if (this.stopped || this.sending.has(record.id) || this.outbound.get(record.id) !== record) {
       return
@@ -1196,38 +1215,20 @@ export class RemoteBotHandoffs {
       record.awaitingReceipt &&
       !result?.handoffId &&
       this.host.now() - record.createdAt < LATE_REMOTE_DISPATCH_TTL_MS
-    if (!answer.ok || waitForReceipt) {
+    if (!answer.ok || waitForReceipt || !result || typeof result !== 'object') {
       // A lost read need not be followed by a new connection. Never resend the handoff.
       if (
         !answer.ok &&
+        (answer.code !== 'offline' || answer.unpaired) &&
         answer.code !== 'timeout' &&
         (answer.code !== 'failed' || answer.remoteCode)
       ) {
-        // An in-flight receipt read can return the original dispatch refusal.
-        if (record.awaitingReceipt && (answer.code !== 'offline' || answer.unpaired)) {
-          await this.settleOutbound(record, 'failed', answer.message, this.host.now(), [])
-        }
+        // A removed pairing or explicit refusal cannot produce a later result.
+        await this.settleOutbound(record, 'failed', answer.message, this.host.now(), [])
         return
       }
-      if (this.resultRetries.has(record.id)) return
-      const timer = setTimeout(() => {
-        if (this.resultRetries.get(record.id) !== timer) return
-        this.resultRetries.delete(record.id)
-        if (record.sourceRequestId) {
-          const parent = this.host.requests.get(record.sourceRequestId)
-          const generation = this.host.requestGenerationOf?.(record.sourceRequestId) ?? 0
-          if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
-          if (!matchesRequestAttempt(record, parent, generation, 'tracking')) return
-        }
-        void this.readResult(record, Math.min(delay * 2, WAITING_LOOK_MAX_MS)).catch((error) =>
-          this.host.deps.log('warn', `Failed to reconcile remote handoff: ${String(error)}`),
-        )
-      }, delay)
-      timer.unref?.()
-      this.resultRetries.set(record.id, timer)
-      return
+      return this.retryResult(record, delay)
     }
-    if (!result || typeof result !== 'object') return
     if (record.awaitingReceipt) {
       if (!result.handoffId) {
         await this.settleOutbound(
@@ -1246,6 +1247,8 @@ export class RemoteBotHandoffs {
       record = adopted
     }
     if (result.found && result.status === 'running') {
+      // A completion push can be lost even if the connection stays open.
+      this.retryResult(record, delay)
       if (result.botSessionId && result.botSessionId !== record.botSessionId) {
         record.botSessionId = result.botSessionId
         await this.persist()
@@ -1618,7 +1621,6 @@ export class RemoteBotHandoffs {
         ...(files?.length ? { files } : {}),
       }
     }
-    if (!this.loaded) throw new HostError('unavailable', 'Remote handoff history is unavailable.')
     const historic = this.historicInboundOf(handoffId)
     if (historic && (historic.status === 'completed' || historic.status === 'failed')) {
       return {
@@ -1629,6 +1631,7 @@ export class RemoteBotHandoffs {
         ...(historic.endedAt !== null ? { endedAt: historic.endedAt } : {}),
       }
     }
+    if (!this.loaded) throw new HostError('unavailable', 'Remote handoff history is unavailable.')
     return { found: false, status: 'failed' }
   }
 
