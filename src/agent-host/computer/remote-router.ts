@@ -57,8 +57,7 @@ interface PendingRemoteCall {
 
 interface AppliedRemoteControl {
   seq: number
-  hostId: string
-  action: 'take-over' | 'hand-back' | 'stop'
+  action: 'take-over' | 'hand-back'
 }
 
 interface PendingRelease {
@@ -134,8 +133,8 @@ export class ComputerToolsRouter {
   /** Never reuse a token if the same session is unloaded and later resumed. */
   private nextTurnSeq = 1
   private readonly turnSeq = new Map<string, number>()
-  /** Latest confirmed remote control action per session for reconciling overlapping calls. */
-  private readonly appliedControl = new Map<string, AppliedRemoteControl>()
+  /** Latest confirmed remote control action per target for reconciling overlapping calls. */
+  private readonly appliedControl = new Map<string, Map<string, AppliedRemoteControl>>()
 
   constructor(private readonly deps: ComputerToolsRouterDeps) {}
 
@@ -384,7 +383,10 @@ export class ComputerToolsRouter {
               }
               const current = this.activeRemote.get(sessionId)?.get(target.hostId)
               if (!current && !this.pendingRemote.get(sessionId)?.has(target.hostId)) return
-              this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action })
+              const applied =
+                this.appliedControl.get(sessionId) ?? new Map<string, AppliedRemoteControl>()
+              applied.set(target.hostId, { seq, action })
+              this.appliedControl.set(sessionId, applied)
               if (result.hold) {
                 this.setRemoteHold(sessionId, {
                   hostId: target.hostId,
@@ -659,9 +661,9 @@ export class ComputerToolsRouter {
     callControlSeq: number,
     hold: RemoteComputerHoldSnapshot,
   ): boolean {
-    const applied = this.appliedControl.get(sessionId)
-    if (!applied || applied.seq <= callControlSeq || applied.hostId !== hostId) return false
-    return applied.action === 'hand-back' && hold.control === 'you'
+    const applied = this.appliedControl.get(sessionId)?.get(hostId)
+    if (!applied || applied.seq <= callControlSeq) return false
+    return applied.action === 'hand-back' ? hold.control === 'you' : hold.control === 'agent'
   }
 
   private dispatchRemoteRelease(

@@ -3425,6 +3425,34 @@ describe('remote computer-use takeover and hand-back sync (#12890)', () => {
     await staleCall
     expect(syncedViews.at(-1)?.view?.control).toBe('agent')
     expect(outgoingHolds.at(-1)?.control).toBe('agent')
+
+    // yuyu: An older read can also arrive after the user takes over.
+    const previousReply = resolveInFlightCall
+    const staleRead = router.call('s1', 'computer_list_windows', { host: 'Studio Mac', pid: 10 })
+    await vi.waitFor(() => expect(resolveInFlightCall).not.toBe(previousReply))
+    controlShouldFail = true
+    await expect(router.control('s1', 'take-over')).rejects.toThrow(/offline/i)
+    expect(syncedViews.at(-1)?.view?.control).toBe('agent')
+    controlShouldFail = false
+    await router.control('s1', 'take-over')
+    expect(syncedViews.at(-1)?.view?.control).toBe('you')
+    resolveInFlightCall({
+      ok: true,
+      data: {
+        content: [],
+        hold: {
+          app: 'TextEdit',
+          appPath: null,
+          action: 'read',
+          control: 'agent',
+          window: { id: 1, title: 'Notes.txt' },
+          act: null,
+        },
+      },
+    })
+    await staleRead
+    expect(syncedViews.at(-1)?.view?.control).toBe('you')
+    expect(outgoingHolds.at(-1)?.control).toBe('you')
   })
 
   it('reconciles takeover and hand-back end-to-end across paired hosts when handed back from either host', async () => {
