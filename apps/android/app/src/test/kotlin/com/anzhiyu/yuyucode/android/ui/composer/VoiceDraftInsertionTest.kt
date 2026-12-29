@@ -33,7 +33,8 @@ class VoiceDraftInsertionTest {
         val computer = KnownHost("A", ByteArray(32) { 1 }, accountId = "first")
         val other = KnownHost("B", ByteArray(32) { 2 }, accountId = "second")
         val old = HostModel(
-            knownHost = computer, channel = FixtureChannel(), dispatcher = Dispatchers.Unconfined, drafts = store,
+            knownHost = computer, channel = FixtureChannel(), deviceCache = null,
+            dispatcher = Dispatchers.Unconfined, drafts = store,
         )
         val previous = SessionDraft("unsent", files = listOf("original.txt"))
         try {
@@ -77,7 +78,8 @@ class VoiceDraftInsertionTest {
     private suspend fun expectWriteFailure(store: DraftStore) {
         val computer = KnownHost("Work", ByteArray(32) { 1 }, accountId = "first")
         val old = HostModel(
-            knownHost = computer, channel = FixtureChannel(), dispatcher = Dispatchers.Unconfined, drafts = store,
+            knownHost = computer, channel = FixtureChannel(), deviceCache = null,
+            dispatcher = Dispatchers.Unconfined, drafts = store,
         )
         try {
             val session = old.sessionModel("thread")
@@ -99,7 +101,8 @@ class VoiceDraftInsertionTest {
         val original = DraftStore(File(dir, "old"))
         val other = DraftStore(File(dir, "new"))
         fun model(store: DraftStore) = HostModel(
-            knownHost = computer, channel = FixtureChannel(), dispatcher = Dispatchers.Unconfined, drafts = store,
+            knownHost = computer, channel = FixtureChannel(), deviceCache = null,
+            dispatcher = Dispatchers.Unconfined, drafts = store,
         )
         val old = model(original)
         val new = model(other)
