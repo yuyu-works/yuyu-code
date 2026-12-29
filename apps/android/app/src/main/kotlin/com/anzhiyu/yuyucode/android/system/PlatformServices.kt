@@ -272,6 +272,7 @@ open class AndroidInstanceSecretStoreFactory(
 ) : InstanceSecretStoreFactory {
     private val lock = Any()
     private val vaults = HashMap<String, AndroidSecureStore>()
+    private val relayVaultName = "yuyu_relay_vault_v1"
 
     fun androidStoreFor(layout: InstanceStorageLayout): AndroidSecureStore = synchronized(lock) {
         vaults.getOrPut(layout.secureVaultName) {
@@ -279,6 +280,8 @@ open class AndroidInstanceSecretStoreFactory(
                 context = context,
                 alias = layout.keystoreAlias,
                 vaultName = layout.secureVaultName,
+                // A locked relay key can reject a renewal write while the previous grant is still good.
+                startsAnewWhenBroken = layout.secureVaultName != relayVaultName,
             )
         }
     }
@@ -303,7 +306,7 @@ open class AndroidInstanceSecretStoreFactory(
     private val relayLock = Any()
     private var relayScope = 0L
 
-    /** Replacing a broken relay key must never clear a sign-in, a device key or a team's keys. */
+    /** A separate key and vault for the official relay, independent of sign-in and team keys. */
     fun relayStoreFor(layout: InstanceStorageLayout): SecretStore? {
         if (layout.instanceKey != ServerInstance.OFFICIAL_KEY) return null
         // The previous scope can finish signing out after the official server is selected again.
@@ -312,7 +315,7 @@ open class AndroidInstanceSecretStoreFactory(
             checkedStoreFor(
                 layout.copy(
                     keystoreAlias = "com.anzhiyu.yuyucode.android.relay_key.v1",
-                    secureVaultName = "yuyu_relay_vault_v1",
+                    secureVaultName = relayVaultName,
                 ),
             )
         } catch (_: Exception) {
