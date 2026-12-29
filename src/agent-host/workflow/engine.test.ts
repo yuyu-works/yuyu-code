@@ -274,6 +274,7 @@ async function harness(
     starting?: () => Promise<void>
     /** Overrides how `sessions.send` resolves for testing queued/steered round handoffs. */
     send?: TaskSessions['send']
+    lowerStepMode?: TaskSessions['lowerStepMode']
     comments?: string[]
     workingLimit?: () => number
     /** The files there on the host, for what a report hands over. */
@@ -417,6 +418,7 @@ async function harness(
       withdrawPending: (sessionId) => {
         withdrawn.push(sessionId)
       },
+      ...(options.lowerStepMode ? { lowerStepMode: options.lowerStepMode } : {}),
       ...(options.hasPending ? { hasPending: options.hasPending } : {}),
       ...(options.pendingRequests ? { pendingRequests: options.pendingRequests } : {}),
       delete: async (sessionId) => {
@@ -2669,55 +2671,94 @@ steps:
     expect(h.sent[0]!.text).toContain('starts again (round 2)')
   })
 
-  it('rechecks a narrower task permission when the user sends a step back', async () => {
-    const h = await harness({ workflows: { reviewed: REVIEWED } })
+  it('applies a task mode change once and reuses the session with its latest mode on send-back', async () => {
+    let mode = 'full-access'
+    const sentModes: string[] = []
+    const lowerStepMode = vi.fn(async (_id: string, level: string) => {
+      mode = level
+    })
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      lowerStepMode,
+      send: async () => {
+        sentModes.push(mode)
+      },
+    })
     const task = await h.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
     const session = h.sessionOf(task.id, 'design')
     expect(h.created[0]!.permission?.level).toBe('full-access')
     h.documents.add('art_review')
-    await h.engine.report(session, { outcome: null, note: null, artifactId: 'art_review' })
-    await h.engine.pick(session, [
-      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
-    ])
-    const first = h.engine.get(task.id).rounds[0]!
-    expect(first.state).toBe('reviewing')
-    await h.engine.update(task.id, { permissionMode: 'ask' })
-    await h.engine.review(task.id, first.id, false, 'Cover undo')
-    await h.settle()
+    const sendBack = async () => {
+      await h.engine.report(session, { outcome: null, note: null, artifactId: 'art_review' })
+      await h.engine.pick(session, [
+        { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+      ])
+      const round = h.engine.get(task.id).rounds.at(-1)!
+      await h.engine.review(task.id, round.id, false, 'Cover undo')
+      await h.settle()
+      expect(h.sessionOf(task.id, 'design')).toBe(session)
+      expect(h.created).toHaveLength(1)
+    }
 
-    expect(h.sent).toEqual([])
-    expect(h.created[1]).toMatchObject({ agentId: 'claude-code', permission: { level: 'ask' } })
-    expect(h.sessionOf(task.id, 'design')).not.toBe(session)
-    expect(h.engine.get(task.id).rounds[1]).toMatchObject({ by: first.by, state: 'working' })
+    await sendBack()
+    expect(lowerStepMode).not.toHaveBeenCalled()
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledWith(session, 'ask')
+    expect(mode).toBe('ask')
+    await sendBack()
+
+    // The user then changes the mode directly in the step session.
+    mode = 'full-access'
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await sendBack()
+    expect(sentModes).toEqual(['full-access', 'ask', 'full-access'])
+    await h.engine.update(task.id, { permissionMode: 'full-access' })
+    await h.engine.update(task.id, { title: 'Updated' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['starting', 'working'] as const)(
-    'rechecks a narrower task permission when restarting a %s step',
-    async (state) => {
-      const workflows = { reviewed: REVIEWED }
-      const first = await harness({ workflows })
-      const task = await first.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
-      expect(first.created[0]!.permission?.level).toBe('full-access')
-      await first.engine.update(task.id, { permissionMode: 'ask' })
-      await first.settle()
-      const stored = structuredClone(first.store.get(task.id)!)
-      first.engine.close()
-      stored.rounds[0]!.state = state
-      stored.rounds[0]!.sessionId = 'original-session'
-      const h = await harness({ workflows, stored: [stored], live: ['original-session'] })
+  it.each(['workflow', 'task'] as const)(
+    'skips a %s permission pin on a task mode change',
+    async (source) => {
+      const lowerStepMode = vi.fn(async () => undefined)
+      const h = await harness({ workflows: { reviewed: REVIEWED }, lowerStepMode })
+      const workflowId = h.workflowIds.reviewed!
+      const design = { ...h.pick('design', 'claude-code', 'opus'), permissionMode: 'auto' as const }
+      if (source === 'workflow') await h.library.setPin(workflowId, 'design', design)
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId,
+        text: 'Design it',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        permissionMode: 'full-access',
+        ...(source === 'task' ? { pins: { design } } : {}),
+      })
       await h.settle()
-
-      expect(h.sent).toEqual([])
-      const round = h.engine.get(task.id).rounds[0]!
-      if (round.state === 'stuck') {
-        expect(round.stuck?.detail).toBeTruthy()
-      } else {
-        expect(h.created[0]?.permission?.level).toBe('ask')
-        expect(round.sessionId).not.toBe('original-session')
-      }
-      h.engine.close()
+      expect(h.created[0]!.permission?.level).toBe('auto')
+      await h.engine.update(task.id, { permissionMode: 'ask' })
+      await h.settle()
+      expect(lowerStepMode).not.toHaveBeenCalled()
     },
   )
+
+  it('logs a failed step update without blocking a task mode change', async () => {
+    const lowerStepMode = vi.fn(async () => {
+      throw new Error('Step mode unavailable')
+    })
+    const h = await harness({ workflows: { reviewed: REVIEWED }, lowerStepMode })
+    const task = await h.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
+    const session = h.sessionOf(task.id, 'design')
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledWith(session, 'ask')
+    expect(h.logs.filter((entry) => entry.message.includes('Step mode unavailable'))).toHaveLength(
+      1,
+    )
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', sessionId: session })
+  })
 
   it('reuses a pinned step session when default options populate mid-task, and starts fresh when the pin overrides the model', async () => {
     let cachedDefault: { model: string; effort: string } | null = null
@@ -11858,7 +11899,7 @@ steps:
     options:
       permission: read-only
 `
-  it('rechecks a narrower task permission when the user sends a remote step back', async () => {
+  it('leaves a remote session in place across a task mode change and send-back', async () => {
     const workflow = `format: 2
 name: Remote review
 steps:
@@ -11882,7 +11923,9 @@ steps:
         projectPath: '/remote/repo',
         lastTurn: { reason: 'completed', endedAt: 2_000 },
       }) as unknown as SessionSummary
+    const lowerStepMode = vi.fn(async () => undefined)
     const h = await harness({
+      lowerStepMode,
       workflows: { workflow },
       remote: {
         ...bridge,
@@ -11893,8 +11936,6 @@ steps:
             data: {
               summary: summary(call.sessionId),
               lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
-              mode: { id: 'agent-full-access', name: 'Full access' },
-              workLevel: 'full',
               choices: { model: null, effort: null },
               held: false,
             },
@@ -11925,12 +11966,12 @@ steps:
     await h.engine.review(task.id, first.id, false, 'Cover undo')
     await h.settle()
 
-    expect(calls.some((call) => call.kind === 'send_session')).toBe(false)
-    expect(starts()[1]?.params).toMatchObject({
-      permissionMode: 'ask',
-      options: { mode: 'read-only' },
-    })
-    expect(h.engine.get(task.id).rounds[1]!.sessionId).not.toBe(first.sessionId)
+    expect(lowerStepMode).not.toHaveBeenCalled()
+    expect(starts()).toHaveLength(1)
+    expect(calls.filter((call) => call.kind === 'send_session')).toMatchObject([
+      { sessionId: first.sessionId },
+    ])
+    expect(h.engine.get(task.id).rounds[1]!.sessionId).toBe(first.sessionId)
     h.engine.close()
   })
 

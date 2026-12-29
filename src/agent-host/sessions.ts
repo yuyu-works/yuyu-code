@@ -757,7 +757,6 @@ import { routineAccessRevokedNotice, type RoutineSessionStart } from './routines
 import type { PendingSessionRequest } from './workflow/ask-user'
 import type { StepSendDelivery, StepSendOptions, TaskStepStart } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
-import { holdNativeStep } from './sessions/step-modes'
 import { recordStepFiles, stepFilesOutside } from './workflow/step-paths'
 import {
   askingModeForScope,
@@ -19003,7 +19002,6 @@ export class SessionManager {
     // The cache names options the agent may fail to report on start, so read it before `started`.
     const cached = this.deps.options?.get(agentId)?.config ?? []
     const own = setup.config
-    if (live.taskPermission) holdNativeStep(live, own)
     const cacheConfig =
       attach.fullAccess || attach.initialMode !== undefined
         ? this.defaultConfigForCache(agentId, own, cached, {
@@ -19067,8 +19065,11 @@ export class SessionManager {
       }
     }
     // Apply unranked same-harness workflow step permission modes against live `session/new` choices.
-    const harness = harnessOf(agentId)
-    if (live.taskPermission && (!live.startedMode || !isRanked(harness)) && harness !== 'pi') {
+    if (
+      live.taskPermission &&
+      (!live.startedMode || !isRanked(harnessOf(agentId))) &&
+      harnessOf(agentId) !== 'pi'
+    ) {
       const resolved = resolveWorkflowStepPermission({
         policy: live.taskPermission,
         targetAgentId: agentId,
@@ -19076,6 +19077,7 @@ export class SessionManager {
         allowFullAccess: this.allowsAgentFullAccess(agentId),
       })
       if (resolved.mode !== null) {
+        const harness = harnessOf(agentId)
         const ceiling =
           live.startedMode && !isRanked(harness)
             ? (live.startedMode.ceiling ??
@@ -19153,6 +19155,7 @@ export class SessionManager {
     }
     // Qoder can decline Auto or restrict untrusted projects. Keep its narrower
     // answer instead of retrying another mode or holding the first message.
+    const harness = harnessOf(agentId)
     if (isQoder(harness) && isRanked(harness)) {
       const actual = effectiveModeOf(agentId, live.thread.session.config)
       const key =
@@ -43944,7 +43947,7 @@ export class SessionManager {
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
-  private async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
+  async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
     const live = this.live.get(record.id)
     if (live) this.refreshLocalizedOmpConfig(live)
     const storedConfig = live ? [] : ((await this.readHead(record))?.session.config ?? [])

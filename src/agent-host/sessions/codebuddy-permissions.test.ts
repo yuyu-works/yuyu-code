@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isFullAccessMode } from '@shared/agents'
 import {
   botModeAllowedByCeiling,
@@ -12,6 +12,7 @@ import {
   normalizeModeAlias,
   resolveStepEffectivePermission,
   resolveWorkflowStepPermission,
+  type TaskPermissionPolicy,
 } from '@shared/permission-modes'
 import { askingModeForScope } from '@shared/routines'
 import type { AgentId, ConfigOption, ToolEntry, ToolKind } from '@shared/thread'
@@ -26,7 +27,7 @@ import { SessionManager } from '../sessions'
 import { parseWorkflow } from '../workflow/format'
 import { buildRemoteCreateParams } from '../workflow/remote'
 import type { SessionEvents } from './deps'
-import { prepareStepSession, stepSessionFits } from './step-modes'
+import { lowerStepMode } from './lower-step-mode'
 import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
 
 const FULL_CODEBUDDY_MODES = [
@@ -73,16 +74,17 @@ async function setup(modesByAgent: Partial<Record<string, readonly string[]>>) {
       unregister: () => {},
       newSession: async () => {
         const sessionId = `acp-${++seq}`
-        const config: ConfigOption[] = [
-          {
+        const config: ConfigOption[] = []
+        if (offered.length) {
+          config.push({
             id: 'mode',
             name: 'Permission Mode',
             category: 'mode',
             type: 'select',
             value: offered[0]!,
             choices: offered.map((value) => ({ value, name: value })),
-          },
-        ]
+          })
+        }
         configs.set(sessionId, config)
         return { sessionId, config, commands: [] }
       },
@@ -219,6 +221,24 @@ async function currentMode(sessions: SessionManager, sessionId: string): Promise
   return typeof opt?.value === 'string' ? opt.value : null
 }
 
+function startStep(
+  sessions: SessionManager,
+  agentId: AgentId,
+  permission: TaskPermissionPolicy | null,
+) {
+  return sessions.createStep({
+    agentId,
+    projectPath: repo,
+    worktree: null,
+    prepare: false,
+    options: {},
+    permission,
+    prompt: 'Check the file',
+    title: 'Check',
+    task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
+  })
+}
+
 describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
   it('starts a resumed ask step in default mode with a legacy task choice', async () => {
     const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
@@ -228,81 +248,55 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
       null,
       { level: 'ask' },
     )
-    const step = await sessions.createStep({
-      agentId: 'codebuddy',
-      projectPath: repo,
-      worktree: null,
-      prepare: false,
-      options: {},
-      permission,
-      prompt: 'Check the file',
-      title: 'Check',
-      task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
-    })
+    const step = await startStep(sessions, 'codebuddy', permission)
     expect(await currentMode(sessions, step.id)).toBe('default')
   })
 
-  it('checks a saved native choice before reusing a different agent', () => {
-    const policy = {
-      source: 'explicit',
-      agentId: 'opencode',
-      mode: 'plan',
-      ceiling: 'auto',
-      level: null,
-    } as const
-    expect(stepSessionFits('codex', policy, 'agent', 'commands')).toBe(false)
-    expect(stepSessionFits('codex', policy, 'read-only', 'read')).toBe(true)
-  })
-
-  it('narrows an existing step and checks its mode until the queued prompt leaves', async () => {
+  it('lowers a wider step through the session mode picker without remembering it', async () => {
     const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
-    const step = await sessions.createStep({
-      agentId: 'codebuddy',
-      projectPath: repo,
-      worktree: null,
-      prepare: false,
-      options: {},
-      permission: { source: 'explicit', level: 'full-access' },
-      prompt: 'Check',
-      title: 'Check',
-      task: { taskId: 'task-1', stepId: 'check', roundId: 'round-1' },
+    const step = await startStep(sessions, 'codebuddy', {
+      source: 'explicit',
+      level: 'full-access',
     })
     expect(await currentMode(sessions, step.id)).toBe('bypassPermissions')
-    const ready = await prepareStepSession(sessions, step.id, 'codebuddy', {
-      source: 'explicit',
-      level: 'ask',
-    })
+    const change = vi.spyOn(sessions, 'setConfigOption')
+    await lowerStepMode(sessions, step.id, 'ask')
+    expect(change).toHaveBeenCalledWith(step.id, 'mode', 'default', { remember: false })
     expect(await currentMode(sessions, step.id)).toBe('default')
-    expect(ready?.()).toBe(true)
+    expect(sessions.toolRecord(step.id)?.permissionPolicy?.level).toBe('ask')
     await sessions.setConfigOption(step.id, 'mode', 'acceptEdits', { remember: false })
-    expect(ready?.()).toBe(false)
+    expect(await currentMode(sessions, step.id)).toBe('acceptEdits')
+  })
+
+  it('leaves a step at or below the new task level alone', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = await startStep(sessions, 'codebuddy', { source: 'explicit', level: 'ask' })
+    const change = vi.spyOn(sessions, 'setConfigOption')
+    await lowerStepMode(sessions, step.id, 'ask')
+    await lowerStepMode(sessions, step.id, 'auto')
+    expect(change).not.toHaveBeenCalled()
+    expect(await currentMode(sessions, step.id)).toBe('default')
   })
 
   it.each([
-    ['codebuddy', 'unknown', 'auto'],
-    ['opencode', 'build', 'auto'],
-    ['opencode', 'retired', null],
+    ['opencode', ['build', 'plan'], 'build'],
+    ['kimi', ['default', 'yolo', 'auto'], 'default'],
+    ['gemini', [], null],
   ] as const)(
-    'starts an unranked step safely for %s %s within %s',
-    async (agentId, mode, level) => {
-      const { sessions } = await setup({ opencode: ['build', 'plan'] })
-      const step = await sessions.createStep({
-        agentId: 'opencode',
-        projectPath: repo,
-        worktree: null,
-        prepare: false,
-        options: {},
-        permission: resolveStepEffectivePermission(
-          { source: 'explicit', level: null, agentId, mode },
-          null,
-          null,
-          level && { level },
-        ),
-        prompt: 'Check the file',
-        title: 'Check',
-        task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
+    'keeps the native mode of a %s step started from Claude auto',
+    async (agentId, modes, expected) => {
+      const { sessions } = await setup({ [agentId]: modes })
+      const step = await startStep(sessions, agentId, {
+        source: 'explicit',
+        agentId: 'claude-code',
+        mode: 'auto',
+        level: 'auto',
       })
-      expect(await currentMode(sessions, step.id)).toBe('plan')
+      expect(await currentMode(sessions, step.id)).toBe(expected)
+      const change = vi.spyOn(sessions, 'setConfigOption')
+      await lowerStepMode(sessions, step.id, 'ask')
+      expect(change).not.toHaveBeenCalled()
+      expect(await currentMode(sessions, step.id)).toBe(expected)
     },
   )
 

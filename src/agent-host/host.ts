@@ -621,7 +621,7 @@ import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
-import { prepareStepSession } from './sessions/step-modes'
+import { lowerStepMode } from './sessions/lower-step-mode'
 import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -5588,7 +5588,7 @@ export class AgentHost {
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
-        prepareStep: (...args) => prepareStepSession(this.sessions, ...args),
+        lowerStepMode: (...args) => lowerStepMode(this.sessions, ...args),
         send: (sessionId, text, due, options) =>
           this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {

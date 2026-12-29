@@ -403,7 +403,6 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     ['acceptEdits', 'auto', 'workspace-write'],
     ['acceptEdits', 'ask', 'read-only'],
     ['default', 'accept-edits', 'read-only'],
-    ['unknown', 'auto', 'read-only'],
     ['bypassPermissions', null, 'agent-full-access'],
   ] as const)('maps a saved %s across agents before applying %s', (mode, level, expected) => {
     const saved = { source: 'explicit', level: null, agentId: 'codebuddy', mode } as const
@@ -416,37 +415,20 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     expect(needsDefault).toBe(false)
   })
 
-  it('distinguishes the inherited OpenCode default from an explicit native choice', () => {
-    const target = explicitTaskPermission({ agentId: 'codex', mode: 'agent-full-access' })
-    const open = { agentId: 'opencode', mode: 'build', level: null } as const
-    const apply = (source: 'explicit' | 'inherited', mode: string = open.mode) =>
-      resolveStepEffectivePermission({ ...open, source, mode }, null, target, null)?.level
-    expect(apply('inherited')).toBe('full-access')
-    expect(apply('explicit')).toBe('ask')
-    expect(apply('inherited', 'plan')).toBe('ask')
-    expect(apply('explicit', 'unknown')).toBe('ask')
-  })
-
-  it('uses a saved native choice for step approvals even without a portable level', () => {
-    for (const mode of ['default', 'yolo', 'auto']) {
-      const level = effectiveTaskPermissionLevel({
-        agentId: 'kimi',
-        policy: { source: 'explicit', level: null, agentId: 'kimi', mode },
-      })
-      expect(level).toBe(mode === 'default' ? 'ask' : 'full-access')
-    }
+  it.each([
+    ['opencode', 'build'],
+    ['kimi', 'default'],
+    ['kimi', 'yolo'],
+    ['gemini', 'autoEdit'],
+    ['codebuddy', 'unknown'],
+  ] as const)('keeps the configured default for a nonportable %s choice %s', (agentId, mode) => {
+    const policy = { source: 'explicit', agentId, mode, level: null } as const
+    const fallback = explicitTaskPermission({ agentId: 'codex', mode: 'workspace-write' })
+    expect(needsStepDefaultPermissionFallback(policy, 'codex')).toBe(true)
+    expect(resolveStepEffectivePermission(policy, null, fallback, null)).toEqual(fallback)
     expect(
-      effectiveTaskPermissionLevel({
-        agentId: 'opencode',
-        policy: {
-          source: 'explicit',
-          level: null,
-          agentId: 'opencode',
-          mode: 'retired',
-          ceiling: 'accept-edits',
-        },
-      }),
-    ).toBe('ask')
+      effectiveTaskPermissionLevel({ agentId, policy: { ...policy, ceiling: 'accept-edits' } }),
+    ).toBe('accept-edits')
   })
 
   it('honors saved limits and explicit step overrides when restoring a native choice', () => {

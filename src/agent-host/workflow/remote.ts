@@ -27,7 +27,6 @@ import {
 import { fallbackOptionIds } from './host-agents'
 import type { TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
-import { isSafeUnrankedMode } from '../started-mode'
 
 /** 跨机远端会话在引擎内存索引中的复合键，避免多台主机偶发 sessionId 冲突。 */
 export function remoteSessionKey(hostId: string, sessionId: string): string {
@@ -327,12 +326,13 @@ export function buildRemoteCreateParams(input: {
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
   let portable = normalizeStepPermissionPolicy(permission)
-  if (portable?.level === null) {
-    // Only a ceiling without a saved choice uses the legacy ceiling-only wire format.
-    const level = portable.mode || portable.readOnly ? 'ask' : portable.ceiling
-    if (!level || level === 'full-access') portable = null
-    else if (portable.mode && isSafeUnrankedMode(portable.mode)) portable = { ...portable, level }
-    else portable = { source: portable.source, level }
+  // A ceiling alone must never grant full access on a paired host.
+  if (portable?.level === null && (portable.ceiling || portable.readOnly)) {
+    const level = portable.readOnly ? 'ask' : portable.ceiling
+    portable =
+      level && level !== 'full-access'
+        ? { source: portable.source, level, ...(portable.readOnly ? { readOnly: true } : {}) }
+        : null
   }
   const options = remoteSessionOptions(pick, portable, catalog)
   // The target may offer a lower tier (e.g. workspace-write instead of Auto).

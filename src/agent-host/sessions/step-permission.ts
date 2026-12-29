@@ -26,7 +26,7 @@ export function setStepStartMode(
         }
       } else {
         const ceilingRank =
-          effectivePermission.readOnly || effectivePermission.mode
+          effectivePermission.readOnly === true
             ? 1
             : effectivePermission.ceiling !== undefined
               ? workflowPermissionRank(effectivePermission.ceiling)

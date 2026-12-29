@@ -87,7 +87,9 @@ import {
   explicitTaskPermission,
   modeOptionIdFor,
   needsStepDefaultPermissionFallback,
+  normalizeStepPermissionPolicy,
   resolveStepEffectivePermission,
+  workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -97,7 +99,6 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound } from '../errors'
-import { stepSessionFits } from '../sessions/step-modes'
 import { t } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
@@ -278,13 +279,8 @@ export interface StepSendOptions {
 }
 
 export interface TaskSessions {
-  /** Returns a check for queued delivery, or null if a fresh step session is needed. */
-  prepareStep?(
-    id: string,
-    agentId: AgentId,
-    policy: TaskPermissionPolicy,
-  ): Promise<(() => boolean) | null>
   createStep(params: TaskStepStart): Promise<SessionSummary>
+  lowerStepMode?(sessionId: string, level: WorkflowPermissionMode): Promise<void>
   /**
    * Sends a message from Kettu, or queues it while the session works; a queued one goes out only
    * if `due`, asked when its turn comes, still says so. Returns how it was delivered when known.
@@ -3083,12 +3079,6 @@ export class TaskEngine implements TaskSessionHooks {
       let createdSummary: SessionSummary | null = null
       let cancelledDuringStart = false
 
-      // Do not hold the task lock while an agent confirms a change of mode.
-      const prior = round.sessionId
-      const ready =
-        prior && this.deps.sessions.has(prior)
-          ? await this.prepareLocalStep(task, round, prior)
-          : null
       const dispatchPlan = await this.locked(
         async (): Promise<
           | { kind: 'abort' }
@@ -3111,12 +3101,7 @@ export class TaskEngine implements TaskSessionHooks {
             this.save(task)
           }
           const existingSessionId = round.sessionId
-          if (
-            existingSessionId &&
-            existingSessionId === prior &&
-            this.deps.sessions.has(existingSessionId) &&
-            ready?.()
-          ) {
+          if (existingSessionId && this.deps.sessions.has(existingSessionId)) {
             this.bySession.set(existingSessionId, { taskId, roundId })
             this.deps.sessions.updateTaskMeta?.(existingSessionId, {
               round: round.n,
@@ -3139,8 +3124,6 @@ export class TaskEngine implements TaskSessionHooks {
                 : againPrompt(task, round, where, promptOptions)
             return { kind: 'reuse', reusedId: existingSessionId, text }
           }
-          // sessionCreated records a replacement as soon as the session exists.
-          round.sessionId = null
           const step = stepOf(task.workflow, round.stepId)!
           const pool = effectiveAutoPool(task)
           if (pool !== null && round.by && (this.isAutoModeTask(task) || step.role !== undefined)) {
@@ -3237,8 +3220,7 @@ export class TaskEngine implements TaskSessionHooks {
           !task.circuitBreaker?.tripped &&
           !round.pausedByCircuitBreaker &&
           (round.state === 'starting' || round.state === 'queued') &&
-          this.roundOfSession(reusedId)?.round === round &&
-          !!ready?.()
+          this.roundOfSession(reusedId)?.round === round
         // What the turns ahead of a queued prompt change is not this round's, so its files are
         // recorded anew as the prompt leaves the queue.
         let recording = 0
@@ -5125,8 +5107,8 @@ export class TaskEngine implements TaskSessionHooks {
           },
           this.remoteCallTimeoutMs(),
         )
-        const data = inspect.ok ? (inspect.data as RemoteSessionInspect | null) : null
-        if (data && (await this.remoteStepFits(task, round, data))) {
+        if (inspect.ok && inspect.data) {
+          const data = inspect.data as RemoteSessionInspect
           baseLastTurnAt = data.summary.lastTurn?.endedAt ?? null
           reusedMissingTools = data.summary.missingBotTools
           // Another round of the session: what changed before it is not this one's.
@@ -5171,8 +5153,6 @@ export class TaskEngine implements TaskSessionHooks {
           })
           if (!sendPayload) return
           await this.pendingSaves.get(task.id)
-          // Recording paths or saving the launch may have taken a while.
-          if (!(await this.remoteStepFits(task, round, data))) throw this.stepModeError(round)
           const sendAns = await this.callRemote(
             {
               kind: 'send_session',
@@ -5203,8 +5183,6 @@ export class TaskEngine implements TaskSessionHooks {
           await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
           return
         } else {
-          // A previous request may already have arrived. Never repeat it under a new id.
-          if (again && (inspect.ok || inspect.code !== 'not_found')) throw this.stepModeError(round)
           sessionId = null
           again = null
           delete round.launch
@@ -5240,8 +5218,6 @@ export class TaskEngine implements TaskSessionHooks {
             return null
           }
           const step = stepOf(task.workflow, round.stepId)!
-          round.sessionId = null
-          delete round.pathsRecorded
           const { asked } = beginLaunch(round, again, null, null)
           this.save(task)
           const permission = await this.stepPermissionOf(
@@ -5772,16 +5748,6 @@ export class TaskEngine implements TaskSessionHooks {
     )
 
     if (reminderToSend) {
-      if (!(await this.remoteStepFits(ref.task, ref.round, inspect))) {
-        await this.locked(() => {
-          const { task, round } = ref
-          if (this.remoteRuntime.get(round.id)?.sendToken !== reminderToSend.sendToken) return
-          this.stick(round, 'start_failed', this.stepModeError(round).message)
-          this.save(task)
-          this.pump()
-        })
-        return
-      }
       await this.deliverRemoteRoundMessage(
         taskId,
         roundId,
@@ -8688,13 +8654,18 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   async update(taskId: string, change: TaskChange): Promise<TaskView> {
-    const view = await this.locked(() => this.updateUnlocked(taskId, change))
+    const { view, lower } = await this.locked(() => this.updateUnlocked(taskId, change))
+    const level = change.permissionMode
+    const apply = this.deps.sessions.lowerStepMode
+    if (level && apply && lower.length) {
+      await this.eachStep(taskId, lower, 'lower the mode of', (id) => apply(id, level))
+    }
     // yuyu: What went to the archive with it comes back with it.
     if (change.archived === false) await this.restoreSteps(taskId)
     return view
   }
 
-  private updateUnlocked(taskId: string, change: TaskChange): TaskView {
+  private updateUnlocked(taskId: string, change: TaskChange) {
     const task = this.task(taskId)
     if (change.title !== undefined && change.title.trim()) {
       task.title = cutText(change.title.trim(), 120)
@@ -8711,8 +8682,26 @@ export class TaskEngine implements TaskSessionHooks {
       task.unread = false
       delete task.manualUnread
     }
+    const lower: string[] = []
     if (change.permissionMode !== undefined) {
+      const before = normalizeStepPermissionPolicy(task.permission ?? null)?.level
       task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
+      if (
+        before &&
+        workflowPermissionRank(before) > workflowPermissionRank(change.permissionMode)
+      ) {
+        // Only the last local session for each step can be reused on send-back.
+        const pins = this.deps.library.pins(task.workflowId)
+        const seen = new Set<string>()
+        for (const { stepId, sessionId, hostId, state } of task.rounds.toReversed()) {
+          if (hostId || !sessionId || seen.has(stepId)) continue
+          seen.add(stepId)
+          const pin = task.pins[stepId]?.permissionMode
+          if (state === 'stopped' || (pin === undefined ? pins[stepId]?.permissionMode : pin))
+            continue
+          if (this.deps.sessions.has(sessionId)) lower.push(sessionId)
+        }
+      }
     }
     // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
     const touchUpdatedAt =
@@ -8726,7 +8715,7 @@ export class TaskEngine implements TaskSessionHooks {
         outcome: 'Task archived',
       })
     }
-    return this.view(task)
+    return { view: this.view(task), lower }
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -8944,35 +8933,6 @@ export class TaskEngine implements TaskSessionHooks {
     return latest ? { task: found.task, round: latest } : found
   }
 
-  private stepModeError(round: RoundRecord): HostError {
-    const agent = round.by?.agentId ?? round.stepId
-    return new HostError('restricted', t('session.startedModeFailed', { agent }))
-  }
-
-  private async remoteStepFits(
-    task: TaskRecord,
-    round: RoundRecord,
-    inspect: RemoteSessionInspect,
-  ): Promise<boolean> {
-    const agent = round.by?.agentId ?? task.first.agentId
-    const policy = await this.stepPermissionOf(task, round.stepId, agent, false)
-    return (
-      !policy ||
-      (inspect.summary.agentId === agent &&
-        stepSessionFits(agent, policy, inspect.mode?.id, inspect.workLevel))
-    )
-  }
-
-  private async prepareLocalStep(task: TaskRecord, round: RoundRecord, id: string) {
-    const original = task.permission
-    const agent = round.by?.agentId ?? task.first.agentId
-    const policy = await this.stepPermissionOf(task, round.stepId, agent)
-    if (!policy) return () => task.permission === original
-    if (!this.deps.sessions.has(id)) throw notFound(t('tasks.noStep'))
-    const ready = await this.deps.sessions.prepareStep?.(id, agent, policy)
-    return () => task.permission === original && !!ready?.()
-  }
-
   private async resumeLocalRound(
     taskId: string,
     roundId: string,
@@ -8980,21 +8940,7 @@ export class TaskEngine implements TaskSessionHooks {
     text: string,
   ): Promise<void> {
     try {
-      const found = this.roundOf(taskId, roundId)
-      if (!found) return
-      const ready = await this.prepareLocalStep(found.task, found.round, sessionId)
-      const current = () => this.roundOfSession(sessionId)?.round === found.round
-      const due = () =>
-        !this.closed &&
-        current() &&
-        (found.round.state === 'working' || found.round.state === 'picking') &&
-        ready()
-      const onDropped = () => {
-        void this.messageFailed(sessionId, this.stepModeError(found.round), current)
-      }
-      if (!due()) throw this.stepModeError(found.round)
-      const sent = await this.deps.sessions.send(sessionId, text, due, { onDropped })
-      if (sent === 'dropped') throw this.stepModeError(found.round)
+      await this.deps.sessions.send(sessionId, text)
     } catch (error) {
       await this.messageFailed(sessionId, error, () => {
         const found = this.roundOf(taskId, roundId)
@@ -9346,7 +9292,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async eachStep(
     taskId: string,
     sessionIds: readonly string[],
-    what: 'archive' | 'restore',
+    what: 'archive' | 'restore' | 'lower the mode of',
     run: (sessionId: string) => Promise<void>,
   ): Promise<string[]> {
     const results = await Promise.allSettled(sessionIds.map((id) => run(id)))

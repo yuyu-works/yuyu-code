@@ -527,7 +527,6 @@ export function narrowTaskPermissionPolicy(
     return {
       source: 'explicit',
       level: cap.level,
-      ...(base.source === 'explicit' && base.mode ? { agentId: base.agentId } : {}),
       ...(cap.readOnly ? { readOnly: true } : {}),
     }
   }
@@ -541,23 +540,19 @@ export function narrowTaskPermissionPolicy(
 export function normalizeStepPermissionPolicy(
   policy: TaskPermissionPolicy | null,
 ): TaskPermissionPolicy | null {
-  if (!policy || (!policy.mode && !policy.level)) return policy
-  const source = policy.agentId && harnessOf(policy.agentId)
-  let native: ModeRank | null = null
-  if (policy.mode) {
-    if (source && isRankedHarness(source)) native = permissionModeRank(source, policy.mode) ?? 1
-    else if (!source) native = 1
-    else if (isFullAccessMode(policy.mode, policy.agentId)) native = FULL_ACCESS_RANK
-  }
-  if (native === null && policy.level === null) return policy
+  if (!policy?.agentId || !policy.mode) return policy
+  const source = harnessOf(policy.agentId)
+  if (!isRankedHarness(source)) return policy
+  const native = permissionModeRank(source, policy.mode)
+  if (native === null) return policy
   const rank = Math.min(
-    native ?? FULL_ACCESS_RANK,
+    native,
     policy.level ? workflowPermissionRank(policy.level) : FULL_ACCESS_RANK,
     policy.ceiling ? workflowPermissionRank(policy.ceiling) : FULL_ACCESS_RANK,
     policy.readOnly ? 1 : FULL_ACCESS_RANK,
   ) as ModeRank
   const level = workflowPermissionForRank(rank)
-  if (native !== null && native > rank) {
+  if (native > rank) {
     const limited = { ...policy, level }
     delete limited.mode
     return limited
@@ -591,24 +586,13 @@ export function applyStepDefaultPermissionFallback(
 ): TaskPermissionPolicy | null {
   const policy = normalizeStepPermissionPolicy(saved)
   if (fallback === null || policy?.level != null) return policy
-  // OpenCode's default Build agent can be inherited without a user mode selection.
-  if (
-    policy?.source === 'inherited' &&
-    policy.agentId &&
-    harnessOf(policy.agentId) === 'opencode' &&
-    policy.mode === 'build' &&
-    !policy.readOnly &&
-    !policy.ceiling
-  ) {
-    return fallback
-  }
-  // A native choice without a portable rank can only fall back to an asking mode.
-  const level = policy?.mode || policy?.readOnly ? 'ask' : policy?.ceiling
-  if (!level) return fallback
-  return narrowTaskPermissionPolicy(fallback, {
-    level,
-    ...(policy?.readOnly ? { readOnly: true } : {}),
-  })
+  const cap =
+    policy?.ceiling !== undefined
+      ? { level: policy.ceiling, ...(policy.readOnly ? { readOnly: true } : {}) }
+      : policy?.readOnly === true
+        ? { level: 'ask' as const, readOnly: true }
+        : null
+  return cap !== null ? narrowTaskPermissionPolicy(fallback, cap) : fallback
 }
 
 /**
@@ -639,17 +623,16 @@ export function effectiveTaskPermissionLevel(input: {
   const harness = harnessOf(input.agentId)
   const effective = input.config ? effectiveModeOf(input.agentId, input.config) : null
   if (effective?.planning) return 'ask'
-  const policy = normalizeStepPermissionPolicy(input.policy ?? null)
-  if (policy?.readOnly || (policy?.mode && policy.level === null)) return 'ask'
+  if (input.policy?.readOnly) return 'ask'
   const baseLevel =
-    policy?.level ??
+    input.policy?.level ??
     (effective && isRankedHarness(harness)
       ? (() => {
           const rank = permissionModeRank(harness, effective.value)
           return rank !== null ? workflowPermissionForRank(rank) : null
         })()
       : null)
-  const ceiling = policy?.ceiling
+  const ceiling = input.policy?.ceiling
   if (baseLevel !== null) {
     if (
       ceiling !== undefined &&
