@@ -41,6 +41,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { ensureHostModelProviders, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentsOn, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { pendingHostWake, wakeOnDemandHost } from '@renderer/stores/hosts'
 import { isDelegatableAgentStatus } from './delegation'
 import { useAllMentionableHosts } from './host-mentions'
 import { TargetComputerPanelBody } from './model-assign-host-panel'
@@ -439,6 +440,8 @@ export function ModelAssignPopover({
 
   useEffect(() => {
     if (!open || effectiveTargetHostId === null) return
+    // The port opening refreshes agents and options after an explicit wake.
+    if (pendingHostWake(effectiveTargetHostId)) return
     if (!targetHostLoaded) void readHostAgents(effectiveTargetHostId)
     void readHostAgentOptions(effectiveTargetHostId)
     ensureHostModelProviders(effectiveTargetHostId)
@@ -822,6 +825,7 @@ export function ModelAssignPopover({
               }
               showActiveOnMount={activeFlyout?.trigger === 'keyboard'}
               onPick={(picked) => {
+                if (picked.status === 'standby') wakeOnDemandHost(picked.clientHostId)
                 setSelectedClientHostId(picked.clientHostId)
                 setModeByAgent({})
                 closeFlyoutPanel(activeFlyout?.trigger === 'keyboard')
