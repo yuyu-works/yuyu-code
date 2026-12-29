@@ -206,7 +206,7 @@ public actor RelayRegionService {
   }
 
   private var mainGrant: RelayToken? {
-    guard let relay, !relay.token.isEmpty, relay.deadline > now() else { return nil }
+    guard let relay, !relay.token.isEmpty else { return nil }
     return relay
   }
   private var exchanging: Task<RelayToken?, Never>?
@@ -801,7 +801,7 @@ public actor RelayRegionService {
     if let refused, refusedRelay { refuse(refused) }
     if let held = relayTokenInHand() {
       askFeatures()
-      if held.expiresAt.timeIntervalSince(now()) <= timing.renew { renewal() }
+      if grants.needsRenewal(main: main, now: now(), within: timing.renew) { renewal() }
       return held.token
     }
     // A node can outlive the main grant. Its dial needs no account round trip.
@@ -863,7 +863,13 @@ public actor RelayRegionService {
     let supportsRelayTokens =
       features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty || relay != nil)
     guard active, supportsRelayTokens else { return nil }
-    if let held = relayTokenInHand(), held.expiresAt.timeIntervalSince(now()) > timing.renew { return held.token }
+    if let held = relayTokenInHand() {
+      if !grants.needsRenewal(main: main, now: now(), within: timing.renew) { return held.token }
+      if held.hasValidity {
+        renewal()
+        return held.token
+      }
+    }
     DialToken.onRenewal?()
     return await renewRelayToken()?.token
   }
@@ -887,7 +893,9 @@ public actor RelayRegionService {
     exchanging?.cancel()
     let epoch = tokenEpoch
     let exchange = exchange
-    let revision = (owner?.grants ?? localGrants).revision
+    let cache = owner?.grants ?? localGrants
+    let revision = cache.revision
+    cache.startedRenewal()
     let task = Task { () -> RelayToken? in
       let fresh: RelayToken?
       do {
@@ -951,13 +959,11 @@ public actor RelayRegionService {
     guard hasRelayToken else {
       return endpoints.filter { !$0.sendsToken || verifiedRegion(origin: $0.origin)?.isSponsor != true }
     }
-    let at = now()
     var missing = false
     let usable = endpoints.compactMap { endpoint -> RelayEndpoint? in
       guard endpoint.sendsToken else { return endpoint }
       if endpoint.origin == (Relay.origin(of: main) ?? main) { return mainGrant == nil ? nil : endpoint }
-      guard let region = verifiedRegion(origin: endpoint.origin), let own = relay?.nodeTokens[region.id],
-        own.deadline > at
+      guard let region = verifiedRegion(origin: endpoint.origin), let own = relay?.nodeTokens[region.id]
       else {
         missing = true
         return nil
@@ -2526,7 +2532,7 @@ public actor RelayRegionService {
 
   /// Once per network, independent of how many host channels are open.
   public func networkChanged() {
-    if let relay, relay.expiresAt.timeIntervalSince(now()) <= timing.renew { renewal() }
+    if relay != nil, grants.needsRenewal(main: main, now: now(), within: timing.renew) { renewal() }
     clearFailures()
     guard !history.nodes.isEmpty else { return }
     retryOnReturn = true

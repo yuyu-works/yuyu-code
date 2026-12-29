@@ -36,14 +36,13 @@ final class RelayCredentials: Sendable {
     var binding: Binding?
     let main: String
     let received: Date
-    var uptime = ProcessInfo.processInfo.systemUptime
+    var receipt: RelayReceipt?
     var grant: RelayToken
     var lostMain = false
 
     /// The signed catalog still supplies the destination and pin at dial time.
     mutating func prune(at date: Date, refused: [Data: Date]) -> Bool {
-      guard date >= received.addingTimeInterval(-30),
-        grant.deadline.timeIntervalSince(received) <= RelayToken.maximumLife,
+      guard grant.deadline.timeIntervalSince(receipt?.server ?? received) <= RelayToken.maximumLife,
         grant.deadline >= grant.expiresAt, !grant.token.hasPrefix("kr2."),
         grant.token.isEmpty == lostMain,
         grant.token.utf8.count <= Relay.maxAccessToken, refused[fingerprint(grant.token)] == nil
@@ -51,8 +50,8 @@ final class RelayCredentials: Sendable {
       grant.nodeTokens = grant.nodeTokens.filter { id, node in
         RelayRegions.isRegionId(id) && node.token.utf8.count <= Relay.maxAccessToken
           && node.deadline > date && node.deadline >= node.expiresAt
-          && node.deadline.timeIntervalSince(received) <= RelayToken.maximumLife
-          && Relay.nodeOfToken(node.token) == id && refused[fingerprint(node.token)] == nil
+          && node.deadline.timeIntervalSince(receipt?.server ?? received) <= RelayToken.maximumLife
+          && RelayToken.ordinaryNode(node.token, id: id) && refused[fingerprint(node.token)] == nil
       }
       return (!lostMain && grant.deadline > date) || !grant.nodeTokens.isEmpty
     }
@@ -62,6 +61,7 @@ final class RelayCredentials: Sendable {
 
   private struct State {
     let vault: Vault?
+    let uptime: RelayUptime.Read
     var binding: Binding?
     var record: Record?
     var loaded = false
@@ -71,8 +71,7 @@ final class RelayCredentials: Sendable {
     var ended = false
     var revision = UUID()
     var rejected: [Data: Date] = [:]
-    var checked: Date?
-    var checkedAt: ContinuousClock.Instant?
+    var revalidatedBoot = false
 
     mutating func restore(_ data: Data?, from original: Binding) {
       loaded = true
@@ -83,7 +82,7 @@ final class RelayCredentials: Sendable {
         decoded.grant.nodeTokens.count <= RelayRegions.maxListed
       else { vault?.remove(); return }
       let count = decoded.grant.nodeTokens.count
-      guard decoded.prune(at: decoded.received, refused: rejected) else { vault?.remove(); return }
+      guard decoded.prune(at: decoded.receipt?.server ?? decoded.received, refused: rejected) else { vault?.remove(); return }
       decoded.binding = binding
       record = decoded
       if original != binding || count != decoded.grant.nodeTokens.count { save() }
@@ -105,31 +104,17 @@ final class RelayCredentials: Sendable {
       revision = UUID()
       loaded = true
       record = nil
-      checked = nil
-      checkedAt = nil
+      revalidatedBoot = false
       vault?.remove()
     }
 
-    /// Do not let a clock correction extend a grant. A large rollback requires a new exchange.
     mutating func current(main: String, now: Date) -> RelayToken? {
       guard var held = record, held.main == main else { return nil }
-      let instant = ContinuousClock.now
-      let elapsed = checkedAt.map { $0.duration(to: instant) } ?? .zero
-      let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-      // Across a relaunch on the same boot, uptime is a lower bound even if the wall clock moved.
-      let sinceReceipt = max(0, ProcessInfo.processInfo.systemUptime - held.uptime)
-      let floor = max(
-        (checked ?? held.received).addingTimeInterval(seconds), held.received.addingTimeInterval(sinceReceipt))
-      let date = max(now, floor)
-      guard now.timeIntervalSince(floor) >= -30 else {
-        reset()
-        return nil
-      }
-      checked = date
-      checkedAt = instant
+      let date = held.receipt?.date(at: now, tick: uptime()) ?? now
       let expired = !held.lostMain && date >= held.grant.deadline
       if expired || held.grant.nodeTokens.values.contains(where: { $0.deadline <= date }) {
         if expired {
+          if held.receipt == nil { held.grant.nodeTokens.removeAll() }
           held.lostMain = true
           held.grant.token = ""
         }
@@ -146,10 +131,10 @@ final class RelayCredentials: Sendable {
 
   private let readClock: @Sendable () -> ContinuousClock.Instant
 
-  init(vault: Vault? = nil, binding: Binding? = nil,
+  init(vault: Vault? = nil, binding: Binding? = nil, uptime: @escaping RelayUptime.Read = RelayUptime.read,
        readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
     self.readClock = readClock
-    state = Mutex(State(vault: vault, binding: binding))
+    state = Mutex(State(vault: vault, uptime: uptime, binding: binding))
     restoreIfNeeded()
   }
 
@@ -194,18 +179,33 @@ final class RelayCredentials: Sendable {
     return state.withLock { $0.current(main: main, now: now) }
   }
 
+  var tick: TimeInterval { state.withLock { $0.uptime().seconds } }
+
+  func needsRenewal(main: String, now: Date, within window: TimeInterval) -> Bool {
+    state.withLock { state in
+      guard let held = state.record, held.main == main else { return false }
+      let tick = state.uptime()
+      if let receipt = held.receipt, receipt.rebooted(tick), !state.revalidatedBoot { return true }
+      let date = held.receipt?.date(at: now, tick: tick) ?? now
+      return held.grant.expiresAt.timeIntervalSince(date) <= window
+    }
+  }
+
+  func startedRenewal() { state.withLock { $0.revalidatedBoot = true } }
+
   /// A result that predates a refusal, replacement or explicit reset cannot restore it.
   func accept(_ grant: RelayToken, main: String, now: Date, revision: UUID) {
     state.withLock { state in
       guard !state.ended, revision == state.revision else { return }
-      state.rejected = state.rejected.filter { $0.value > now }
-      var record = Record(binding: state.binding, main: main, received: now, grant: grant)
-      guard record.prune(at: now, refused: state.rejected) else { return }
+      let issued = grant.serverDate ?? now
+      let receipt = grant.hasValidity ? RelayReceipt(server: issued, wall: now, tick: state.uptime()) : nil
+      state.rejected = state.rejected.filter { $0.value > issued }
+      var record = Record(binding: state.binding, main: main, received: now, receipt: receipt, grant: grant)
+      guard record.prune(at: issued, refused: state.rejected) else { return }
       state.revision = UUID()
       state.loaded = true
       state.record = record
-      state.checked = now
-      state.checkedAt = .now
+      state.revalidatedBoot = false
       state.save()
     }
   }

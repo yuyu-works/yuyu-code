@@ -41,6 +41,7 @@ public final class AccountStore: Sendable {
   private let store: any SecretStore
   private let voiceStore: (any SecretStore)?
   private let defaults: @Sendable () -> UserDefaults
+  fileprivate let relayUptime: RelayUptime.Read
   /// What owns the item of a company server, so that a renewal never brings back what was removed. Nil for the
   /// official service.
   let session: CompanySession?
@@ -73,8 +74,10 @@ public final class AccountStore: Sendable {
     voiceStore: (any SecretStore)? = nil,
     defaults: @escaping @Sendable () -> UserDefaults = { .standard },
     scope: InstanceStorageScope?,
-    session: CompanySession?
+    session: CompanySession?,
+    relayUptime: @escaping RelayUptime.Read = RelayUptime.read
   ) {
+    self.relayUptime = relayUptime
     self.store = store
     self.voiceStore = voiceStore
     self.defaults = defaults
@@ -1414,7 +1417,7 @@ private final class AccountRefresh: Sendable {
         guard current == binding else { return RelayCredentials() }
         grants.clear(ending: true)
       }
-      let grants = RelayCredentials(vault: store.relayVault, binding: binding)
+      let grants = RelayCredentials(vault: store.relayVault, binding: binding, uptime: store.relayUptime)
       state.grants = grants
       return grants
     }

@@ -22,13 +22,21 @@ import Testing
     let calls = Mutex(0)
     let file = RegionVectors.file!
     var now: Date { clock.withLock { $0 } }
-    func advance(_ seconds: TimeInterval) { clock.withLock { $0 += seconds } }
+    let uptime = Mutex<TimeInterval>(50_000)
+    let boot = Mutex(UUID())
+    var readTick: RelayUptime.Read {
+      { [self] in RelayUptime(seconds: uptime.withLock { $0 }, boot: boot.withLock { $0 }) }
+    }
+    func advance(_ seconds: TimeInterval) {
+      clock.withLock { $0 += seconds }
+      uptime.withLock { $0 += seconds }
+    }
     var main: String { file.regions.main }
     var node: RelayEndpoint { RelayEndpoint(origin: file.regions.list.regions.first { $0.id == "hk-1" }!.url) }
 
     func account(_ storage: (any SecretStore)? = nil) -> YuyuAccount {
       YuyuAccount(
-        service: login.service, store: AccountStore(store: storage ?? secrets),
+        service: login.service, store: AccountStore(store: storage ?? secrets, scope: nil, session: nil, relayUptime: readTick),
         client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
     }
 
@@ -52,10 +60,10 @@ import Testing
     }
 
     func answer(
-      _ name: String, valid: JSONValue? = nil, nodeValid: JSONValue? = nil, rd: Bool = false
+      _ name: String, valid: JSONValue? = nil, nodeValid: JSONValue? = nil, rd: Bool = false, dated: Bool = false
     ) async throws -> RelayToken {
       let start = now
-      let ms = Int(start.timeIntervalSince1970 * 1000)
+      let ms = dated ? 1_763_200_000_000 : Int(start.timeIntervalSince1970 * 1000)
       let expiry = JSONValue.int(ms + 3_600_000)
       let body: JSONValue = [
         "token": .string(name), "expiresAt": expiry, "validUntil": valid ?? .int(ms + 43_200_000),
@@ -72,7 +80,8 @@ import Testing
         fetch: { request in
           (
             try JSONEncoder().encode(body),
-            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+              headerFields: dated ? ["Date": "Sat, 15 Nov 2025 09:46:40 GMT"] : nil)!
           )
         }, now: { start }
       ).relayToken("access", remoteDesktop: rd)
@@ -192,12 +201,86 @@ import Testing
     #expect(cache.current(main: f.main, now: f.now)?.token == "kr1.new")
   }
 
+  @Test(arguments: [-7200, -180, 180, 7200])
+  func clockOffsetNeverMovesTheServerDeadlines(offset: Int) async throws {
+    let f = Fixture()
+    f.clock.withLock { $0 += TimeInterval(offset) }
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    let short = JSONValue.int(1_763_203_600_000)
+    let grant = try await f.answer("kr1.server", nodeValid: short, dated: true)
+    cache.accept(grant, main: f.main, now: f.now, revision: cache.revision)
+    f.available.withLock { $0 = false }
+    let restored = try await f.restored()
+    let service = f.service(restored)
+    let saved = restored.pairingAccount.grants
+    #expect(await service.token(refused: nil) == grant.token)
+    #expect(f.calls.withLock { $0 } == 0)
+    f.advance(2999)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["hk-1"] != nil)
+    #expect(await service.token(refused: nil) == grant.token)
+    #expect(f.calls.withLock { $0 } == 0)
+    f.advance(1)
+    #expect(await service.token(refused: nil) == grant.token)
+    try await waitFor(within: .seconds(1)) { f.calls.withLock { $0 } == 1 }
+    f.advance(599)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["hk-1"] != nil)
+    f.advance(1)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["hk-1"] == nil)
+    #expect(await service.token(refused: nil) == grant.token)
+    f.advance(39_600)
+    #expect(await service.token(refused: nil) == nil)
+  }
+
+  @Test func relayClockSurvivesChangesToWallTimeAndSleep() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.available.withLock { $0 = false }
+    for change: TimeInterval in [-60, -7200, 86_400] {
+      f.clock.withLock { $0 += change }
+      #expect(await service.token(refused: nil) == "kr1.1")
+      #expect(f.calls.withLock { $0 } == 1)
+    }
+    f.uptime.withLock { $0 += 10_800 }
+    let reopened = try await f.restored()
+    let cached = try #require(reopened.pairingAccount.grants.current(main: f.main, now: f.now))
+    #expect(cached.nodeTokens["sh-1"] == nil)
+    #expect(cached.nodeTokens["hk-1"] != nil)
+    f.uptime.withLock { $0 += 32_400 }
+    #expect(reopened.pairingAccount.grants.current(main: f.main, now: f.now) == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func relayClockAfterRebootUsesTheWallDeltaAndAsksOnce(rollback: Bool) async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.available.withLock { $0 = false }
+    if rollback {
+      f.uptime.withLock { $0 = 10 }
+      f.clock.withLock { $0 -= 7200 }
+    } else {
+      f.boot.withLock { $0 = UUID() }
+      f.clock.withLock { $0 += 300 }
+    }
+    let restored = try await f.restored()
+    let next = f.service(restored)
+    #expect(await next.token(refused: nil) == "kr1.1")
+    try await waitFor(within: .seconds(1)) { f.calls.withLock { $0 } == 2 }
+    #expect(await next.token(refused: nil) == "kr1.1")
+    #expect(f.calls.withLock { $0 } == 2)
+    f.clock.withLock { $0 += 60_000 }
+    #expect(await next.token(refused: nil) == nil)
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
-    let service = f.service()
+    let service = f.service(await f.signedIn())
     try await f.loadList(service)
     #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
-    f.clock.withLock { $0 += 3700 }
+    f.advance(3700)
     f.blocked.shut()
     defer { f.blocked.open() }
     let reply = Mutex<String?>(nil)
@@ -233,10 +316,10 @@ import Testing
     #expect(await first.token(refused: nil) == "kr1.1")
     await first.setActive(false)
     f.available.withLock { $0 = false }
-    f.clock.withLock { $0 += 3700 }
+    f.advance(3700)
     let restarted = f.service(try await f.restored())
     #expect(await restarted.token(refused: nil) == "kr1.1")
-    f.clock.withLock { $0 += 43_200 - 3700 }
+    f.advance(43_200 - 3700)
     #expect(await restarted.token(refused: nil) == nil)
   }
 
@@ -246,7 +329,7 @@ import Testing
     let cache = original.pairingAccount.grants
     cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
     f.available.withLock { $0 = false }
-    f.clock.withLock { $0 += 3700 }
+    f.advance(3700)
     let service = f.service(try await f.restored())
     try await f.loadList(service)
     #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short"))
@@ -264,7 +347,7 @@ import Testing
     guard case .joined(let socket, _) = result else { Issue.record("The node is still authorized"); return }
     socket.close()
     #expect(relays.connects.first?.token == nodeToken("hk-1", "kr1.short"))
-    f.clock.withLock { $0 += 43_200 }
+    f.advance(43_200)
     #expect(await service.credential(for: f.node, offered: nil, owner: service.relayOwner) == nil)
   }
 
@@ -274,7 +357,7 @@ import Testing
     let cache = account.pairingAccount.grants
     cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
     let service = f.service(account)
-    f.clock.withLock { $0 += 3580 }
+    f.advance(3580)
     f.blocked.shut()
     defer { f.blocked.open() }
     let reply = Mutex<String?>(nil)
@@ -294,7 +377,7 @@ import Testing
     let cache = account.pairingAccount.grants
     cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
     let service = f.service(account)
-    f.clock.withLock { $0 += 3700 }
+    f.advance(3700)
     f.canExchange.withLock { $0 = false }
     let endpoint = RelayEndpoint(origin: f.main)
     #expect(await service.mainIfNeeded(for: [endpoint]) == "access")
@@ -309,6 +392,8 @@ import Testing
     let service = f.service(await f.signedIn())
     #expect(await service.token(refused: nil) == "kr1.1")
     f.available.withLock { $0 = false }
+    f.advance(43_200)
+    #expect(await service.token(refused: nil) == nil)
     f.clock.withLock { $0 -= 7200 }
     #expect(await service.token(refused: nil) == nil)
     f.clock.withLock { $0 += 7200 }
@@ -321,16 +406,17 @@ import Testing
     let f = Fixture()
     let cache = RelayCredentials(
       vault: .init(secrets: Unavailable(), item: "test"),
-      binding: .init(instance: f.login.service.instance, account: "a", refresh: "test"))
+      binding: .init(instance: f.login.service.instance, account: "a", refresh: "test"), uptime: f.readTick)
     #expect(cache.current(main: f.main, now: f.now) == nil)
     let first = try await f.answer("kr1.first")
     cache.accept(first, main: f.main, now: f.now, revision: cache.revision)
-    let held = try #require(cache.current(main: f.main, now: f.now + 3700))
+    f.advance(3700)
+    let held = try #require(cache.current(main: f.main, now: f.now))
     #expect(held.token == first.token)
     #expect(held.nodeTokens["sh-1"] == nil)
     #expect(held.nodeTokens["hk-1"] != nil)
     cache.clear()
-    #expect(cache.current(main: f.main, now: f.now + 3700) == nil)
+    #expect(cache.current(main: f.main, now: f.now) == nil)
   }
 
   @Test func discoveryRemembersANodeRefusalEvenWhenTheMainRelayAnswers() async throws {
@@ -364,7 +450,7 @@ import Testing
     let service = f.service(account)
     #expect(await service.token(refused: nil) == "kr1.1")
     #expect(f.secrets.secrets.withLock { $0.keys.contains("kettu-account.relay-v1") })
-    f.clock.withLock { $0 += 3100 }
+    f.advance(3100)
     f.blocked.shut()
     defer { f.blocked.open() }
     #expect(await service.token(refused: nil) == "kr1.1")
@@ -385,7 +471,7 @@ import Testing
     let account = await f.signedIn()
     let service = f.service(account)
     #expect(await service.token(refused: nil) == "kr1.1")
-    f.clock.withLock { $0 += 3100 }
+    f.advance(3100)
     f.blocked.shut()
     defer { f.blocked.open() }
     #expect(await service.token(refused: nil) == "kr1.1")
@@ -478,11 +564,11 @@ import Testing
 
   @Test func aRefusalCannotReviveTheLastNodeOrDeleteItsReplacement() async throws {
     let f = Fixture()
-    let cache = RelayCredentials()
+    let cache = RelayCredentials(uptime: f.readTick)
     let short = try await f.answer("kr1.first", valid: .null)
     cache.accept(short, main: f.main, now: f.now, revision: cache.revision)
     let renewal = cache.revision
-    f.clock.withLock { $0 += 3601 }
+    f.advance(3601)
     let nodes = try #require(cache.current(main: f.main, now: f.now))
     #expect(nodes.token.isEmpty)
     #expect(nodes.nodeTokens["hk-1"] != nil)
@@ -500,10 +586,10 @@ import Testing
 
   @Test func naturalExpiryDuringRenewalStillAdmitsTheNewAnswer() async throws {
     let f = Fixture()
-    let cache = RelayCredentials()
+    let cache = RelayCredentials(uptime: f.readTick)
     cache.accept(try await f.answer("kr1.first"), main: f.main, now: f.now, revision: cache.revision)
     let revision = cache.revision
-    f.clock.withLock { $0 += 43_200 }
+    f.advance(43_200)
     #expect(cache.current(main: f.main, now: f.now) == nil)
     let fresh = try await f.answer("kr1.second")
     cache.accept(fresh, main: f.main, now: f.now, revision: revision)
@@ -515,7 +601,7 @@ import Testing
     await #expect(throws: AccountServiceError.self) { try await f.answer(nodeToken("hk-1")) }
     var answer = try await f.answer("kr1.first")
     answer.nodeTokens["hk-1"] = answer.nodeTokens["sh-1"]
-    let cache = RelayCredentials()
+    let cache = RelayCredentials(uptime: f.readTick)
     cache.accept(answer, main: f.main, now: f.now, revision: cache.revision)
     let held = try #require(cache.current(main: f.main, now: f.now))
     #expect(held.nodeTokens["hk-1"] == nil)
