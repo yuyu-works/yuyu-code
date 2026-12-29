@@ -9,7 +9,7 @@ import {
 } from '@shared/artifact-comment-send'
 import type { CommentThread } from '@shared/artifact-comments'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
-import { stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
+import { stagedChoices, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
 import { host } from '@renderer/lib/host'
 import { hasArtifactRecordNow } from './artifact-host'
 import { anchorLabel, commentsPrompt } from './anchors'
@@ -71,7 +71,7 @@ export function canBindCommentBatch(artifactId: string, target: string): boolean
   return (
     target !== NEW_SESSION &&
     hasArtifactRecordNow(artifactId, 'commentBatches') &&
-    stagedSwitchTarget(target) === null
+    stagedSwitchTarget(target, stagedChoices(target)) === null
   )
 }
 
