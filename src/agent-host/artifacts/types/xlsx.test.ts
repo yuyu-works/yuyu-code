@@ -1,7 +1,8 @@
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
-import { parseWorkbook, workbookText, type Workbook } from '@shared/artifact-sheet'
+import { parseWorkbook, SHEET_LIMITS, workbookText, type Workbook } from '@shared/artifact-sheet'
+import { sheetCsv } from '@shared/sheet-csv'
 import { workbookXlsx, xlsxWorkbook } from './xlsx'
 
 /** The workbook as Excel would hold it, read back from the exported file. */
@@ -417,5 +418,114 @@ describe('what xlsxWorkbook says it left out', () => {
       ],
     })
     expect((await xlsxWorkbook(written)).lost).toEqual([])
+  })
+
+  it('preserves 256-char multi-select filter values across CSV export and XLSX write-back', async () => {
+    const long256 = 'a'.repeat(256)
+    const read = await made(
+      (_, sheet) => {
+        sheet.getCell('A1').value = 'Code'
+        sheet.getCell('A2').value = long256
+        sheet.getCell('A3').value = '12'
+        sheet.getCell('A4').value = 'other'
+        sheet.getRow(4).hidden = true
+      },
+      {
+        'xl/worksheets/sheet1.xml': (xml) =>
+          xml.replace(
+            '</sheetData>',
+            `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long256}"/></filters></filterColumn></autoFilter>`,
+          ),
+      },
+    )
+    expect(read.lost).toEqual([])
+    expect(read.book.sheets[0]!.filter).toEqual({
+      range: 'A1:A4',
+      columns: { A: { values: ['12', long256] } },
+    })
+    const saved = parseWorkbook(workbookText(read.book))
+    if ('problems' in saved) throw new Error(saved.problems.join(' '))
+    const edited = saved.book
+    edited.sheets[0]!.cells.D1 = 'edit'
+    expect(sheetCsv(edited, edited.sheets[0]!)).toBe(`Code,,,edit\r\n${long256},,,\r\n12,,,\r\n`)
+
+    const written = await workbookXlsx('Test', edited)
+    const xml = await (
+      await JSZip.loadAsync(written)
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(xml).toContain(
+      `<autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long256}"/></filters></filterColumn></autoFilter>`,
+    )
+    expect(xml).not.toMatch(/<row r="2"[^>]*hidden="1"/)
+    expect(xml).not.toMatch(/<row r="3"[^>]*hidden="1"/)
+    expect(xml).toMatch(/<row r="4"[^>]*hidden="1"/)
+    const reopened = await xlsxWorkbook(written)
+    expect(reopened.lost).toEqual([])
+    expect(reopened.book.sheets[0]!.filter).toEqual(read.book.sheets[0]!.filter)
+  })
+
+  it('reports filter loss and avoids re-hiding visible rows when filter criteria exceed supported limits', async () => {
+    const overLimit = 'a'.repeat(SHEET_LIMITS.filterValue + 1)
+    const overLong = await made(
+      (_, sheet) => {
+        sheet.getCell('A1').value = 'Code'
+        sheet.getCell('A2').value = 'matched-long'
+        sheet.getCell('A3').value = '12'
+        sheet.getCell('A4').value = 'hidden-row'
+        sheet.getRow(4).hidden = true
+      },
+      {
+        'xl/worksheets/sheet1.xml': (xml) =>
+          xml.replace(
+            '</sheetData>',
+            `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${overLimit}"/></filters></filterColumn></autoFilter>`,
+          ),
+      },
+    )
+    expect(overLong.lost).toEqual([{ kind: 'filters', count: 1 }])
+    expect(overLong.book.sheets[0]!.filter).toEqual({ range: 'A1:A4' })
+    expect(sheetCsv(overLong.book, overLong.book.sheets[0]!)).toBe('Code\r\nmatched-long\r\n12\r\n')
+    const overLongXml = await (
+      await JSZip.loadAsync(await workbookXlsx('Test', overLong.book))
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(overLongXml).not.toMatch(/<row r="2"[^>]*hidden="1"/)
+    expect(overLongXml).not.toMatch(/<row r="3"[^>]*hidden="1"/)
+    expect(overLongXml).toMatch(/<row r="4"[^>]*hidden="1"/)
+
+    // Excess filter count (> filterValues), mixed dateGroupItem, and partially over-limit customFilters
+    // must each report filter loss and drop that column criterion whole instead of truncating it.
+    const manyFilters = Array.from(
+      { length: SHEET_LIMITS.filterValues + 1 },
+      (_, i) => `<filter val="v${i}"/>`,
+    ).join('')
+    for (const columnXml of [
+      `<filters>${manyFilters}</filters>`,
+      '<filters><filter val="12"/><dateGroupItem year="2026" dateTimeGrouping="year"/></filters>',
+      `<customFilters><customFilter operator="equal" val="12"/><customFilter operator="equal" val="${overLimit}"/></customFilters>`,
+    ]) {
+      const read = await made(
+        (_, sheet) => {
+          sheet.getCell('A1').value = 'Code'
+          sheet.getCell('A2').value = 'kept-row'
+          sheet.getCell('A3').value = '12'
+        },
+        {
+          'xl/worksheets/sheet1.xml': (xml) =>
+            xml.replace(
+              '</sheetData>',
+              `</sheetData><autoFilter ref="A1:A3"><filterColumn colId="0">${columnXml}</filterColumn></autoFilter>`,
+            ),
+        },
+      )
+      expect(read.lost, columnXml.slice(0, 60)).toEqual([{ kind: 'filters', count: 1 }])
+      expect(read.book.sheets[0]!.filter, columnXml.slice(0, 60)).toEqual({ range: 'A1:A3' })
+      expect(sheetCsv(read.book, read.book.sheets[0]!), columnXml.slice(0, 60)).toBe(
+        'Code\r\nkept-row\r\n12\r\n',
+      )
+    }
   })
 })
