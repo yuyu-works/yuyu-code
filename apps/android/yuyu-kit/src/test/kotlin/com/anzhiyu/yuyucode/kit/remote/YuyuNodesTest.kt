@@ -291,6 +291,35 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `an owner relay denying the upgrade still answered without an account credential`() = runBlocking {
+        val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+        for (status in listOf(401, 403)) {
+            val attempted = mutableListOf<RelayAttempt>()
+            val sent = mutableListOf<String>()
+            var lookups = 0
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, allowed = { false }, isSignedIn = { false },
+                token = { lookups++; "access" },
+                open = { _, _ ->
+                    object : RelaySocket by RefusingSocket(4401, sent) {
+                        override suspend fun open() {
+                            throw RelaySocketClosedException(null, httpStatus = status)
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(own) to RelayRoutingMode.AUTO },
+                attempted = { _, attempt, _ -> attempted.add(attempt) },
+            )
+            assertEquals(RelayDialResult.Unreachable, outcome.result)
+            assertEquals(listOf(RelayAttempt.ANSWERED), attempted)
+            assertTrue(sent.isEmpty())
+            assertEquals(0, lookups)
+        }
+    }
+
+    @Test
     fun `an HTTP rejection of the upgrade cannot reject an unsent relay credential`() = withCloud { cloud ->
         val service = cloud.service
         service.setForeground(false)
