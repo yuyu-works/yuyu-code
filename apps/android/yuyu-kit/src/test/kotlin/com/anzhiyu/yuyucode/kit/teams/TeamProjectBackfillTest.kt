@@ -268,6 +268,23 @@ class TeamProjectBackfillTest {
     }
 
     @Test
+    fun aDeliveryLimitLeavesTheProjectReadableDuringManualRefresh() = runTest {
+        replace()
+        val destination = "/projects/${project.id}/envelopes"
+        world.instead = { path -> if (path.endsWith(destination)) TeamWorld.tooMany(90) else null }
+        repeat(2) {
+            holder.app.refresh()
+            assertEquals("Shared", holder.view(team).projects.single { it.id == project.id }.name)
+        }
+        assertEquals(1, world.asked.count { it.endsWith(destination) })
+        assertTrue(team.handedOver.isEmpty())
+        world.now += 90_000
+        world.instead = { null }
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
     fun aRateLimitOnTheFinalReadDefersTheWriteForTheRequestedTime() = runTest {
         replace()
         var reads = 0
