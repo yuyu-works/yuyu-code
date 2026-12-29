@@ -47,7 +47,6 @@ import {
   type ComputerLiveBinding,
   type FromComputerLive,
 } from '@shared/remote/computer-live-port'
-import { isDirectStatus } from '@shared/remote/address'
 import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
@@ -108,7 +107,6 @@ import type {
   UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
-import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
 import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
@@ -118,6 +116,7 @@ import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
 import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
 import { deriveDeviceId, OutboundDevice, type DeviceKeyResult } from './remote-device-key'
+import { isRemoteHostStatus } from './remote-host-status'
 import { UtilityHost } from './utility-host'
 
 const log = createLogger('remote-host')
@@ -125,7 +124,6 @@ const log = createLogger('remote-host')
 /** The web client's build, beside main's bundle in out/. */
 const WEB_ROOT = join(__dirname, '../web')
 
-const MAX_DEVICES = 1000
 const MAX_HOSTS = 100
 const MAX_ACTIVITY = 500
 /** How long a request to the remote host may take before it answers with nothing. */
@@ -313,46 +311,6 @@ export type RemoteHostState = 'off' | 'starting' | 'on' | 'failed'
 const folded = (host: HostStatus): boolean =>
   host.connection.state === 'stopped' && host.connection.reason === 'other_account'
 
-function isStatus(value: unknown): value is RemoteHostStatus {
-  if (typeof value !== 'object' || value === null) return false
-  const {
-    publicKey,
-    plainTextKey,
-    devices,
-    online,
-    refused,
-    direct,
-    relays,
-    officialRelays,
-    communityRelays,
-    availableRelays,
-  } = value as Record<string, unknown>
-  return (
-    parseRelayStatuses(relays) !== null &&
-    (officialRelays === undefined || parseRelayStatuses(officialRelays) !== null) &&
-    (communityRelays === undefined || parseRelayStatuses(communityRelays) !== null) &&
-    (availableRelays === undefined || parseRelayRegionStatuses(availableRelays) !== null) &&
-    typeof publicKey === 'string' &&
-    typeof plainTextKey === 'boolean' &&
-    Array.isArray(devices) &&
-    devices.length <= MAX_DEVICES &&
-    devices.every(
-      (device: unknown) =>
-        typeof device === 'object' &&
-        device !== null &&
-        typeof (device as { id?: unknown }).id === 'string' &&
-        typeof (device as { name?: unknown }).name === 'string',
-    ) &&
-    Array.isArray(online) &&
-    online.length <= MAX_DEVICES &&
-    online.every((id) => typeof id === 'string') &&
-    typeof refused === 'number' &&
-    Number.isSafeInteger(refused) &&
-    refused >= 0 &&
-    isDirectStatus(direct)
-  )
-}
-
 /** What a file transfer is started with. */
 type FileTransferStart = Omit<
   Extract<MainToRemoteHost, { type: 'remote-host:file-transfer-start' }>,
@@ -414,7 +372,7 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private hostsRead = false
   private known = false
-  private hostsReadFailed = false
+  private readHostsFailed = false
   private hostList: HostStatus[] | null = null
   /** The hosts the user disconnected, told to the process when it starts again. */
   private disconnectedHosts: string[] = []
@@ -594,7 +552,11 @@ export class RemoteHost {
    */
   get hosts(): HostStatus[] | null {
     if (this.hostList) return this.hostList.filter((host) => !folded(host))
-    return this.host || this.known || !this.hostsRead || this.hostsReadFailed ? null : []
+    return this.host || this.known || !this.hostsRead || this.readHostsFailed ? null : []
+  }
+
+  get hostsReadFailed(): boolean {
+    return this.readHostsFailed && this.hostList === null
   }
 
   /** Every known host, folded ones included, as the remote host last reported them. */
@@ -1302,9 +1264,11 @@ export class RemoteHost {
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
   resume(options?: { retry?: boolean }): void {
-    this.host?.post(
-      options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
-    )
+    if (options?.retry && this.readHostsFailed) {
+      this.launchRead = null
+      this.scheduleReconcile()
+    }
+    this.host?.post({ type: 'remote-host:resume', ...(options?.retry ? { retry: true } : {}) })
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */
@@ -1858,16 +1822,17 @@ export class RemoteHost {
   private async apply(): Promise<void> {
     if (this.quitting) return
     const firstRead = this.launchRead === null
+    const prevReadFailed = this.readHostsFailed
     this.launchRead ??= this.deps
       .hostsKnown()
       .then((known) => {
         this.known ||= known
         this.hostsRead = true
-        this.hostsReadFailed = false
+        this.readHostsFailed = false
       })
       .catch(() => {
         this.hostsRead = true
-        this.hostsReadFailed = true
+        this.readHostsFailed = true
       })
     await this.launchRead
     // A key that would not decrypt is remote access's failure, which ends with the setting.
@@ -1876,7 +1841,7 @@ export class RemoteHost {
     if (this.enabled) await this.releaseDevices()
     if (!this.enabled && !this.known && !this.pairingHosts) {
       await this.end('remote_off')
-      if (firstRead && !this.hostsReadFailed) this.deps.hostsChanged?.()
+      if (firstRead || prevReadFailed !== this.readHostsFailed) this.deps.hostsChanged?.()
     } else if (!this.host) await this.begin()
     else if (this.enabled && !this.serving) await this.startServing()
     else if (!this.enabled && this.serving) await this.stopServing()
@@ -2633,7 +2598,7 @@ export class RemoteHost {
         }
         break
       case 'remote-host:status':
-        if (this.host === host && this.serving && isStatus(message.status)) {
+        if (this.host === host && this.serving && isRemoteHostStatus(message.status)) {
           const prevKey = this.ownKey
           if (!this.latest && this.expiry) this.attention(this.expiry)
           if (!this.latest && this.onlineExpiry) host.post(this.onlineExpiry)
@@ -2672,7 +2637,7 @@ export class RemoteHost {
         const forgotten = this.known && !known
         this.known = known
         this.hostsRead = true
-        this.hostsReadFailed = false
+        this.readHostsFailed = false
         this.deps.hostsChanged?.()
         if (forgotten) this.scheduleReconcile()
         break

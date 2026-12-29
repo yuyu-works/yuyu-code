@@ -18548,6 +18548,93 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps the Bot chat the user picked while New session waits for bots.newChat or bots.sendChat', async () => {
+        const page = await openBotPage()
+        const view = await import('./view')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { startNewSessionBotChat } =
+          await import('@renderer/features/session/new-session/send-bot-chat')
+
+        // 1. User switches to the same Bot and picks SIDE while bots.newChat is still in flight.
+        view.openNewSession('/repo', 'codex')
+        view.chooseNewSessionBot(BOT_KEY)
+        const paneId = view.newSessionAt()
+        const draftKey = drafts.newSessionDraftId({ botId: BOT_KEY })
+        drafts.writeDraft(draftKey, 'First prompt')
+        drafts.flushDraft(draftKey)
+
+        const made1 = deferred<{ chatId: string; bot: BotView }>()
+        const sent1 = deferred<{ sessionId: string; bot: BotView }>()
+        hostAtMock.mockReturnValueOnce(made1.promise).mockReturnValueOnce(sent1.promise)
+        const sending1 = startNewSessionBotChat({ botId: BOT_KEY, draftKey, paneId })
+
+        view.openBot(BOT_KEY)
+        page.bots().showChat(BOT_KEY, SIDE.id)
+
+        made1.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+        await vi.waitFor(() =>
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK.id }),
+          ),
+        )
+        expect(page.shown().id).toBe(SIDE.id)
+
+        const started1 = {
+          ...BLANK,
+          sessionId: 'sess-new-1',
+          title: 'First prompt',
+          updatedAt: 6_000,
+        }
+        sent1.resolve({ sessionId: started1.sessionId, bot: botAt(6_000, [MAIN, SIDE, started1]) })
+        await sending1
+        expect(page.shown().id).toBe(SIDE.id)
+        expect(view.useViewStore.getState().main).toEqual({ kind: 'bot', botId: BOT_KEY })
+
+        // 2. User stays on New session until bots.newChat returns, then picks SIDE while bots.sendChat is in flight.
+        const BLANK2 = chat('blank-2', { createdAt: 7_000, updatedAt: 7_000 })
+        view.openNewSession('/repo', 'codex')
+        view.chooseNewSessionBot(BOT_KEY)
+        const paneId2 = view.newSessionAt()
+        const draftKey2 = drafts.newSessionDraftId({ botId: BOT_KEY })
+        drafts.writeDraft(draftKey2, 'Second prompt')
+        drafts.flushDraft(draftKey2)
+
+        const made2 = deferred<{ chatId: string; bot: BotView }>()
+        const sent2 = deferred<{ sessionId: string; bot: BotView }>()
+        hostAtMock.mockReturnValueOnce(made2.promise).mockReturnValueOnce(sent2.promise)
+        const sending2 = startNewSessionBotChat({
+          botId: BOT_KEY,
+          draftKey: draftKey2,
+          paneId: paneId2,
+        })
+
+        made2.resolve({ chatId: BLANK2.id, bot: botAt(7_000, [MAIN, SIDE, started1, BLANK2]) })
+        await vi.waitFor(() =>
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK2.id }),
+          ),
+        )
+        expect(page.shown().id).toBe(BLANK2.id)
+
+        page.bots().showChat(BOT_KEY, SIDE.id)
+        const started2 = {
+          ...BLANK2,
+          sessionId: 'sess-new-2',
+          title: 'Second prompt',
+          updatedAt: 8_000,
+        }
+        sent2.resolve({
+          sessionId: started2.sessionId,
+          bot: botAt(8_000, [MAIN, SIDE, started1, started2]),
+        })
+        await sending2
+        expect(page.shown().id).toBe(SIDE.id)
+      })
+
       describe('while a new chat is on its way', () => {
         const OVERVIEW = { kind: 'overview' }
         const BOT_PAGE = { kind: 'bot', botId: BOT_KEY }
@@ -20724,13 +20811,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useBotCommandsStore.getState().byKey[remoteKey]).toBeUndefined()
       expect(useBotCommandsStore.getState().byKey[localKey]?.commands).toEqual(localAgentCommands)
 
-      // Older hosts that reject bots.listCommands settle loaded=true, loading=false without throwing.
+      // Older hosts or failed bots.listCommands settle loaded=false, loading=false without throwing.
       hostAtMock.mockRejectedValueOnce(new Error('Unknown method: bots.listCommands'))
       await loadBotCommands(REMOTE_HOST, REMOTE_BOT_KEY, 'codex', null)
       const fallbackKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'codex')
       expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
         commands: [],
-        loaded: true,
+        loaded: false,
         loading: false,
       })
     })

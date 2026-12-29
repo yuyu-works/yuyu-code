@@ -951,7 +951,7 @@
     "places": "Projects and computers",
     "ssh": "SSH servers",
     "sshNote": "Only servers Kettu holds are listed.",
-    "footNote": "Add entries and webhooks in its Settings › Triggers & Collab once it is created",
+    "footNote": "Add channels and webhooks in its Settings › Channels and Webhooks once it is created",
     "cancel": "Cancel",
     "create": "Create",
     "createdToast": "Created “{{name}}”",

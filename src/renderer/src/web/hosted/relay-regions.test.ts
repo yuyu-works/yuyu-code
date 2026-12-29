@@ -21,6 +21,11 @@ vi.mock(import('@shared/yuyu/features'), async (original) => ({
   PRO_RELAY: true,
 }))
 
+vi.mock(import('../storage'), async (original) => ({
+  ...(await original()),
+  run: vi.fn(async () => null),
+}))
+
 const MAIN = vectors.regions.main
 const HK = 'https://hk-1.relay.kettu.sh'
 const SH_PINNED = 'https://203.0.113.7:7443'
@@ -1193,6 +1198,189 @@ describe('HostedRelay signed sponsor pools and Pro ranking', () => {
       const free = speeds(false)
       expect(free).toHaveLength(cold ? Math.min(3, nodes.length) : nodes.length)
       expect(speeds(true).filter((ms, n) => ms - free[n]! > 30)).toEqual([])
+    }
+  })
+
+  it('re-probes failed relay within 10m while visible and keeps hourly /v1 cadence', async () => {
+    vi.useFakeTimers()
+    const visibilityState: 'visible' | 'hidden' = 'visible'
+    vi.stubGlobal('document', {
+      get visibilityState() {
+        return visibilityState
+      },
+      addEventListener: () => {},
+    })
+    let relay: HostedRelay | null = null
+    try {
+      const pinged: string[] = []
+      let v1Calls = 0
+      let failHk = true
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const { origin, pathname } = new URL(String(input))
+        if (pathname === '/v1') {
+          v1Calls += 1
+          return new Response(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              regions: [],
+              features: ['regions', 'relay-tokens'],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (pathname === '/v1/regions') {
+          return new Response(JSON.stringify(vectors.regions.signed), {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"42"' },
+          })
+        }
+        if (pathname === '/v1/ping') {
+          pinged.push(origin)
+          if (origin === HK && failHk) return new Response(null, { status: 503 })
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === '/api/v1/relay/token') {
+          return new Response(
+            JSON.stringify({ token: 'relay-token', expiresAt: Date.now() + 3_600_000 }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 404 })
+      }) as unknown as typeof fetch
+
+      const account = {
+        accountId: 'acct-1',
+        accessToken: async () => 'access-1',
+      } as unknown as HostedAccount
+      relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      await relay.start()
+      await relay.refreshSpeeds()
+
+      expect(relay.times.failed({ url: HK })).toBe(true)
+      expect(relay.times.rtt({ url: HK })).toBeNull()
+      expect(v1Calls).toBe(1)
+
+      failHk = false
+      pinged.length = 0
+
+      // Failed region is re-probed once within 10m (warmup + RTT) without re-probing healthy nodes.
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(pinged).toEqual([HK, HK])
+      expect(relay.times.rtt({ url: HK })).not.toBeNull()
+      expect(v1Calls).toBe(1)
+
+      // No extra pings or GET /v1 requests occur before the 60-minute baseline tick.
+      pinged.length = 0
+      await vi.advanceTimersByTimeAsync(49 * 60_000)
+      expect(pinged).toEqual([])
+      expect(v1Calls).toBe(1)
+
+      // Reaching 60 minutes runs only the baseline hourly GET /v1 cadence.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(v1Calls).toBeGreaterThanOrEqual(2)
+      expect(v1Calls).toBeLessThanOrEqual(3)
+    } finally {
+      relay?.source.stop()
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('sends no extra probes or /v1 requests while hidden or signed out', async () => {
+    vi.useFakeTimers()
+    let visibilityState: 'visible' | 'hidden' = 'visible'
+    vi.stubGlobal('document', {
+      get visibilityState() {
+        return visibilityState
+      },
+      addEventListener: () => {},
+    })
+    let relay: HostedRelay | null = null
+    try {
+      const pinged: string[] = []
+      let v1Calls = 0
+      let tokenCalls = 0
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const { origin, pathname } = new URL(String(input))
+        if (pathname === '/v1') {
+          v1Calls += 1
+          return new Response(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              regions: [],
+              features: ['regions', 'relay-tokens'],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        if (pathname === '/v1/regions') {
+          return new Response(JSON.stringify(vectors.regions.signed), {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag: '"42"' },
+          })
+        }
+        if (pathname === '/v1/ping') {
+          pinged.push(origin)
+          if (origin === HK) return new Response(null, { status: 503 })
+          return new Response(null, { status: 204 })
+        }
+        if (pathname === '/api/v1/relay/token') {
+          tokenCalls += 1
+          return new Response(
+            JSON.stringify({ token: 'relay-token', expiresAt: Date.now() + 3_600_000 }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(null, { status: 404 })
+      }) as unknown as typeof fetch
+
+      let accountId: string | null = 'acct-1'
+      const statusListeners: Array<(status: { state: 'signed-out' }) => void> = []
+      const account = {
+        get accountId() {
+          return accountId
+        },
+        accessToken: async () => (accountId ? 'access-1' : null),
+        onChanged: (listener: (status: { state: 'signed-out' }) => void) => {
+          statusListeners.push(listener)
+          return () => {
+            const idx = statusListeners.indexOf(listener)
+            if (idx !== -1) statusListeners.splice(idx, 1)
+          }
+        },
+      } as unknown as HostedAccount
+
+      relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      await relay.start()
+      await relay.refreshSpeeds()
+      expect(relay.times.failed({ url: HK })).toBe(true)
+
+      // Background tab: 10-minute intervals send zero probes, GET /v1, or token calls.
+      visibilityState = 'hidden'
+      pinged.length = 0
+      v1Calls = 0
+      tokenCalls = 0
+      await vi.advanceTimersByTimeAsync(25 * 60_000)
+      expect(pinged).toEqual([])
+      expect(v1Calls).toBe(0)
+      expect(tokenCalls).toBe(0)
+
+      // Signed out while visible: 10-minute intervals still send zero extra calls.
+      visibilityState = 'visible'
+      accountId = null
+      for (const listener of statusListeners) listener({ state: 'signed-out' })
+      await vi.advanceTimersByTimeAsync(25 * 60_000)
+      expect(pinged).toEqual([])
+      expect(v1Calls).toBe(0)
+      expect(tokenCalls).toBe(0)
+    } finally {
+      relay?.source.stop()
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
     }
   })
 })
