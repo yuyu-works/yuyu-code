@@ -480,7 +480,11 @@ describe('a workflow that ended', () => {
     const h = await conversation()
     const slow = Promise.withResolvers<{ lastReply: string }>()
     const view = ended(h.id, 'Audit finished', 10, true)
-    const host = hostOf(h, () => view, () => slow.promise)
+    const host = hostOf(
+      h,
+      () => view,
+      () => slow.promise,
+    )
     const delivery = returnWorkflow(host, view, false)
     try {
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -503,7 +507,11 @@ describe('a workflow that ended', () => {
     const h = await conversation()
     const slow = Promise.withResolvers<{ lastReply: string }>()
     const view = ended(h.id, '', 10, true)
-    const host = hostOf(h, () => view, () => slow.promise)
+    const host = hostOf(
+      h,
+      () => view,
+      () => slow.promise,
+    )
     const delivery = returnWorkflow(host, view, false)
     await new Promise<void>((resolve) => setImmediate(resolve))
     const cards = await h.cards()
