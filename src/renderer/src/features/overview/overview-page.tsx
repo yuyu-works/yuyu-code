@@ -32,6 +32,7 @@ import { useInboxSenders } from '@renderer/features/inbox/senders-model'
 import { useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
+import { HostCardSlot } from '@renderer/features/slots/card-slot'
 import { archivePickedWithUndo } from '@renderer/features/sidebar/archive-with-undo'
 import { DeleteSessionDialog } from '@renderer/features/sidebar/session-menu'
 import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
@@ -617,6 +618,11 @@ export default function OverviewPage() {
                     )}
                   </>
                 )}
+                <HostCardSlot
+                  slot="overview.card"
+                  hosts={model.shownHostIds}
+                  card="mt-3 rounded-xl bg-(--ov-fill)"
+                />
               </div>
             </div>
           )}

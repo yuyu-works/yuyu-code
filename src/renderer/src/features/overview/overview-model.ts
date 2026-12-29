@@ -140,6 +140,7 @@ export interface OverviewAwayCardModel {
 }
 
 export interface OverviewModel {
+  shownHostIds: readonly (string | null)[]
   /** All active (non-idle) work items across visible hosts. */
   activeItems: OverviewWorkItem[]
   /** Active items matching the current kind filter. */
@@ -1196,6 +1197,7 @@ export function useOverviewModel(
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
 
     return {
+      shownHostIds: hosts ?? [null],
       activeItems,
       filteredItems,
       groups,
