@@ -425,6 +425,10 @@ describe('a request in a notification', () => {
     const commandInput = JSON.stringify({ command: 'pwd', cwd: '/demo/sub' })
     const tool = { ...run('pwd'), commandInput, permission }
     expect(said(tool).allow).toBe('once')
+    const shell = (command: string) =>
+      said({ ...tool, commandInput: JSON.stringify({ command, cwd: '/demo/sub' }) }).allow
+    expect(shell("/bin/zsh -lc 'pwd'")).toBe('once')
+    expect(shell("/bin/zsh -lc 'pwd' && echo extra")).toBeNull()
     const [, request] = permissionNotice(tool, permission, FOLDER)
     expect(request.allow?.optionId).toBe('once')
     expect(request.deny?.optionId).toBe('no')

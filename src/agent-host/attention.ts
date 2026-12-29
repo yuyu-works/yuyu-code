@@ -353,7 +353,12 @@ export function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
 function onlyCommandDirectory(tool: ToolEntry): boolean {
   if (tool.toolKind !== 'execute' || tool.commandInput?.endsWith('\n…')) return false
   const fields = commandFields(tool.commandInput)
-  if (!fields || fields.command !== tool.rawInput || Object.keys(fields).length !== 2) return false
+  if (!fields || typeof fields.command !== 'string' || Object.keys(fields).length !== 2) return false
+  // Codex shows just the script of a single shell invocation.
+  if (fields.command !== tool.rawInput) {
+    const shell = /^(?:\/bin\/)?(?:bash|zsh|sh) -l?c '([^'\r\n]+)'$/.exec(fields.command)
+    if (!shell || shell[1] !== tool.rawInput) return false
+  }
   return Object.entries(fields).some(
     ([key, value]) =>
       isCommandDirectory(key, value) &&
