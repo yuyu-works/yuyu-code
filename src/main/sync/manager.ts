@@ -100,6 +100,7 @@ import {
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
+import { recoverPendingInputs, type StagedExecutableEntry } from './staged-executables'
 import {
   noteLocalChoices,
   settleLocalChoices,
@@ -688,14 +689,6 @@ interface SyncedCollectionItemPayload extends SentItem {
   keyTargets?: KeyTargets
 }
 
-interface StagedExecutableEntry {
-  approvalId: string
-  domain: Exclude<ConfigSyncDomain, 'settings'>
-  itemId: string
-  value: unknown
-  record: CollectionItemRecord
-}
-
 /**
  * The checksums of what left as a new item without an answer. The cloud may have any of them, so
  * none counts as never synced before a pull has shown what is there.
@@ -746,7 +739,7 @@ interface PersistedConflictCopy extends SyncConflictCopy {
   joined?: HeldSetting['joined']
 }
 
-interface PersistedSyncState {
+export interface PersistedSyncState {
   version: 1
   vaultGeneration: number
   cursor: number
@@ -2091,6 +2084,7 @@ export class ConfigSyncManager {
       if (batch.upserts.length > 0) {
         const rawBefore = await this.options.adapter.readLocalInput()
         const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+        recoverPendingInputs(this.state, snapshotBefore)
         await this.backupStore.createBackup({
           reason: 'pre-approval-apply',
           domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
@@ -4038,6 +4032,7 @@ export class ConfigSyncManager {
             approvalId: decision.approval.id,
             domain,
             itemId,
+            ...(domain === 'mcp' ? { localMcp: local.exported.mcp[itemId] ?? null } : {}),
             value: structuredClone(value),
             record: merged.record,
           }
@@ -5405,6 +5400,7 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const { includeUnknown } = options
+    recoverPendingInputs(state, local.exported)
     this.releaseHeld(state, local)
     settleAgreedBookmarks(
       state,

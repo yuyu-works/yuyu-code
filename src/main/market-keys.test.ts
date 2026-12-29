@@ -1183,6 +1183,13 @@ describe('applySyncSecrets store limit parity', () => {
       },
     })
 
+    // Inputs still waiting for their servers count toward the same limit on reload.
+    const before = await fileText()
+    await expect(
+      keys.set({ serverId: github.id, values: { Authorization: TOKEN } }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(await fileText()).toBe(before)
+
     // Deleting an entry and adding a replacement in the same patch works even at the limit.
     await keys.applySyncSecrets({
       agentEnv: {

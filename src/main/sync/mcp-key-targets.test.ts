@@ -58,7 +58,8 @@ const server = (spec: McpSpec): MarketServer => ({
   on: true,
 })
 
-const serverOf = (on: TestHost): MarketServer => on.device.settings.get().marketplace.mcp[0]!
+const serverOf = (on: TestHost): MarketServer =>
+  on.device.settings.get().marketplace.mcp.find((item) => item.id === ID)!
 const argsOf = (on: TestHost): string[] =>
   (serverOf(on).spec as Extract<McpSpec, { type: 'stdio' }>).args
 const put = (on: TestHost, spec: McpSpec, more: Partial<MarketServer> = {}): unknown =>
@@ -717,6 +718,72 @@ describe('a server that was changed on another computer', () => {
 })
 
 describe('the values of a server that is not here yet', () => {
+  it('survive saving another server key while the command awaits approval', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    const other = {
+      ...server(at(ONE)),
+      id: 'manual:22222222-3c1e-4d7a-9b52-0d7f6f0a4c22',
+      name: 'other',
+    }
+    const save = (on: TestHost, value: string) =>
+      on.keys.set({ serverId: other.id, values: { Authorization: value } }, 'phone')
+    a.device.settings.update({ marketplace: { mcp: [other] } })
+    await save(a, KEY)
+    await settle(a.sync, sync)
+    a.device.settings.update({ marketplace: { mcp: [other, server(command(['serve']))] } })
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    expect(await sync.listPendingApprovals()).toHaveLength(1)
+    expect(serverOf(b)).toBeUndefined()
+
+    await save(b, OTHER_KEY)
+    const saved = b.keys.contentsForHost().values[ID]
+    await settle(sync, a.sync)
+    expect(a.keys.contentsForHost().values[other.id]?.Authorization).toBe(OTHER_KEY)
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    expect(saved?.NOTES_KEY).toBe(KEY)
+    await approve()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+  })
+
+  it.each(['before', 'after'])(
+    'recovers pruned values when the next sync is %s approval',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, approving(b, gateway, 'dev-b').sync)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      // An earlier version could have pruned the values locally.
+      await b.keys.applySyncSecrets({ mcpValues: { [ID]: null } })
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      if (when === 'before') await settle(sync, a.sync)
+      await approve()
+      await settle(a.sync)
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      expect(sentBy(b)).toEqual(['serve', KEY])
+    },
+  )
+
+  it.each(['clear', 'uninstall'])('syncs an explicit %s during a pending update', async (how) => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+    put(a, command(['update']))
+    await settle(a.sync, sync)
+    expect(await sync.listPendingApprovals()).toHaveLength(1)
+    if (how === 'clear') await b.keys.set({ serverId: ID, values: { NOTES_KEY: null } })
+    else b.device.settings.update({ marketplace: { mcp: [] } })
+    await b.keys.flush()
+    await settle(sync, a.sync)
+    expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+  })
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))
