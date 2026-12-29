@@ -816,6 +816,22 @@ describe('webhook calls with a key', () => {
     expect(created).toHaveLength(1)
   })
 
+  it('releases a temporary queue after a move but remembers the unkeyed delivery', async () => {
+    const receive = vi.fn(async () => {})
+    const { botId, hookId } = await pairForMove(receive)
+    const delivery = { 'x-kettu-delivery': 'during-move' }
+    receive.mockImplementationOnce(async () => {
+      expect(await send(hookId, { n: 1 }, delivery)).toEqual(ACCEPTED)
+      expect(waitingKeys().pendingCount(botId)).toBe(1)
+    })
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow('Move failed')
+    await vi.waitFor(() => expect(created).toHaveLength(1))
+    await finish(created[0]!.sessionId)
+    expect(waitingKeys().snapshot()[botId]?.sessions ?? []).toEqual([])
+    expect(await send(hookId, { n: 1 }, delivery)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(1)
+  })
+
   it('counts a webhook being handed over before its work starts when moving', async () => {
     const receive = vi.fn(async () => {})
     const { botId, hookId } = await pairForMove(receive)
@@ -1181,6 +1197,21 @@ describe('webhook calls with a key', () => {
     expect(await send(hookId, { sessionKey: 'c1', n: 1 }, delivery)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
     expect(sent).toEqual([])
+  })
+
+  it('keeps a delivery scoped to its session when only the key hash was saved', async () => {
+    const { botId, hookId } = await botWith()
+    const delivery = { 'x-kettu-delivery': 'shared-id' }
+    await send(hookId, { sessionKey: 'c1', n: 1 })
+    await send(hookId, { sessionKey: 'c1', n: 2, sessionReset: true }, delivery)
+    const saved = waitingKeys().snapshot()
+    saved[botId]!.sessions[0]!.waiting[0]!.key = null
+    waitingKeys().restore(saved)
+    await finish(created[0]!.sessionId)
+    await finish(created[1]!.sessionId)
+    // A call without a key can use the same delivery id independently.
+    expect(await send(hookId, { n: 3 }, delivery)).toEqual(ACCEPTED)
+    expect(created).toHaveLength(3)
   })
 
   it('takes a redelivered call again only when its work could not start', async () => {

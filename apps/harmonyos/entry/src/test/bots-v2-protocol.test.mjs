@@ -1002,7 +1002,7 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
       targetHostId: HOST_B, targetHostName: 'Laptop B', targetPlatform: 'darwin',
       projectPath: '/repo', projectName: 'repo', agentId: 'claude-code',
       scope: { level: 'commands', web: false }, worktree: false,
-      sessionId: 's-work-from-a', status: 'waiting_user', createdAt: 1, updatedAt: 2,
+      sessionId: 's-work-from-a', status: 'waiting_user', escalatedEntryId: 'review', createdAt: 1, updatedAt: 2,
     },
   ];
   const crossFromA = {
@@ -1038,6 +1038,12 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   });
   store.threads[`${HOST_B}/s-work-from-a`] = makeThread('s-work-from-a');
   store.threads[`${HOST_B}/s-work-unknown`] = makeThread('s-work-unknown');
+  const permission = { ...store.threads[crossFromA.id].entries[0].permission, requestId: 'home-permission' };
+  const card = { id: 'review', workHostId: HOST_B, workSessionId: 's-work-from-a', permission,
+    step: { id: 'review', kind: 'permission', permission: { ...permission, sessionId: 's-main-a' } } };
+  store.threads[`${HOST_A}/s-main-a`] = {
+    sessionId: 's-main-a', entries: [{ id: card.id, kind: 'bot_work_request', botWorkRequest: card }],
+  };
 
   // 1. Resolves DEVICE_A -> HOST_A via A's Bot + request (and sibling session without requestId).
   assert.equal(store.resolveBotHomeHost(HOST_B, crossFromA.bot), HOST_A);
@@ -1051,6 +1057,7 @@ test('AppStore resolves cross-host bot_work homeHostId without confusing duplica
   assert.equal(calls[0].req.params.sessionId, 's-work-from-a');
   assert.equal(calls[1].hostId, HOST_A);
   assert.equal(calls[1].req.params.sessionId, 's-main-a');
+  assert.equal(calls[1].req.params.requestId, 'home-permission');
 
   // 2. When requests are gone, twoWayHostId from remote.changed still resolves DEVICE_A -> HOST_A.
   store.botRequests = [];

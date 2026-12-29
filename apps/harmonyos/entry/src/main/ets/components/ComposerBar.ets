@@ -1263,9 +1263,9 @@ export struct ComposerBar {
   private ModeSwitchBanner() {
     Row({ space: 8 }) {
       YuyuIcon({
-        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName()),
+        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName(), this.session.agentId),
         iconSize: 16,
-        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName())
+        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName(), this.session.agentId)
           ? this.palette.dangerStrong : this.palette.iconInk,
       })
         .flexShrink(0);
@@ -1882,15 +1882,17 @@ export struct ComposerBar {
     if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
-          icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
+          icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.session.agentId),
           iconSize: 18,
-          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
+          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
+            ? this.palette.dangerStrong : this.palette.ink,
         });
         Text(shortPermissionModeLabel(
-          this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel()))
+          this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel(), this.session.agentId))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
+          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
+            ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 90 });

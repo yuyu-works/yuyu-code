@@ -5,9 +5,9 @@ import { opens, type ActiveComponent } from '@renderer/features/theme-components
 import { press, type Press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { useNow } from '@renderer/lib/use-now'
+import { useCopied } from '@renderer/lib/use-copied'
 import { useTurnCost } from './turn-cost'
 import { TurnUsageTrigger } from './turn-usage'
-import { useCopied } from './use-copied'
 
 /** The row under a reply as the theme draws it. */
 export function ThemedReplyFooter({

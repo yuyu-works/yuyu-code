@@ -88,7 +88,9 @@ import {
   explicitTaskPermission,
   modeOptionIdFor,
   needsStepDefaultPermissionFallback,
+  normalizeStepPermissionPolicy,
   resolveStepEffectivePermission,
+  workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -280,6 +282,7 @@ export interface StepSendOptions {
 
 export interface TaskSessions {
   createStep(params: TaskStepStart): Promise<SessionSummary>
+  lowerStepMode?(sessionId: string, level: WorkflowPermissionMode): Promise<void>
   /**
    * Sends a message from Kettu, or queues it while the session works; a queued one goes out only
    * if `due`, asked when its turn comes, still says so. Returns how it was delivered when known.
@@ -1771,7 +1774,11 @@ export class TaskEngine implements TaskSessionHooks {
     const ignorePlanLimits = params.ignorePlanLimits === true
 
     // Capture explicit permission intent from the caller's original params before any agent switch.
-    const rawModeKey = modeOptionIdFor(params.agentId)
+    // A Kimi adapter can expose an unrelated "mode" alongside its native permission select.
+    const rawModeKey =
+      harnessOf(params.agentId) === 'kimi' && typeof params.options[SYNTHETIC_MODE_ID] === 'string'
+        ? SYNTHETIC_MODE_ID
+        : modeOptionIdFor(params.agentId)
     const rawUnrankedModeKey =
       rawModeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
     const explicitModeValue =
@@ -8688,13 +8695,18 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   async update(taskId: string, change: TaskChange): Promise<TaskView> {
-    const view = await this.locked(() => this.updateUnlocked(taskId, change))
+    const { view, lower } = await this.locked(() => this.updateUnlocked(taskId, change))
+    const level = change.permissionMode
+    const apply = this.deps.sessions.lowerStepMode
+    if (level && apply && lower.length) {
+      await this.eachStep(taskId, lower, 'lower the mode of', (id) => apply(id, level))
+    }
     // yuyu: What went to the archive with it comes back with it.
     if (change.archived === false) await this.restoreSteps(taskId)
     return view
   }
 
-  private updateUnlocked(taskId: string, change: TaskChange): TaskView {
+  private updateUnlocked(taskId: string, change: TaskChange) {
     const task = this.task(taskId)
     if (change.title !== undefined && change.title.trim()) {
       task.title = cutText(change.title.trim(), 120)
@@ -8711,8 +8723,26 @@ export class TaskEngine implements TaskSessionHooks {
       task.unread = false
       delete task.manualUnread
     }
+    const lower: string[] = []
     if (change.permissionMode !== undefined) {
+      const before = normalizeStepPermissionPolicy(task.permission ?? null)?.level
       task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
+      if (
+        before &&
+        workflowPermissionRank(before) > workflowPermissionRank(change.permissionMode)
+      ) {
+        // Only the last local session for each step can be reused on send-back.
+        const pins = this.deps.library.pins(task.workflowId)
+        const seen = new Set<string>()
+        for (const { stepId, sessionId, hostId, state } of task.rounds.toReversed()) {
+          if (hostId || !sessionId || seen.has(stepId)) continue
+          seen.add(stepId)
+          const pin = task.pins[stepId]?.permissionMode
+          if (state === 'stopped' || (pin === undefined ? pins[stepId]?.permissionMode : pin))
+            continue
+          if (this.deps.sessions.has(sessionId)) lower.push(sessionId)
+        }
+      }
     }
     // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
     const touchUpdatedAt =
@@ -8726,7 +8756,7 @@ export class TaskEngine implements TaskSessionHooks {
         outcome: 'Task archived',
       })
     }
-    return this.view(task)
+    return { view: this.view(task), lower }
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -9303,7 +9333,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async eachStep(
     taskId: string,
     sessionIds: readonly string[],
-    what: 'archive' | 'restore',
+    what: 'archive' | 'restore' | 'lower the mode of',
     run: (sessionId: string) => Promise<void>,
   ): Promise<string[]> {
     const results = await Promise.allSettled(sessionIds.map((id) => run(id)))

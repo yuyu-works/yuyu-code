@@ -26,7 +26,7 @@ import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { CodexSignIn } from '@renderer/features/agents/codex-sign-in'
 import { FIX_URLS, foundBinary, type ProblemFix } from '@renderer/features/agents/harness-problem'
 import { hasCodexSignIn, usesModelProviders } from '@renderer/features/agents/readiness'
@@ -558,17 +558,14 @@ export function Log({ lines, error }: { lines: string[]; error?: boolean }) {
 
 export function LogCopyButton({ task }: { task: AgentTask }) {
   const { t } = useTranslation('settings')
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <SetButton
       variant="ghost"
       icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
       onClick={() => {
         const text = [`$ ${task.command}`, ...task.progress, task.error ?? ''].join('\n')
-        void copyOrTell(text, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
+        copy(text)
       }}
     >
       {t('agents.install.copyLog')}

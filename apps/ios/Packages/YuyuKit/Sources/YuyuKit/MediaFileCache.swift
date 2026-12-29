@@ -1304,7 +1304,7 @@ public enum MediaFileSafety {
     return "file"
   }
 
-  fileprivate static func isSafeSingleComponent(_ value: String) -> Bool {
+  static func isSafeSingleComponent(_ value: String) -> Bool {
     guard !value.isEmpty,
       value.utf8.count <= maxFileNameBytes,
       value != ".",

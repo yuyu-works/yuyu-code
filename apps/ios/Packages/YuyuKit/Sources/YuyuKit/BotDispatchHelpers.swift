@@ -804,7 +804,7 @@ public enum BotWorkApprovalRouting {
     if lower == "plan" || lower == "read-only" || lower == "read" {
       return .read
     }
-    if BotPermissionMode.isFullAccess(modeVal) {
+    if BotPermissionMode.isFullAccess(modeVal, agentId: agentId) {
       return .full
     }
     switch BotPermissionMode.harness(of: agentId) {

@@ -442,10 +442,13 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
 // 共享设置表单基础组件（1:1 对齐 iOS Form 卡片语言）
 // ============================================================================
 
-/** Whether a second line under the title fits into the fixed height of [SettingsTopBar] at this text size. */
+/** Minimum height of [SettingsTopBar] for the current text size so a subtitle is never clipped or dropped. */
 @Composable
-internal fun settingsTopBarFitsSubtitle(): Boolean = with(LocalDensity.current) {
-    YuyuType.navTitle.lineHeight.toDp() + YuyuType.tag.lineHeight.toDp() <= PHONE_TOP_BAR_HEIGHT_DP.dp
+internal fun settingsTopBarHeightDp(hasSubtitle: Boolean): Dp = with(LocalDensity.current) {
+    val contentHeight = YuyuType.navTitle.lineHeight.toDp() +
+        (if (hasSubtitle) YuyuType.tag.lineHeight.toDp() else 0.dp) +
+        8.dp
+    maxOf(PHONE_TOP_BAR_HEIGHT_DP.dp, contentHeight)
 }
 
 /**
@@ -496,7 +499,7 @@ internal fun SettingsTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(PHONE_TOP_BAR_HEIGHT_DP.dp)
+                    .heightIn(min = PHONE_TOP_BAR_HEIGHT_DP.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -533,7 +536,7 @@ internal fun SettingsTopBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -543,7 +546,7 @@ internal fun SettingsTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!subtitle.isNullOrBlank() && settingsTopBarFitsSubtitle()) {
+                    if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
                             style = YuyuType.tag,
@@ -597,7 +600,6 @@ internal fun SettingsLazyPage(
     val listState = rememberLazyListState()
     val scrolled by rememberLazyListScrolledState(listState)
     val statusTop = rememberTopSafeInsetDp()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     CompositionLocalProvider(LocalYuyuHazeState provides hazeState) {
         Box(
@@ -605,18 +607,19 @@ internal fun SettingsLazyPage(
                 .fillMaxSize()
                 .background(colors.desk),
         ) {
-            val top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + topPadding
+            val top = statusTop + settingsTopBarHeightDp(!subtitle.isNullOrBlank()) + topPadding
             val list = @Composable {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .yuyuHazeSource(hazeState),
                     contentPadding = PaddingValues(
                         start = horizontalPadding,
                         end = horizontalPadding,
                         top = top,
-                        bottom = navBottom + bottomPadding,
+                        bottom = bottomPadding,
                     ),
                     verticalArrangement = Arrangement.spacedBy(itemSpacing),
                     content = content,
@@ -4899,7 +4902,7 @@ private fun AppearanceSettingsSubScreen(
 
 /** Miniature Color Mode preview card reflecting the active theme's light & dark palettes. */
 @Composable
-private fun AppearancePreviewCard(
+internal fun AppearancePreviewCard(
     mode: AppearanceMode,
     lightColors: ThemePreviewColors,
     darkColors: ThemePreviewColors,
@@ -4963,8 +4966,7 @@ private fun AppearancePreviewCard(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = if (selected) colors.ink else colors.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
         }
     }

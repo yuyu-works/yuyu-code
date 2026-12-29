@@ -49,6 +49,7 @@ import {
 } from '@renderer/features/session/ssh-forwards-model'
 import { WaitDots } from '@renderer/features/session/turn-dots'
 import { isWeb } from '@renderer/lib/platform'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
@@ -200,8 +201,8 @@ export function SshServersBody() {
   const [checkingAll, setCheckingAll] = useState(false)
   const [dismissedNewKey, setDismissedNewKey] = useState<Set<string>>(() => new Set())
   const [trustBusyId, setTrustBusyId] = useState<string | null>(null)
-  const [justAdded, setJustAdded] = useState<Set<string>>(() => new Set())
-  const [flashId, setFlashId] = useState<string | null>(null)
+  const [justAdded, setJustAdded] = useTimedValue<Set<string> | null>(null, JUST_ADDED_MS)
+  const [flash, setFlash] = useTimedValue<{ id: string } | null>(null, JUST_ADDED_MS)
 
   const [addOpen, setAddOpen] = useState(false)
   const [addTab, setAddTab] = useState<'manual' | 'import'>('manual')
@@ -362,21 +363,20 @@ export function SshServersBody() {
     }
   }
 
-  const highlight = useCallback((ids: string[], tag: boolean) => {
-    if (tag) {
-      setJustAdded(new Set(ids))
-      window.setTimeout(() => setJustAdded(new Set()), JUST_ADDED_MS)
-    }
-    const first = ids[0]
-    if (!first) return
-    setFlashId(first)
-    window.setTimeout(() => setFlashId((cur) => (cur === first ? null : cur)), JUST_ADDED_MS)
-    window.setTimeout(() => {
+  const highlight = (ids: string[], tag: boolean) => {
+    if (tag) setJustAdded(new Set(ids))
+    if (ids[0]) setFlash({ id: ids[0] })
+  }
+
+  useEffect(() => {
+    if (!flash) return
+    const timer = window.setTimeout(() => {
       document
-        .querySelector(`[data-ssh-server="${CSS.escape(first)}"]`)
+        .querySelector(`[data-ssh-server="${CSS.escape(flash.id)}"]`)
         ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     }, 50)
-  }, [])
+    return () => window.clearTimeout(timer)
+  }, [flash])
 
   const handleAdded = (added: SshAddedServer[]): void => {
     if (added.length === 0) return
@@ -685,8 +685,8 @@ export function SshServersBody() {
                             : server.proxyJump
                         }
                         now={now}
-                        justAdded={justAdded.has(server.id)}
-                        flash={flashId === server.id}
+                        justAdded={justAdded?.has(server.id) ?? false}
+                        flash={flash?.id === server.id}
                         dismissedNewKey={dismissedNewKey.has(server.id)}
                         trustBusy={trustBusyId === server.id}
                         deleteButton={

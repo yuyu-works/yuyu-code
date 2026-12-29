@@ -68,13 +68,16 @@ export function sessionWorktreeQuestion(store: AppStore, sessionId: string, summ
     (): Promise<WorktreeInspection> => store.inspectWorktree(sessionId),
     async (shown: WorktreeInspection): Promise<WorktreeRemoved> => {
       const deleteBranch = worktreeRemoveChoice(shown) === 'branch';
-      const working = shown.others.map((id: string): string => `${hostId}/${id}`).concat(sessionId);
-      await store.endWorktreeTerminals(hostId, path, working);
       const next = await store.removeWorktree(sessionId, deleteBranch, shown);
       const kept = next?.worktree?.kept ?? [];
+      const state = next?.worktree?.state;
+      if (kept.length === 0 && (state === 'removed' || state === 'gone')) {
+        const working = shown.others.map((id: string): string => `${hostId}/${id}`).concat(sessionId);
+        await store.endWorktreeTerminals(hostId, path, working);
+      }
       let text = fillWords(copy.removedOnly, 'title', title);
       if (kept.length > 0) text = fillWords(copy.partKept, 'branch', branch);
-      else if (next?.worktree?.state === 'gone') text = fillWords(copy.removedBoth, 'branch', branch);
+      else if (state === 'gone') text = fillWords(copy.removedBoth, 'branch', branch);
       else if (deleteBranch) text = fillWords(copy.removedKeptBranch, 'branch', branch);
       const removed: WorktreeRemoved = {
         text, kept: kept.map((entry: WorktreeKeptRepository): string => entry.reason),
@@ -98,8 +101,8 @@ export function taskWorktreeQuestion(store: AppStore, hostId: string, taskId: st
   const question = new WorktreeQuestion(new WorktreeRemoval(
     (): Promise<WorktreeInspection> => store.inspectTaskWorktree(hostId, taskId, kept.lane),
     async (shown: WorktreeInspection): Promise<WorktreeRemoved> => {
-      await store.endWorktreeTerminals(hostId, kept.path, []);
       const result = await store.removeTaskWorktree(hostId, taskId, kept.lane, shown);
+      if (result.kept.length === 0) await store.endWorktreeTerminals(hostId, kept.path, []);
       const removed: WorktreeRemoved = {
         text: result.kept.length === 0
           ? fillWords(copy.removedOnly, 'title', kept.branch) : fillWords(copy.partKept, 'branch', kept.branch),

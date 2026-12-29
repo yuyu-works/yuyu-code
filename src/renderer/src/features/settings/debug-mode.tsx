@@ -3,7 +3,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DEBUG_OFF } from '@shared/debug'
 import { toast } from '@renderer/components/ui/toast'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -131,7 +131,7 @@ export function DebugModeRow({
 /** A port's address with a copy button; `note` stands in for one that has none, else it waits. */
 function PortLine({ name, value, note }: { name: string; value: string | null; note?: string }) {
   const { t } = useTranslation('settings')
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <li className="k-list__row">
       <span className="k-list__name">{name}</span>
@@ -142,12 +142,7 @@ function PortLine({ name, value, note }: { name: string; value: string | null; n
         <IconAction
           label={t('advanced.debugMode.copy', { name })}
           icon={copied ? Tick02Icon : Copy01Icon}
-          onClick={() => {
-            void copyOrTell(value, () => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
-            })
-          }}
+          onClick={() => copy(value)}
         />
       )}
     </li>

@@ -859,6 +859,33 @@ describe('requestedModeGrantLevel and botWorkExecutionLevel (#7424)', () => {
       }),
     ).toBe('commands')
 
+    // Both Kimi modes require Full access.
+    expect(requestedModeGrantLevel('kimi', 'auto')).toBe('full')
+    expect(requestedModeGrantLevel('kimi', 'yolo')).toBe('full')
+    expect(requestedModeGrantLevel('kimi', 'default')).toBe('read')
+    expect(requestedModeGrantLevel('kimi', 'plan')).toBe('read')
+    expect(requestedModeGrantLevel('zcode', 'yolo')).toBe('full')
+    expect(
+      botWorkExecutionLevel('kimi', {
+        level: 'full',
+        requestedMode: 'auto',
+        scope: fullScope,
+      }),
+    ).toBe('full')
+    expect(
+      botWorkExecutionLevel('kimi', {
+        level: 'full',
+        requestedMode: 'yolo',
+        scope: fullScope,
+      }),
+    ).toBe('full')
+    expect(
+      botWorkExecutionLevel('kimi', { level: 'full', scope: fullScope }, [modeOption('yolo')]),
+    ).toBe('full')
+    expect(
+      botWorkExecutionLevel('kimi', { level: 'full', scope: fullScope }, [modeOption('auto')]),
+    ).toBe('full')
+
     // Live session.config narrower mode fallback when request lacks requestedMode
     expect(
       botWorkExecutionLevel('antigravity', { level: 'full', scope: fullScope }, [

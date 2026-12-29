@@ -47,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -736,6 +738,8 @@ internal fun DecisionDockBody(
     onSelectOption: ((String) -> Unit)?,
     onOpenCompare: (() -> Unit)?,
     onAnswer: (String, Map<String, Any?>) -> Unit,
+    note: RequestNote,
+    dock: RequestDockViewport?,
 ) {
     val colors = Palette.colors
     val entry = request.entry
@@ -744,8 +748,7 @@ internal fun DecisionDockBody(
     var localSelectedId by remember(entry.id) { mutableStateOf(entry.defaultOptionId.orEmpty()) }
     val effectiveSelectedId = selectedOptionId?.takeIf { it.isNotBlank() } ?: localSelectedId
     val selectedOption = ordered.firstOrNull { it.id == effectiveSelectedId } ?: ordered.firstOrNull()
-    var note by remember(entry.id) { mutableStateOf("") }
-    var requireNoteHint by remember(entry.id) { mutableStateOf(false) }
+    val optionHeights = remember(ordered) { mutableStateMapOf<String, Int>() }
     val noteFocus = remember { FocusRequester() }
 
     fun choose(id: String) {
@@ -754,7 +757,7 @@ internal fun DecisionDockBody(
     }
 
     fun submit(kind: DecisionAnswerKind, optionId: String?) {
-        val trimmed = note.trim()
+        val trimmed = note.text.trim()
         val payload = buildMap<String, Any?> {
             if (!optionId.isNullOrBlank()) put("optionId", optionId)
             if (trimmed.isNotEmpty()) put("note", trimmed)
@@ -762,92 +765,97 @@ internal fun DecisionDockBody(
         onAnswer(kind.rawValue, payload)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!compact && onOpenCompare != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = YuyuStrings.t("Pick an option"),
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink2,
-                )
+    RequestSections(
+        dock = dock,
+        minimumOptionHeight = optionHeights.values.minOrNull() ?: 0,
+        details = {
+            if (!compact && onOpenCompare != null) {
                 Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.primaryBg)
-                        .clickable(onClick = onOpenCompare)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Expand, size = 12.dp, tint = colors.primaryInk)
                     Text(
-                        text = YuyuStrings.t("Compare"),
-                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                        color = colors.primaryInk,
+                        text = YuyuStrings.t("Pick an option"),
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink2,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.primaryBg)
+                            .clickable(onClick = onOpenCompare)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        YuyuIconView(icon = YuyuIcon.Expand, size = 12.dp, tint = colors.primaryInk)
+                        Text(
+                            text = YuyuStrings.t("Compare"),
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                            color = colors.primaryInk,
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ordered.forEachIndexed { idx, option ->
+                    DecisionOptionRow(
+                        option = option,
+                        modifier = Modifier.onSizeChanged { optionHeights[option.id] = it.height },
+                        letter = entry.optionLetter(option.id),
+                        selected = option.id == selectedOption?.id,
+                        sessionId = sessionId.orEmpty(),
+                        host = host,
+                        fallbackImage = entry.fallbackImageFor(option.id, idx),
+                        onClick = { choose(option.id) },
                     )
                 }
             }
-        }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ordered.forEachIndexed { idx, option ->
-                DecisionOptionRow(
-                    option = option,
-                    letter = entry.optionLetter(option.id),
-                    selected = option.id == selectedOption?.id,
-                    sessionId = sessionId.orEmpty(),
-                    host = host,
-                    fallbackImage = entry.fallbackImageFor(option.id, idx),
-                    onClick = { choose(option.id) },
-                )
-            }
-        }
-
-        if (!compact) {
-            val fieldShape = RoundedCornerShape(11.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(fieldShape)
-                    .background(colors.subtle)
-                    .border(
-                        width = if (requireNoteHint) 1.dp else 0.5.dp,
-                        color = if (requireNoteHint) colors.warning.copy(alpha = 0.45f) else colors.lineSubtle,
-                        shape = fieldShape,
-                    )
-                    .padding(horizontal = 11.dp, vertical = 9.dp),
-            ) {
-                if (note.isEmpty()) {
-                    Text(
-                        text = if (requireNoteHint) {
-                            YuyuStrings.t("Describe what to change for another version…")
-                        } else {
-                            YuyuStrings.t("Anything else? (optional) It goes with your choice…")
-                        },
-                        style = YuyuType.facts,
-                        color = if (requireNoteHint) colors.warning else colors.faint,
-                    )
-                }
-                BasicTextField(
-                    value = note,
-                    onValueChange = {
-                        note = it
-                        if (it.isNotBlank()) requireNoteHint = false
-                    },
-                    textStyle = YuyuType.facts.copy(color = colors.ink),
-                    cursorBrush = SolidColor(colors.control),
-                    maxLines = 3,
+            if (!compact) {
+                val fieldShape = RoundedCornerShape(11.dp)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(noteFocus),
-                )
+                        .clip(fieldShape)
+                        .background(colors.subtle)
+                        .border(
+                            width = if (note.requireNoteHint) 1.dp else 0.5.dp,
+                            color = if (note.requireNoteHint) colors.warning.copy(alpha = 0.45f) else colors.lineSubtle,
+                            shape = fieldShape,
+                        )
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                ) {
+                    if (note.text.isEmpty()) {
+                        Text(
+                            text = if (note.requireNoteHint) {
+                                YuyuStrings.t("Describe what to change for another version…")
+                            } else {
+                                YuyuStrings.t("Anything else? (optional) It goes with your choice…")
+                            },
+                            style = YuyuType.facts,
+                            color = if (note.requireNoteHint) colors.warning else colors.faint,
+                        )
+                    }
+                    BasicTextField(
+                        value = note.text,
+                        onValueChange = {
+                            note.text = it
+                            if (it.isNotBlank()) note.requireNoteHint = false
+                        },
+                        textStyle = YuyuType.facts.copy(color = colors.ink),
+                        cursorBrush = SolidColor(colors.control),
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(noteFocus),
+                    )
+                }
             }
-        }
-
+        },
+    ) {
         val pickLabel = selectedOption?.let { entry.shortLabel(it) }.orEmpty()
         YuyuButton(
             text = if (pickLabel.isNotBlank()) {
@@ -859,6 +867,7 @@ internal fun DecisionDockBody(
             style = YuyuButtonStyle.Primary,
             enabled = selectedOption != null,
             compact = compact,
+            maxLines = if (dock?.adaptive == true) Int.MAX_VALUE else 1,
             onClick = { submit(DecisionAnswerKind.PICK, selectedOption?.id) },
             modifier = Modifier.fillMaxWidth(),
         )
@@ -879,8 +888,8 @@ internal fun DecisionDockBody(
                     style = YuyuButtonStyle.Subtle,
                     compact = compact,
                     onClick = {
-                        if (note.isBlank()) {
-                            requireNoteHint = true
+                        if (note.text.isBlank()) {
+                            note.requireNoteHint = true
                             runCatching { noteFocus.requestFocus() }
                         } else {
                             submit(DecisionAnswerKind.REVISE, selectedOption?.id)
@@ -901,6 +910,7 @@ internal fun DecisionOptionRow(
     sessionId: String,
     host: HostModel?,
     fallbackImage: DecisionFallbackImage? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -911,7 +921,7 @@ internal fun DecisionOptionRow(
     }
     val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(if (selected) colors.primaryBg else colors.card)

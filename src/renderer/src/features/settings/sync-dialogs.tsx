@@ -37,6 +37,7 @@ import { Dialog } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { copyText } from '@renderer/lib/copy-text'
 import { useNow } from '@renderer/lib/use-now'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   buildGateSubmitInput,
   createInitialGateSelection,
@@ -303,7 +304,7 @@ function SyncKeyDialogBody({
 
   const [mode, setMode] = useState<KeyDialogMode>(() => resolveKeyDialogMode(state, initialMode))
   const [restoreInput, setRestoreInput] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useTimedValue(false, 1800)
 
   const keyInitialized = !needsSyncKey(state)
   const hasCachedRecovery = latestRecovery !== null
@@ -341,7 +342,6 @@ function SyncKeyDialogBody({
     }
     clearKeyDialogError()
     setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
   }
 
   const handleRestoreSubmit = async () => {

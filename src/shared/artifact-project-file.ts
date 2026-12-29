@@ -4,6 +4,18 @@ import { safeName } from './file-name'
 
 const PATH_CHARS = 1024
 
+/** yuyu: A paused link, with the copy the user can confirm replacing, if readable. */
+export interface ProjectFilePending {
+  path: string
+  reason: 'changed' | 'unverified'
+  currentHash?: string
+}
+
+/** A digest of the exact exported bytes, or confirmation that the file is still absent. */
+export function isProjectFileHash(value: unknown): value is string {
+  return value === 'missing' || (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
+}
+
 /**
  * Whether `value` names a Markdown file, or with `extensions` a file of one of those, by a relative
  * path that stays where it starts.

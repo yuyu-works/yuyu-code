@@ -39,7 +39,7 @@ import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marke
 import { Spinner } from '@renderer/components/ui/spinner'
 import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answer'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { dayTime } from '@renderer/features/routines/model'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { press } from '@renderer/features/theme-components/press'
@@ -967,17 +967,12 @@ export const GitEventEntry = memo(function GitEventEntry({ sessionId, entryId }:
 
 function CommitId({ oid }: { oid: string }) {
   const { t } = useTranslation(['session', 'common'])
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <button
       type="button"
       title={copied ? t('common:actions.copied') : t('gitEvent.copyCommitId')}
-      onClick={() => {
-        void copyOrTell(oid, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }}
+      onClick={() => copy(oid)}
       className={cn(
         'rounded-sm px-0.5 font-mono text-xs outline-none transition-colors duration-(--duration-fast) hover:bg-hover hover:text-primary focus-ring',
         copied && 'text-primary',

@@ -24,6 +24,7 @@ import type {
   GenUiMode,
   GenUiNode,
   GenUiOption,
+  GenUiStateMap,
   GenUiStatus,
   GenUiSubmission,
   GenUiTabItem,
@@ -143,7 +144,7 @@ import type {
   WorkflowSuggestionSource,
   WorkflowSuggestionTool,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { genUiStateValues, hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { parseWorkflowDefinition } from './WorkflowProtocol';
 
 type WireObject = Record<string, unknown>;
@@ -1204,7 +1205,7 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
         const keys = Object.keys(row);
         for (let k = 0; k < keys.length; k++) {
           const val = row[keys[k]];
-          rec[keys[k]] = val === null || val === undefined ? '' : String(val);
+          rec[keys[k]] = typeof val === 'boolean' || asNumber(val) !== undefined ? String(val) : asString(val);
         }
         tableRows.push(rec);
       } else if (Array.isArray(obj.rows[i]) && tableColumns !== undefined) {
@@ -1212,7 +1213,7 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
         const rec: Record<string, string> = {};
         for (let c = 0; c < tableColumns.length; c++) {
           const val = arr[c];
-          rec[tableColumns[c].key] = val === null || val === undefined ? '' : String(val);
+          rec[tableColumns[c].key] = typeof val === 'boolean' || asNumber(val) !== undefined ? String(val) : asString(val);
         }
         tableRows.push(rec);
       }
@@ -1294,6 +1295,16 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
   const behavior: 'submit' | 'reset' | 'copy' | undefined =
     rawBehavior === 'submit' || rawBehavior === 'reset' || rawBehavior === 'copy' ? rawBehavior : undefined;
 
+  let min = asNumber(obj.min);
+  let max = asNumber(obj.max);
+  if (min !== undefined && max !== undefined && min > max) {
+    const lower = max;
+    max = min;
+    min = lower;
+  }
+  const step = asNumber(obj.step);
+  const maxLength = asInt(obj.maxLength);
+
   const resolvedAction = asOptionalString(obj.actionId) ?? asOptionalString(obj.action) ?? asOptionalString(obj.onClick);
 
   return {
@@ -1322,14 +1333,14 @@ function parseGenUiNode(value: unknown, depth: number = 0): GenUiNode | undefine
     language: asOptionalString(obj.language),
     direction,
     gapSize,
-    min: asNumber(obj.min),
-    max: asNumber(obj.max),
-    step: asNumber(obj.step),
+    min,
+    max,
+    step: step !== undefined && step > 0 ? step : undefined,
     unit: asOptionalString(obj.unit),
     minDate: typeof obj.min === 'string' && obj.min.length > 0 ? obj.min : undefined,
     maxDate: typeof obj.max === 'string' && obj.max.length > 0 ? obj.max : undefined,
     multiline: obj.multiline === true ? true : undefined,
-    maxLength: asInt(obj.maxLength),
+    maxLength: maxLength !== undefined && maxLength >= 0 ? maxLength : undefined,
     collapsible: obj.collapsible === true ? true : undefined,
     defaultOpen: typeof obj.defaultOpen === 'boolean' ? obj.defaultOpen : undefined,
     defaultTab: asOptionalString(obj.defaultTab),
@@ -1427,8 +1438,8 @@ export function parseGenUiEntry(raw: WireObject): GenUiEntry | undefined {
     specFooterActions,
     html: asOptionalString(raw.html),
     fallbackMarkdown: asOptionalString(raw.fallbackMarkdown),
-    stateJson: JSON.stringify(stateObj),
-    initialStateJson: JSON.stringify(initialStateObj),
+    stateJson: JSON.stringify(genUiStateValues(stateObj as GenUiStateMap)),
+    initialStateJson: JSON.stringify(genUiStateValues(initialStateObj as GenUiStateMap)),
     submission,
     artifactId: asOptionalString(raw.artifactId),
     device: parseFromDevice(raw.device),

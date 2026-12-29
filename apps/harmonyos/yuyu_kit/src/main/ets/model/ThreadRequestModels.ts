@@ -729,11 +729,26 @@ export type GenUiStatus = 'waiting' | 'submitted' | 'dismissed' | 'expired' | 'a
 export type GenUiStateScalar = string | number | boolean | null | string[];
 export type GenUiStateMap = Record<string, GenUiStateScalar>;
 
+// The host supports only scalars and string lists. Keep valid sibling fields on older cards.
+export function genUiStateValues(state: GenUiStateMap): GenUiStateMap {
+  const values: GenUiStateMap = {};
+  for (const key of Object.keys(state)) {
+    if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+    const value = state[key];
+    if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
+      (typeof value === 'number' && Number.isFinite(value)) ||
+      (Array.isArray(value) && value.every((item: string): boolean => typeof item === 'string'))) {
+      values[key] = value;
+    }
+  }
+  return values;
+}
+
 export function parseGenUiStateJson(json: string): GenUiStateMap {
   try {
     const parsed: Object = JSON.parse(json) as Object;
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as GenUiStateMap;
+      return genUiStateValues(parsed as GenUiStateMap);
     }
   } catch { /* ignore */ }
   return {};

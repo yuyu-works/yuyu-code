@@ -12,6 +12,7 @@ import { TEAM_TASKS } from '@shared/yuyu/features'
 import { useTeamText } from './team-i18n'
 import { canShow } from '@renderer/app/history'
 import { isWeb } from '@renderer/lib/platform'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   removeSavedInstance,
   signInInstance,
@@ -55,8 +56,8 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const teams = useTeamsForInstance(instanceId)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
-  const [copiedFp, setCopiedFp] = useState(false)
-  const [copiedId, setCopiedId] = useState(false)
+  const [copiedFp, setCopiedFp] = useTimedValue(false, 1800)
+  const [copiedId, setCopiedId] = useTimedValue(false, 1800)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -121,7 +122,6 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     try {
       await navigator.clipboard.writeText(instance.certificate.sha256)
       setCopiedFp(true)
-      window.setTimeout(() => setCopiedFp(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -131,7 +131,6 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     try {
       await navigator.clipboard.writeText(id)
       setCopiedId(true)
-      window.setTimeout(() => setCopiedId(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }

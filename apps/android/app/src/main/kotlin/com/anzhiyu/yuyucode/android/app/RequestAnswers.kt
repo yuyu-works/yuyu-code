@@ -3,7 +3,9 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.loadedPermissions
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.isClippedEdit
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import kotlinx.coroutines.CancellationException
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
@@ -67,6 +70,7 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
@@ -124,7 +128,7 @@ private fun ToolEntry.approvalSubject() = copy(
     structured = null,
 )
 
-private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
+internal fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
     is ThreadRequest.BotChange -> copy(entry = entry.copy(after = null))
     is ThreadRequest.BotTargetAccess -> takeIf { entry.handoff != null }
     is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
@@ -150,14 +154,18 @@ class RequestAnswerer(
     private val mayAuthorize: suspend (allows: Boolean, grantsFullAccess: Boolean) -> Boolean,
     private val computerName: () -> String,
     /** Once the computer took an answer in the session. */
-    private val answered: (sessionId: String) -> Unit = {},
+    private val answered: (sessionId: String, requestId: String) -> Unit = { _, _ -> },
     /** Whenever what the session's requests look like changes. */
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
     private val gone: (sessionId: String) -> Unit = {},
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
+    private val agentInbox: () -> AgentInboxStore? = { null },
     private val currentHost: () -> HostUiState? = { null },
+    private val openLink: (String) -> Unit = {},
+    private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
+    private val refreshLinks: (String) -> Unit = {},
 ) {
     constructor(
         client: HostClient,
@@ -187,7 +195,7 @@ class RequestAnswerer(
             }
         },
         computerName = computerName,
-        answered = answered,
+        answered = { sessionId, _ -> answered(sessionId) },
         changed = changed,
         now = now,
         gone = gone,
@@ -199,6 +207,7 @@ class RequestAnswerer(
 
     /** Answers on their way, a verification included, so a second tap sends nothing. */
     private val sending = mutableSetOf<Pair<String, String>>()
+    private val links = LinkReplies(scope)
 
     /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
     fun isSending(sessionId: String, requestId: String): Boolean = (sessionId to requestId) in sending
@@ -257,6 +266,26 @@ class RequestAnswerer(
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
+    /** Capture the submitted version before the card hides, even when another computer forwards the answer. */
+    private fun withNoteConfirmation(
+        sessionId: String,
+        request: ThreadRequest,
+        payload: Map<String, Any?>,
+        onAnswered: (Any?) -> Unit,
+    ): (Any?) -> Unit {
+        val note = (payload["note"] as? String)?.trim()
+        if (note.isNullOrEmpty() || !request.hasSharedNote) return onAnswered
+        val inbox = agentInbox() ?: return onAnswered
+        val hostId = currentHost()?.id ?: return onAnswered
+        val key = blockingRequestDraftKey(hostId, sessionId, request.answerKey)
+        val submitted = inbox.draft(hostId, key, blocking = true)
+        if (submitted.text.trim() != note) return onAnswered
+        return { result ->
+            inbox.consumeBlockingNote(hostId, key, submitted)
+            onAnswered(result)
+        }
+    }
+
     /**
      * Answers [request] in [sessionId] as its card's [decision] says. [onAnswered] runs once the
      * computer took the answer, with what the call returned, and [onFailed] with why it did not.
@@ -293,7 +322,7 @@ class RequestAnswerer(
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
-            onAnswered = onAnswered,
+            onAnswered = withNoteConfirmation(sessionId, request, payload, onAnswered),
             onAnsweredSuspend = onAnsweredSuspend,
         )
     }
@@ -313,6 +342,7 @@ class RequestAnswerer(
         payload: Map<String, Any?> = emptyMap(),
         fallbackClient: HostClient? = null,
         fallbackSessionId: String? = null,
+        botWork: BotWorkReplyRoute? = null,
         skipVerification: Boolean = false,
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
@@ -337,13 +367,18 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = { primaryCall(targetClient) },
+            linkDecision = decision,
+            linkTarget = LinkDestination(targetClient, targetSessionId, botWork),
+            linkFallback = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+                LinkDestination(fallbackClient, fallbackSessionId, botWork)
+            } else null,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
-            onAnswered = onAnswered,
+            onAnswered = withNoteConfirmation(trackingSessionId, request, payload, onAnswered),
             onAnsweredSuspend = onAnsweredSuspend,
         )
     }
@@ -396,11 +431,14 @@ class RequestAnswerer(
     )
 
     /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. [onGone] takes the place of [gone]. */
-    fun send(
+    internal fun send(
         sessionId: String,
         requestId: String,
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
+        linkDecision: String = "",
+        linkTarget: LinkDestination? = null,
+        linkFallback: LinkDestination? = null,
         grantsFullAccess: Boolean = false,
         request: ThreadRequest? = null,
         payload: Map<String, Any?> = emptyMap(),
@@ -419,12 +457,23 @@ class RequestAnswerer(
             return false
         }
         val key = sessionId to requestId
-        if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
-        val subject = if (checkAllow || grantsFullAccess || batchAllow) request?.approvalSubject() else null
+        val link = when (request) {
+            is ThreadRequest.Elicitation -> request.elicitation
+            is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
+            else -> null
+        } as? PendingElicitation.Url
+        if (link != null && request != null && of(sessionId).hides(request)) return false
+        if (!sending.add(key)) return false
+        val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
+        val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
         scope.launch {
+            fun completed(result: Any?) {
+                answered(sessionId, requestId)
+                onAnswered(result)
+            }
             try {
                 var waited = false
                 if (checkAllow || grantsFullAccess) {
@@ -446,7 +495,7 @@ class RequestAnswerer(
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
                         else -> false
                     }
-                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess
+                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess || link != null
                     if (mustMatch || subject is ThreadRequest.Permission || subject is ThreadRequest.BotWorkRequest) {
                         // A read or search can gain commandInput when its working directory changes.
                         val current = currentRequest(sessionId, requestId)
@@ -462,12 +511,13 @@ class RequestAnswerer(
                     val targets = change.sshTargets(host.id, host.sshServers) ?: return true
                     return targets != payload["sshTargets"]
                 }
+                if (link != null && request != null && of(sessionId).hides(request)) return@launch
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
                 val changed = changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (beforeSend != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
+                    if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
                         (!batchAllow && request is ThreadRequest.Permission)
                     ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
@@ -477,6 +527,44 @@ class RequestAnswerer(
                     return@launch
                 }
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
+                if (link != null && request != null && origin != null) {
+                    val receipt = links.submit(
+                        key, request, linkTarget ?: LinkDestination(client, sessionId), linkFallback,
+                        linkDecision, payload, call = { call(client) }, retry = fallbackOnRestricted,
+                        stillCurrent = { isActive && origin() && !changedWhileWaiting() && beforeSend?.invoke() != false },
+                        refresh = { refreshLinks(sessionId) },
+                        lateReceipt = {
+                            edit(sessionId) {
+                                it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId)
+                            }
+                            answered(sessionId, requestId)
+                        },
+                    )
+                    if (receipt == LinkReply.ConfirmedEarlier) return@launch
+                    if (receipt is LinkReply.Confirmed) {
+                        answered(sessionId, requestId)
+                        val live = currentRequest(sessionId, requestId)
+                        if (checkAllow && payload["openUrl"] == link.url && isActive && origin() &&
+                            (live == null || live.approvalSubject() == subject)
+                        ) openLink(link.url)
+                        onAnswered(receipt.result)
+                        onAnsweredSuspend(receipt.result)
+                    } else {
+                        val error = (receipt as? LinkReply.Failed)?.error
+                        if (error is HostRpcException && error.code == "not_found") {
+                            onGone()
+                            return@launch
+                        }
+                        if (error is HostRpcException && error.code == "restricted") onRestrictedFailure?.invoke()
+                        val words = if (error == null) YuyuStrings.t("The computer hasn’t replied. The link didn’t open.")
+                            else failureWords(error, computerName())
+                        edit(sessionId) {
+                            it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words))
+                        }
+                        onFailed(words)
+                    }
+                    return@launch
+                }
                 val result = try {
                     call(client)
                 } catch (e: CancellationException) {
@@ -500,8 +588,7 @@ class RequestAnswerer(
                                     return@launch
                                 }
                                 val fallbackResult = fallbackOnRestricted()
-                                answered(sessionId)
-                                onAnswered(fallbackResult)
+                                completed(fallbackResult)
                                 onAnsweredSuspend(fallbackResult)
                                 return@launch
                             } catch (fe: CancellationException) {
@@ -539,8 +626,7 @@ class RequestAnswerer(
                     onFailed(words)
                     return@launch
                 }
-                answered(sessionId)
-                onAnswered(result)
+                completed(result)
                 onAnsweredSuspend(result)
             } finally {
                 sending.remove(key)
@@ -595,7 +681,7 @@ internal fun answerCall(
     decision: String,
     payload: Map<String, Any?>,
 ): (suspend (HostClient) -> Any?)? = when (request) {
-    is ThreadRequest.Permission -> permissionCall(sessionId, request.permission, decision, payload)
+    is ThreadRequest.Permission -> permissionCall(sessionId, request.permission, decision, payload, request)
     is ThreadRequest.PlanApproval -> permissionCall(sessionId, request.permission, decision, payload)
     is ThreadRequest.Questions -> {
         val answers = (payload["answers"] as? List<*>)?.filterIsInstance<QuestionAnswer>() ?: emptyList()
@@ -775,7 +861,7 @@ internal fun answerCall(
                         permissionCall(sessionId, permission, decision, payload)
                     }
                 }
-                else -> permissionCall(sessionId, permission, decision, payload)
+                else -> permissionCall(sessionId, permission, decision, payload, botWorkPermission(request.entry))
             }
         } else {
             null
@@ -864,8 +950,13 @@ private fun permissionCall(
     permission: PendingPermission,
     decision: String,
     payload: Map<String, Any?>,
+    request: ThreadRequest.Permission? = null,
 ): (suspend (HostClient) -> Any?)? {
     val optionId = permissionOptionId(permission.options, decision, payload) ?: return null
+    if (request?.isClippedEdit() == true) {
+        val option = permission.options.firstOrNull { it.id == optionId } ?: return null
+        if (option.kind == PermissionKind.ALLOW_ALWAYS) return null
+    }
     val note = payload["note"] as? String
     return { client -> client.respondToPermission(sessionId, permission.requestId, optionId, note) }
 }

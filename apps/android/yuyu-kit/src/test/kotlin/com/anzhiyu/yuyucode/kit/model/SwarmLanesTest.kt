@@ -355,6 +355,38 @@ class SwarmLanesTest {
     }
 
     @Test
+    fun `each waiting entry can open on its own while counts still refer to members`() {
+        val snapshot = makeSnapshot(
+            members = listOf(
+                makeMember("parser", state = SwarmMemberState.WORKING, sessionId = "s-a"),
+                makeMember("api", state = SwarmMemberState.WORKING, sessionId = "s"),
+            ),
+            posts = listOf(makePost(1, "parser", "[stall] Waiting on a file", time = iso(11, 50))),
+        )
+        val first = SwarmPendingApproval(
+            memberName = "parser", sessionId = "s-a", entryId = "one",
+            requestId = "first", title = "Read", requestedAt = at(11, 52),
+        )
+        val second = first.copy(entryId = "two", requestId = "second", title = "Edit", requestedAt = at(11, 54))
+        val other = first.copy(memberName = "api", sessionId = "s", entryId = "a-two", requestId = "third")
+        val pending = listOf(second, other, first)
+        val lanes = deriveSwarmLanes(snapshot, pending, at(12, 4), zoneId = ZoneOffset.UTC)
+        val waiting = lanes.tasks.filter { it.status == SwarmLaneTaskStatus.WAITING }
+        assertEquals(listOf(first, second), waiting.filter { it.agentId == "parser" }.map { it.approval })
+        assertEquals(3, waiting.map { it.id }.distinct().size)
+        val target = waiting.single { it.approval?.sessionId == "s-a" && it.approval?.entryId == "two" }
+        assertEquals(second, waiting.associateBy { it.id }[target.id]?.approval)
+        assertEquals(second.requestedAt, target.start)
+        assertEquals(first.requestedAt, lanes.tasks.single { it.status == SwarmLaneTaskStatus.FAILED }.end)
+        assertEquals(2, lanes.needsYouCount)
+        assertEquals(0, lanes.workingCount)
+        assertEquals(SwarmActivityCount(0, 2), countSwarmActivity(snapshot, pending))
+
+        val refreshed = deriveSwarmLanes(snapshot, listOf(other, second), at(12, 5), zoneId = ZoneOffset.UTC)
+        assertEquals(second, refreshed.tasks.single { it.id == target.id }.approval)
+    }
+
+    @Test
     fun `derives amber needs-you blocks only from pending approvals and keeps top-bar count identical`() {
         val members = listOf(
             makeMember("coordinator", state = SwarmMemberState.WAITING),

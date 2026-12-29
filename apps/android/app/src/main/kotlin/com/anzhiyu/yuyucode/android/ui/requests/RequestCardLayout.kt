@@ -293,6 +293,10 @@ internal fun buildPermissionRequestPresentation(
 internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
     buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
 
+/** A lasting grant requires the complete edit, even after confirming a partial preview. */
+internal fun ThreadRequest.Permission.isClippedEdit(presentation: PermissionRequestPresentation? = null): Boolean =
+    tool.toolKind == ToolEntry.Kind.EDIT && (presentation ?: buildPermissionRequestPresentation(this)).inputCut
+
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {
     ToolEntry.Kind.EXECUTE -> "Run command"
@@ -425,9 +429,11 @@ internal fun formatRequestHeaderHeadline(raw: String): String =
  * Computes the preferred maximum height (in dp) for the floating bottom [RequestDock] so it never
  * fills the entire viewport or clips approval actions on phones, landscape screens, or tablets.
  */
-internal fun resolveRequestDockMaxHeightDp(screenHeightDp: Int): Float {
+internal fun resolveRequestDockMaxHeightDp(screenHeightDp: Int, fontScale: Float = 1f): Float {
     if (screenHeightDp <= 0) return 520f
-    return (screenHeightDp * 0.72f).coerceIn(220f, 600f)
+    val fraction = if (fontScale > 1.3f) 0.78f else 0.72f
+    val ceiling = if (fontScale > 1.3f) 720f else 600f
+    return (screenHeightDp * fraction).coerceIn(220f, ceiling)
 }
 
 /**

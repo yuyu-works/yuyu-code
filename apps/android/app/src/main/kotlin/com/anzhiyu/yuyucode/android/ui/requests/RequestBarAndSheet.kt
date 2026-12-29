@@ -69,6 +69,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AskTarget
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -952,6 +953,8 @@ private fun RequestSheetPage(
                                 requests = botHomeState?.botRequests.orEmpty(),
                                 workSessionId = item.sessionId!!,
                                 explicitRequestId = sessionSummary?.bot?.requestId,
+                                workHostId = item.host.id,
+                                botId = sessionSummary?.bot?.botId,
                             )
                         } else {
                             null
@@ -1003,7 +1006,7 @@ private fun RequestSheetPage(
                             }
                             SheetThreadRequestBody(
                                 request = explicitRequest,
-                                host = targetHost,
+                                host = item.host,
                                 failure = effectiveFailure,
                                 hostState = item.hostState,
                                 sessionId = item.sessionId,
@@ -1019,6 +1022,10 @@ private fun RequestSheetPage(
                                         payload = payload,
                                         fallbackClient = fallbackHost?.client,
                                         fallbackSessionId = directRoute.fallbackSessionId,
+                                        botWork = botWorkReplyRoute(
+                                            item.host, item.sessionId!!, botHomeHost, explicitRequest,
+                                            sessionSummary?.bot, matchingWorkReq, directRoute,
+                                        ),
                                         onRestrictedFailure = { directRestricted = true },
                                         onAnswered = {
                                             if (targetHost.id != item.host.id) {

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.composer.formatPendingSwitchConfigSummary
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -31,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -155,6 +157,35 @@ class BotAndSessionComposerParityTest {
             "reasoning_effort" to ConfigValue.Text("high"),
         ),
     )
+
+    @Test
+    fun `Kimi preserves the reported mode and sends only an explicit pick`() {
+        val bot = BotView(id = "b", name = "Bot", agentId = "kimi~work", chatLevel = BotGrantLevel.COMMANDS)
+        val mode = ConfigOption(
+            id = "mode",
+            name = "Mode",
+            category = ConfigOption.Category.MODE,
+            type = "select",
+            value = ConfigValue.Text("yolo"),
+            choices = listOf(ConfigOption.Choice("yolo", "YOLO"), ConfigOption.Choice("auto", "Auto")),
+        )
+        val options = listOf(AgentOptions(agentId = bot.agentId, config = listOf(mode)))
+        assertEquals(mode, resolveBotModeOption(bot, null, emptyList(), options))
+        assertNull(buildBotChatStart(bot, bot.agentId, emptyMap(), options).start)
+        for (value in listOf("auto", "yolo")) {
+            val live = mode.copy(value = ConfigValue.Text(value))
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, null, listOf(live)))
+            val request = BotRequest(id = "r", botId = bot.id, agentId = bot.agentId, level = BotGrantLevel.FULL)
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, request, listOf(live)))
+            assertEquals(
+                BotGrantLevel.WRITE,
+                resolveBotWorkExecutionLevel(bot.agentId, request.copy(level = BotGrantLevel.WRITE), listOf(live)),
+            )
+            assertEquals(live, resolveBotModeOption(bot, null, listOf(live), options))
+            val picks = mapOf(mode.id to live.value)
+            assertEquals(value, buildBotChatStart(bot, bot.agentId, picks, options).start?.mode)
+        }
+    }
 
     private fun sampleHost(
         channel: FixtureChannel,

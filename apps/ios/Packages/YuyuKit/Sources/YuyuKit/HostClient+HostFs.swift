@@ -248,9 +248,9 @@ extension HostClient {
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> (url: URL, name: String, size: Int) {
     guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else { throw first.failure }
-    let safeName = name.isEmpty ? FilePath.name(path) : name
+    let fallback = FilePath.name(path.replacingOccurrences(of: "\\", with: "/"))
     let url = try await saveDownload(
-      name: safeName, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
+      name: name, fallback: fallback, prefix: "kettu-dl-", size: totalSize, chunkSize: chunkSize, first: firstBytes,
       onProgress: onProgress
     ) { offset, length in
       let next = try await readRawFile(path: path, projectPath: projectPath, offset: offset, length: length)
@@ -258,7 +258,7 @@ extension HostClient {
       guard case .granted(_, _, _, _, let bytes) = next else { throw next.failure }
       return bytes
     }
-    return (url, safeName, totalSize)
+    return (url, url.lastPathComponent, totalSize)
   }
 
   public func downloadMediaToTemp(
@@ -270,7 +270,7 @@ extension HostClient {
       projectPath: projectPath, path: path, sessionId: sessionId, offset: 0, length: chunkSize)
     guard case .granted(let info, _, _, let bytes) = first.read else { throw incompleteDownload() }
     return try await saveDownload(
-      name: name, prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
+      name: name, fallback: "video.mp4", prefix: "kettu-vid-", size: info.size, chunkSize: chunkSize, first: bytes,
       onProgress: onProgress
     ) { offset, length in
       let next = try await readMedia(
@@ -388,14 +388,16 @@ private func readDownload(
 }
 
 private func saveDownload(
-  name: String, prefix: String, size: Int, chunkSize: Int, first: Data,
+  name: String, fallback: String, prefix: String, size: Int, chunkSize: Int, first: Data,
   onProgress: (@Sendable (Int, Int) -> Void)?, read: (Int, Int) async throws -> Data?
 ) async throws -> URL {
   let files = FileManager.default
   let folder = files.temporaryDirectory.appending(path: prefix + UUID().uuidString, directoryHint: .isDirectory)
   try files.createDirectory(at: folder, withIntermediateDirectories: false)
   do {
-    let url = folder.appending(path: name)
+    // Download names are literal components. Keep valid names such as "take..2.mp4".
+    let safeName = [name, fallback].first(where: MediaFileSafety.isSafeSingleComponent) ?? "download"
+    let url = folder.appending(component: safeName, directoryHint: .notDirectory)
     try Data().write(to: url, options: .withoutOverwriting)
     let handle = try FileHandle(forWritingTo: url)
     do {

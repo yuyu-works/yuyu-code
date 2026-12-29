@@ -244,7 +244,7 @@ export class BotMoves {
   assertCanStart(botId: string, source?: BotRequest['source']): void {
     if (source?.kind === 'channel' || source?.kind === 'webhook') return
     const bot = this.host.bots.get(botId)
-    if (!bot || this.isMoving(botId) || bot.relocatedTo) {
+    if (!bot || this.isMoving(botId) || bot.relocatedTo?.leaving) {
       throw new HostError('conflict', tYuyu('botMoveBusy'))
     }
   }

@@ -214,16 +214,9 @@ export struct SwarmPanelPage {
       const t = lanes.tasks[i];
       if (t.status === 'waiting' && t.approval !== undefined &&
         t.approval.sessionId === req.sessionId &&
-        (req.entryId.length === 0 || t.approval.entryId === req.entryId)) {
+        (req.entryId.length === 0 || req.entryId === 'pending' || t.approval.entryId === req.entryId)) {
         return t.id;
       }
-    }
-    for (let i = 0; i < lanes.tasks.length; i++) {
-      const t = lanes.tasks[i];
-      if (t.status === 'waiting' && t.approval?.sessionId === req.sessionId) return t.id;
-    }
-    for (let i = 0; i < lanes.tasks.length; i++) {
-      if (lanes.tasks[i].status === 'waiting') return lanes.tasks[i].id;
     }
     return null;
   }

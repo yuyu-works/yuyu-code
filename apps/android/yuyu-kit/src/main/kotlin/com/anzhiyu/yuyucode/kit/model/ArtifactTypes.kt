@@ -76,6 +76,14 @@ data class ArtifactOfficeFile(
     val stopped: String? = null,
 )
 
+/** A project export awaiting confirmation before syncing can resume. */
+@Serializable
+data class ArtifactProjectFilePending(
+    val path: String,
+    val reason: String,
+    val currentHash: String? = null,
+)
+
 /** 主机返回的 Artifact 列表摘要项。 */
 @Serializable
 data class ArtifactSummary(
@@ -97,6 +105,7 @@ data class ArtifactSummary(
     val projectFile: String? = null,
     /** Office file path in the project when the artifact was opened from one. */
     val officeFile: ArtifactOfficeFile? = null,
+    val projectFilePending: ArtifactProjectFilePending? = null,
 ) {
     val isCanvas: Boolean get() = canvas || pages >= 2
     val isImported: Boolean get() = sessionId == Artifacts.NO_SESSION
@@ -719,6 +728,8 @@ data class ArtifactComment(
     val author: Author,
     val createdAt: Double,
     val body: String,
+    val n: Int? = null,
+    val sentAt: Double? = null,
 ) {
     @Serializable
     data class Author(
@@ -738,9 +749,10 @@ data class CommentThread(
     val resolvedAt: Double? = null,
     val sentAt: Double? = null,
     val sentTo: String? = null,
+    val changedAt: Double? = null,
 ) {
     val isResolved: Boolean get() = resolvedAt != null
-    val isPending: Boolean get() = resolvedAt == null && sentAt == null
+    val isPending: Boolean get() = resolvedAt == null && sentAt == null && changedAt == null
 }
 
 /** 页面上展示的评论图钉定位。 */

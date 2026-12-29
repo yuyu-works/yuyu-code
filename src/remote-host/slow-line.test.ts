@@ -215,12 +215,19 @@ describe.each([
   { name: 'desktop', make: desktop },
   { name: 'browser', make: browser },
 ])("a slow line to the $name's client", ({ make }) => {
-  it.concurrent('stays while a long event comes in', { timeout: 20_000 }, async (context) => {
-    const { client, agent, connections } = await connect(context, make)
-    const event = { type: 'test.long', text: longText() }
-    agent.send({ type: 'event', event })
-    await context.expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
-    expect(connections()).toBe(1)
+  it('stays while a long event comes in', { timeout: 20_000 }, async (context) => {
+    // Polling advances the line and its keepalives together. A busy worker must not
+    // turn a pause between frames into silence on this ten-times-faster clock.
+    vi.useFakeTimers()
+    try {
+      const { client, agent, connections } = await connect(context, make)
+      const event = { type: 'test.long', text: longText() }
+      agent.send({ type: 'event', event })
+      await context.expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
+      expect(connections()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.concurrent('lets what is short pass a long answer', { timeout: 20_000 }, async (context) => {
