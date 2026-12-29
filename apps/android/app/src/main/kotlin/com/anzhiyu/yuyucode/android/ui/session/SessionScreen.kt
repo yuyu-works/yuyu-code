@@ -3461,27 +3461,18 @@ fun SessionScreen(
     }
 
     if (showSideChat) {
-        val threadRefs = LocalThreadRefs.current
-        val sideChatRefs = remember(threadRefs) {
-            threadRefs?.opening {
+        SideChatSheet(
+            sessionModel = sessionModel,
+            host = host,
+            sessionId = sessionRef.sessionId,
+            sideChat = sessionState.sideChat,
+            initialQuote = sideChatInitialQuote,
+            onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
+            onDismiss = {
                 showSideChat = false
                 sideChatInitialQuote = null
-            }
-        }
-        CompositionLocalProvider(LocalThreadRefs provides sideChatRefs) {
-            SideChatSheet(
-                sessionModel = sessionModel,
-                host = host,
-                sessionId = sessionRef.sessionId,
-                sideChat = sessionState.sideChat,
-                initialQuote = sideChatInitialQuote,
-                onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
-                onDismiss = {
-                    showSideChat = false
-                    sideChatInitialQuote = null
-                },
-            )
-        }
+            },
+        )
     }
 
     val gallery = viewingImages
@@ -4195,7 +4186,7 @@ private data class SideChatScrollSnapshot(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SideChatSheet(
+internal fun SideChatSheet(
     sessionModel: SessionModel,
     host: HostModel,
     sessionId: String,
@@ -4365,8 +4356,13 @@ private fun SideChatSheet(
                         )
                     }
                 } else {
-                    entries.forEach { item ->
-                        SideChatTurnCard(entry = item, onLinkClick = onLinkClick)
+                    val threadRefs = LocalThreadRefs.current
+                    val dismiss by rememberUpdatedState(onDismiss)
+                    val sideRefs = remember(threadRefs) { threadRefs?.opening { dismiss() } }
+                    CompositionLocalProvider(LocalThreadRefs provides sideRefs) {
+                        entries.forEach { item ->
+                            SideChatTurnCard(entry = item, onLinkClick = onLinkClick)
+                        }
                     }
                 }
             }

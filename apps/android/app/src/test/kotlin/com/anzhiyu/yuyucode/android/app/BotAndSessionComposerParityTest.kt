@@ -46,6 +46,10 @@ import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionView
+import com.anzhiyu.yuyucode.kit.model.SideChatEntry
+import com.anzhiyu.yuyucode.kit.model.SideChatRoute
+import com.anzhiyu.yuyucode.kit.model.SideChatView
+import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -173,17 +177,22 @@ class BotAndSessionComposerParityTest {
         bot: BotSessionRef? = null,
         suggestion: String? = null,
         config: List<ConfigOption> = emptyList(),
+        sideChat: SideChatView? = null,
+        commands: List<SlashCommand> = emptyList(),
+        status: SessionStatus = SessionStatus.READY,
     ): JsonObject {
         val view = SessionView(
             id = sessionId,
             agentId = agentId,
             projectPath = "/work/demo",
-            status = SessionStatus.READY,
+            status = status,
             title = "Demo Session",
             config = config,
             origin = origin,
             bot = bot,
             suggestion = suggestion,
+            sideChat = sideChat,
+            commands = commands,
         )
         return buildJsonObject {
             put("session", YuyuJson.encodeToJsonElement(view))
@@ -375,6 +384,92 @@ class BotAndSessionComposerParityTest {
             assertNull(model.state.value.pendingSwitchAgentId)
             assertTrue(model.state.value.pendingSwitchOptions.isEmpty())
             model.close()
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `Bot drafts route btw to the active side chat without queueing or steering`() = runBlocking {
+        fun snapshot(sid: String, answer: Boolean = false): JsonObject {
+            val reply = SideChatEntry(
+                id = "answer",
+                question = "first\nsecond",
+                agentId = "codex",
+                route = SideChatRoute.CODEX,
+                status = SideChatEntry.Status.ANSWERED,
+                answer = "Side reply",
+            )
+            return sessionSnapshotJson(
+                sessionId = sid,
+                agentId = "codex",
+                origin = if (sid == "work") SessionOrigin.BOT_WORK else SessionOrigin.BOT_MAIN,
+                status = if (sid.startsWith("session-")) SessionStatus.RUNNING else SessionStatus.READY,
+                sideChat = if (sid == "legacy") null else SideChatView(
+                    SideChatRoute.CODEX,
+                    entries = if (answer) listOf(reply) else emptyList(),
+                ),
+                commands = when (sid) {
+                    "agent" -> listOf(SlashCommand("btw", "Agent command"))
+                    "prefixed" -> listOf(SlashCommand("/btw", "Agent command"))
+                    else -> emptyList()
+                },
+            )
+        }
+        val channel = FixtureChannel()
+            .respondOk("sessions.watch")
+            .respondOk("sessions.unwatch")
+            .handle("sessions.open") { snapshot(it.str("sessionId")!!) }
+            .handle("sessions.snapshot") { snapshot(it.str("sessionId")!!, answer = true) }
+            .respondOk("sessions.queue")
+            .respondOk("sessions.steer")
+            .handle("sessions.sideAsk") { params ->
+                if (params.str("question") == "refuse") throw HostRpcException("internal", "Busy")
+                JsonNull
+            }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+        val host = sampleHost(channel)
+        try {
+            for (kind in listOf(BotChatKind.MAIN, BotChatKind.USER)) {
+                val chat = BotChat("chat", kind, sessionId = "session-${kind.name}")
+                val model = host.sessionModel(chat.sessionId!!)
+                model.open()
+                model.updateDraft(" /btw  first\nsecond ")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = true))
+                val ask = channel.recorded.last { it.method == "sessions.sideAsk" }
+                assertEquals(chat.sessionId, ask.params.str("sessionId"))
+                assertEquals("first\nsecond", ask.params.str("question"))
+                assertEquals("", model.state.value.draft)
+
+                assertEquals("Side reply", model.state.value.sideChat?.entries?.single()?.answer)
+                assertTrue(model.state.value.entries.isEmpty())
+
+                model.updateDraft("/btw ")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = false))
+                assertEquals("", model.state.value.draft)
+                assertEquals(1, channel.recorded.count {
+                    it.method == "sessions.sideAsk" && it.params.str("sessionId") == chat.sessionId
+                })
+                model.updateDraft("/btw refuse")
+                assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = false))
+                assertEquals("/btw refuse", model.state.value.draft)
+                model.close()
+            }
+            assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.steer" })
+
+            for (sid in listOf("legacy", "agent", "prefixed", "channel", "work", "prefix")) {
+                val kind = if (sid == "channel") BotChatKind.CHANNEL else BotChatKind.USER
+                val model = host.sessionModel(sid)
+                model.open()
+                if (sid == "prefixed") assertEquals("btw", model.state.value.agentBtw?.name)
+                model.updateDraft(if (sid == "prefix") "/btwx question" else "/btw question")
+                val chat = BotChat("chat", kind, sessionId = sid)
+                assertEquals(BotDraftRoute.MAIN, model.sendBotDraft(chat, steerNow = false))
+                assertEquals(sid, channel.recorded.last { it.method == "sessions.queue" }.params.str("sessionId"))
+                model.close()
+            }
         } finally {
             host.stop()
         }
