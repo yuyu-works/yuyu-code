@@ -361,6 +361,8 @@ export class TeamUpkeep {
       saved.push(progress);
       this.content.backfill = saved;
     }
+    if ((progress.refusedUntil ?? 0) > this.now) return false;
+    progress.refusedUntil = undefined;
     await discover(progress, team, project, sender);
     const blocks = (row: TeamRekeyRow): boolean => row.projectId === '' || row.projectId === scope;
     if ((progress.pending.length === 0 && !hasRetry(progress, this.now)) ||
@@ -491,8 +493,11 @@ export class TeamUpkeep {
           previous.retryAt = this.now + RETRY_MS;
         }
       } else {
-        // A refusal is not a receipt. Keep the batch until a fresh pass checks the grant again.
-        if (ownApproval && isForGood(failure)) progress.refusedUntil = this.now + RETRY_MS;
+        // Recheck a denied batch on a later pass. An isolated slot keeps its own timer and conflict count.
+        if (failure.isDenial || (ownApproval && isForGood(failure))) {
+          if (previous === undefined) progress.refusedUntil = this.now + RETRY_MS;
+          else previous.retryAt = this.now + RETRY_MS;
+        }
         throw failure;
       }
     }

@@ -54,6 +54,31 @@ async function fullSlot(count = 1) {
   return { ...team, row };
 }
 
+for (const status of [403, 404]) {
+  test(`a split conflict refused with ${status} waits before another retry, even after restart`, async () => {
+    const { world, phone, settlement, row } = await fullSlot();
+    await phone.sync.refresh();
+    phone.now += 60_000;
+    world.seen.length = 0;
+    const sending = isPost(settlement.project + '/envelopes');
+    world.answer = async (request) => sending(request)
+      ? reply(status, { error: status === 403 ? 'forbidden' : 'not_found' }) : null;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    await phone.sync.refresh();
+    await phone.restart();
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    world.answer = null;
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 2);
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    assert.equal(approval.projects.find((p) => p.projectId === settlement.project).conflicts[0].attempts, 2);
+  });
+}
+
 test('a full slot waits separately while the approving phone delivers the rest', async () => {
   const { world, phone, chen, settlement, row } = await fullSlot();
   await phone.sync.refresh();

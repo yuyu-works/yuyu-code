@@ -363,3 +363,23 @@ test('delayed operations use no network slots and do not trip the offline cutoff
   assert.equal(api.asked, 1);
   assert.ok((await api.members(world.teamId)).length > 0);
 });
+
+for (const status of [403, 404]) {
+  test(`project peers defer a ${status} and recheck the recipient before retrying`, async () => {
+    const { world, phone, settlement, checkout, tang } = await replacementPhone({ both: true });
+    world.answer = async (request) => isUpload(request)
+      ? reply(status, { error: status === 403 ? 'forbidden' : 'not_found' }) : null;
+    await phone.sync.refresh();
+    assert.equal(uploads(world).length, 2);
+    world.answer = null;
+    await phone.sync.refresh();
+    await phone.restart();
+    await phone.sync.refresh();
+    assert.equal(uploads(world).length, 2);
+    await world.takeOut(settlement, tang);
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.equal(uploads(world).length, 3);
+    assert.ok(uploads(world).at(-1).path.endsWith(checkout.project + '/envelopes'));
+  });
+}
