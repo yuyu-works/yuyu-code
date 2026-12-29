@@ -3721,6 +3721,7 @@ async function savedRegion(extended = false) {
       if (!online) {
         requests.push(path);
         if (path === '/api/oauth/revoke') return { status: 200, body: '{}' };
+        if (path === '/api/oauth/token' && f.refreshReply) return f.refreshReply();
         if (!extended || path !== '/api/oauth/token') return silent.promise;
       }
       const body = path === '/api/oauth/token'
@@ -3739,6 +3740,111 @@ async function savedRegion(extended = false) {
   }));
   f.respond = () => silent.promise;
   return { f, relay, silent, requests };
+}
+
+for (const extended of [false, true]) {
+  const kind = extended ? 'extended' : 'legacy';
+  test('a restored ' + kind + ' grant wins during the second access refresh without cancelling it', async () => {
+    const { f, relay, silent, requests } = await savedRegion(extended);
+    const read = Promise.withResolvers();
+    relay.readAsync = () => read.promise;
+    let refreshes = 0;
+    // Completing OAuth must not also release the periodic /v1 probe and its own renewal.
+    const second = Promise.withResolvers();
+    f.refreshReply = () => ++refreshes === 1 ? { status: 503, body: '{}' } : second.promise;
+    assert.ok(f.account.initialize());
+    await f.initialize();
+    const answers = [];
+    const first = f.store.token().then(token => answers.push(token));
+    await turn();
+    assert.equal(refreshes, 2);
+    const access = f.account.mainRelayCredential('', false);
+    try {
+      assert.deepEqual(answers, []);
+      read.resolve(relay.value);
+      await turn();
+      assert.equal(f.account.usableRelayToken?.token, 'kr1.near');
+      assert.deepEqual(answers, ['kr1.near']);
+      const check = f.store.relayCredentialCheck(answers[0]);
+      assert.equal(check.credential(main), 'kr1.near');
+      f.account.refuseRelayCredential('kr1.near');
+      assert.equal(check.credential(main), null);
+    } finally {
+      second.resolve({ status: 200,
+        body: JSON.stringify({ access_token: 'again', refresh_token: 'third', expires_in: 3600 }) });
+      await first;
+    }
+    assert.equal(await access, 'again');
+    assert.equal(refreshes, 2);
+    assert.equal(requests.filter(path => path === '/api/v1/relay/token').length, 0);
+    silent.resolve({ responseCode: 503, status: 503, body: '{}' });
+  });
+
+  for (const supported of [null, false]) {
+    test('late ' + kind + ' restore without a region list when support is ' + supported, async () => {
+      const { f, relay, silent } = await savedRegion(extended);
+      f.files.delete('/cache/relay-regions.json');
+      const probe = Promise.withResolvers();
+      const read = Promise.withResolvers();
+      relay.readAsync = () => read.promise;
+      f.respond = () => probe.promise;
+      f.refreshReply = () => silent.promise;
+      assert.ok(f.account.initialize());
+      await f.initialize();
+      const answers = [];
+      const attempt = f.store.token().then(value => answers.push(value));
+      try {
+        await turn();
+        assert.ok(f.requests.some(r => r.url === main + '/v1'));
+        read.resolve(relay.value);
+        await turn();
+        assert.equal(f.account.usableRelayToken?.token, 'kr1.near');
+        probe.resolve(supported === null ? { responseCode: 503, result: '{}' } :
+          { responseCode: 200, result: JSON.stringify({ relay: 'kettu', protocol: 1, features: [] }) });
+        await turn();
+        assert.equal(f.store.supportsRelayTokens, supported);
+        assert.deepEqual(answers, supported === null ? ['kr1.near'] : []);
+      } finally {
+        probe.resolve({ responseCode: 503, result: '{}' });
+        silent.resolve({ status: 503, body: '{}' });
+        await attempt;
+      }
+      assert.deepEqual(answers, [supported === null ? 'kr1.near' : null]);
+    });
+  }
+}
+
+for (const support of ['unknown', 'disabled']) {
+  test('a node restored during feature discovery with no list and support ' + support, async () => {
+    const { f, relay, silent } = await savedRegion(true);
+    f.files.delete('/cache/relay-regions.json');
+    const saved = JSON.parse(relay.value);
+    const issued = f.wall;
+    const node = 'kr2.' + encoded({ n: 's-near' }) + '.signature';
+    saved.nodeTokens = { 's-near': { token: node, expiresAt: issued + 3600000, validUntil: issued + 12 * 3600000 } };
+    f.wall += 2 * 3600000;
+    const read = Promise.withResolvers();
+    const probe = Promise.withResolvers();
+    relay.readAsync = () => read.promise;
+    f.respond = () => probe.promise;
+    f.refreshReply = () => silent.promise;
+    assert.ok(f.account.initialize());
+    await f.initialize();
+    const ready = [];
+    const access = f.store.token('', () => ready.push(f.account.nodeToken('s-near')));
+    await turn();
+    read.resolve(JSON.stringify(saved));
+    await turn();
+    assert.equal(f.account.usableRelayToken, null);
+    assert.equal(f.account.nodeToken('s-near'), node);
+    probe.resolve(support === 'unknown' ? { responseCode: 503, result: '{}' } :
+      { responseCode: 200, result: JSON.stringify({ relay: 'kettu', protocol: 1, features: [] }) });
+    await turn();
+    assert.deepEqual(ready, support === 'unknown' ? [node] : []);
+    silent.resolve({ status: 200,
+      body: JSON.stringify({ access_token: 'access', refresh_token: 'next', expires_in: 3600 }) });
+    assert.equal(await access, 'access');
+  });
 }
 
 test('after restart the first dial uses the saved region credential with the account and main silent', async () => {

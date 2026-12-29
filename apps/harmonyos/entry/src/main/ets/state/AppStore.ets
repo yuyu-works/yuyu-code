@@ -17767,8 +17767,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
         (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
       relayCredentialCheck: (token: string) => relayRegions.relayCredentialCheck(token),
-      prepareRelayToken: (refused?: string): Promise<string | null> =>
-        relayRegions.token(refused ?? ''),
+      prepareRelayToken: (refused?: string, onIndependent?: () => void): Promise<string | null> =>
+        relayRegions.token(refused ?? '', onIndependent),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
         relayRegions.resolveTargets(relay, opts),
       onRelayAttempted: (origin: string, attempt: RelayAttempt, sent?: SponsorNode): void =>

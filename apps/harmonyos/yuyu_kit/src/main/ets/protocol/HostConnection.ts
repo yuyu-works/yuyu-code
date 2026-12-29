@@ -205,7 +205,7 @@ export interface LiveHostOptions {
   isRelayBarred?: (origin: string) => boolean;
   /** Unified relay token lookup (iOS RelayRegionService.token): checks features and obtains
    * a scoped relay token before resolving endpoints. */
-  prepareRelayToken?: (refused?: string) => Promise<string | null>;
+  prepareRelayToken?: (refused?: string, onIndependent?: () => void) => Promise<string | null>;
   relayCredentialCheck: (token: string) => RelayCredentialCheck;
   /** Resolves ranked RelayEndpoints (origin, pin, sendsToken) after token preparation. */
   resolveRelayTargets?: (relay: HostRelay, options: ResolveRelayOptions) => RelayEndpoint[];
@@ -1247,8 +1247,7 @@ export class HostConnection {
       const fetchToken = this.options.prepareRelayToken ?? this.options.getMainRelayToken ?? this.options.getRelayToken;
       const allowed = (): boolean => hasOfficial && this.options.isOfficialRelayAllowed?.() !== false;
       const deadline = Date.now() + options.timeoutMs;
-      const remaining = (): number => Math.max(0, deadline - Date.now());
-      const timeout = (): number => this.pairing ? remaining() : options.timeoutMs;
+      const timeout = (): number => this.pairing ? Math.max(0, deadline - Date.now()) : options.timeoutMs;
 
       const sortFallback = (list: RelayEndpoint[]): RelayEndpoint[] => this.sortFallbackEndpoints(list);
 
@@ -1518,7 +1517,34 @@ export class HostConnection {
         }
         return ranked(false);
       };
-      const official = async (request: Promise<string | null>, started: RelayEndpoint[]): Promise<RelayDialResult> => {
+      const independent = (ready: RelayEndpoint[], request: Promise<string | null>): Promise<RelayDialResult> => {
+        // Only pairing counts the initial credential wait against the connection budget.
+        const end = this.pairing ? deadline : Date.now() + options.timeoutMs;
+        const remaining = (): number => Math.max(0, end - Date.now());
+        // Give independent nodes the first try. Start main immediately on failure,
+        // or after a stagger if silent, leaving at least half the round to connect.
+        const early = runDial(ready, null);
+        const fallback = async (): Promise<RelayDialResult> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const delay = Math.min(RELAY_STAGGER_MS, Math.floor(remaining() / 2));
+            const elapsed = new Promise<null>(resolve => {
+              timer = setTimeout((): void => resolve(null), delay);
+            });
+            if ((await Promise.race([early, elapsed]))?.kind === 'joined') return { kind: 'unreachable' };
+          } finally {
+            clearTimeout(timer);
+          }
+          if (!allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
+          const main = ranked(true).filter(ep => ep.sendsToken && ep.origin === RELAY_URL);
+          const access = main.length ? await waitForRelayToken(request, remaining(), race.signal) : null;
+          if (!access || !allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
+          return runDial(main, access, remaining());
+        };
+        return firstRelayJoined(early, fallback());
+      };
+      const official = async (request: Promise<string | null>, started: RelayEndpoint[],
+        nodesReady: Promise<null>): Promise<RelayDialResult> => {
         const split = started.length > 0;
         const untried = (ep: RelayEndpoint): boolean => !started.some(early => early.origin === ep.origin);
         const missingCredential = (): RelayDialResult => {
@@ -1532,10 +1558,11 @@ export class HostConnection {
           const list = ranked(allowed());
           return split ? list.filter(ep => ep.sendsToken && untried(ep)) : list;
         };
-        let token = await prepare(request);
+        let token = await prepare(Promise.race([nodesReady, request]));
         if (token === null) {
           if (race.signal.aborted || timeout() === 0) return { kind: 'unreachable' };
           const ready = readyWithoutMain().filter(untried);
+          if (ready.some(ep => ep.node !== undefined)) return independent(ready, request);
           if (ready.length) return runDial(ready, null);
           if (split) return { kind: 'unreachable' };
           if (this.options.getAccount && !this.options.getAccount()) {
@@ -1569,38 +1596,27 @@ export class HostConnection {
           if (!ready.length) return null;
           result = await runDial(ready, null);
         } else {
-          const request = fetchToken();
+          // A vault read can make a sponsor usable while main is still waiting for OAuth.
+          // Only wake this dial if the restored node actually serves this computer.
+          let notify: (() => void) | undefined;
+          const nodesReady = new Promise<null>((resolve): void => {
+            notify = (): void => {
+              if (!race.signal.aborted && readyWithoutMain().some(ep => ep.node !== undefined)) resolve(null);
+            };
+          });
+          const request = this.options.prepareRelayToken
+            ? this.options.prepareRelayToken(undefined, notify) : fetchToken();
           // Keep the mixed ranking when a token is in hand. Other credentials can
           // already be used if the main lookup is still pending on the next microtask.
           const pending = (owns.length > 0 || this.options.resolveRelayTargets !== undefined) &&
             await Promise.race([request, Promise.resolve(undefined)]).catch(() => null) === undefined;
           const ready = pending || this.options.getSponsorNode ? readyWithoutMain() : [];
           if (ready.some(ep => ep.node !== undefined)) {
-            // Give independent nodes the first try. Start main immediately on failure,
-            // or after a stagger if silent, leaving at least half the round to connect.
-            const early = runDial(ready, null);
-            const fallback = async (): Promise<RelayDialResult> => {
-              let timer: ReturnType<typeof setTimeout> | undefined;
-              try {
-                const delay = Math.min(RELAY_STAGGER_MS, Math.floor(remaining() / 2));
-                const elapsed = new Promise<null>(resolve => {
-                  timer = setTimeout((): void => resolve(null), delay);
-                });
-                if ((await Promise.race([early, elapsed]))?.kind === 'joined') return { kind: 'unreachable' };
-              } finally {
-                clearTimeout(timer);
-              }
-              if (!allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
-              const main = ranked(true).filter(ep => ep.sendsToken && ep.origin === RELAY_URL);
-              const access = main.length ? await waitForRelayToken(request, remaining(), race.signal) : null;
-              if (!access || !allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
-              return runDial(main, access, remaining());
-            };
-            result = await firstRelayJoined(early, fallback());
+            result = await independent(ready, request);
           } else {
             result = pending && ready.length
-              ? await firstRelayJoined(runDial(ready, null), official(request, ready))
-              : await official(request, []);
+              ? await firstRelayJoined(runDial(ready, null), official(request, ready, nodesReady))
+              : await official(request, [], nodesReady);
           }
         }
       } finally {

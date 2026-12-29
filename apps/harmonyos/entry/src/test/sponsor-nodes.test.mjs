@@ -53,6 +53,8 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
   const reading = { account: { id: 'account', email: 'test@example.invalid', name: 'Test' }, subscription: { status: 'active' } };
   const service = new kit.AccountService({
     async request(path) {
+      if (path === '/api/v1/relay/token' && f.exchangeReply) return f.exchangeReply();
+      if (path === '/api/oauth/token' && f.refreshReply) return f.refreshReply();
       const body = path === '/api/v1/me' ? reading : path === '/api/v1/relay/token' ? f.exchange()
         : { access_token: 'access', refresh_token: 'refresh', expires_in: 360000 };
       return path === '/api/v1/relay/token' && f.exchangeFails ? { status: 503, body: '{}' }
@@ -63,6 +65,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
     randomToken: bytes => randomBytes(bytes).toString('base64url'),
     challenge: async verifier => createHash('sha256').update(verifier).digest('base64url'),
   }, () => {}, () => f.wall);
+  f.reopen = () => f.account.reconfigure(service, vault);
   await f.account.signIn({ kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', arch: 'arm64', version: '1' }, async () => {});
   await f.account.completeSignIn(
     `${kit.ACCOUNT_REDIRECT_URI}?state=${JSON.parse(vault.value).pending.state}&code=code`);
@@ -126,7 +129,7 @@ async function setup({ sponsors = [nodeA, nodeB], tokens = [nodeA.id, nodeB.id],
     getSponsorNode: origin => f.store.sponsorNode(origin),
     isRelayBarred: origin => f.store.isRelayBarred(origin),
     isOfficialRelayAllowed: () => f.store.relayOn && f.account.state.status === 'signedIn',
-    prepareRelayToken: refused => f.store.token(refused ?? ''),
+    prepareRelayToken: (refused, onIndependent) => f.store.token(refused ?? '', onIndependent),
     resolveRelayTargets: (relay, options) => f.store.resolveTargets(relay, options),
     onRelayAttempted: (origin, attempt, node) => f.store.dialed(origin, attempt, node),
     getRelayPenalty: origin => f.store.regionPenalty(origin),
@@ -232,6 +235,59 @@ test('an independently valid sponsor can still dial while the expired main crede
   f.store.dialed(nodeA.origin, 'refusedNodeToken', { ...node, sessionGeneration: node.sessionGeneration - 1 });
   assert.equal(f.account.nodeToken(nodeA.id), node.token);
 });
+
+for (const pending of ['exchange', 'refresh', 'long exchange']) {
+  test('a late independent node wakes the current dial during ' + pending, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+    const f = await setup({ sponsors: [nodeA], tokens: [nodeA.id] });
+    const read = Promise.withResolvers();
+    const network = Promise.withResolvers();
+    let saved;
+    f.account.relayVault = {
+      write(_binding, value) { saved = value; }, remove() {}, readAsync: () => read.promise,
+    };
+    const issue = f.exchange;
+    f.exchange = () => {
+      const result = issue();
+      result.validUntil = f.wall + 2 * 3600000;
+      result.nodeTokens[nodeA.id].validUntil = f.wall + 12 * 3600000;
+      return result;
+    };
+    await f.account.renewRelayToken();
+    assert.ok(saved);
+    f.wall += 3 * 3600000;
+    f.uptime += 3 * 3600000;
+    let calls = 0;
+    const wait = () => { calls++; return network.promise; };
+    if (pending === 'refresh') f.refreshReply = wait;
+    else f.exchangeReply = wait;
+    f.options.relayCredentialCheck = value => f.store.relayCredentialCheck(value);
+    assert.ok(f.reopen());
+    const attempt = f.dial();
+    try {
+      await turn();
+      assert.equal(calls, 1);
+      assert.deepEqual(f.dials, []);
+      // The ordinary connection budget starts once the first grant is available.
+      if (pending === 'long exchange') t.mock.timers.tick(1001);
+      read.resolve(saved);
+      await turn();
+      assert.equal(f.store.sponsorNode(nodeA.origin)?.independent, true);
+      assert.equal(f.account.usableRelayToken, null);
+      assert.deepEqual(f.dials.map(d => d.origin), pending === 'refresh' ? [nodeA.origin] : [nodeA.origin, MAIN]);
+      assert.equal(nodeOf(f.dials[0].token), nodeA.id);
+      if (pending === 'exchange') assert.equal(f.dials[1].token, 'access');
+      assert.equal(calls, 1);
+    } finally {
+      network.resolve(pending === 'refresh'
+        ? { status: 200, body: JSON.stringify({ access_token: 'rotated', refresh_token: 'next', expires_in: 3600 }) }
+        : { status: 503, body: '{}' });
+      await attempt;
+    }
+    assert.deepEqual(f.dials.map(d => d.origin), [nodeA.origin, MAIN]);
+    assert.equal(f.dials[1].token, pending === 'refresh' ? 'rotated' : 'access');
+  });
+}
 
 test('failed independent nodes fall back once to main access without waiting for the scoped renewal', async () => {
   const f = await setup();

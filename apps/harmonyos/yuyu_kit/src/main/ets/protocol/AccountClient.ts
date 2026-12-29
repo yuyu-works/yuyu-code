@@ -2374,19 +2374,35 @@ export class AccountSession {
    * Credential for the fixed main relay only. It can be an account access token, which must
    * never be sent to regional or owner-hosted relays. Unknown features use the access token.
    */
-  async mainRelayCredential(refused: string = '', useRelayToken: boolean = false): Promise<string | null> {
+  async mainRelayCredential(refused: string = '', useRelayToken: boolean = false,
+    onIndependent?: () => void, allowRestore: boolean = useRelayToken): Promise<string | null> {
     if (!this.initialize() || this.saved.reading === null) {
       return null;
     }
     const generation = this.generation;
     this.refuseRelayCredential(refused);
+    if (useRelayToken) {
+      await this.relayToken(refused);
+      if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
+      const held = this.usableRelayToken;
+      if (held !== null) return held.token;
+      if (this.hasRelayToken) onIndependent?.();
+    }
+    // A second OAuth refresh may still be pending when the vault opens. Keep it running
+    // for other callers, but let this dial use the restored grant immediately.
+    const access = this.mainAccessCredential(refused, generation);
+    if (!allowRestore) return access;
+    const result = await this.withRelayRestore<string | null>(access, (): string | null | undefined => {
+      if (this.usableRelayToken !== null) return null;
+      if (this.hasRelayToken) onIndependent?.();
+      return undefined;
+    });
+    if (generation !== this.generation) return null;
+    return this.usableRelayToken?.token ?? result;
+  }
+
+  private async mainAccessCredential(refused: string, generation: number): Promise<string | null> {
     try {
-      if (useRelayToken) {
-        const relay = await this.relayToken(refused);
-        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return null;
-        if (relay !== null && relay === this.usableRelayToken) return relay.token;
-      }
-      // Only the fixed main relay can fall back to the current access credential.
       const current = await this.accessToken(refused);
       if (generation !== this.generation) return null;
       if (this.isRelayCredentialRefused(current)) {
@@ -2407,19 +2423,25 @@ export class AccountSession {
    */
   relayToken(refused: string = '', renew: boolean = false): Promise<AccountRelayToken | null> {
     const request = this.requestRelayToken(refused, renew);
-    const exchange = this.exchanging;
-    if (renew || exchange === null || !this.relayVault?.readAsync || this.unreadRelayBinding === null) return request;
+    if (renew || this.exchanging === null) return request;
+    return this.withRelayRestore<AccountRelayToken | null>(request, (): AccountRelayToken | null | undefined => {
+      const held = this.usableRelayToken;
+      // A node-only restore releases the main lookup to prepare access, never a node token.
+      return held !== null || this.hasRelayToken ? held : undefined;
+    });
+  }
 
-    // A dial can use a validated restore while the shared exchange continues to renew it.
-    // A locked, empty or unusable record must leave every caller waiting for the network.
+  /** Undefined leaves a caller waiting for the network after an unusable restore. */
+  private withRelayRestore<T>(request: Promise<T>, restored: () => T | undefined): Promise<T> {
+    if (!this.relayVault?.readAsync || this.unreadRelayBinding === null) return request;
     const generation = this.generation;
-    return new Promise<AccountRelayToken | null>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const ready = (): void => {
-        if (generation !== this.generation || this.exchanging !== exchange) return;
-        const held = this.usableRelayToken;
-        if (held !== null) {
+        if (generation !== this.generation || this.relayTokenAllowed?.() === false) return;
+        const value = restored();
+        if (value !== undefined) {
           this.relayWaiters.delete(ready);
-          resolve(held);
+          resolve(value);
         }
       };
       this.relayWaiters.add(ready);

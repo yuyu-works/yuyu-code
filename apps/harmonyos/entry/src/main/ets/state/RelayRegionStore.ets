@@ -1563,7 +1563,8 @@ class RelayRegionStore {
   }
 
   /** A credential for the fixed main relay. Only a scoped token may also go to a region. */
-  async mainCredential(refused: string = '', loadCache: boolean = this.initialized): Promise<string | null> {
+  async mainCredential(refused: string = '', loadCache: boolean = this.initialized,
+    onIndependent?: () => void): Promise<string | null> {
     const generation = accountSession.sessionGeneration;
     const current = (): boolean => generation === accountSession.sessionGeneration && this.officialActive();
     if (!current()) return null;
@@ -1572,25 +1573,32 @@ class RelayRegionStore {
       await this.loading;
       if (!current()) return null;
     }
-    const held = accountSession.usableRelayToken;
+    let held = accountSession.usableRelayToken;
     const reading = this.refreshRelayFeatures();
+    const independent = (): boolean => held === null && !refused && accountSession.hasRelayToken &&
+      this.relayTokensFeature !== false;
+    if (!held && !independent() && this.relayTokensFeature === null &&
+      this.list === null && this.forwardedLists.length === 0) {
+      await reading;
+      if (!current()) return null;
+      // The vault may have opened during discovery. A failed probe leaves support unknown.
+      held = accountSession.usableRelayToken;
+    }
     if (held && !refused && this.relayTokensFeature !== false) {
       void accountSession.relayToken();
       return held.token;
     }
-    if (held === null && !refused && accountSession.hasRelayToken && this.relayTokensFeature !== false) {
+    if (independent()) {
       // A node still has its own grant. Keep renewal off the main fallback's critical path.
+      onIndependent?.();
       void accountSession.relayToken();
       const access = await accountSession.mainRelayCredential('', false);
       return current() ? access : null;
     }
-    if (!held && this.relayTokensFeature === null && this.list === null && this.forwardedLists.length === 0) {
-      await reading;
-      if (!current()) return null;
-    }
     const useScoped = this.relayTokensFeature === true ||
       (this.relayTokensFeature === null && (!!held || this.list !== null || this.forwardedLists.length > 0));
-    const credential = await accountSession.mainRelayCredential(refused, useScoped);
+    const credential = await accountSession.mainRelayCredential(refused, useScoped, onIndependent,
+      this.relayTokensFeature !== false);
     if (!current()) return null;
     if (useScoped && this.supportsRelayTokens === false) {
       const access = await accountSession.mainRelayCredential(refused, false);
@@ -1599,8 +1607,8 @@ class RelayRegionStore {
     return credential;
   }
 
-  token(refused: string = ''): Promise<string | null> {
-    return this.mainCredential(refused, true);
+  token(refused: string = '', onIndependent?: () => void): Promise<string | null> {
+    return this.mainCredential(refused, true, onIndependent);
   }
 
   private officialOriginForId(id: string): string | null {
