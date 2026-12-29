@@ -45,7 +45,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { leaveThread } from '@renderer/features/session/reading-position'
 import { setDraftDelegateTarget } from '@renderer/features/session/composer/delegation'
-import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { revealMessage, useRevealStore } from '@renderer/stores/reveal'
 import { forgetSession, rewatchAll, useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -55,6 +55,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownPage } from '@renderer/stores/session-pages'
 import { setPreviewChatDraft, setPreviewChatMode } from '@renderer/stores/preview-chat'
 import { askSide, steerSide, unqueueSide } from '@renderer/stores/side-chat'
+import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -65,6 +66,7 @@ const originalMessageScrollerContent = messageScroller.MessageScrollerContent
 
 let refreshes: {
   method: string
+  params?: unknown
   answer(result: unknown): void
   fail(error: unknown): void
 }[] = []
@@ -185,16 +187,18 @@ beforeEach(() => {
     from: 'older-start',
     older: 100,
   })
-  const request = (method: string) => {
+  const request = (method: string, params?: unknown) => {
     if (method === 'sessions.watch') return Promise.resolve(undefined)
-    return new Promise((answer, fail) => refreshes.push({ method, answer, fail }))
+    return new Promise((answer, fail) => refreshes.push({ method, params, answer, fail }))
   }
   window.kettu.agents = new Proxy({} as typeof window.kettu.agents, {
     get: (_target, key) => (key === 'request' ? request : () => () => {}),
   })
   window.kettu.hosts = new Proxy({} as typeof window.kettu.hosts, {
     get: (_target, key) =>
-      key === 'request' ? (_hostId: string, method: string) => request(method) : () => () => {},
+      key === 'request'
+        ? (_hostId: string, method: string, params: unknown) => request(method, params)
+        : () => () => {},
   })
 })
 
@@ -296,6 +300,77 @@ describe('returning to a reading position from a kept page', () => {
       expect(enabledActions()).toContain('Resume')
     }
     guard.expectNoCrash('Saved error notice')
+  })
+
+  it('retries the current legacy failure once and keeps the draft without a receipt', async () => {
+    const page = snapshot()
+    page.entries = [
+      page.entries[0]!,
+      {
+        kind: 'notice',
+        id: 'failure',
+        severity: 'error',
+        title: 'The previous turn failed',
+        cause: 'protocol_conversion_failed',
+      },
+    ]
+    const { byId, upsert } = useSessionsStore.getState()
+    upsert({
+      ...byId[SESSION]!,
+      status: 'ready',
+      turnStartedAt: null,
+      phase: null,
+      supportsTargetedRetry: undefined,
+      lastTurn: { reason: 'failed', endedAt: page.session.updatedAt },
+    })
+    const replica = useThreadsStore.getState().replicas[SESSION]!
+    const install = (kept: boolean) =>
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            status: kept ? 'loading' : 'ready',
+            kept: kept || undefined,
+            state: threadFromSnapshot(page),
+          },
+        },
+      })
+    install(true)
+    writeDraft(SESSION, 'Saved tail 0')
+    const view = render(<NoticeEntry sessionId={SESSION} entryId="failure" />)
+    const button = (label: string) =>
+      Array.from(view.container.querySelectorAll('button')).find(
+        (item) => !item.disabled && item.textContent?.trim() === label,
+      )
+    const calls = () => refreshes.filter((r) => r.method === 'sessions.retry')
+    expect(button('Retry')).toBeUndefined()
+    await expect(retrySession(SESSION)).resolves.toBe('skipped')
+    act(() => install(false))
+    await settle()
+    const summary = useSessionsStore.getState().byId[SESSION]!
+    const failure = { noticeId: 'failure', turnId: `legacy-${page.session.updatedAt}` }
+    act(() => upsert({ ...summary, lastTurn: { reason: 'failed', endedAt: 6 } }))
+    await expect(retrySession(SESSION, { failure })).resolves.toBe('skipped')
+    expect(calls()).toHaveLength(0)
+    act(() => upsert(summary))
+    expect(button('Use another provider')).toBeDefined()
+    const retry = button('Retry')
+    expect(retry).toBeDefined()
+    fireEvent.click(retry!)
+    fireEvent.click(retry!)
+    await settle()
+    expect(calls()).toHaveLength(1)
+    expect(calls()[0]!.params).toStrictEqual({ sessionId: SESSION })
+    calls()[0]!.fail(new Error('Disconnected'))
+    await settle()
+    expect(button('Retry')).toBeDefined()
+    fireEvent.click(button('Retry')!)
+    await settle()
+    expect(calls()).toHaveLength(2)
+    calls()[1]!.answer(undefined)
+    await settle()
+    expect(button('Retry')).toBeUndefined()
+    expect(readDraft(SESSION)).toBe('Saved tail 0')
   })
 
   it('holds scheduled-continue cancellation until the notice is current', async () => {

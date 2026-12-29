@@ -3025,6 +3025,7 @@
     "waiting": "等你允许",
     "replying": "正在回复",
     "answered": "答好了：{{name}}",
+    "earlier": "以前的侧聊",
     "exportOld": "导出以前的侧聊…",
     "blank": "主对话聊过的它都知道。在这里问，不打断那边。",
     "suggest": {
@@ -3076,6 +3077,11 @@
     "allowed": "现在可以改了，再说一次就行。"
   },
   "sideChat": {
+    "pick": {
+      "label": "代答智能体",
+      "cost": "会把这段对话交给 {{agent}}，使用它的额度。",
+      "none": "这台电脑上没有能侧聊的智能体。"
+    },
     "step": {
       "read": "读了 {{title}}",
       "search": "搜索了 {{title}}",
