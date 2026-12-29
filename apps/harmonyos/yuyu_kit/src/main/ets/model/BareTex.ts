@@ -204,7 +204,35 @@ const ONE_ARG_COMMANDS: Set<string> = new Set<string>([
   'overbrace', 'underbrace', 'boxed', 'cancel', 'bcancel', 'xcancel', 'substack',
   'phantom', 'vphantom', 'hphantom',
   'mathrm', 'mathbf', 'mathsf', 'mathtt', 'mathit', 'mathcal', 'mathbb', 'mathfrak', 'mathscr',
-  'boldsymbol', 'bm', 'operatorname',
+  'bold', 'Bbb', 'frak', 'boldsymbol', 'bm', 'operatorname',
+]);
+
+const BARE_SCRIPT_ONE_ARG_COMMANDS: Set<string> = new Set<string>([
+  'mathrm', 'mathbf', 'mathsf', 'mathtt', 'mathit', 'mathcal', 'mathbb', 'mathfrak', 'mathscr',
+  'bold', 'Bbb', 'frak', 'dddot',
+]);
+
+const BARE_SCRIPT_TWO_ARG_COMMANDS: Set<string> = new Set<string>([
+  'frac', 'dfrac', 'tfrac', 'cfrac', 'binom', 'dbinom', 'tbinom',
+]);
+
+const BARE_SCRIPT_TEXT_COMMANDS: Set<string> = new Set<string>([
+  'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
+]);
+
+const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
+  'acute', 'grave', 'breve', 'check', 'mathring',
+  'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow',
+  'mathord', 'mathop', 'mathbin', 'mathrel', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
+  'smash', 'mathclap', 'vcenter', 'colorbox', 'fcolorbox', 'raisebox', 'rule',
+  'hspace', 'kern', 'mkern', 'mskip', 'genfrac', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
+  'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'scr',
+  'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle',
+  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
+  'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr',
+  'bigm', 'Bigm', 'biggm', 'Biggm', 'middle', 'hline', 'hdashline', 'cr', 'newline', 'notag', 'nonumber',
+  'qquad', 'quad', 'enspace', 'thickspace', 'medspace', 'thinspace', 'negthinspace', 'negmedspace', 'negthickspace',
+  'choose', 'atop', 'over', 'above', 'brace', 'brack',
 ]);
 
 const DELIMITER_COMMANDS: Set<string> = new Set<string>([
@@ -493,17 +521,36 @@ interface ScriptFrame {
   hasSup: boolean;
   hasSub: boolean;
   pendingScriptArgs: number;
+  inBareScriptCmd: boolean;
   isScriptGroup: boolean;
 }
 
 function resetScript(frame: ScriptFrame): void {
   frame.hasSup = false;
   frame.hasSub = false;
+  frame.inBareScriptCmd = false;
 }
 
 function finishAtom(frame: ScriptFrame): void {
-  if (frame.pendingScriptArgs > 0) frame.pendingScriptArgs -= 1;
-  else resetScript(frame);
+  if (frame.pendingScriptArgs > 0) {
+    frame.pendingScriptArgs -= 1;
+    if (frame.pendingScriptArgs === 0) frame.inBareScriptCmd = false;
+  } else {
+    resetScript(frame);
+  }
+}
+
+function isAllowedBareScriptEscape(ch: string): boolean {
+  return (
+    ch === ' ' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === '&' ||
+    ch === '%' ||
+    ch === '#' ||
+    ch === '_' ||
+    ch === '|'
+  );
 }
 
 /**
@@ -520,7 +567,7 @@ export function validateBareDisplayTex(tex: string): boolean {
   const leftRightBraceDepths: number[] = [];
   const envStack: EnvFrame[] = [];
   const scriptStack: ScriptFrame[] = [
-    { hasSup: false, hasSub: false, pendingScriptArgs: 0, isScriptGroup: false },
+    { hasSup: false, hasSub: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup: false },
   ];
   let i = 0;
   while (i < trimmed.length) {
@@ -533,7 +580,7 @@ export function validateBareDisplayTex(tex: string): boolean {
     if (ch === '{') {
       const isScriptGroup = frame.pendingScriptArgs > 0;
       finishAtom(frame);
-      scriptStack.push({ hasSup: false, hasSub: false, pendingScriptArgs: 0, isScriptGroup });
+      scriptStack.push({ hasSup: false, hasSub: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup });
       braceDepth += 1;
       i += 1;
       continue;
@@ -584,7 +631,7 @@ export function validateBareDisplayTex(tex: string): boolean {
     if (ch === '\\') {
       if (i + 1 >= trimmed.length) return false;
       if (!isAsciiLetter(trimmed.charCodeAt(i + 1))) {
-        if (frame.pendingScriptArgs > 0 && trimmed[i + 1] === '\\') return false;
+        if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false;
         finishAtom(frame);
         i += 2;
         continue;
@@ -655,6 +702,7 @@ export function validateBareDisplayTex(tex: string): boolean {
         continue;
       }
       if (PLAIN_TEXT_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_TEXT_COMMANDS.has(cmd))) return false;
         if (cmd === 'tag' && i < trimmed.length && trimmed[i] === '*') i += 1;
         let scan = i;
         while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
@@ -674,15 +722,17 @@ export function validateBareDisplayTex(tex: string): boolean {
         continue;
       }
       if (cmd === 'color') {
+        if (wasScriptArg) return false;
         let scan = i;
         while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
         i = colorEnd;
-        finishAtom(frame);
+        resetScript(frame);
         continue;
       }
       if (cmd === 'textcolor') {
+        if (wasScriptArg) return false;
         let scan = i;
         while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
         const colorEnd = skipBalancedBraces(trimmed, scan);
@@ -696,10 +746,11 @@ export function validateBareDisplayTex(tex: string): boolean {
         }
         if (skipBalancedBraces(trimmed, bodyStart) === -1) return false;
         i = bodyStart;
-        if (!wasScriptArg) resetScript(frame);
+        resetScript(frame);
         continue;
       }
       if (TWO_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_TWO_ARG_COMMANDS.has(cmd))) return false;
         let scan = i;
         if (cmd === 'stackrel') {
           scan = skipOptionalBracketArg(trimmed, scan);
@@ -710,14 +761,15 @@ export function validateBareDisplayTex(tex: string): boolean {
         const secondEnd = readTexArgEnd(trimmed, firstEnd);
         if (secondEnd === -1) return false;
         if (wasScriptArg) {
-          if (cmd === 'stackrel') i = scan;
           frame.pendingScriptArgs += 1;
+          frame.inBareScriptCmd = true;
         } else {
           resetScript(frame);
         }
         continue;
       }
       if (ONE_ARG_COMMANDS.has(cmd)) {
+        if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_ONE_ARG_COMMANDS.has(cmd))) return false;
         if (cmd === 'operatorname' && i < trimmed.length && trimmed[i] === '*') i += 1;
         let scan = i;
         if (cmd === 'sqrt') {
@@ -727,12 +779,13 @@ export function validateBareDisplayTex(tex: string): boolean {
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
         if (wasScriptArg) {
-          if (cmd === 'sqrt') i = scan;
+          frame.inBareScriptCmd = true;
         } else {
           resetScript(frame);
         }
         continue;
       }
+      if (wasScriptArg && NON_BARE_SCRIPT_COMMANDS.has(cmd)) return false;
       finishAtom(frame);
       continue;
     }

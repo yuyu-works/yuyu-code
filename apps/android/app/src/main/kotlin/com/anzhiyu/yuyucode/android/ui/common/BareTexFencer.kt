@@ -203,7 +203,35 @@ internal object BareTexFencer {
         "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
         "phantom", "vphantom", "hphantom",
         "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
-        "boldsymbol", "bm", "operatorname",
+        "bold", "Bbb", "frak", "boldsymbol", "bm", "operatorname",
+    )
+
+    private val BARE_SCRIPT_ONE_ARG_COMMANDS = setOf(
+        "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
+        "bold", "Bbb", "frak", "dddot",
+    )
+
+    private val BARE_SCRIPT_TWO_ARG_COMMANDS = setOf(
+        "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
+    )
+
+    private val BARE_SCRIPT_TEXT_COMMANDS = setOf(
+        "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
+    )
+
+    private val NON_BARE_SCRIPT_COMMANDS = setOf(
+        "acute", "grave", "breve", "check", "mathring",
+        "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
+        "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
+        "smash", "mathclap", "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
+        "hspace", "kern", "mkern", "mskip", "genfrac", "xrightarrow", "xleftarrow", "xleftrightarrow",
+        "rm", "bf", "it", "sf", "tt", "cal", "scr",
+        "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+        "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
+        "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+        "bigm", "Bigm", "biggm", "Biggm", "middle", "hline", "hdashline", "cr", "newline", "notag", "nonumber",
+        "qquad", "quad", "enspace", "thickspace", "medspace", "thinspace", "negthinspace", "negmedspace", "negthickspace",
+        "choose", "atop", "over", "above", "brace", "brack",
     )
 
     private val DELIMITER_COMMANDS = setOf(
@@ -524,18 +552,27 @@ internal object BareTexFencer {
         var hasSup: Boolean = false,
         var hasSub: Boolean = false,
         var pendingScriptArgs: Int = 0,
+        var inBareScriptCmd: Boolean = false,
         val isScriptGroup: Boolean = false,
     )
 
     private fun resetScript(frame: ScriptFrame) {
         frame.hasSup = false
         frame.hasSub = false
+        frame.inBareScriptCmd = false
     }
 
     private fun finishAtom(frame: ScriptFrame) {
-        if (frame.pendingScriptArgs > 0) frame.pendingScriptArgs -= 1
-        else resetScript(frame)
+        if (frame.pendingScriptArgs > 0) {
+            frame.pendingScriptArgs -= 1
+            if (frame.pendingScriptArgs == 0) frame.inBareScriptCmd = false
+        } else {
+            resetScript(frame)
+        }
     }
+
+    private fun isAllowedBareScriptEscape(ch: Char): Boolean =
+        ch == ' ' || ch == '{' || ch == '}' || ch == '&' || ch == '%' || ch == '#' || ch == '_' || ch == '|'
 
     /**
      * Synchronous structural validator for bare display TeX when KaTeX is not run synchronously:
@@ -614,7 +651,7 @@ internal object BareTexFencer {
             if (ch == '\\') {
                 if (i + 1 >= trimmed.length) return false
                 if (!isAsciiLetter(trimmed[i + 1])) {
-                    if (frame.pendingScriptArgs > 0 && trimmed[i + 1] == '\\') return false
+                    if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false
                     finishAtom(frame)
                     i += 2
                     continue
@@ -684,6 +721,7 @@ internal object BareTexFencer {
                     continue
                 }
                 if (cmd in PLAIN_TEXT_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_TEXT_COMMANDS)) return false
                     if (cmd == "tag" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
                     while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
@@ -703,15 +741,17 @@ internal object BareTexFencer {
                     continue
                 }
                 if (cmd == "color") {
+                    if (wasScriptArg) return false
                     var scan = i
                     while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
                     i = colorEnd
-                    finishAtom(frame)
+                    resetScript(frame)
                     continue
                 }
                 if (cmd == "textcolor") {
+                    if (wasScriptArg) return false
                     var scan = i
                     while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
                     val colorEnd = skipBalancedBraces(trimmed, scan)
@@ -725,10 +765,11 @@ internal object BareTexFencer {
                     }
                     if (skipBalancedBraces(trimmed, bodyStart) == -1) return false
                     i = bodyStart
-                    if (!wasScriptArg) resetScript(frame)
+                    resetScript(frame)
                     continue
                 }
                 if (cmd in TWO_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_TWO_ARG_COMMANDS)) return false
                     var scan = i
                     if (cmd == "stackrel") {
                         scan = skipOptionalBracketArg(trimmed, scan)
@@ -738,14 +779,15 @@ internal object BareTexFencer {
                     if (firstEnd == -1) return false
                     if (readTexArgEnd(trimmed, firstEnd) == -1) return false
                     if (wasScriptArg) {
-                        if (cmd == "stackrel") i = scan
                         frame.pendingScriptArgs += 1
+                        frame.inBareScriptCmd = true
                     } else {
                         resetScript(frame)
                     }
                     continue
                 }
                 if (cmd in ONE_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_ONE_ARG_COMMANDS)) return false
                     if (cmd == "operatorname" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
                     if (cmd == "sqrt") {
@@ -754,12 +796,13 @@ internal object BareTexFencer {
                     }
                     if (readTexArgEnd(trimmed, scan) == -1) return false
                     if (wasScriptArg) {
-                        if (cmd == "sqrt") i = scan
+                        frame.inBareScriptCmd = true
                     } else {
                         resetScript(frame)
                     }
                     continue
                 }
+                if (wasScriptArg && cmd in NON_BARE_SCRIPT_COMMANDS) return false
                 finishAtom(frame)
                 continue
             }

@@ -514,4 +514,68 @@ class BareTexFencerTest {
             )
         }
     }
+
+    @Test
+    fun `rejects disallowed bare script commands while preserving allowed ones`() {
+        val rejected = listOf(
+            """A^\sqrt[\notareal]{2} = \frac{1}{2}""",
+            """A^\sqrt[{]{2} = \frac{1}{2}""",
+            """A^\stackrel[\notareal]{a}{b} = \frac{1}{2}""",
+            """A^\sqrt{2} = \frac{1}{2}""",
+            """A^\sqrt[3]{2} = \frac{1}{2}""",
+            """A^\hat{x} = \frac{1}{2}""",
+            """A^\bar{x} = \frac{1}{2}""",
+            """A^\vec{v} = \frac{1}{2}""",
+            """A^\overline{x} = \frac{1}{2}""",
+            """A^\operatorname{sin} = \frac{1}{2}""",
+            """A^\operatorname*{min} = \frac{1}{2}""",
+            """A^\underbrace{x}_n = \frac{1}{2}""",
+            """A^\overset{a}{b} = \frac{1}{2}""",
+            """A^\stackrel{a}{b} = \frac{1}{2}""",
+            """A^\textcolor{red}{2} = \frac{1}{2}""",
+            """A^\color{red}{2} = \frac{1}{2}""",
+            """X^\xrightarrow{b} = \frac{1}{2}""",
+            """a^\bold{T}^2 = \frac{1}{2}""",
+            """a^\Bbb{R}^2 = \frac{1}{2}""",
+            """x^\, = \frac{1}{2}""",
+            """x^\! = \frac{1}{2}""",
+            """x^\frac 1 \frac 2 3 = 1""",
+            """a^\mathord{x} = \frac{1}{2}""",
+            """a^\rm T = \frac{1}{2}""",
+            """a^\cal{F} = \frac{1}{2}""",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "disallowed bare script must stay plain text: $input",
+            )
+        }
+        val accepted = listOf(
+            """A^\dagger = \frac{1}{2}""",
+            """A^\alpha = \frac{1}{2}""",
+            """A^\prime = \frac{1}{2}""",
+            """A^\infty = \frac{1}{2}""",
+            """A^\circ = \frac{1}{2}""",
+            """A^\ast = \frac{1}{2}""",
+            """A^\top = \frac{1}{2}""",
+            """a^\bold{T} = \frac{1}{2}""",
+            """a^\Bbb{R} = \frac{1}{2}""",
+            """a^\binom{n}{k} = \frac{1}{2}""",
+            """a^\cfrac{1}{2} = \frac{1}{2}""",
+            """a^\dfrac{1}{2} = \frac{1}{2}""",
+            """a^\tfrac{1}{2} = \frac{1}{2}""",
+            """a^\dbinom{n}{k} = \frac{1}{2}""",
+            """a^\tbinom{n}{k} = \frac{1}{2}""",
+            """x^\{ = \frac{1}{2}""",
+            """x^\% = \frac{1}{2}""",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "allowed bare script must stay wrapped: $input",
+            )
+        }
+    }
 }

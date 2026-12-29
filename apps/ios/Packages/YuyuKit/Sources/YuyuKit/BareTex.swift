@@ -201,7 +201,35 @@ public enum BareTex {
     "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
     "phantom", "vphantom", "hphantom",
     "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
-    "boldsymbol", "bm", "operatorname",
+    "bold", "Bbb", "frak", "boldsymbol", "bm", "operatorname",
+  ]
+
+  private static let bareScriptOneArgCommands: Set<String> = [
+    "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
+    "bold", "Bbb", "frak", "dddot",
+  ]
+
+  private static let bareScriptTwoArgCommands: Set<String> = [
+    "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
+  ]
+
+  private static let bareScriptTextCommands: Set<String> = [
+    "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
+  ]
+
+  private static let nonBareScriptCommands: Set<String> = [
+    "acute", "grave", "breve", "check", "mathring",
+    "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
+    "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
+    "smash", "mathclap", "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
+    "hspace", "kern", "mkern", "mskip", "genfrac", "xrightarrow", "xleftarrow", "xleftrightarrow",
+    "rm", "bf", "it", "sf", "tt", "cal", "scr",
+    "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+    "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
+    "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+    "bigm", "Bigm", "biggm", "Biggm", "middle", "hline", "hdashline", "cr", "newline", "notag", "nonumber",
+    "qquad", "quad", "enspace", "thickspace", "medspace", "thinspace", "negthinspace", "negmedspace", "negthickspace",
+    "choose", "atop", "over", "above", "brace", "brack",
   ]
 
   private static let delimiterCommands: Set<String> = [
@@ -551,20 +579,27 @@ public enum BareTex {
     var hasSup: Bool = false
     var hasSub: Bool = false
     var pendingScriptArgs: Int = 0
+    var inBareScriptCmd: Bool = false
     let isScriptGroup: Bool
   }
 
   private static func resetScript(_ frame: inout ScriptFrame) {
     frame.hasSup = false
     frame.hasSub = false
+    frame.inBareScriptCmd = false
   }
 
   private static func finishAtom(_ frame: inout ScriptFrame) {
     if frame.pendingScriptArgs > 0 {
       frame.pendingScriptArgs -= 1
+      if frame.pendingScriptArgs == 0 { frame.inBareScriptCmd = false }
     } else {
       resetScript(&frame)
     }
+  }
+
+  private static func isAllowedBareScriptEscape(_ ch: Unicode.Scalar) -> Bool {
+    ch == " " || ch == "{" || ch == "}" || ch == "&" || ch == "%" || ch == "#" || ch == "_" || ch == "|"
   }
 
   /// Synchronous structural validator for bare display TeX when KaTeX is not run inline:
@@ -641,7 +676,7 @@ public enum BareTex {
       if ch == "\\" {
         guard i + 1 < scalars.count else { return false }
         if !isAsciiLetter(scalars[i + 1]) {
-          if scriptStack[topIdx].pendingScriptArgs > 0 && scalars[i + 1] == "\\" { return false }
+          if scriptStack[topIdx].pendingScriptArgs > 0 && !isAllowedBareScriptEscape(scalars[i + 1]) { return false }
           finishAtom(&scriptStack[topIdx])
           i += 2
           continue
@@ -708,6 +743,9 @@ public enum BareTex {
           continue
         }
         if plainTextArgCommands.contains(cmd) {
+          if wasScriptArg && (scriptStack[topIdx].inBareScriptCmd || !bareScriptTextCommands.contains(cmd)) {
+            return false
+          }
           if cmd == "tag" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
           while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
@@ -727,15 +765,17 @@ public enum BareTex {
           continue
         }
         if cmd == "color" {
+          if wasScriptArg { return false }
           var scan = i
           while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
           let colorEnd = skipBalancedBraces(scalars, start: scan)
           if colorEnd == -1 { return false }
           i = colorEnd
-          finishAtom(&scriptStack[topIdx])
+          resetScript(&scriptStack[topIdx])
           continue
         }
         if cmd == "textcolor" {
+          if wasScriptArg { return false }
           var scan = i
           while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
           let colorEnd = skipBalancedBraces(scalars, start: scan)
@@ -749,10 +789,13 @@ public enum BareTex {
           }
           if skipBalancedBraces(scalars, start: bodyStart) == -1 { return false }
           i = bodyStart
-          if !wasScriptArg { resetScript(&scriptStack[topIdx]) }
+          resetScript(&scriptStack[topIdx])
           continue
         }
         if twoArgCommands.contains(cmd) {
+          if wasScriptArg && (scriptStack[topIdx].inBareScriptCmd || !bareScriptTwoArgCommands.contains(cmd)) {
+            return false
+          }
           var scan = i
           if cmd == "stackrel" {
             scan = skipOptionalBracketArg(scalars, start: scan)
@@ -762,14 +805,17 @@ public enum BareTex {
           if firstEnd == -1 { return false }
           if readTexArgEnd(scalars, start: firstEnd) == -1 { return false }
           if wasScriptArg {
-            if cmd == "stackrel" { i = scan }
             scriptStack[topIdx].pendingScriptArgs += 1
+            scriptStack[topIdx].inBareScriptCmd = true
           } else {
             resetScript(&scriptStack[topIdx])
           }
           continue
         }
         if oneArgCommands.contains(cmd) {
+          if wasScriptArg && (scriptStack[topIdx].inBareScriptCmd || !bareScriptOneArgCommands.contains(cmd)) {
+            return false
+          }
           if cmd == "operatorname" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
           if cmd == "sqrt" {
@@ -778,12 +824,13 @@ public enum BareTex {
           }
           if readTexArgEnd(scalars, start: scan) == -1 { return false }
           if wasScriptArg {
-            if cmd == "sqrt" { i = scan }
+            scriptStack[topIdx].inBareScriptCmd = true
           } else {
             resetScript(&scriptStack[topIdx])
           }
           continue
         }
+        if wasScriptArg && nonBareScriptCommands.contains(cmd) { return false }
         finishAtom(&scriptStack[topIdx])
         continue
       }
