@@ -152,13 +152,7 @@ import type {
 import { unansweredCall } from '@shared/host-reach'
 import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
-import {
-  isComputerScreenToolName,
-  type ComputerFrame,
-  type ComputerHold,
-  type RemoteComputerCallResult,
-  type RemoteComputerHoldSnapshot,
-} from '@shared/computer-use'
+import type { ComputerFrame, ComputerHold } from '@shared/computer-use'
 import { isNonLimitTurnError, limitsHoldingModel } from '@shared/plan-limits'
 import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
@@ -605,7 +599,7 @@ import { ScratchFolders } from './scratch'
 import { createWorktreeGit } from './worktrees/git'
 import { WorktreeManager } from './worktrees/manager'
 import { ComputerDriver, probePermissions } from './computer/driver'
-import { ComputerToolsRouter } from './computer/remote-router'
+import { ComputerToolsRouter, remoteComputerHandlers } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { ComputerLive, denyWindow } from './computer/live'
 import { windowCapture, windowInput, windowVisibility } from './computer/window'
@@ -14602,71 +14596,11 @@ export class AgentHost {
           throw new HostError('not_found', t('session.waiting.setup.gone'))
         }
       },
-      'computer.remoteCall': async ({ caller, tool, input }, { device }) => {
-        if (!device) {
-          throw new HostError(
-            'forbidden',
-            'computer.remoteCall is only available to paired computers.',
-          )
-        }
-        if (isComputerScreenToolName(tool)) {
-          const answer = await this.hostBridgeCall({
-            kind: 'remote_desktop_agent_call',
-            deviceId: device.id,
-            caller,
-            tool,
-            input,
-          })
-          if (!answer.ok) {
-            return {
-              content: [{ type: 'text' as const, text: answer.message }],
-              structuredContent: {
-                code: answer.code === 'conflict' ? 'busy' : 'unavailable',
-                message: answer.message,
-              },
-              isError: true,
-              hold: null,
-            }
-          }
-          return answer.data as RemoteComputerCallResult
-        }
-        if (!this.computer) {
-          const message = `Computer use is not available on “${this.localHostName()}”: it runs only in the ${PRODUCT_NAME} desktop app.`
-          return {
-            content: [{ type: 'text' as const, text: message }],
-            structuredContent: { code: 'unavailable', message },
-            isError: true,
-            hold: null,
-          }
-        }
-        return this.computer.callRemote(device.id, caller, tool, input)
-      },
-      'computer.remoteControl': async ({ sourceSessionId, action }, { device }) => {
-        if (!device) {
-          throw new HostError(
-            'forbidden',
-            'computer.remoteControl is only available to paired computers.',
-          )
-        }
-        const windowHold = this.computer?.controlRemote(device.id, sourceSessionId, action) ?? null
-        const screenAnswer = await this.hostBridgeCall({
-          kind: 'remote_desktop_agent_control',
-          deviceId: device.id,
-          sourceSessionId,
-          action,
-        }).catch((error: unknown) => {
-          if (!windowHold) throw error
-          return null
-        })
-        if (!windowHold && screenAnswer && !screenAnswer.ok) {
-          throw new HostError('internal', screenAnswer.message)
-        }
-        const screenHold =
-          screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
-            ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
-            : null
-        return { hold: windowHold ?? screenHold }
-      },
+      ...remoteComputerHandlers({
+        local: this.computer,
+        bridge: (call) => this.hostBridgeCall(call),
+        localHostName: () => this.localHostName(),
+      }),
       'fileAccess.decline': ({ sessionId, entryId }, { device }) => {
         const requestId = sessions.declineFileAccess(sessionId, entryId, fromDevice(device))
         if (!this.fileAccessTools.decline(requestId)) {

@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef, Profiler } from 'react'
-import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import { sessionKey } from '@shared/session-keys'
+import inboxStyles from '@renderer/features/inbox/inbox.css?inline'
 import type {
   BotWorkRequestEntry,
   PendingPermission,
@@ -228,12 +228,24 @@ function itemFactory(permission: Partial<PendingPermission>, tool: Partial<ToolE
 it('lets a wrapped command and its final directory scroll with the whole request', async () => {
   const command = 'run ' + '文件夹/'.repeat(70) + 'last-directory'
   await show(item({}, { rawInput: command }))
-  fireEvent.click(button('Show full request')!)
-  expect(text()).toContain('last-directory')
-  const inboxCss = readFileSync('src/renderer/src/features/inbox/inbox.css', 'utf8')
-  const rule = inboxCss.match(/\.k-ib-ask__code\s*\{([^}]+)\}/)?.[1]
-  expect(rule).toContain('pre-wrap')
-  expect(rule).not.toMatch(/max-height|overflow(?:-y)?:\s*(auto|scroll)/)
+  const reveal = button('Show full request')!
+  const root = reveal.getRootNode()
+  const scope = root instanceof ShadowRoot ? root : document
+  const sheet = document.createElement('style')
+  sheet.textContent = inboxStyles
+  const styles = root instanceof ShadowRoot ? root : document.head
+  styles.append(sheet)
+  onTestFinished(() => sheet.remove())
+
+  expect(scope.querySelector('code')?.textContent).not.toContain('last-directory')
+  fireEvent.click(reveal)
+  const code = scope.querySelector('code')
+  assert(code, 'Expected the revealed command')
+  expect(code.textContent).toContain(command)
+  const style = getComputedStyle(code)
+  expect(style.whiteSpace).toBe('pre-wrap')
+  expect(style.maxHeight || 'none').toBe('none')
+  expect(style.overflowY || style.overflow || 'visible').toBe('visible')
 })
 
 it('requires revealing the complete marked command and extra text first', async () => {

@@ -30716,7 +30716,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-1', entryId: 'dec-layout', kind: 'pick', optionId: 'B' },
+            {
+              sessionId: 'sess-1',
+              entryId: 'dec-layout',
+              version: entryRec.version,
+              kind: 'pick',
+              optionId: 'B',
+            },
           ])
         } finally {
           enlargedCard.unmount()
@@ -30859,7 +30865,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-2', entryId: 'dec-norec', kind: 'pick', optionId: 'B' },
+            {
+              sessionId: 'sess-2',
+              entryId: 'dec-norec',
+              version: entryNoRec.version,
+              kind: 'pick',
+              optionId: 'B',
+            },
           ])
         } finally {
           enlargedNoRecPicked.unmount()
@@ -30918,8 +30930,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           )
           expect(versionBtns).toHaveLength(2)
           ;(versionBtns[0]!.props.onClick as () => void)()
+          expect(findPrimaryButton(sessAV2Card.current)).toBeUndefined()
           ;(versionBtns[1]!.props.onClick as () => void)()
           expect(findCompareStage(sessAV2Card.current)?.props.selectedId).toBe('B')
+          ;(findPrimaryButton(sessAV2Card.current)!.props.onClick as () => void)()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(answerCalls).toEqual([
+            { sessionId: 'sess-a', entryId: 'same-id', version: 2, kind: 'pick', optionId: 'B' },
+          ])
         } finally {
           sessBCard.unmount()
           sessAV2Card.unmount()

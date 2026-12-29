@@ -265,6 +265,7 @@ export class BotLevels {
       live.routineMode = null
       live.startedMode = null
       delete record.botTurnRestore
+      delete record.botWorkScope
       record.permissionPolicy = { source: 'explicit', level: 'full-access' }
       record.botWorkPermission = { level: 'full' }
       if (live.saved) this.host.save(live)

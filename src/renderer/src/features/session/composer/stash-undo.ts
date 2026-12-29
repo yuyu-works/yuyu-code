@@ -52,7 +52,10 @@ function offerUndo(
   const { byScope } = useStashUndoStore.getState()
   const pending = byScope[scopeKey] ?? []
   const undo = { scopeKey, kind, entries, order: (pending[0]?.order ?? 0) + 1 }
-  timers.set(undo, setTimeout(() => settle(undo), STASH_UNDO_WINDOW_MS))
+  timers.set(
+    undo,
+    setTimeout(() => settle(undo), STASH_UNDO_WINDOW_MS),
+  )
   useStashUndoStore.setState({ byScope: { ...byScope, [scopeKey]: [undo, ...pending] } })
   if (!unloadListenerBound && typeof window !== 'undefined') {
     unloadListenerBound = true
