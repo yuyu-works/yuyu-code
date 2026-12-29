@@ -1,3 +1,8 @@
+.k-detail-page .k-item-head__state > .k-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
 .k-detail-enabled,
 .k-detail-date {
   display: flex;

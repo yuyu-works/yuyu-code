@@ -378,6 +378,7 @@ fun UsageTabScreen(
     }
 
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
+    val readClock = rememberUsageReadClock(nowMs)
     var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
         mutableStateOf<DayTotal?>(null)
     }
@@ -781,6 +782,7 @@ fun UsageTabScreen(
                         displayMode = appState.planLimitDisplayMode,
                         hosts = targetHosts,
                         pageState = pageState,
+                        readClock = readClock,
                         isZh = isZh,
                     )
                 }
@@ -788,14 +790,14 @@ fun UsageTabScreen(
                 // 1. Plan limits section (with Used / Left switch and last-read timestamp)
                 if (planCards.isNotEmpty()) {
                     item(key = "plan_limits_section") {
-                        val latestPlanRead = remember(planCards) { planCards.mapNotNull { it.readAt }.maxOrNull() }
+                        val latestPlan = remember(planCards) {
+                            planCards.maxByOrNull { it.readAt ?: Double.NEGATIVE_INFINITY }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             PlanLimitsHeaderRow(
                                 title = YuyuStrings.t("Plan limits"),
                                 count = planCards.size,
-                                subtitle = latestPlanRead?.let {
-                                    YuyuStrings.tf("Read %@", formatUsageClockShort(it))
-                                },
+                                subtitle = latestPlan?.lastRead(readClock),
                                 displayMode = appState.planLimitDisplayMode,
                                 onSelectDisplayMode = { app.setPlanLimitDisplayMode(it) },
                             )
@@ -983,7 +985,7 @@ fun UsageTabScreen(
 
                     // 4. Interactive stacked trend chart
                     item(key = "trend_chart") {
-                        if (isOneDay && hourlyTotals == null) {
+                        if (!behind && pageState.loadingHours) {
                             Text(YuyuStrings.t("Loading…"), figuresModifier.padding(horizontal = 20.dp),
                                 style = YuyuType.facts, color = colors.ink3)
                             return@item
@@ -1200,6 +1202,7 @@ private fun UsageHelloHeader(
     displayMode: PlanLimitDisplayMode,
     hosts: List<HostModel>,
     pageState: UsagePageUiState,
+    readClock: UsageReadClock,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -1300,16 +1303,10 @@ private fun UsageHelloHeader(
             val error = pageState.hostErrors[host.id]
             if (host.isOnline && !pending && error == null) return@forEach
             val hState by host.state.collectAsState()
-            val read = pageState.cachedAt[host.id]?.let { at ->
-                val zone = ZoneId.systemDefault()
-                val sameDay = Instant.ofEpochMilli(at.toLong()).atZone(zone).toLocalDate() ==
-                    Instant.ofEpochMilli(nowMs.toLong()).atZone(zone).toLocalDate()
-                val stamp = if (sameDay) formatUsageClockShort(at) else formatExactDateTime(at, isZh)
-                YuyuStrings.tf("Last read %@", stamp)
-            }
+            val read = pageState.cachedAt[host.id]?.let { readClock.lastRead(it, offline = !host.isOnline) }
             val note = when {
                 host.isOnline -> listOfNotNull(error ?: YuyuStrings.t("Loading…"), read).joinToString(" · ")
-                read != null -> YuyuStrings.tf("Offline · %@", read)
+                read != null -> read
                 else -> YuyuStrings.t("is offline · its usage shows once it is back")
             }
             UsageRow(
@@ -3642,6 +3639,7 @@ fun PlanLimitsDetailScreen(
     var refreshing by remember { mutableStateOf(false) }
     var showResetSheet by remember(card?.cardKey) { mutableStateOf(false) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
+    val readClock = rememberUsageReadClock(nowMs)
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -3822,13 +3820,9 @@ fun PlanLimitsDetailScreen(
                             card.subtitle?.let { sub ->
                                 Text(text = sub, style = YuyuType.facts, color = colors.ink2)
                             }
-                            card.readAt?.let { at ->
+                            card.lastRead(readClock)?.let { label ->
                                 Text(
-                                    text = trU(
-                                        isZh,
-                                        "Last read · ${formatExactDateTime(at, isZh)}",
-                                        "上次读取 · ${formatExactDateTime(at, isZh)}",
-                                    ),
+                                    text = label,
                                     style = YuyuType.tag.tabular,
                                     color = colors.ink3,
                                 )

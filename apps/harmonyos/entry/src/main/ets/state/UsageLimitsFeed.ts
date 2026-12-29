@@ -652,10 +652,13 @@ export class UsageLimitsFeed {
           agentName: agent.name, harnessName: agent.harnessName ?? agent.name });
       }
     }
-    if (!targets.length) throw new Error('Subscription unavailable');
+    // A retry still owes the edit to any paired computers that are offline.
+    // Recheck their sign-in like any other destination once they reconnect.
+    const failed: UsageLimitsPlace[] = (retry ?? []).filter(place =>
+      this.snapshots.get(place.hostId)?.host.online === false);
+    if (!targets.length && !failed.length) throw new Error('Subscription unavailable');
     this.saving.add(key);
     try {
-      const failed: UsageLimitsPlace[] = [];
       await Promise.all(targets.map(async (place: UsageLimitsPlace): Promise<void> => {
         const saved = this.snapshots.get(place.hostId);
         if (!saved) return;

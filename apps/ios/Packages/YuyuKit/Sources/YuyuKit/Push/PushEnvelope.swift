@@ -133,6 +133,16 @@ public struct PushOpener: Sendable {
     return nil
   }
 
+  /// A missing session also occurs when a subscription or device alert is withdrawn.
+  /// Only the host's activity subject clears all waiting requests. Background pushes
+  /// use the primary device key, even on devices with a separate Live Activity key.
+  public func withdrawsWaitingActivity(_ push: PushContent) -> Bool {
+    guard case .withdraw(let sessionId) = push.kind else { return false }
+    if sessionId != nil { return true }
+    let subject = Data("kettu-push-tag/1\n".utf8) + deviceKey.publicKey + Data("\(push.host)\nactivity".utf8)
+    return push.tag == Data(SHA256.hash(data: subject).prefix(16)).base64URL
+  }
+
   /// The content of an envelope in base64url, as a push carries it; nil when it is not sealed to
   /// this device, its host is not one this device knows, or that host did not sign it.
   public func open(_ sealed: String) -> PushContent? {

@@ -1266,6 +1266,40 @@ test('usage reads each computer once on open, then combines changes per computer
   assert.equal(reads('a'), 4);
 });
 
+test('returning to usage replaces pending totals for the selected computer and the filter list', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  const old = Promise.withResolvers();
+  const request = f.store.requestHost;
+  const reads = { a: 0, b: 0 };
+  f.store.requestHost = async (id, method, params) => {
+    const result = await request(id, method, params);
+    if (method !== 'usage.total') return result;
+    if (++reads[id] === 1) {
+      await old.promise;
+      return result;
+    }
+    return { ...result, total: id === 'a' ? 50 : 12 };
+  };
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(reads, { a: 1, b: 1 });
+  f.store.inForeground = false;
+  f.page.syncHosts();
+  f.gates.set('a', { promise: Promise.resolve(50) });
+  f.store.inForeground = true;
+  f.page.syncHosts();
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(reads, { a: 2, b: 2 });
+  assert.equal(f.board().today, 50);
+  assert.equal(f.board().allHostsValue, '62');
+  old.resolve();
+  await settle();
+  assert.deepEqual(f.board().hosts.slice(0, 2).map(host => host.value), ['50', '12']);
+  assert.equal(f.board().allHostsValue, '62');
+});
+
 test('usage publishes the first daily figures before hours and other computers, then marks a failure', async t => {
   const f = route(t);
   f.failed.clear();
