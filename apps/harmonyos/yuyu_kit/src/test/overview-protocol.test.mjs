@@ -43,6 +43,10 @@ test('taskSummaryDecodingCompatibility', () => {
   assert.equal(legacy.steps[0].displayName ?? legacy.steps[0].name, 'Plan');
   assert.equal(legacy.steps[1].roundStartedAt ?? legacy.steps[1].startedAt, 1200);
   assert.equal(kit.parseTaskSummaryEdges(null), undefined);
+  for (const end of ['done', 'dropped', 'future']) {
+    const [edge] = kit.parseTaskSummaryEdges([{ from: 'build', to: [], outcome: 'finish', end }]);
+    assert.equal(edge.end, end === 'future' ? undefined : end);
+  }
   assert.deepEqual(kit.parseTaskSummaryEdges([{}, ...edges]), edges);
 });
 

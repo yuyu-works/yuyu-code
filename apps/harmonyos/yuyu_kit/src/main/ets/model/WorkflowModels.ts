@@ -220,7 +220,8 @@ export function parseTaskSummaryEdges(raw: Object | null | undefined): TaskSumma
     }
     const edge: TaskSummaryEdge = { from: row.from, outcome: row.outcome, to };
     if (typeof row.label === 'string') edge.label = row.label;
-    if (row.end === 'done' || row.end === 'dropped') edge.end = row.end;
+    if (row.end === 'done') edge.end = 'done';
+    if (row.end === 'dropped') edge.end = 'dropped';
     if (typeof row.back === 'boolean') edge.back = row.back;
     if (typeof row.taken === 'number' && Number.isFinite(row.taken)) edge.taken = row.taken;
     if (typeof row.limit === 'number' && Number.isFinite(row.limit)) edge.limit = row.limit;
