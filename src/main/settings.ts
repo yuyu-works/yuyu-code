@@ -37,6 +37,8 @@ import {
 } from './json-file'
 import { createLogger } from './log'
 import { t } from './i18n'
+import { UNINSTALL_HOLD_MS } from './market-keys'
+import { rememberRemovedMcpNames } from './yuyu/mcp-undo'
 import { noteUnread } from './unread-files'
 import {
   directListenFile,
@@ -1423,6 +1425,7 @@ export class SettingsStore {
           delete this.recovery[key]
       }
     }
+    rememberRemovedMcpNames(this.current, next, UNINSTALL_HOLD_MS)
     this.current = next
     this.save()
     this.tell(next, changed)

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { parseMarketKeys } from '../agent-host/marketplace/servers'
@@ -17,6 +17,7 @@ import {
 } from './market-keys'
 import { t } from './i18n'
 import { SettingsStore } from './settings'
+import { mergeSettings } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
@@ -2126,6 +2127,90 @@ describe('removing a Bot manual MCP server and clicking Undo', () => {
 
 describe('app names for MCP servers in settings', () => {
   const existing = { ...github, name: 'yuyu' }
+  const put = (server: MarketServer) => ({ marketplace: { mcpEdit: { put: [server] } } })
+
+  async function syncedServer(server: MarketServer) {
+    const store = await SettingsStore.load(dir)
+    const patch = { marketplace: { mcp: [server] } }
+    applyIsolatedSettingsPatch(store, patch, new Map(), { onSettingFailed: () => {} })
+    expect(store.get().marketplace.mcp).toMatchObject([server])
+    return store
+  }
+
+  it.each(['kettu_notes', 'yuyu_x', 'yuyu', 'yuyu-code', 'yuyu_code'])(
+    'restores a synced server named %s and its keys through Undo',
+    async (name) => {
+      const item = { ...github, name }
+      const store = await syncedServer(item)
+      servers = store.get().marketplace.mcp
+      const keys = await load()
+      store.onChange((current, changed) => {
+        servers = current.marketplace.mcp
+        if (changed.has('marketplace')) keys.prune()
+      })
+      await keys.set({ serverId: item.id, values: { Authorization: TOKEN } })
+      store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+      await keys.flush()
+      expect(servers).toEqual([])
+      expect(keys.values()).toEqual({})
+      store.update({ cloud: { enabled: !store.get().cloud.enabled } })
+      const patch = put(item)
+      expect(mergeSettings(store.get(), patch).marketplace.mcp).toMatchObject([item])
+      expect(store.get().marketplace.mcp).toEqual([])
+      store.update(patch)
+      await keys.flush()
+      expect(servers).toMatchObject([item])
+      expect(keys.values()).toEqual({ [item.id]: { Authorization: TOKEN } })
+      store.update({ marketplace: { mcp: [] } })
+      await keys.flush()
+      store.update(patch)
+      await keys.flush()
+      expect(servers).toMatchObject([item])
+      expect(keys.values()).toEqual({ [item.id]: { Authorization: TOKEN } })
+      await store.flush()
+    },
+  )
+
+  it('keeps the built-in server id out of synced marketplace names', async () => {
+    const store = await SettingsStore.load(dir)
+    const patch = put({ ...github, name: 'kettu' })
+    expect(() => store.update(patch, { synced: true })).toThrow(/not "kettu"/)
+    expect(store.get().marketplace.mcp).toEqual([])
+  })
+
+  it('limits Undo to the removed server id and name in the same settings store', async () => {
+    const item = { ...github, name: 'kettu_notes' }
+    const store = await syncedServer(item)
+    store.update({ marketplace: { mcp: [] } })
+    await store.flush()
+    const other = await SettingsStore.load(dir)
+    expect(() => other.update(put(item))).toThrow(/reserved/)
+    expect(() => store.update(put({ ...linear, name: item.name }))).toThrow(/reserved/)
+    expect(() => store.update(put({ ...item, name: 'yuyu_x' }))).toThrow(/reserved/)
+    store.update(put(item))
+    store.update(put(github))
+    expect(() => store.update(put(item))).toThrow(/reserved/)
+    store.update({ marketplace: { mcp: [] } })
+    expect(() => store.update(put(item))).toThrow(/reserved/)
+    await store.flush()
+  })
+
+  it('expires the reserved name at the end of the uninstall hold', async () => {
+    const item = { ...github, name: 'yuyu_x' }
+    const store = await syncedServer(item)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS - 1)
+      expect(mergeSettings(store.get(), put(item)).marketplace.mcp).toMatchObject([item])
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS)
+      expect(() => store.update(put(item))).toThrow(/reserved/)
+    } finally {
+      clock.mockRestore()
+      await store.flush()
+    }
+  })
 
   it('keeps a saved server through edits, key changes and reload until removed', async () => {
     await writeFile(

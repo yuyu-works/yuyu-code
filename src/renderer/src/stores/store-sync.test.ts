@@ -16132,6 +16132,63 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     })
 
+    it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
+      const { applyListEdit } = await import('@shared/settings')
+      const { botToolOf, editBotTools } = await import('@shared/bot-tools')
+      const { LOCAL_SCOPE } = await import('./host-scope')
+      const { useBotsStore } = await import('./bots')
+      const { uninstallServer } = await import('@renderer/features/marketplace/actions')
+      const server: import('@shared/marketplace').MarketServer = {
+        id: 'example/notes',
+        name: 'kettu_notes',
+        title: 'Notes',
+        source: 'registry',
+        version: '1.0.0',
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://notes.example/mcp',
+          headers: [],
+        },
+        agents: 'all',
+        on: true,
+      }
+      const { useSettingsStore } = LOCAL_SCOPE
+      const settings = useSettingsStore.getState().settings
+      const marketplace = { ...settings.marketplace, mcp: [server] }
+      useSettingsStore.setState({
+        settings: { ...settings, marketplace },
+        async update(patch) {
+          const edit = patch.marketplace?.mcpEdit
+          if (!edit) throw new Error('Expected an MCP edit')
+          const current = useSettingsStore.getState().settings.marketplace
+          const mcp = applyListEdit(current.mcp, edit)
+          useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
+        },
+      })
+      const item = botToolOf('mcp', server)
+      const bot = { id: 'writer', ownTools: [item] } as BotView
+      useBotsStore.setState({
+        byId: { [bot.id]: bot },
+        async update(id, { toolsEdit }) {
+          if (!toolsEdit) throw new Error('Expected a Bot tool edit')
+          const current = useBotsStore.getState().byId[id]!
+          const updated = { ...current, ownTools: editBotTools(current.ownTools ?? [], toolsEdit) }
+          useBotsStore.setState({ byId: { [id]: updated } })
+          return updated
+        },
+      })
+
+      await uninstallServer(LOCAL_SCOPE, server.id)
+      expect(useSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+      const undo = toastMock.mock.calls[0]![1] as { onClick: () => void }
+      undo.onClick()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useSettingsStore.getState().settings.marketplace.mcp).toEqual([server])
+      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
+    })
+
     it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {
       vi.setSystemTime(0)
       const marketMod = await import('./marketplace')
