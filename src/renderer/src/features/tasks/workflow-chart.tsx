@@ -13,6 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import {
   isLocalHostAlias,
   stepModeOf,
@@ -312,27 +313,30 @@ function stepLine(
   tools: readonly SuggestedTool[],
   step: WorkflowStep,
   t: TFunction<['session', 'tasks']>,
+  locale: string,
 ): string | null {
   if (step.reviewOf.length > 0) return t('workflow.card.node.other')
   if (step.host && !isLocalHostAlias(step.host)) {
     return t('tasks:flow.onHost', { host: step.host })
   }
-  const titles = toolTitles(tools, step)
+  const titles = toolTitles(tools, step, locale)
   if (titles.length > 0) return t('workflow.card.node.uses', { tools: listOf(titles) })
   return null
 }
 
-function toolTitles(tools: readonly SuggestedTool[], step: WorkflowStep): string[] {
+function toolTitles(tools: readonly SuggestedTool[], step: WorkflowStep, locale: string): string[] {
   const named = [
     ...step.tools.skills.map((ref) => ({ kind: 'skill' as const, ref })),
     ...step.tools.mcp.map((ref) => ({ kind: 'mcp' as const, ref })),
   ]
   return named.map(
-    (n) => tools.find((tool) => tool.kind === n.kind && tool.ref === n.ref)?.title ?? n.ref,
+    (n) =>
+      tools.find((tool) => tool.kind === n.kind && tool.ref === n.ref)?.title ??
+      displayWorkflowToolName(n.ref, locale, n.kind),
   )
 }
 
-function StepTile({
+export function StepTile({
   workflow,
   tools,
   step,
@@ -349,10 +353,10 @@ function StepTile({
   agentName: string
   hostId: string | null
 }) {
-  const { t } = useTranslation(['session', 'tasks'])
+  const { t, i18n } = useTranslation(['session', 'tasks'])
   const name = localStepName(workflow, step.id)
   const mode = stepModeOf(step)
-  const line = stepLine(tools, step, t)
+  const line = stepLine(tools, step, t, i18n.language)
   const stepNum = String(index + 1).padStart(2, '0')
 
   return (
@@ -423,10 +427,10 @@ export function StepTip({
   doer?: string
   side?: 'right' | 'top'
 }) {
-  const { t } = useTranslation(['session', 'tasks'])
+  const { t, i18n } = useTranslation(['session', 'tasks'])
   const name = localStepName(workflow, step.id)
   const mode = stepModeOf(step)
-  const titles = toolTitles(tools, step)
+  const titles = toolTitles(tools, step, i18n.language)
   const stepNum = String(index + 1).padStart(2, '0')
   const who =
     mode === 'input'

@@ -379,8 +379,10 @@ export type AppCommand =
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
-  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
-  | { kind: 'window-hidden' }
+  /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
+  | { kind: 'window-hidden'; blurredOnly?: boolean }
+  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
+  | { kind: 'gpu-crashed' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
   /** External `kettu://provider/import` link opened the app to prefill a model provider. */

@@ -309,6 +309,8 @@ export function pickSide(sessionId: string, sideId: string): void {
 const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
 
 export function nameSide(sideId: string, title: string): void {
+  const mainId = useSessionsStore.getState().byId[sideId]?.side?.of
+  if (pageIsKept(sideId) || (mainId !== undefined && pageIsKept(mainId))) return
   const name = title.trim()
   if (name) renameSession(sideId, name).catch(tell)
 }

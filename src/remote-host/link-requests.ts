@@ -147,10 +147,23 @@ export class LinkRequests {
   }
 
   /** A request of the link's own, as main's go: its `response` or `error` message. */
-  call(method: string, params: unknown): Promise<Record<string, unknown>> {
+  call(method: string, params: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const id = this.nextOwn--
     return new Promise((resolve) => {
-      this.own.set(id, resolve)
+      const abort = (): void => {
+        // A timed-out probe may never get a reply. Drop its wire mapping too.
+        const wire = this.outgoing.get(id)?.wire
+        if (wire != null) this.byWire.delete(wire)
+        this.own.delete(id)
+        this.cancel(id)
+        resolve({ type: 'error', id, error: internal('Request cancelled') })
+      }
+      if (signal?.aborted) return abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      this.own.set(id, (answer) => {
+        signal?.removeEventListener('abort', abort)
+        resolve(answer)
+      })
       this.request({ type: 'request', id, method, params })
     })
   }
@@ -182,13 +195,18 @@ export class LinkRequests {
     return this.outgoing.size
   }
 
-  /** Non-internal requests (`id > 0`, from main or windows) waiting for an answer. */
+  /** Count each external request until its last field or streamed reply arrives. */
   get externalWaiting(): number {
-    let count = 0
+    if (!this.outgoing.size && !this.downloads.size) return 0
+    const ids = new Set<number>()
     for (const id of this.outgoing.keys()) {
-      if (id > 0) count++
+      if (id > 0) ids.add(id)
     }
-    return count
+    for (const { awaited } of this.downloads.values()) {
+      const id = awaited.message.id
+      if (typeof id === 'number' && id > 0) ids.add(id)
+    }
+    return ids.size
   }
 
   /** A request from main, which goes now if a session is up, or on the next. */

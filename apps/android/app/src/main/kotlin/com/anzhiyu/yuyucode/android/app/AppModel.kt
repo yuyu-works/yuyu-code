@@ -4565,8 +4565,9 @@ class AppModel(val context: Context) {
             keepAliveWaitingCountByHost[h.id] = (keepAliveWaitingCountByHost[h.id] ?: 0) + s.permissionCount
         }
         val keepAliveBotWorkByHost = HashMap<String, BotWorkKeepAliveCounts>()
+        val offlineGraceTimestamps = ArrayList<Long>()
         for (h in allHosts) {
-            if (!isHostEligibleForLiveBackground(h)) continue
+            if (!isHostEligibleForLiveBackground(h) || !h.botListEligibleForKeepAlive(nowMs)) continue
             val hostState = h.state.value
             val localRunningIds = liveEligibleKeepAliveRunningSessions
                 .asSequence()
@@ -4589,6 +4590,7 @@ class AppModel(val context: Context) {
             )
             if (counts.total > 0) {
                 keepAliveBotWorkByHost[h.id] = counts
+                h.botListStaleSinceMs?.let { offlineGraceTimestamps.add(it) }
             }
         }
         val liveEligibleTotalBotWork = keepAliveBotWorkByHost.values.sumOf { it.total }
@@ -4692,7 +4694,6 @@ class AppModel(val context: Context) {
         scheduleBackgroundHoldEnd()
 
         val releasedHosts = HashSet<String>()
-        val offlineGraceTimestamps = ArrayList<Long>()
         for (h in allHosts) {
             val hostEligible = isHostEligibleForLiveBackground(h)
             val hostKeepAlive = KeepAlivePolicy.shouldKeepHostConnectedInBackground(

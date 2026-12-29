@@ -471,6 +471,48 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun notificationAllowReportsAMissingRequestOnceWithoutSending() {
+        val next = """{"kind":"tool","id":"tool-1","title":"Run tests","permission":{"requestId":"next"}}"""
+        for (entries in listOf("[]", "[$next]")) {
+            val channel = FixtureChannel().respondJson("sessions.requests", """{"entries":$entries}""")
+            val gone = mutableListOf<String>()
+            val answered = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val answers = answerer(channel, answered = answered, gone = gone)
+            assertTrue(answers.answerPermissionOption("s1", "p1-7", "allow-once", allows = true, onFailed = { failed += it }))
+            assertEquals(listOf("sessions.requests"), channel.recorded.map { it.method })
+            assertEquals(listOf("s1"), gone)
+            assertTrue(answered.isEmpty() && failed.isEmpty())
+            assertEquals(setOf("p1-7"), answers.of("s1").hidden)
+            assertNull(answers.of("s1").failure(request))
+        }
+    }
+
+    @Test
+    fun notificationAllowKeepsChangedOrUnreadableRequestsForReview() {
+        val changed = """{"kind":"tool","id":"tool-1","title":"Confirm",
+            "permission":{"requestId":"p1-7","questions":[{"header":"Plan","question":"Continue?"}]}}"""
+        for (channel in listOf(
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[$changed]}"""),
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[${changed.replace("p1-7", "")}]}"""),
+            FixtureChannel().respondJson("sessions.requests", """{"entries":[{}]}"""),
+            FixtureChannel().respondJson("sessions.requests", "{}"),
+            FixtureChannel().fail("sessions.requests", "offline"),
+            FixtureChannel().fail("sessions.requests", "unknown_method")
+                .respondJson("sessions.snapshot", """{"session":{},"seq":1,"older":2,"entries":[]}"""),
+        )) {
+            val gone = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val answers = answerer(channel, gone = gone)
+            assertTrue(answers.answerPermissionOption("s1", "p1-7", "allow-once", allows = true, onFailed = { failed += it }))
+            assertTrue(channel.recorded.none { it.method == "permissions.respond" })
+            assertTrue(gone.isEmpty())
+            assertEquals(1, failed.size)
+            assertFalse(answers.of("s1").hides(request))
+        }
+    }
+
+    @Test
     fun commandContextInvalidatesAnOldNotificationButPlainCommandsStillWork() {
         for (legacy in listOf(false, true)) {
             val context = if (legacy) "" else ""","commandInput":"{\"command\":\"pwd\",\"cwd\":\"/demo\"}" """

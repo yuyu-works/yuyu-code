@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What removing a project from Kettu costs, said before it goes: its sessions leave Kettu, the
 /// running ones stop, and the folder stays on the computer.
@@ -37,39 +37,98 @@ enum ProjectRemoval {
 }
 
 extension View {
-  /// Once `asking` turns on, names what removing `project` stops and asks before `remove` runs.
+  /// Once `asking` turns on, names what removing `project` stops and asks before `remove` runs
+  /// with the exact project that was confirmed.
+  func removeProjectConfirmation(
+    _ asking: Binding<Bool>, host: HostModel, project: Project?, remove: @escaping (Project) -> Void
+  ) -> some View {
+    modifier(RemoveProjectConfirmation(asking: asking, host: host, project: project, remove: remove))
+  }
+
+  /// Backwards-compatible overload for callers whose `project` does not change in place.
   func removeProjectConfirmation(
     _ asking: Binding<Bool>, host: HostModel, project: Project?, remove: @escaping () -> Void
   ) -> some View {
-    modifier(RemoveProjectConfirmation(asking: asking, host: host, project: project, remove: remove))
+    modifier(RemoveProjectConfirmation(asking: asking, host: host, project: project, remove: { _ in remove() }))
   }
 }
 
 private struct RemoveProjectConfirmation: ViewModifier {
+  private struct PendingRemoval {
+    let project: Project
+    let message: String
+  }
+
   @Binding var asking: Bool
   let host: HostModel
   let project: Project?
-  let remove: () -> Void
-  /// What the alert says, made once it is asked for: every row of a list has one of these.
-  @State private var message = ""
-  @State private var shown = false
+  let remove: (Project) -> Void
+  /// Pending confirmation bound to the exact project captured when removal was requested.
+  @State private var pending: PendingRemoval?
+  /// In-flight `runningWork` lookup task, cancelled immediately if the project changes or disappears.
+  @State private var loadTask: Task<Void, Never>?
+  /// Monotonic token guarding against stale `runningWork` completions after switches or cancellations.
+  @State private var requestToken = 0
+
+  private var shown: Binding<Bool> {
+    Binding(
+      get: { pending != nil },
+      set: { if !$0 { pending = nil } }
+    )
+  }
 
   func body(content: Content) -> some View {
     content
       .onChange(of: asking) { _, now in
-        guard now, let project else { return }
-        Task {
-          let stopping = await ProjectRemoval.stopping(host, project.path)
-          message = ProjectRemoval.message(host, project.path, stopping: stopping)
+        guard now else {
+          cancelPendingCheck()
+          return
+        }
+        guard let target = project else {
           asking = false
-          shown = true
+          return
+        }
+        cancelPendingCheck()
+        pending = nil
+        let token = requestToken
+        let targetHostId = host.id
+        let targetPath = target.path
+        loadTask = Task { @MainActor in
+          let stopping = await ProjectRemoval.stopping(host, targetPath)
+          guard !Task.isCancelled, requestToken == token, host.id == targetHostId, project?.path == targetPath else {
+            return
+          }
+          let text = ProjectRemoval.message(host, targetPath, stopping: stopping)
+          loadTask = nil
+          asking = false
+          pending = PendingRemoval(project: target, message: text)
         }
       }
-      .alert(Text("Remove \(project?.name ?? "")?"), isPresented: $shown) {
+      // yuyu: The task captures its original host, so observe a replacement on the live view.
+      .onChange(of: host.id) { _, _ in dismissConfirmation() }
+      .onChange(of: project?.path) { _, _ in dismissConfirmation() }
+      .onDisappear { dismissConfirmation() }
+      .alert(
+        Text("Remove \(pending?.project.name ?? "")?"),
+        isPresented: shown,
+        presenting: pending
+      ) { confirmed in
         Button("Cancel", role: .cancel) {}
-        Button("Remove", role: .destructive, action: remove)
-      } message: {
-        Text(verbatim: message)
+        Button("Remove", role: .destructive) { remove(confirmed.project) }
+      } message: { confirmed in
+        Text(verbatim: confirmed.message)
       }
+  }
+
+  private func dismissConfirmation() {
+    cancelPendingCheck()
+    pending = nil
+    if asking { asking = false }
+  }
+
+  private func cancelPendingCheck() {
+    requestToken &+= 1
+    loadTask?.cancel()
+    loadTask = nil
   }
 }

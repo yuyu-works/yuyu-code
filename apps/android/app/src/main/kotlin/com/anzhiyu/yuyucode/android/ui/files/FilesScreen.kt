@@ -269,7 +269,7 @@ fun FilesPanelScreen(
             projectPath = projectPath,
             filePath = openNewFile,
             initialText = "",
-            initialVersion = null,
+            initialVersion = EMPTY_FILE_VERSION,
             draftId = activeNewDraftId,
             onSaved = { _, _, closeEditor ->
                 scope.launch { loadFiles() }

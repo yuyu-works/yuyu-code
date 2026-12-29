@@ -169,7 +169,12 @@ import { HomeMark, QueueBlockingRow, QueueBotDeliveryRow, QueueMessageRow } from
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useTopbarFit } from './topbar-fit'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
-import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
+import {
+  isCurrentBatchRequest,
+  openRequestSession,
+  refreshSessionRequests,
+  useInboxRequests,
+} from './use-inbox-requests'
 import { blockingAnswerKey, stageItem, useStagePause } from './use-stage-pause'
 import {
   matchesOverviewHostFilter,
@@ -347,7 +352,7 @@ export default function OverviewPage() {
   const [drafts, setDrafts] = useState<Record<string, MessageDraft>>({})
   const [msgBusyId, setMsgBusyId] = useState<string | null>(null)
   const [archivingReports, setArchivingReports] = useState(false)
-  const [batchKeys, setBatchKeys] = useState<string[]>([])
+  const [batchKeys, setBatchKeys] = useState<[key: string, requestId: string][]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
   const [answeredHold, setAnsweredHold] = useState<AnsweredHold | null>(null)
@@ -680,7 +685,11 @@ export default function OverviewPage() {
     [safePermissions],
   )
   const pickedBatchItems = useMemo(
-    () => batchKeys.flatMap((key) => (safeByKey.has(key) ? [safeByKey.get(key)!] : [])),
+    () =>
+      batchKeys.flatMap(([key, requestId]) => {
+        const item = safeByKey.get(key)
+        return item?.batchOptions?.requestId === requestId ? [item] : []
+      }),
     [batchKeys, safeByKey],
   )
   const batchSet = useMemo(
@@ -795,6 +804,15 @@ export default function OverviewPage() {
     view: [tab, queueFilter, rawHostFilter, resetSeq, enlargedKey, batchKept].join(),
     busy: batchBusy || archivingReports,
   })
+  useLayoutEffect(() => {
+    if (batchKeys.length === batchSet.size) return
+    const live = new Map(liveBlocking.map((item) => [item.key, item.batchOptions?.requestId]))
+    const kept = batchKeys.filter(([key, id]) => live.get(key) === id)
+    if (kept.length === batchKeys.length) return
+    setBatchKeys(kept)
+    // The stage stays in batch mode when only some requests changed.
+    if (picking && !batchBusy) stagePause.pause.start(detailRef.current)
+  }, [batchKeys, batchSet, liveBlocking, picking, batchBusy, stagePause])
 
   // ---- Tag label & tone helpers ----
   const blockingTagOf = useCallback(
@@ -1577,11 +1595,14 @@ export default function OverviewPage() {
   // ---- Batch safe permissions handlers ----
   const toggleBatchKey = useCallback(
     (key: string) => {
-      if (!safeByKey.has(key)) return
+      const options = safeByKey.get(key)?.batchOptions
+      if (!options) return
       clearBlockingHold()
       setBatchError(null)
       setBatchKeys((prev) =>
-        prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key],
+        prev.some(([id]) => id === key)
+          ? prev.filter(([id]) => id !== key)
+          : [...prev, [key, options.requestId]],
       )
     },
     [safeByKey, clearBlockingHold],
@@ -1594,7 +1615,7 @@ export default function OverviewPage() {
       setBatchKeys([])
       return
     }
-    setBatchKeys(safePermissions.map((item) => item.key))
+    setBatchKeys(safePermissions.map((item) => [item.key, item.batchOptions!.requestId]))
   }, [clearBlockingHold, pickedBatchItems.length, safePermissions])
 
   const clearBatch = useCallback(() => {
@@ -1613,6 +1634,7 @@ export default function OverviewPage() {
     async (decision: 'allow' | 'deny') => {
       if (batchBusy || pickedBatchItems.length === 0) return
       if (decision === 'allow' && performance.now() < batchReviewPauseUntilRef.current) return
+      if (!pickedBatchItems.every(isCurrentBatchRequest)) return
       setBatchBusy(true)
       setBatchError(null)
       const targets = [...pickedBatchItems]
@@ -1645,7 +1667,7 @@ export default function OverviewPage() {
       setBatchBusy(false)
       if (failed > 0) {
         setBatchError(t('inbox.batch.partialError', { count: failed }))
-        setBatchKeys((prev) => prev.filter((k) => !answeredKeys.has(k)))
+        setBatchKeys((prev) => prev.filter(([key]) => !answeredKeys.has(key)))
         return
       }
       setBatchKeys([])

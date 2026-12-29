@@ -68,7 +68,7 @@ import type { Caller } from '../artifacts/tools'
 import type { RoutineCreateTurn } from '../sessions/work-origins'
 import { pickedValues, type StartPick } from '../started-options'
 import { modelOption } from '../workflow/host-agents'
-import { routineName } from './manager'
+import { routineName, type RoutinesManager } from './manager'
 
 export const LIST_ROUTINES = 'list_routines'
 export const CREATE_ROUTINE = 'create_routine'
@@ -364,10 +364,21 @@ export interface RoutineToolsDeps {
     by: RoutineHold | null,
     assertAllowed?: () => void,
   ): Promise<RoutineView>
-  update(routineId: string, changes: RoutineChanges, by: RoutineHold | null): Promise<RoutineView>
-  delete(routineId: string): Promise<void>
+  update(
+    routineId: string,
+    changes: RoutineChanges,
+    by: RoutineHold | null,
+    expected: RoutineView,
+  ): Promise<RoutineView>
+  sessionsForDelete?(routineId: string): Promise<string[]>
+  delete(routineId: string, expected: RoutineView, sessions: string[]): Promise<void>
   /** `sessionId` is the session whose agent asks for the run. */
-  runNow(routineId: string, by: RoutineHold | null, sessionId: string): Promise<RoutineRun>
+  runNow(
+    routineId: string,
+    by: RoutineHold | null,
+    sessionId: string,
+    expected: RoutineView,
+  ): Promise<RoutineRun>
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   holdOf?(sessionId: string): RoutineHold | null
   /** The agents of this host. */
@@ -433,6 +444,28 @@ export interface RoutineToolsDeps {
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
+}
+
+/** Keep the original view on the host, including when a paired device answers the card. */
+export function routineActions(
+  manager: () => RoutinesManager,
+  started: (runId: string, sessionId: string) => void,
+): Pick<
+  RoutineToolsDeps,
+  'list' | 'create' | 'update' | 'sessionsForDelete' | 'delete' | 'runNow'
+> {
+  return {
+    list: () => manager().list(),
+    create: (...args) => manager().create(...args),
+    update: (id, changes, by, expected) => manager().update(id, changes, by, undefined, expected),
+    sessionsForDelete: (id) => manager().sessionsForDelete(id),
+    delete: (...args) => manager().delete(...args),
+    runNow: async (id, by, sessionId, expected) => {
+      const run = await manager().runNow(id, by, expected)
+      started(run.id, sessionId)
+      return run
+    },
+  }
 }
 
 /** A card a call opened, which the agent's next call with the same arguments picks up. */
@@ -1659,7 +1692,7 @@ export class RoutineTools {
       },
       targets: renameOnly ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
-        const next = await this.deps.update(view.id, changes, by)
+        const next = await this.deps.update(view.id, changes, by, view)
         const changed = Object.keys(changes)
           .filter((key) => key !== 'botFullAccess')
           .map((key) => (key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key))
@@ -1695,6 +1728,7 @@ export class RoutineTools {
     const by = this.holdOf(caller)
     const o = fields(input, ['routine'])
     const [view, bots] = await Promise.all([this.routineView(o), this.botsById()])
+    const sessions = (await this.deps.sessionsForDelete?.(view.id)) ?? []
     return {
       ask: {
         action: 'delete',
@@ -1705,7 +1739,7 @@ export class RoutineTools {
         ...(by ? { hold: by } : {}),
       },
       apply: async () => {
-        await this.deps.delete(view.id)
+        await this.deps.delete(view.id, view, sessions)
         return {
           routineId: view.id,
           text:
@@ -1738,7 +1772,7 @@ export class RoutineTools {
       },
       targets: [privilegeTargetOf(view)],
       apply: async () => {
-        const run = await this.deps.runNow(view.id, by, caller.sessionId)
+        const run = await this.deps.runNow(view.id, by, caller.sessionId, view)
         const queued =
           run.status === 'queued'
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`

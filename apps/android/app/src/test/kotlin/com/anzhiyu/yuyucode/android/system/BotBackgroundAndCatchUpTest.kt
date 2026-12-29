@@ -2,10 +2,15 @@ package com.anzhiyu.yuyucode.android.system
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -24,6 +29,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.resolveExternalSessionContext
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
@@ -44,6 +50,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
@@ -600,6 +607,71 @@ class BotBackgroundAndCatchUpTest {
         assertEquals("chat-rc", navCtx.botChatId)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `failed Bot reads stay unconfirmed and retry only a bounded number of times after reconnect`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson("sessions.list", "[]")
+            .respondJson("projects.list", "[]")
+            .respondJson("agents.list", "[]")
+            .respondJson("agents.options", "[]")
+            .respondJson("tasks.list", "[]")
+            .respondJson("bots.groups", """{"groups":[],"pins":{}}""")
+            .respondJson(
+                "bots.list",
+                """{"bots":[],"requests":[{"id":"work","botId":"bot","targetHostId":"peer","status":"running"}]}""",
+            )
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            nowMs = { testScheduler.currentTime },
+        )
+        fun reconnect() {
+            channel.clearRecorded()
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+        }
+        try {
+            runCurrent()
+            assertTrue(host.hasSyncedBotList)
+            assertEquals("work", host.state.value.botRequests.single().id)
+            val oldList = CompletableDeferred<JsonObject>()
+            channel.handle("bots.list") { oldList.await() }
+            val oldRead = launch { host.refreshBots() }
+            runCurrent()
+            channel.fail("bots.list", "internal")
+            reconnect()
+            oldList.complete(jsonObj("bots" to JsonArray(emptyList())))
+            oldRead.join()
+            advanceTimeBy(LiveUpdateReducer.OFFLINE_GRACE_MS - 1L)
+            runCurrent()
+            assertTrue(host.hasLiveListsSnapshot)
+            assertFalse(host.state.value.hasSyncedBots)
+            assertEquals("work", host.state.value.botRequests.single().id)
+            assertEquals(1 + HostModel.CONFLICT_RETRY_BACKOFF_MS.size, channel.recorded.count { it.method == "bots.list" })
+            assertEquals(1, channel.recorded.count { it.method == "sessions.list" })
+            assertTrue(host.botListEligibleForKeepAlive(testScheduler.currentTime))
+            reconnect()
+            advanceTimeBy(1L)
+            runCurrent()
+            assertFalse(host.botListEligibleForKeepAlive(testScheduler.currentTime))
+
+            channel.fail("bots.list", "unknown_method")
+            reconnect()
+            advanceTimeBy(LiveUpdateReducer.OFFLINE_GRACE_MS)
+            runCurrent()
+            assertTrue(host.state.value.hasSyncedBots)
+            assertTrue(host.botListEligibleForKeepAlive(testScheduler.currentTime))
+            assertTrue(host.state.value.botRequests.isEmpty())
+            assertEquals(1, channel.recorded.count { it.method == "bots.list" })
+        } finally {
+            host.stop()
+        }
+    }
+
     @Test
     fun `fake RemoteChannel + HostModel catches up Bot replies across disconnect and reconnect without duplicates`() = runBlocking {
         val hostKey = NoiseKeyPair.generate()
@@ -682,6 +754,7 @@ class BotBackgroundAndCatchUpTest {
         )
         val serverJobs = Collections.synchronizedList(mutableListOf<kotlinx.coroutines.Job>())
         val connCounter = AtomicInteger(0)
+        val botReads = AtomicInteger(0)
 
         val remote = RemoteChannel(
             host = knownHost,
@@ -733,6 +806,14 @@ class BotBackgroundAndCatchUpTest {
                                 "request" -> {
                                     val wireId = msg.value.int("id")!!
                                     val method = msg.value.str("method")
+                                    if (method == "bots.list" && botReads.incrementAndGet() == 2) {
+                                        sendJson(jsonObj(
+                                            "type" to "error",
+                                            "id" to wireId,
+                                            "error" to jsonObj("code" to "internal", "message" to "Busy"),
+                                        ))
+                                        continue
+                                    }
                                     val result: JsonElement = when (method) {
                                         "sessions.list" -> serverSessionsJson.get()
                                         "projects.list" -> JsonArray(emptyList())
@@ -842,6 +923,7 @@ class BotBackgroundAndCatchUpTest {
             assertEquals(listOf("s-bot-1"), deliveredBatches[0].map { it.sessionId })
 
             // Bot work finished -> background keep-alive can now release.
+            assertEquals(3, botReads.get())
             assertEquals(
                 0,
                 KeepAlivePolicy.countActiveBotWork(

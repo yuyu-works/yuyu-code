@@ -1,8 +1,20 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, test } from 'vitest'
-import { Graphics, parseGraphics } from './graphics'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Theme } from '@shared/themes'
+import { Graphics, parseGraphics, startGraphics } from './graphics'
+import { resolveWindowMaterial } from './theme-window'
+
+const { app, broadcast } = await vi.hoisted(async () => {
+  const { EventEmitter } = await import('node:events')
+  return {
+    app: Object.assign(new EventEmitter(), { getPath: vi.fn() }),
+    broadcast: vi.fn(),
+  }
+})
+vi.mock('electron', () => ({ app }))
+vi.mock('./events', () => ({ broadcast }))
 
 let folder = ''
 beforeEach(async () => {
@@ -11,6 +23,22 @@ beforeEach(async () => {
 afterEach(() => rm(folder, { recursive: true, force: true }))
 
 const DEFAULTS = { acceleration: true, active: true, crashedLastRun: false }
+
+test('tells open windows about the first GPU crash but ignores normal exits and other processes', async () => {
+  app.getPath.mockReturnValue(folder)
+  startGraphics()
+  app.emit('child-process-gone', {}, { type: 'GPU', reason: 'clean-exit' })
+  app.emit('child-process-gone', {}, { type: 'GPU', reason: 'killed' })
+  app.emit('child-process-gone', {}, { type: 'Utility', reason: 'crashed' })
+  await vi.dynamicImportSettled()
+  expect(broadcast).not.toHaveBeenCalled()
+
+  app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed' })
+  await vi.dynamicImportSettled()
+  expect(broadcast).toHaveBeenCalledTimes(1)
+  expect(broadcast).toHaveBeenCalledWith('app:command', { kind: 'gpu-crashed' })
+  expect(new Graphics(folder).status()).toEqual(DEFAULTS)
+})
 
 test('keeps acceleration on for a missing or damaged file', async () => {
   expect(new Graphics(folder).status()).toEqual(DEFAULTS)
@@ -63,5 +91,29 @@ test('saves the choice and the closed notice at the same time', async () => {
   expect(parseGraphics(await readFile(join(folder, 'graphics.json'), 'utf8'))).toEqual({
     acceleration: false,
     crashedAt: null,
+  })
+})
+
+test('forces opaque Windows window material when hardware acceleration is disabled', () => {
+  const acrylicTheme = {
+    window: { material: 'acrylic' },
+  } as unknown as Theme
+  const micaTheme = {
+    window: { material: 'mica' },
+  } as unknown as Theme
+
+  expect(resolveWindowMaterial(acrylicTheme, 'dark', 'win32', false, true)).toEqual({
+    kind: 'material',
+    material: 'acrylic',
+  })
+  expect(resolveWindowMaterial(micaTheme, 'dark', 'win32', false, true)).toEqual({
+    kind: 'material',
+    material: 'mica',
+  })
+  expect(resolveWindowMaterial(acrylicTheme, 'dark', 'win32', false, false)).toEqual({
+    kind: 'opaque',
+  })
+  expect(resolveWindowMaterial(micaTheme, 'dark', 'win32', false, false)).toEqual({
+    kind: 'opaque',
   })
 })

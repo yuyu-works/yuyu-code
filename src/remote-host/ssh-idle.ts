@@ -3,6 +3,8 @@
 // telemetry like `host.load`), defers auto-disconnect while any local or remote work is active,
 // and runs a final live session/terminal verification before closing `ssh -W` into standby.
 
+import type { LinkRequests } from './link-requests'
+
 /** RPC methods that are passive background telemetry/sync and must not reset the idle clock. */
 const PASSIVE_RPC_METHODS: ReadonlySet<string> = new Set([
   'host.load',
@@ -67,6 +69,39 @@ export function isInteractiveRpcMethod(method: unknown): boolean {
   return typeof method === 'string' && method.length > 0 && !PASSIVE_RPC_METHODS.has(method)
 }
 
+interface TrackedRequest {
+  method: string
+  projectPath: string | undefined
+  excludeArchived: boolean
+}
+
+interface ActiveSession {
+  projectPath: unknown
+  unlisted: boolean
+  pending: boolean
+}
+
+interface IdleProbe {
+  sessions?: readonly unknown[] | null
+  terminals?: readonly unknown[] | null
+}
+
+/** A running session settles the check even if a terminal query would stall. */
+export async function probeSshRemoteBusy(
+  requests: LinkRequests,
+  terminalEnabled: () => boolean,
+  signal: AbortSignal,
+): Promise<IdleProbe | null> {
+  const list = async (method: string): Promise<readonly unknown[] | null> => {
+    const reply = await requests.call(method, {}, signal)
+    return reply.type === 'response' && Array.isArray(reply.result) ? reply.result : null
+  }
+  const sessions = await list('sessions.list')
+  if (!sessions || signal.aborted) return null
+  if (sessions.some(isActiveRemoteSession)) return { sessions }
+  return { sessions, terminals: terminalEnabled() ? await list('terminals.list') : [] }
+}
+
 export interface SshIdleMonitorOptions {
   /** Current effective idle timeout in ms (`0` disables idle auto-disconnect). */
   timeoutMs(): number
@@ -75,13 +110,10 @@ export interface SshIdleMonitorOptions {
   /** External live activity outside tracked sessions/terminals (in-flight RPCs, forwards, data lanes). */
   hasExternalWork(): boolean
   /** Optional live check against the connected host before dropping `ssh -W`. */
-  probeRemoteBusy?: () => Promise<{
-    sessions?: readonly unknown[] | null
-    terminals?: readonly unknown[] | null
-  } | null>
+  probeRemoteBusy?: (signal: AbortSignal) => Promise<IdleProbe | null>
   /** Called once the host is verified idle past `timeoutMs()`. */
   onIdleDisconnect(): void
-  /** Timeout for `probeRemoteBusy` before falling back to tracked state. */
+  /** Timeout for a live check before deferring to the next idle interval. */
   probeTimeoutMs?: number
   now?: () => number
 }
@@ -91,14 +123,13 @@ export interface SshIdleMonitorOptions {
  * Also drives idle auto-disconnect without resetting on passive telemetry polls.
  */
 export class SshIdleMonitor {
-  private readonly activeSessions = new Set<string>()
-  private readonly busyTerminals = new Set<string>()
+  private readonly activeSessions = new Map<string, ActiveSession>()
+  private readonly busyTerminals = new Map<string, string | undefined>()
   /** Outgoing request IDs (`id > 0`) whose response shape should reconcile tracked state. */
-  private readonly trackedRequests = new Map<number, string>()
+  private readonly trackedRequests = new Map<number, TrackedRequest>()
   private lastActivityAt: number
   private timer: ReturnType<typeof setTimeout> | null = null
-  private probing = false
-  private generation = 0
+  private probe: AbortController | null = null
   private readonly now: () => number
 
   constructor(private readonly options: SshIdleMonitorOptions) {
@@ -118,8 +149,7 @@ export class SshIdleMonitor {
 
   /** Resets per-connection tracking when a fresh session opens (or resumes) and arms the timer. */
   onConnected(resumed: boolean): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     if (!resumed) {
       this.activeSessions.clear()
       this.busyTerminals.clear()
@@ -131,11 +161,10 @@ export class SshIdleMonitor {
 
   /** Cancels timers and clears tracked state when the session ends or link closes. */
   onDisconnected(preserveTrackedWork = false): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     this.clearTimer()
-    this.trackedRequests.clear()
     if (!preserveTrackedWork) {
+      this.trackedRequests.clear()
       this.activeSessions.clear()
       this.busyTerminals.clear()
     }
@@ -150,13 +179,20 @@ export class SshIdleMonitor {
       method === 'sessions.list' ||
       method === 'sessions.create' ||
       method === 'sessions.summary' ||
+      method === 'sessions.sides' ||
+      method === 'sessions.open' ||
       method === 'sessions.snapshot' ||
       method === 'terminals.list' ||
       method === 'terminals.create' ||
       method === 'terminals.signIn' ||
       method === 'terminals.restart'
     ) {
-      this.trackedRequests.set(id, method)
+      const params = message.params as Record<string, unknown> | undefined
+      this.trackedRequests.set(id, {
+        method,
+        projectPath: typeof params?.projectPath === 'string' ? params.projectPath : undefined,
+        excludeArchived: params?.excludeArchived === true,
+      })
     } else if (method === 'terminals.kill') {
       const params = message.params as { id?: unknown } | undefined
       if (typeof params?.id === 'string') this.busyTerminals.delete(params.id)
@@ -172,10 +208,10 @@ export class SshIdleMonitor {
     if (type === 'response' || type === 'error') {
       const id = message.id
       if (typeof id === 'number') {
-        const method = this.trackedRequests.get(id)
-        if (method) {
+        const request = this.trackedRequests.get(id)
+        if (request) {
           this.trackedRequests.delete(id)
-          if (type === 'response') this.applyResponse(method, message.result)
+          if (type === 'response') this.applyResponse(request, message.result)
         }
       }
       this.reschedule()
@@ -196,8 +232,8 @@ export class SshIdleMonitor {
     const eventType = event.type
     if (eventType === 'host.load') return
 
-    if (eventType === 'session.summary') {
-      const changedToIdle = this.applySessionSummary(event.summary)
+    if (eventType === 'session.summary' || eventType === 'session.side') {
+      const changedToIdle = this.applySessionSummary(event.summary, eventType)
       if (isActiveRemoteSession(event.summary) || changedToIdle) {
         this.touchActivity()
       } else {
@@ -244,35 +280,33 @@ export class SshIdleMonitor {
     }
   }
 
-  /** Reconciles the full remote session set from a `sessions.list` payload. */
-  reconcileSessions(sessions: readonly unknown[]): void {
+  /** A filtered list says nothing about omitted archived sessions or their descendants. */
+  reconcileSessions(
+    sessions: readonly unknown[],
+    projectPath?: string,
+    excludeArchived = false,
+  ): void {
     const prevHadActive = this.activeSessions.size > 0
-    this.activeSessions.clear()
-    for (const item of sessions) {
-      if (typeof item === 'object' && item !== null) {
-        const id = (item as { id?: unknown }).id
-        if (typeof id === 'string' && isActiveRemoteSession(item)) {
-          this.activeSessions.add(id)
-        }
+    if (!excludeArchived) {
+      for (const [id, session] of this.activeSessions) {
+        if (session.unlisted) continue
+        if (projectPath === undefined || projectPath === session.projectPath)
+          this.activeSessions.delete(id)
       }
     }
+    for (const item of sessions) this.applySessionSummary(item)
     if (prevHadActive && this.activeSessions.size === 0) {
       this.lastActivityAt = this.now()
     }
   }
 
-  /** Reconciles the full remote terminal set from a `terminals.list` payload. */
-  reconcileTerminals(terminals: readonly unknown[]): void {
+  /** A project list omits other projects and sign-in terminals, even in the same folder. */
+  reconcileTerminals(terminals: readonly unknown[], projectPath?: string): void {
     const prevHadBusy = this.busyTerminals.size > 0
-    this.busyTerminals.clear()
-    for (const item of terminals) {
-      if (typeof item === 'object' && item !== null) {
-        const id = (item as { id?: unknown }).id
-        if (typeof id === 'string' && isBusyRemoteTerminal(item)) {
-          this.busyTerminals.add(id)
-        }
-      }
+    for (const [id, project] of this.busyTerminals) {
+      if (projectPath === undefined || projectPath === project) this.busyTerminals.delete(id)
     }
+    for (const item of terminals) this.applyTerminalInfo(item)
     if (prevHadBusy && this.busyTerminals.size === 0) {
       this.lastActivityAt = this.now()
     }
@@ -287,7 +321,7 @@ export class SshIdleMonitor {
   /** Re-evaluates the idle timer after policy or external work changes. */
   reschedule(): void {
     this.clearTimer()
-    if (!this.options.isOnline() || this.probing) return
+    if (!this.options.isOnline() || this.probe) return
     const timeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
     const remaining = Math.max(0, this.lastActivityAt + timeoutMs - this.now())
@@ -301,12 +335,16 @@ export class SshIdleMonitor {
 
   /** Stops all timers immediately. */
   stop(): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     this.clearTimer()
     this.trackedRequests.clear()
     this.activeSessions.clear()
     this.busyTerminals.clear()
+  }
+
+  private cancelProbe(): void {
+    this.probe?.abort()
+    this.probe = null
   }
 
   private clearTimer(): void {
@@ -316,21 +354,31 @@ export class SshIdleMonitor {
     }
   }
 
-  private applyResponse(method: string, result: unknown): void {
+  private applyResponse(request: TrackedRequest, result: unknown): void {
+    const { method, projectPath, excludeArchived } = request
     if (method === 'sessions.list' && Array.isArray(result)) {
-      this.reconcileSessions(result)
+      this.reconcileSessions(result, projectPath, excludeArchived)
       return
     }
-    if (method === 'sessions.create' || method === 'sessions.summary') {
+    if (method === 'sessions.create') {
       this.applySessionSummary(result)
       return
     }
-    if (method === 'sessions.snapshot' && typeof result === 'object' && result !== null) {
-      this.applySessionSummary((result as { session?: unknown }).session)
+    const fields = result as Record<string, unknown> | null
+    if (method === 'sessions.summary') {
+      this.applySessionSummary(fields?.summary ?? result)
+      return
+    }
+    if (method === 'sessions.sides' && Array.isArray(fields?.sides)) {
+      for (const side of fields.sides) this.applySessionSummary(side, 'session.side')
+      return
+    }
+    if (method === 'sessions.open' || method === 'sessions.snapshot') {
+      this.applySessionSummary(fields?.session, 'snapshot')
       return
     }
     if (method === 'terminals.list' && Array.isArray(result)) {
-      this.reconcileTerminals(result)
+      this.reconcileTerminals(result, projectPath)
       return
     }
     if (
@@ -342,12 +390,27 @@ export class SshIdleMonitor {
     }
   }
 
-  private applySessionSummary(summary: unknown): boolean {
+  private applySessionSummary(
+    summary: unknown,
+    source: 'session.summary' | 'session.side' | 'snapshot' = 'session.summary',
+  ): boolean {
     if (typeof summary !== 'object' || summary === null) return false
-    const id = (summary as { id?: unknown }).id
+    const { id, projectPath, origin, side, prepared, permissionCount } = summary as Record<
+      string,
+      unknown
+    >
     if (typeof id !== 'string') return false
-    if (isActiveRemoteSession(summary)) {
-      this.activeSessions.add(id)
+    // Snapshots omit side chat membership and the number of outstanding decisions.
+    const previous = source === 'snapshot' ? this.activeSessions.get(id) : undefined
+    const pending =
+      previous?.pending ?? (typeof permissionCount === 'number' && permissionCount > 0)
+    if (pending || isActiveRemoteSession(summary)) {
+      const unlisted =
+        origin === 'routine' ||
+        origin === 'task' ||
+        source === 'session.side' ||
+        Boolean(side || prepared || previous?.unlisted)
+      this.activeSessions.set(id, { projectPath, unlisted, pending })
       return false
     }
     return this.activeSessions.delete(id)
@@ -355,17 +418,18 @@ export class SshIdleMonitor {
 
   private applyTerminalInfo(info: unknown): boolean {
     if (typeof info !== 'object' || info === null) return false
-    const id = (info as { id?: unknown }).id
+    const { id, projectPath, signIn } = info as Record<string, unknown>
     if (typeof id !== 'string') return false
     if (isBusyRemoteTerminal(info)) {
-      this.busyTerminals.add(id)
+      const project = !signIn && typeof projectPath === 'string' ? projectPath : undefined
+      this.busyTerminals.set(id, project)
       return false
     }
     return this.busyTerminals.delete(id)
   }
 
   private async checkIdle(): Promise<void> {
-    if (!this.options.isOnline() || this.probing) return
+    if (!this.options.isOnline() || this.probe) return
     const timeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
     if (this.hasActiveWork()) {
@@ -378,24 +442,28 @@ export class SshIdleMonitor {
       return
     }
 
-    const gen = this.generation
     const activityBeforeProbe = this.lastActivityAt
     if (this.options.probeRemoteBusy) {
-      this.probing = true
+      const probe = (this.probe = new AbortController())
+      let result: IdleProbe | null
       try {
         const probeTimeout = this.options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
-        const result = await raceTimeout(this.options.probeRemoteBusy(), probeTimeout)
-        if (gen !== this.generation || !this.options.isOnline()) return
-        if (result?.sessions) this.reconcileSessions(result.sessions)
-        if (result?.terminals) this.reconcileTerminals(result.terminals)
+        result = await raceTimeout(this.options.probeRemoteBusy(probe.signal), probeTimeout)
       } catch {
-        if (gen !== this.generation || !this.options.isOnline()) return
-      } finally {
-        if (gen === this.generation) this.probing = false
+        result = null
       }
+      if (this.probe !== probe) return
+      this.cancelProbe()
+      if (!this.options.isOnline()) return
+      // A newer event takes precedence over the snapshot the host was preparing.
+      if (this.lastActivityAt !== activityBeforeProbe || this.hasTrackedWork) {
+        return this.reschedule()
+      }
+      if (result?.sessions) this.reconcileSessions(result.sessions)
+      if (result?.terminals) this.reconcileTerminals(result.terminals)
+      if (!result?.sessions || !result.terminals) return this.touchActivity()
     }
 
-    if (gen !== this.generation || !this.options.isOnline()) return
     const currentTimeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(currentTimeoutMs) || currentTimeoutMs <= 0) return
     if (

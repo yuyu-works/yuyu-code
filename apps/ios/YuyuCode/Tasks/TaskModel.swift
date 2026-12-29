@@ -132,10 +132,13 @@ final class TaskPageModel {
       removal: WorktreeRemoval {
         try await host.client.inspectTaskWorktree(taskId: id, lane: kept.lane)
       } remove: { [weak self] shown in
-        await host.endTerminals(in: kept.path)
         let result = try await host.client.removeTaskWorktree(taskId: id, lane: kept.lane, inspected: shown)
         self?.view = result.task
         let left = result.kept ?? []
+        // Only close the worktree's terminals after the host confirms the worktree was removed.
+        if left.isEmpty {
+          await host.endTerminals(in: kept.path)
+        }
         return WorktreeRemoved(
           text: left.isEmpty
             ? String(localized: "Removed the worktree of \(kept.branch)")

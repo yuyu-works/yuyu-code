@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Read-only for this step": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅这一步允许只读"
+          }
+        }
+      }
+    },
     "Subscription expiry": {
       "extractionState": "manual",
       "localizations": {

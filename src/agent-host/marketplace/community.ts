@@ -205,8 +205,10 @@ type Ask = <T>(call: () => Promise<T>) => Promise<T>
 
 export interface CommunityDeps {
   userDataPath: string
-  /** This Kettu's version, which a listing may be too new for. */
+  /** This Yuyu Code version, which a listing may be too new for. */
   appVersion?: string
+  /** Upstream Kettu release this app is built on, for plugin manifests' `extensions["sh.kettu"].kettu`. */
+  kettuVersion?: string
   log: LogFn
   /** The host's Kettu account, while it is signed in with Kettu's services on. */
   account(): MarketAccount | null
@@ -905,7 +907,13 @@ export class MarketCommunityService {
     const bytes = Buffer.from(answer.data, 'base64')
     if (!matches(file, bytes, answer.sha256)) return { kettu: null, current }
     const text = utf8(bytes)
-    return { kettu: text === null ? null : neededKettu(listing.kind, text, current), current }
+    const kettuCurrent =
+      listing.kind === 'agent-plugin' ? (this.deps.kettuVersion ?? current) : current
+    const needed = text === null ? null : neededKettu(listing.kind, text, current, kettuCurrent)
+    return {
+      kettu: needed,
+      current: listing.kind === 'agent-plugin' && needed !== null ? kettuCurrent : current,
+    }
   }
 
   /**

@@ -403,6 +403,6 @@ export class KettuTools {
       return typeof value === 'string' ? proxyTarget(value) : null
     }
     if (typeof value !== 'string') return 'as the default'
-    return value === 'builtin' ? 'Kettu' : (this.deps.memoryBackend(value) ?? value)
+    return value === 'builtin' ? 'built-in' : (this.deps.memoryBackend(value) ?? value)
   }
 }
