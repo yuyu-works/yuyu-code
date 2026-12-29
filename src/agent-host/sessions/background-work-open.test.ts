@@ -1383,4 +1383,67 @@ describe('stopped/cancelled turns, real hasFinalReply, and workflow tasks in wor
     expect(sessions.workActivity(work.sessionId)?.hasFinalReply).toBe(false)
   })
 
+  it('blocks delivery for running workflow tasks without reporting idleBackgroundOnly', async () => {
+    const { sessions, work, target, finishTurn } = await startBotWork({
+      agentId: 'claude-code',
+      reportsBack: true,
+    })
+
+    // 1. Only a workflow task running: blocks delivery, but must NOT trigger idleBackgroundOnly.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [runningTask({ id: 'wf-1', kind: 'workflow', title: 'Release pipeline' })],
+        },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    await finishTurn()
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+    expect(sessions.workActivity(work.sessionId)?.idleBackgroundOnly).toBeFalsy()
+
+    // 2. Workflow + shell command running: still blocks delivery, still must NOT trigger idleBackgroundOnly.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({ id: 'wf-1', kind: 'workflow', title: 'Release pipeline' }),
+            runningTask({ id: 'sh-1', kind: 'shell', title: 'npm run dev' }),
+          ],
+        },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+    expect(sessions.workActivity(work.sessionId)?.idleBackgroundOnly).toBeFalsy()
+
+    // 3. Once the workflow finishes and only the shell command remains, idleBackgroundOnly turns true.
+    target.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({
+              id: 'wf-1',
+              kind: 'workflow',
+              title: 'Release pipeline',
+              status: 'completed',
+              endedAt: 5_000,
+            }),
+            runningTask({ id: 'sh-1', kind: 'shell', title: 'npm run dev' }),
+          ],
+        },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    expect(sessions.workActivity(work.sessionId)).toMatchObject({
+      idleBackgroundOnly: true,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+  })
 })

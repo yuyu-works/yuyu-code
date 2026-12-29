@@ -157,6 +157,18 @@ export function inspectIdleWorkActivity(
   }
   if (live.thread.session.waitingBackground === true || !hasWorkOpenBackground(live))
     return fallback
+  const blockingTasks = (live.thread.session.background ?? []).filter(
+    (task) =>
+      task.status === 'running' &&
+      task.daemon !== true &&
+      task.schedule?.mode !== 'timer' &&
+      task.schedule?.mode !== 'cron',
+  )
+  // Only alert when lingering work is solely background commands (shell/monitor) or unlisted;
+  // running workflows still block delivery without triggering a "stop background commands" notice.
+  if (blockingTasks.some((task) => task.kind !== 'shell' && task.kind !== 'monitor')) {
+    return fallback
+  }
   const inspected = inspectThreadWorkActivity(live.thread, { hasRuntimeBlockingWait: false })
   if (inspected.hasBlockingWait || inspected.hasActiveForegroundTool) return fallback
   return {
