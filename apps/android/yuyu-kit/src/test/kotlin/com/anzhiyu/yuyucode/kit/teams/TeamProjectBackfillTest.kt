@@ -105,6 +105,35 @@ class TeamProjectBackfillTest {
     }
 
     @Test
+    fun aConflictRechecksBothDirectoryStatusesBeforeSplitting() = runTest {
+        replace()
+        var attempts = 0
+        world.instead = { path ->
+            if (!path.endsWith("/envelopes")) null else when (++attempts) {
+                1 -> {
+                    world.disabledAccount = old.person.account
+                    TeamWorld.refusal(409, TeamCallException.CONFLICT)
+                }
+                2 -> {
+                    world.revokedDevice = holder.gear.hex
+                    TeamWorld.refusal(409, TeamCallException.CONFLICT)
+                }
+                else -> null
+            }
+        }
+        holder.app.refresh()
+        assertEquals(1, attempts)
+        world.disabledAccount = null
+        holder.app.refresh()
+        assertEquals(2, attempts)
+        assertTrue(team.handedOver.isEmpty())
+        world.revokedDevice = null
+        holder.restart()
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver)
+    }
+
+    @Test
     fun aConflictDoesNotBypassANewRotationTask() = runTest {
         replace()
         var calls = 0

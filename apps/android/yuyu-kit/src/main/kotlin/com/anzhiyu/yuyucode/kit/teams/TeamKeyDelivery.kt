@@ -17,20 +17,21 @@ internal class TeamKeyDelivery(
         (session.saved.conflicts[slot(device, epoch)] ?: 0) >= MAX_CONFLICTS
 
     /** False leaves the unacknowledged items pending. Only a successful receipt advances handed. */
-    suspend fun send(batch: List<SealedKey>, recheck: Boolean): Boolean {
-        if (recheck || batch.any { slot(it.deviceId, it.epoch!!) in session.saved.conflicts }) verify()
+    suspend fun send(batch: List<SealedKey>, recheck: Boolean, split: Boolean = false): Boolean {
+        val retry = split || batch.any { slot(it.deviceId, it.epoch!!) in session.saved.conflicts }
+        if (recheck || retry) verify(batch, refreshRoster = retry)
         try {
             api.handOver(place, TeamIds.text(session.deviceId!!), batch, login)
         } catch (e: TeamCallException.Refused) {
             if (e.status != 409 || e.code != TeamCallException.CONFLICT) throw e
             if (batch.size > 1) {
                 val middle = batch.size / 2
-                val first = send(batch.subList(0, middle), recheck = true)
-                val second = send(batch.subList(middle, batch.size), recheck = true)
+                val first = send(batch.subList(0, middle), recheck = true, split = true)
+                val second = send(batch.subList(middle, batch.size), recheck = true, split = true)
                 return first && second
             }
             // A change of authority also yields a conflict. Never count it against this recipient.
-            verify()
+            verify(batch, refreshRoster = true)
             val key = batch.single().let { slot(it.deviceId, it.epoch!!) }
             val conflicts = session.saved.conflicts
             session.saved = session.saved.copy(conflicts = conflicts + (key to ((conflicts[key] ?: 0) + 1)))
@@ -52,11 +53,21 @@ internal class TeamKeyDelivery(
         return true
     }
 
-    private suspend fun verify() {
+    private suspend fun verify(batch: List<SealedKey>, refreshRoster: Boolean) {
         api.beforeDelivery(login)
+        if (refreshRoster) {
+            // Suspension and device status can change without either signed history advancing.
+            val roster = DeliveryRoster(api.members(session.id), api.devices(session.id))
+            val devices = session.ledger!!.state!!.devices
+            fun allowed(id: String) = devices[TeamIds.hex(id)]?.let { roster.allows(id, it) } == true
+            if (!allowed(TeamIds.text(session.deviceId!!)) || batch.any { !allowed(it.deviceId) }) {
+                throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
+            }
+        }
         if (!matches(null) || (place.project != null && !matches(place.project)) ||
             api.keyTasks(session.id).any { it.project == null || it.project == place.project }
         ) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
+        api.beforeDelivery(login)
     }
 
     private suspend fun matches(project: String?): Boolean {
