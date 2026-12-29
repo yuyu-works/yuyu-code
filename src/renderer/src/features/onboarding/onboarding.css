@@ -990,18 +990,9 @@
   font-weight: var(--weight-semibold);
 }
 .kob-relay small {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--spacing-scale));
+  display: block;
   font-size: var(--text-small);
   color: var(--shell-muted);
-}
-.kob-live {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--thread-done);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--thread-done) 18%, transparent);
 }
 .kob-tag {
   display: inline-flex;

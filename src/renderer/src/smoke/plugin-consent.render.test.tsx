@@ -117,6 +117,8 @@ describe('plugin consent high-risk warnings and protected surface', () => {
     render(<PluginConsent plan={plan} meta={{}} onClose={() => {}} />)
     const root = protectedRoot()
     const row = lineFor(root, 'tracker')
+    const group = row.closest('.mx-sheet-sec')!
+    expect(group.querySelector(':scope > h3')?.textContent?.trim()).toBeTruthy()
     expect(row.dataset.risk).toBe('high')
     expect(row.querySelector('.mx-sheet-li__s')?.getAttribute('data-alarming')).toBe('true')
     expect(root.querySelector('.mx-sheet-foot__note')?.textContent).toContain('outside')

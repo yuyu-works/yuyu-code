@@ -1,7 +1,7 @@
 // What happened to a task: its signed steps, with the runs between them and what people said.
 
 import { useState } from 'react'
-import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { TeamTaskAttempt, TeamTaskDetail, TeamTaskStep } from '@shared/teams'
 import { runningFor } from '@renderer/lib/format'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -151,8 +151,10 @@ export function MomentMark({ tone }: { tone: MomentTone }) {
         <TeamIcon icon={Tick02Icon} size={14} />
       ) : tone === 'fail' ? (
         <TeamIcon icon={Cancel01Icon} size={14} />
+      ) : tone === 'wait' ? (
+        <TeamIcon icon={AlertCircleIcon} size={14} />
       ) : (
-        <span className={tone === 'wait' ? 'k-rs__dot' : 'k-run__skip'} />
+        <span className="k-run__skip" />
       )}
     </span>
   )
