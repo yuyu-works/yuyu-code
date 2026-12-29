@@ -54,6 +54,9 @@ enum class BotGrantLevel(val rawValue: String, val rank: Int) {
         fun fromRaw(raw: String?): BotGrantLevel =
             entries.firstOrNull { it.rawValue == raw } ?: READ
 
+        fun strictFromRaw(raw: String?): BotGrantLevel? =
+            entries.firstOrNull { it.rawValue == raw }
+
         /** Returns levels at or below [ceiling] (e.g., channels and webhooks cap at [COMMANDS]). */
         fun upTo(ceiling: BotGrantLevel): List<BotGrantLevel> =
             entries.filter { it.rank <= ceiling.rank }
@@ -1911,6 +1914,9 @@ data class BotTargetAccessEntry(
     val outcome: BotTargetAccessOutcome? = null,
     val device: FromDevice? = null,
     val after: String? = null,
+    val grantsChecked: Boolean = false,
+    val existingFolderGrantLevel: BotGrantLevel? = null,
+    val existingComputerGrantLevel: BotGrantLevel? = null,
 ) {
     @Serializable
     data class ProjectItem(
@@ -1944,6 +1950,46 @@ data class BotTargetAccessEntry(
     }
 
     val requestedLevel: BotGrantLevel get() = level ?: BotGrantLevel.READ
+}
+
+/** Resolved receipt metadata for a settled `bot_target_access` allow outcome. */
+data class BotTargetAccessReceipt(
+    val registered: Boolean,
+    val migrated: Boolean,
+    val level: BotGrantLevel?,
+)
+
+/** Mirrors desktop `botTargetAccessReceipt` so legacy unchecked receipts never show a certain level. */
+fun botTargetAccessReceipt(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): BotTargetAccessReceipt {
+    val selected = outcome.level ?: entry.level
+    val registered = outcome.permanent && (outcome.promotedProject || entry.registerProjectOnly)
+    val folder = entry.existingFolderGrantLevel
+    val computer = entry.existingComputerGrantLevel
+    val migrated =
+        outcome.permanent &&
+            !registered &&
+            entry.requestedFolder != true &&
+            (folder != null || computer != null)
+    if (!registered && !migrated) {
+        return BotTargetAccessReceipt(registered = registered, migrated = migrated, level = selected ?: BotGrantLevel.READ)
+    }
+    if (entry.grantsChecked && outcome.level != null) {
+        return BotTargetAccessReceipt(registered = registered, migrated = migrated, level = outcome.level)
+    }
+    var known = outcome.level ?: BotGrantLevel.READ
+    if (folder != null) known = BotGrantLevel.maxLevel(known, folder)
+    if (computer != null) known = BotGrantLevel.maxLevel(known, computer)
+    val uncertain =
+        (computer == null && (folder == null || !entry.grantsChecked) && known != BotGrantLevel.FULL) ||
+            (outcome.level == null && known.rank < (entry.level ?: BotGrantLevel.FULL).rank)
+    return BotTargetAccessReceipt(
+        registered = registered,
+        migrated = migrated,
+        level = if (uncertain) null else known,
+    )
 }
 
 // Keep malformed lengths distinct from an old card, without losing the ability to decline it.

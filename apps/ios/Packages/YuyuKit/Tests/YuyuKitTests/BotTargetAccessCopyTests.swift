@@ -187,4 +187,89 @@ import Testing
     #expect(requestCard.contains("BotTargetAccessCopy.askTitle("))
     #expect(requestCard.contains("BotTargetAccessCopy.placeLine("))
   }
+
+  @Test func legacyProjectReceiptsStayUnknownUntilGrantsAreChecked() async throws {
+    func decode(
+      _ fields: String,
+      cardLevel: String = "read",
+      outcome: String = #"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read"}"#
+    ) throws -> (BotTargetAccessEntry, BotTargetAccessCopy.Receipt) {
+      let extra = fields.isEmpty ? "" : ",\(fields)"
+      let raw = #"{"id":"ta-legacy","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"\#(cardLevel)"\#(extra),"outcome":\#(outcome)}"#
+      let entry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(raw.utf8))
+      guard case .allowed(let permanent, _, _, let level, let promotedProject) = entry.outcome else {
+        Issue.record("Expected allowed outcome")
+        return (entry, .init(registered: false, migrated: false, level: nil))
+      }
+      return (entry, BotTargetAccessCopy.receipt(for: entry, permanent: permanent, level: level, promotedProject: promotedProject))
+    }
+
+    for register in [true, false] {
+      let regField = register ? #""registerProjectOnly":true,"# : ""
+      let (unchecked, uncheckedReceipt) = try decode(#"\#(regField)"existingFolderGrantLevel":"write""#)
+      #expect(!unchecked.grantsChecked)
+      #expect(unchecked.existingFolderGrantLevel == .write)
+      #expect(unchecked.existingComputerGrantLevel == nil)
+      #expect(uncheckedReceipt == .init(registered: register, migrated: !register, level: nil))
+
+      let (checked, checkedReceipt) = try decode(#"\#(regField)"grantsChecked":true,"existingFolderGrantLevel":"write""#)
+      #expect(checked.grantsChecked)
+      #expect(checkedReceipt == .init(registered: register, migrated: !register, level: .read))
+
+      let (_, fullReceipt) = try decode(#"\#(regField)"existingFolderGrantLevel":"full""#)
+      #expect(fullReceipt.level == .full)
+
+      let (withComputer, computerReceipt) = try decode(#"\#(regField)"existingFolderGrantLevel":"write","existingComputerGrantLevel":"commands""#)
+      #expect(withComputer.existingComputerGrantLevel == .commands)
+      #expect(computerReceipt.level == .commands)
+    }
+
+    let (_, folderReceipt) = try decode(#""requestedFolder":true,"existingFolderGrantLevel":"write""#)
+    #expect(folderReceipt.level == .read)
+    let (_, promotedReceipt) = try decode(
+      #""requestedFolder":true,"existingFolderGrantLevel":"write""#,
+      outcome: #"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read","promotedProject":true}"#
+    )
+    #expect(promotedReceipt == .init(registered: true, migrated: false, level: nil))
+
+    let (_, missingLower) = try decode(
+      #""registerProjectOnly":true,"existingComputerGrantLevel":"write""#,
+      cardLevel: "commands",
+      outcome: #"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}"#
+    )
+    #expect(missingLower.level == nil)
+    let (_, missingCovered) = try decode(
+      #""registerProjectOnly":true,"existingComputerGrantLevel":"commands""#,
+      cardLevel: "commands",
+      outcome: #"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}"#
+    )
+    #expect(missingCovered.level == .commands)
+
+    let (malformed, malformedReceipt) = try decode(#""registerProjectOnly":true,"grantsChecked":"true","existingFolderGrantLevel":"admin","existingComputerGrantLevel":"admin""#)
+    #expect(!malformed.grantsChecked)
+    #expect(malformed.existingFolderGrantLevel == nil)
+    #expect(malformed.existingComputerGrantLevel == nil)
+    #expect(malformedReceipt.level == nil)
+
+    await ShownLanguageTestGate.withLanguage("en") {
+      let label = BotTargetAccessCopy.allowedUnknownLevelLabel
+      #expect(label == "Allowed")
+      #expect(!label.localizedCaseInsensitiveContains("read"))
+      #expect(!label.localizedCaseInsensitiveContains("change"))
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      let label = BotTargetAccessCopy.allowedUnknownLevelLabel
+      #expect(label == "已允许")
+      #expect(!label.contains("只读"))
+      #expect(!label.contains("修改"))
+    }
+
+    let botCardsV2 = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let lineStart = try #require(botCardsV2.range(of: "struct BotTargetAccessLine:"))
+    let sshStart = try #require(botCardsV2.range(of: "struct BotSshAccessCard:"))
+    let lineSource = String(botCardsV2[lineStart.lowerBound..<sshStart.lowerBound])
+    #expect(lineSource.contains("BotTargetAccessCopy.receipt("))
+    #expect(lineSource.contains("BotTargetAccessCopy.allowedUnknownLevelLabel"))
+    #expect(!lineSource.contains("(level ?? entry.requestedLevel) == .read"))
+  }
 }

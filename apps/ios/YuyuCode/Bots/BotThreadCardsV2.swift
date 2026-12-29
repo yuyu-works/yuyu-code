@@ -487,17 +487,23 @@ struct BotTargetAccessLine: View {
         subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
     case .declined where entry.unregisterProjectOnly:
       AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
-    case .allowed(let permanent, _, _, let level, _):
-      let reads = (level ?? entry.requestedLevel) == .read
-      AnsweredRequestLine(
-        .ok,
-        permanent
-          ? (reads
-            ? String(localized: "You always let \(name) read \(place)")
-            : String(localized: "You always let \(name) change \(place)"))
-          : (reads
-            ? String(localized: "You let \(name) read \(place)")
-            : String(localized: "You let \(name) change \(place)")))
+    case .allowed(let permanent, _, _, let level, let promotedProject):
+      let receipt = BotTargetAccessCopy.receipt(
+        for: entry, permanent: permanent, level: level, promotedProject: promotedProject)
+      if let resolved = receipt.level {
+        let reads = resolved == .read
+        AnsweredRequestLine(
+          .ok,
+          permanent
+            ? (reads
+              ? String(localized: "You always let \(name) read \(place)")
+              : String(localized: "You always let \(name) change \(place)"))
+            : (reads
+              ? String(localized: "You let \(name) read \(place)")
+              : String(localized: "You let \(name) change \(place)")))
+      } else {
+        AnsweredRequestLine(.ok, BotTargetAccessCopy.allowedUnknownLevelLabel, subject: place)
+      }
     case .declined: AnsweredRequestLine(.no, String(localized: "You kept \(name) out of \(place)"))
     case .expired:
       AnsweredRequestLine(.quiet(.clock), String(localized: "Nobody answered in time"), subject: place)

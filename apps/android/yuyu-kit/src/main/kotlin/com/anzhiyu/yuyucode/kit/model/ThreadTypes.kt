@@ -202,7 +202,16 @@ abstract class ThreadEntry {
                 "bot_change" -> decodeEntry<BotChangeEntry>(json, id, kind) { entry ->
                     BotChange(entry.copy(hasUnknownFieldDiff = hasUnknownBotChangeDiff(json, entry)))
                 }
-                "bot_target_access" -> decodeEntry<BotTargetAccessEntry>(json, id, kind) { BotTargetAccess(it) }
+                "bot_target_access" -> decodeEntry<BotTargetAccessEntry>(json, id, kind) { entry ->
+                    val checkedRaw = json["grantsChecked"] as? JsonPrimitive
+                    BotTargetAccess(
+                        entry.copy(
+                            grantsChecked = checkedRaw != null && !checkedRaw.isString && checkedRaw.content == "true",
+                            existingFolderGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingFolderGrantLevel")),
+                            existingComputerGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingComputerGrantLevel")),
+                        ),
+                    )
+                }
                 "bot_ssh_access" -> decodeEntry<BotSshAccessEntry>(json, id, kind) { BotSshAccess(it) }
                 "bot_work_request" -> decodeEntry<BotWorkRequestEntry>(json, id, kind) { BotWorkRequest(it) }
                 "bot_channel_reply" -> decodeEntry<BotChannelReplyEntry>(json, id, kind) { BotChannelReply(it) }

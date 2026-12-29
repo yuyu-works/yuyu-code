@@ -118,6 +118,7 @@ import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessOutcome
+import com.anzhiyu.yuyucode.kit.model.botTargetAccessReceipt
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
@@ -1161,6 +1162,21 @@ fun BotTargetAccessCard(
     }
 }
 
+internal fun botTargetAccessLineStatus(
+    entry: BotTargetAccessEntry,
+    outcome: BotTargetAccessOutcome.Allowed,
+): String {
+    val receipt = botTargetAccessReceipt(entry, outcome)
+    val level = receipt.level ?: return YuyuStrings.t("Allowed")
+    val lvl = " · ${BotV2Labels.grantLevelLabel(level)}"
+    val prefix = when {
+        receipt.registered -> YuyuStrings.t("Added as project & allowed")
+        outcome.permanent -> YuyuStrings.t("Always allowed")
+        else -> YuyuStrings.t("Allowed once")
+    }
+    return "$prefix$lvl"
+}
+
 @Composable
 private fun BotTargetAccessLine(
     entry: BotTargetAccessEntry,
@@ -1175,15 +1191,7 @@ private fun BotTargetAccessLine(
             ?: entry.hostName.ifBlank { YuyuStrings.t("Resource") }
     }
     val (label, tint) = when (outcome) {
-        is BotTargetAccessOutcome.Allowed -> {
-            val lvl = outcome.level?.let { " · ${BotV2Labels.grantLevelLabel(it)}" }.orEmpty()
-            val prefix = when {
-                outcome.promotedProject -> YuyuStrings.t("Added as project & allowed")
-                outcome.permanent -> YuyuStrings.t("Always allowed")
-                else -> YuyuStrings.t("Allowed once")
-            }
-            "$prefix$lvl" to colors.success
-        }
+        is BotTargetAccessOutcome.Allowed -> botTargetAccessLineStatus(entry, outcome) to colors.success
         BotTargetAccessOutcome.Declined -> YuyuStrings.t("Declined") to colors.dangerStrong
         BotTargetAccessOutcome.Expired -> YuyuStrings.t("Expired") to colors.ink3
         BotTargetAccessOutcome.Ended -> YuyuStrings.t("Ended") to colors.ink3

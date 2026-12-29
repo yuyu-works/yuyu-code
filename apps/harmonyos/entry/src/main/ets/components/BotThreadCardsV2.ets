@@ -19,6 +19,8 @@ import {
   botDeliveryAwaitsAction,
   botGrantLevelsUpTo,
   botJobEnding,
+  botTargetAccessAllowedUnknownText,
+  botTargetAccessReceipt,
   botTargetAccessRequestedLevel,
   minBotGrantLevel,
   visibleInlineText,
@@ -781,8 +783,12 @@ export struct BotTargetAccessCard {
     const out = this.entry.outcome;
     if (out === undefined) return '';
     if (out.kind === 'allowed') {
-      const lvl = grantLevelShort(out.level ?? botTargetAccessRequestedLevel(this.entry), this.lang);
-      if (out.permanent === true && out.promotedProject === true) {
+      const receipt = botTargetAccessReceipt(this.entry, out);
+      if (receipt.level === undefined) {
+        return botTargetAccessAllowedUnknownText(target, this.lang);
+      }
+      const lvl = grantLevelShort(receipt.level, this.lang);
+      if (receipt.registered) {
         return s.promotedTargetProject.replace('{target}', target).replace('{level}', lvl);
       }
       return (out.permanent === true ? s.addedTargetGrant : s.allowedTargetOnce)

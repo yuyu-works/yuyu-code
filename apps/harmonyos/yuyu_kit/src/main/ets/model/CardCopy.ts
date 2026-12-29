@@ -231,6 +231,10 @@ export function handoffSettledText(
   return zh ? `未转交给 ${who}` : `Not handed to ${who}`;
 }
 
+export function botTargetAccessAllowedUnknownText(target: string, language: string): string {
+  return isZhLang(language) ? `已允许：${target}` : `Allowed: ${target}`;
+}
+
 export function botToolTitle(item: BotToolItem): string {
   const title = item.title?.trim() ?? '';
   return title.length > 0 ? title : item.name;

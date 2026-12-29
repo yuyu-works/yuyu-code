@@ -170,6 +170,7 @@ import {
   hostMessage,
   isBotAvatarLookId,
   isBotDeliverableArtifactType,
+  isBotGrantLevel,
   isBotId,
   isBotRoutingMode,
   isBotWebhookAuthMode,
@@ -388,6 +389,11 @@ function optGrantLevel(value: unknown): BotGrantLevel | undefined {
   const s = optStr(value);
   if (s === undefined) return undefined;
   return parseGrantLevel(s, 'read');
+}
+
+function strictOptGrantLevel(value: unknown): BotGrantLevel | undefined {
+  if (typeof value === 'string' && isBotGrantLevel(value)) return value;
+  return undefined;
 }
 
 function parseSshGrantLevel(value: unknown, fallback: BotSshGrantLevel = 'read'): BotSshGrantLevel {
@@ -2380,7 +2386,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
         permanent: decision === 'allow_permanent',
         projectMode,
         projectPaths: strArray(rawOutcome.projectPaths),
-        level: optGrantLevel(rawOutcome.level),
+        level: strictOptGrantLevel(rawOutcome.level),
         promotedProject: optBool(rawOutcome.promotedProject),
       };
     } else if (decision === 'decline') {
@@ -2418,8 +2424,11 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectPath: optStr(raw.requestedProjectPath),
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
+    grantsChecked: raw.grantsChecked === true ? true : undefined,
     registerProjectOnly: optBool(raw.registerProjectOnly),
     unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
+    existingFolderGrantLevel: strictOptGrantLevel(raw.existingFolderGrantLevel),
+    existingComputerGrantLevel: strictOptGrantLevel(raw.existingComputerGrantLevel),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),

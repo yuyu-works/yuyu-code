@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
+import com.anzhiyu.yuyucode.android.ui.bots.botTargetAccessLineStatus
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
@@ -40,6 +42,10 @@ import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessOutcome
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessReceipt
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.botTargetAccessReceipt
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
@@ -500,5 +506,88 @@ class BotV3ProtocolParityTest {
         } finally {
             hostBModel.stop()
         }
+    }
+
+    @Test
+    fun `legacy unchecked project access receipts stay unknown while checked and covered receipts resolve exact levels`() {
+        fun decode(
+            extraFields: String = "",
+            cardLevel: String = "read",
+            outcomeJson: String = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read"}""",
+        ): Pair<BotTargetAccessEntry, BotTargetAccessOutcome.Allowed> {
+            val extra = if (extraFields.isEmpty()) "" else ",$extraFields"
+            val raw = """{"kind":"bot_target_access","id":"ta-legacy","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"$cardLevel"$extra,"outcome":$outcomeJson}"""
+            val entry = (ThreadEntry.fromJson(Json.parseToJsonElement(raw) as JsonObject) as ThreadEntry.BotTargetAccess).entry
+            return entry to (entry.outcome as BotTargetAccessOutcome.Allowed)
+        }
+
+        for (register in listOf(true, false)) {
+            val regField = if (register) "\"registerProjectOnly\":true," else ""
+
+            val (unchecked, uncheckedOut) = decode("${regField}\"existingFolderGrantLevel\":\"write\"")
+            assertFalse(unchecked.grantsChecked)
+            assertEquals(BotGrantLevel.WRITE, unchecked.existingFolderGrantLevel)
+            assertNull(unchecked.existingComputerGrantLevel)
+            assertEquals(
+                BotTargetAccessReceipt(registered = register, migrated = !register, level = null),
+                botTargetAccessReceipt(unchecked, uncheckedOut),
+            )
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Allowed", botTargetAccessLineStatus(unchecked, uncheckedOut))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("已允许", botTargetAccessLineStatus(unchecked, uncheckedOut))
+
+            val (checked, checkedOut) = decode("${regField}\"grantsChecked\":true,\"existingFolderGrantLevel\":\"write\"")
+            assertTrue(checked.grantsChecked)
+            assertEquals(
+                BotTargetAccessReceipt(registered = register, migrated = !register, level = BotGrantLevel.READ),
+                botTargetAccessReceipt(checked, checkedOut),
+            )
+            YuyuStrings.currentLocale = "en"
+            assertTrue(botTargetAccessLineStatus(checked, checkedOut).endsWith(" · Read"))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertTrue(botTargetAccessLineStatus(checked, checkedOut).endsWith(" · 读取"))
+
+            val (full, fullOut) = decode("${regField}\"existingFolderGrantLevel\":\"full\"")
+            assertEquals(BotGrantLevel.FULL, botTargetAccessReceipt(full, fullOut).level)
+
+            val (withComputer, computerOut) = decode("${regField}\"existingFolderGrantLevel\":\"write\",\"existingComputerGrantLevel\":\"commands\"")
+            assertEquals(BotGrantLevel.COMMANDS, withComputer.existingComputerGrantLevel)
+            assertEquals(BotGrantLevel.COMMANDS, botTargetAccessReceipt(withComputer, computerOut).level)
+        }
+
+        val (folderOnly, folderOut) = decode("\"requestedFolder\":true,\"existingFolderGrantLevel\":\"write\"")
+        assertEquals(BotGrantLevel.READ, botTargetAccessReceipt(folderOnly, folderOut).level)
+
+        val (promoted, promotedOut) = decode(
+            extraFields = "\"requestedFolder\":true,\"existingFolderGrantLevel\":\"write\"",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read","promotedProject":true}""",
+        )
+        assertEquals(
+            BotTargetAccessReceipt(registered = true, migrated = false, level = null),
+            botTargetAccessReceipt(promoted, promotedOut),
+        )
+
+        val (missingLower, missingLowerOut) = decode(
+            extraFields = "\"registerProjectOnly\":true,\"existingComputerGrantLevel\":\"write\"",
+            cardLevel = "commands",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}""",
+        )
+        assertNull(botTargetAccessReceipt(missingLower, missingLowerOut).level)
+
+        val (missingCovered, missingCoveredOut) = decode(
+            extraFields = "\"registerProjectOnly\":true,\"existingComputerGrantLevel\":\"commands\"",
+            cardLevel = "commands",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}""",
+        )
+        assertEquals(BotGrantLevel.COMMANDS, botTargetAccessReceipt(missingCovered, missingCoveredOut).level)
+
+        val (malformed, malformedOut) = decode(
+            "\"registerProjectOnly\":true,\"grantsChecked\":\"true\",\"existingFolderGrantLevel\":\"admin\",\"existingComputerGrantLevel\":\"admin\"",
+        )
+        assertFalse(malformed.grantsChecked)
+        assertNull(malformed.existingFolderGrantLevel)
+        assertNull(malformed.existingComputerGrantLevel)
+        assertNull(botTargetAccessReceipt(malformed, malformedOut).level)
     }
 }
