@@ -218,17 +218,11 @@ final class SwarmSessionModel {
       let sid = binding.sessionId
       let bucket = requestState.bucket(for: sid)
       let threadEntries = waitingEntries(in: host?.loadedThread(sid))
-      let entries = !threadEntries.isEmpty ? threadEntries : (bucket?.entries ?? [])
+      let entries = requestState.waitingEntries(sessionId: sid, thread: threadEntries)
       let askedAt = bucket?.askedAt ?? [:]
 
       var added = 0
-      var skippedOptimistic = false
       for entry in entries {
-        let key = SwarmApprovalKey(sessionId: sid, entryId: entry.id)
-        if requestState.isOptimisticallyAnswered(key) {
-          skippedOptimistic = true
-          continue
-        }
         if let approval = Self.extractApproval(
           entry: entry, binding: binding, askedAtMs: askedAt[entry.id], fallbackTitle: fallbackTitle)
         {
@@ -237,7 +231,7 @@ final class SwarmSessionModel {
         }
       }
       if requestState.shouldSynthesizePendingPlaceholder(
-        sessionId: sid, addedCount: added, skippedOptimistic: skippedOptimistic)
+        sessionId: sid, addedCount: added, skippedOptimistic: requestState.hasOptimisticAnswer(for: sid))
       {
         let activityText = binding.summary.activity?.shownText
         out.append(

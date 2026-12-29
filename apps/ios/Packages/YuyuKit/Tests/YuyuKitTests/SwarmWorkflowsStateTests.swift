@@ -226,6 +226,22 @@ private final class DummySwarmModel {
     #expect(!committedAfterPrune)
   }
 
+  @Test func answeredThreadDoesNotHideANewMemberRequest() throws {
+    var state = SwarmApprovalRequestState()
+    let old = makeToolEntry(id: "answered")
+    let next = makeToolEntry(id: "next")
+    let sid = "worker"
+    let started = state.beginFetch(sessionId: sid, signature: "new")
+    let token = try #require(started)
+    state.recordSuccess(sessionId: sid, signature: "new", token: token, entries: [next], askedAt: [:])
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).map(\.id) == [old.id])
+    state.markOptimisticallyAnswered(SwarmApprovalKey(sessionId: sid, entryId: old.id))
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).map(\.id) == [next.id])
+    state.markOptimisticallyAnswered(SwarmApprovalKey(sessionId: sid, entryId: next.id))
+    #expect(state.waitingEntries(sessionId: sid, thread: [old]).isEmpty)
+    #expect(!state.shouldSynthesizePendingPlaceholder(sessionId: sid, addedCount: 0, skippedOptimistic: false))
+  }
+
   @Test func optimisticAnswerSuppressesPhantomPendingBeforeAndAfterEmptyRefresh() {
     var state = SwarmApprovalRequestState()
     let sid = "host:worker-1"
