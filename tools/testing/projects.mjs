@@ -185,6 +185,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/ipc.test.ts',
   'src/main/local-state.test.ts',
   'src/main/login-item.test.ts',
+  'src/main/mac-permission-panel.test.ts',
   'src/main/media-actions.test.ts',
   'src/main/notification-sound.test.ts',
   'src/main/notifications.test.ts',
