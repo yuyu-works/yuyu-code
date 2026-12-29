@@ -3,7 +3,12 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
 import { randomUUID } from 'node:crypto'
-import type { AgentStatus, YuyuRole, SessionSummary } from '@shared/agent-host'
+import type {
+  AgentStatus,
+  ArchivedSessionsPage,
+  YuyuRole,
+  SessionSummary,
+} from '@shared/agent-host'
 import {
   findBotTool,
   isPlainToolSet,
@@ -40,6 +45,7 @@ import type { SessionSnapshot } from '@shared/thread'
 import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import {
   probeTarget,
+  remoteHostSupportsArchivedSessionsLazy,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
   settleWithinTimeout,
   type TargetSnapshot,
@@ -102,7 +108,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
 
 /** 构造所有已配对远程主机的统一目标快照（已配对主机默认透明列出项目与 Agent）。 */
 export async function listBridgeTargets(params: {
-  detail?: 'workflow' | 'recheck'
+  detail?: 'workflow' | 'recheck' | 'projects'
   targetSnapshot?: TargetSnapshot
   hosts: readonly HostStatus[]
   openHostIds: ReadonlySet<string>
@@ -414,12 +420,50 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'list_sessions': {
-        const list = (await callHost(
-          call.hostId,
-          'sessions.list',
-          call.projectPath ? { projectPath: call.projectPath } : {},
-        )) as SessionSummary[]
-        return { ok: true, data: Array.isArray(list) ? list : [] }
+        const { hostId, page } = call
+        const project = call.projectPath ? { projectPath: call.projectPath } : {}
+        const host = hosts.find((item) => item.id === hostId)
+        if (!page || !remoteHostSupportsArchivedSessionsLazy(host)) {
+          const list = await callHost(hostId, 'sessions.list', project)
+          return { ok: true, data: Array.isArray(list) ? list : [] }
+        }
+        const active = page.cursor
+          ? []
+          : await callHost(hostId, 'sessions.list', { ...project, excludeArchived: true })
+        if (!Array.isArray(active)) throw new Error('Invalid active session list.')
+        if (!page.includeArchived) {
+          return {
+            ok: true,
+            data: { sessions: active, nextCursor: null, archiveTailUpdatedAt: null },
+          }
+        }
+
+        // Descendant pages use updatedAt, like sessions.list. Project ownership and search
+        // on the archive screen differ from the tool's filters, so let the caller apply them.
+        const archived = (await callHost(hostId, 'sessions.listArchived', {
+          includeDescendants: true,
+          limit: page.limit,
+          ...(page.cursor ? { cursor: page.cursor } : {}),
+        })) as ArchivedSessionsPage
+        if (
+          !Array.isArray(archived?.items) ||
+          (archived.nextCursor !== null &&
+            (typeof archived.nextCursor !== 'string' ||
+              !archived.nextCursor ||
+              !archived.items.length ||
+              archived.nextCursor === page.cursor))
+        ) {
+          throw new Error('Invalid archived session page.')
+        }
+        const rows = archived.items.map(({ summary }) => summary)
+        return {
+          ok: true,
+          data: {
+            sessions: [...active, ...rows],
+            nextCursor: archived.nextCursor,
+            archiveTailUpdatedAt: rows.at(-1)?.updatedAt ?? null,
+          },
+        }
       }
       case 'inspect_session': {
         try {

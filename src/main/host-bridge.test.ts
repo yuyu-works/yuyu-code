@@ -31,6 +31,57 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it('scopes list_sessions on capable hosts and keeps full reads for older hosts and reconciliation', async () => {
+    const host = makeHost({
+      id: 'peer',
+      connection: { state: 'online', relay: 'relay', features: [ARCHIVED_SESSIONS_LAZY_FEATURE] },
+    })
+    const active = { id: 'live', updatedAt: 2, pinnedAt: null }
+    const archived = { id: 'old', updatedAt: 1 }
+    const calls: unknown[] = []
+    const list = (
+      page?: { includeArchived: boolean; limit: number; cursor?: string },
+      peer = host,
+    ) =>
+      handleHostBridgeCall({
+        call: { kind: 'list_sessions', hostId: host.id, projectPath: '/repo', page },
+        hosts: [peer],
+        openHostIds: new Set([host.id]),
+        callHost: async (_id, method, args) => {
+          calls.push([method, args])
+          if (method === 'sessions.listArchived') {
+            const nextCursor = page?.cursor === 'next' ? null : 'next'
+            return { items: [{ summary: archived }], nextCursor }
+          }
+          return (args as { excludeArchived?: boolean }).excludeArchived
+            ? [active]
+            : [active, archived]
+        },
+      })
+
+    const page = { limit: 1, includeArchived: true }
+    const activeCall = ['sessions.list', { projectPath: '/repo', excludeArchived: true }]
+    const archivedCall = ['sessions.listArchived', { includeDescendants: true, limit: 1 }]
+    expect(await list({ ...page, includeArchived: false })).toMatchObject({
+      data: { sessions: [active], nextCursor: null },
+    })
+    expect(calls.splice(0)).toEqual([activeCall])
+    expect(await list(page)).toMatchObject({
+      data: { sessions: [active, archived], nextCursor: 'next', archiveTailUpdatedAt: 1 },
+    })
+    expect(calls.splice(0)).toEqual([activeCall, archivedCall])
+    expect(await list({ ...page, cursor: 'next' })).toMatchObject({
+      data: { sessions: [archived] },
+    })
+    expect(calls.splice(0)).toEqual([
+      ['sessions.listArchived', { includeDescendants: true, limit: 1, cursor: 'next' }],
+    ])
+    const original = { ok: true, data: [active, archived] }
+    expect(await list()).toEqual(original)
+    expect(await list(page, makeHost({ id: host.id }))).toEqual(original)
+    expect(calls).toEqual(Array(2).fill(['sessions.list', { projectPath: '/repo' }]))
+  })
+
   it('uses the live feed for blocked workflow rechecks and counts only, with legacy fallback', async () => {
     const host = makeHost({
       id: 'paired',
