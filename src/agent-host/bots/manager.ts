@@ -1907,6 +1907,7 @@ export class BotManager {
     for (const monitor of this.workStalls.values()) this.clearWorkStallTimers(monitor)
     this.workStalls.clear()
     this.workStallSessionToRequest.clear()
+    this.workStall.pruneSelfStallNoticed()
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     if (this.waitingHostReconcileTimer) clearTimeout(this.waitingHostReconcileTimer)
@@ -5229,6 +5230,7 @@ export class BotManager {
   }
 
   private clearWorkStallMonitor(requestId: string): void {
+    this.workStall.pruneSelfStallNoticed(requestId)
     const existing = this.workStalls.get(requestId)
     if (!existing) return
     this.clearWorkStallTimers(existing)
@@ -15985,6 +15987,7 @@ export class BotManager {
         continue
       }
       req.archivedAt = now
+      this.clearWorkStallMonitor(req.id)
       this.touchRequest(req, now)
       this.dropPendingReport(req.botId, req.id)
       archived++
@@ -16026,6 +16029,7 @@ export class BotManager {
     delete req.continuesAt
     delete req.reconnectedAt
     req.archivedAt = this.now()
+    this.clearWorkStallMonitor(req.id)
     this.touchRequest(req)
     await this.persistRequests()
     if (hadChildOutcomes) await this.persistHandoffs()

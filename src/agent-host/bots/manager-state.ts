@@ -313,8 +313,6 @@ export interface WorkStallMonitor {
   paused: boolean
   /** Whether a non-destructive stall notice was already sent for the current quiet episode. */
   stallNoticed: boolean
-  /** Whether a handed-off work session already received its one-time self-notice for this request. */
-  selfStallNoticed: boolean
   /** Lazy timer for the post-reply/post-delivery non-destructive stall notice. */
   noticeTimer: ReturnType<typeof setTimeout> | null
   /** Wall-clock ms when `noticeTimer` is scheduled to fire. */

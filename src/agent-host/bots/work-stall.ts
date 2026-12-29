@@ -58,7 +58,28 @@ export interface WorkStallHost {
 
 /** Noticing work that stands still, telling the Bot and ending it at its limit. */
 export class WorkStall {
+  /** Request ids that already received their one-time handoff self-notice (kept across pauses). */
+  private readonly selfStallNoticed = new Set<string>()
+
   constructor(private readonly host: WorkStallHost) {}
+
+  /** Clears one-time self-notice memory once a request genuinely ends, archives, or is disposed. */
+  pruneSelfStallNoticed(requestId?: string): void {
+    if (requestId === undefined) {
+      this.selfStallNoticed.clear()
+      return
+    }
+    const request = this.host.requests.get(requestId)
+    if (
+      this.host.disposed() ||
+      !request ||
+      BOT_TERMINAL_STATUSES.has(request.status) ||
+      request.archivedAt !== null ||
+      request.cutAt !== undefined
+    ) {
+      this.selfStallNoticed.delete(requestId)
+    }
+  }
 
   private isIdleBackgroundOnly(snapshot: BotWorkActivitySnapshot | null): boolean {
     return snapshot !== null && !snapshot.running && snapshot.idleBackgroundOnly === true
@@ -203,7 +224,6 @@ export class WorkStall {
         deliveryReportedAt: options?.deliveryReported ? now : null,
         paused: false,
         stallNoticed: false,
-        selfStallNoticed: false,
         noticeTimer: null,
         noticeDueAt: 0,
         noticeThresholdMs: 0,
@@ -264,7 +284,8 @@ export class WorkStall {
     const noticeThresholdMs = this.noticeThresholdMs(idleBackgroundOnly)
     const isSelfHandoffNotice =
       idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
-    const alreadyNoticed = monitor.stallNoticed || (isSelfHandoffNotice && monitor.selfStallNoticed)
+    const alreadyNoticed =
+      monitor.stallNoticed || (isSelfHandoffNotice && this.selfStallNoticed.has(request.id))
     const hasPostWorkSignal =
       (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
     if (
@@ -374,12 +395,12 @@ export class WorkStall {
 
     const notifySelf =
       idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
-    if (notifySelf && monitor.selfStallNoticed) return
+    if (notifySelf && this.selfStallNoticed.has(requestId)) return
 
     // Mark noticed synchronously before async I/O to prevent duplicate notices on concurrent wakes.
     const firingEpoch = monitor.activityEpoch
     monitor.stallNoticed = true
-    if (notifySelf) monitor.selfStallNoticed = true
+    if (notifySelf) this.selfStallNoticed.add(requestId)
     const signal: 'reply' | 'delivery' | 'reply_and_delivery' =
       hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
     const replyPreview = notifySelf
