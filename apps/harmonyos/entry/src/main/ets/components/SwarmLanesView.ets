@@ -13,7 +13,7 @@ import type {
   SwarmLaneTaskStatus,
   SwarmLanesResult,
 } from '@yuyu/kit';
-import { AnswerPause, modelLine, SecondTap, textShownWhole, visibleText } from '@yuyu/kit';
+import { AnswerPause, modelLine, SecondTap, swarmLanePopoverKey, textShownWhole, visibleText } from '@yuyu/kit';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import { ownAnswers } from '../state/HostSessions';
 import { formatSwarmDuration } from '../state/SwarmProtocol';
@@ -987,7 +987,7 @@ export struct SwarmLanesView {
           .padding({ left: 12, right: 12, top: 2, bottom: 12 })
           .alignItems(task.status === 'waiting' ? HorizontalAlign.End : HorizontalAlign.Center);
         }, (task: SwarmLaneTask): string =>
-          `${this.askKey(task)}:${task.approval?.requestId ?? ''}:${task.status}:${task.title}:${this.decidingTaskId === task.id ? 1 : 0}`);
+          swarmLanePopoverKey(task, this.askKey(task), this.decidingTaskId === task.id, this.language ?? ''));
       }
     }
     .id('swarm-lanes-card')

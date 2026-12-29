@@ -27,6 +27,7 @@ import {
   MCP_CHANGE_DOCK_LIMIT,
   permissionDiffHasHidden,
   permissionDiffs,
+  botChangeGrantLineKey,
   botGrantDisplayLabel,
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
@@ -2942,7 +2943,7 @@ export struct RequestDock {
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
-                    }, (gl: BotChangeGrantLine): string => `dock-${gl.key}:${gl.label}`);
+                    }, (gl: BotChangeGrantLine): string => botChangeGrantLineKey(gl, this.lang, 'dock-'));
                   }
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);

@@ -32,7 +32,7 @@ import {
   permissionReasons,
   permissionTarget,
   permissionTargetLine,
-  shownLanguage,
+  wordedText,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -162,13 +162,33 @@ interface AskWords {
   command?: string;
 }
 
-/** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
-function askWords(perm: PermissionRequest, shown: string = shownLanguage()): AskWords {
-  const zh = shown.toLowerCase().startsWith('zh');
+/** Raw title and detail for caching and identity checks (never localized or branded). */
+function askWords(perm: PermissionRequest): AskWords {
+  const target = permissionTarget(perm);
+  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, false, 'raw') };
+  const command = target.kind === 'command' && !target.missing ? target.text : undefined;
+  const title = perm.title.trim() === command ? '' : perm.title;
+  const notes = permissionNotes(perm, target);
+  const detail = command !== undefined
+    ? (permissionReasons(perm, '')[0] ?? '')
+    : ((!target.missing ? permissionTargetLine(target, false, 'raw') : '') || notes.reason || notes.agentWords);
+  if (title.length === 0) return { headline: detail, command };
+  if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
+  return {
+    headline: `${title}: ${detail}`,
+    headlineMessage: perm.titleMessage !== undefined
+      ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
+    command,
+  };
+}
+
+/** Localized display title and detail computed at draw time for a pending permission request. */
+function displayAskWords(perm: PermissionRequest, language: string): AskWords {
+  const zh = language.toLowerCase().startsWith('zh');
   const target = permissionTarget(perm);
   if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, zh) };
   const command = target.kind === 'command' && !target.missing ? target.text : undefined;
-  const toolTitle = approvalToolTitle(perm, shown);
+  const toolTitle = approvalToolTitle(perm, language);
   const title = perm.title.trim() === command ? '' : (toolTitle ?? perm.title);
   const notes = permissionNotes(perm, target);
   const detail = command !== undefined
@@ -189,14 +209,29 @@ function askWords(perm: PermissionRequest, shown: string = shownLanguage()): Ask
   };
 }
 
+/** Display-only headline for a pending Bot ask, computed on demand in `language`. */
+export function pendingBotAskDisplayHeadline(ask: PendingBotAsk, language: string): string {
+  const perm = ask.permission;
+  if (perm !== undefined) {
+    const zh = language.toLowerCase().startsWith('zh');
+    const words = displayAskWords(perm, language);
+    if (ask.kind === 'bot_work_request') {
+      const headline = words.headline || (words.command !== undefined ? '' : (ask.botWorkRequest?.workSessionTitle ?? ''));
+      return wordedText(words.headlineMessage, headline, language);
+    }
+    const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
+    const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', zh);
+    return wordedText(useHostTitle ? words.headlineMessage : undefined, headline, language);
+  }
+  return wordedText(ask.headlineMessage, ask.headline, language);
+}
+
 export function extractPendingAsk(
   hostId: string,
   sessionId: string,
   thread: SessionThread | undefined,
-  shown: string = shownLanguage(),
 ): PendingBotAsk | null {
   if (thread === undefined) return null;
-  const zh = shown.toLowerCase().startsWith('zh');
   const fullSessionId = `${hostId}/${sessionId}`;
   for (let i = thread.entries.length - 1; i >= 0; i--) {
     const entry = thread.entries[i];
@@ -205,9 +240,9 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm, shown);
+      const words = askWords(perm);
       const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
-      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', zh);
+      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false, 'raw');
       return {
         kind: 'permission',
         hostId,
@@ -292,7 +327,7 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm, shown);
+      const words = askWords(perm);
       return {
         kind: 'bot_work_request',
         hostId,

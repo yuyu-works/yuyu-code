@@ -138,9 +138,7 @@ export function approvalDisplayTool(permission: PermissionRequest): McpToolRef |
   return permission.mcpTool ?? permission.displayMcpTool;
 }
 
-/** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
- * can belong to another server, and the title of a thinking step is a task description. */
-export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
+function verifiedYuyuApprovalTool(permission: PermissionRequest): string | undefined {
   if (permission.toolKind === 'think') return undefined;
   const title = permission.title.replace(/^[ \t]+|[ \t]+$/g, '');
   const explicit = APPROVAL_TOOL_RE.exec(title);
@@ -156,6 +154,21 @@ export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLa
   } else if (title !== tool && title !== `mcp_kettu_${tool}`) {
     return undefined;
   }
+  return tool;
+}
+
+/** True when `permission` matched a registered short built-in label under the legacy approval rules. */
+export function hasRegisteredYuyuApprovalLabel(permission: PermissionRequest): boolean {
+  if (permission.toolKind !== 'other' && permission.toolKind !== 'execute') return false;
+  const tool = verifiedYuyuApprovalTool(permission);
+  return tool !== undefined && approvalToolLabel(tool) !== undefined;
+}
+
+/** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
+ * can belong to another server, and the title of a thinking step is a task description. */
+export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
+  const tool = verifiedYuyuApprovalTool(permission);
+  if (tool === undefined) return undefined;
   return approvalToolLabel(tool) ?? {
     en: builtinYuyuToolTitle(tool, false),
     zh: builtinYuyuToolTitle(tool, true),

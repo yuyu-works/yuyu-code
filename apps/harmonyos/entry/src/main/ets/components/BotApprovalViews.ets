@@ -9,16 +9,14 @@ import {
   isExternalBotSource,
   mayAllowPermission,
   pagerIndex,
-  permissionHeadline,
   permissionOpenKey,
   permissionToVerify,
   SecondTap,
   targetInSight,
-  wordedText,
 } from '@yuyu/kit';
 import type { AllowStep, AnswerCheck, AskedRequest, BotRequest, DockEntry, PermissionRequest } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { interruptedWaitingWork } from '../state/BotHelpers';
+import { interruptedWaitingWork, pendingBotAskDisplayHeadline } from '../state/BotHelpers';
 import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
 import { HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { ownAnswers } from '../state/HostSessions';
@@ -167,11 +165,7 @@ export struct BotNeedsApprovalCard {
     this.answersWait = waits;
     if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
       const ask = this.currentAsk();
-      const title = ask === undefined
-        ? ''
-        : (ask.headlineMessage !== undefined
-          ? wordedText(ask.headlineMessage, ask.headline, this.lang)
-          : (ask.permission !== undefined ? permissionHeadline(ask.permission, '', this.lang === 'zh-CN') : ask.headline));
+      const title = ask === undefined ? '' : pendingBotAskDisplayHeadline(ask, this.lang);
       showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
         (opacity: number): void => { this.titleOpacity = opacity; });
     }
@@ -467,8 +461,8 @@ export struct BotNeedsApprovalCard {
               }
               .width('100%')
               .constraintSize({ maxHeight: 260 });
-            } else if (this.currentAsk()!.headline.length > 0) {
-              Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+            } else if (pendingBotAskDisplayHeadline(this.currentAsk()!, this.lang).length > 0) {
+              Text(pendingBotAskDisplayHeadline(this.currentAsk()!, this.lang))
                 .opacity(this.titleOpacity)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -662,11 +656,7 @@ export struct BotWorkApprovalDock {
     this.answersWait = waits;
     if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
       const ask = this.currentAsk();
-      const title = ask === undefined
-        ? ''
-        : (ask.headlineMessage !== undefined
-          ? wordedText(ask.headlineMessage, ask.headline, this.lang)
-          : (ask.permission !== undefined ? permissionHeadline(ask.permission, '', this.lang === 'zh-CN') : ask.headline));
+      const title = ask === undefined ? '' : pendingBotAskDisplayHeadline(ask, this.lang);
       showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
         (opacity: number): void => { this.titleOpacity = opacity; });
     }
@@ -989,8 +979,8 @@ export struct BotWorkApprovalDock {
               }
               .width('100%')
               .constraintSize({ maxHeight: 260 });
-            } else if (this.currentAsk()!.headline.length > 0) {
-              Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+            } else if (pendingBotAskDisplayHeadline(this.currentAsk()!, this.lang).length > 0) {
+              Text(pendingBotAskDisplayHeadline(this.currentAsk()!, this.lang))
                 .opacity(this.titleOpacity)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)

@@ -523,3 +523,78 @@ test('yuyuActivityTitle follows Rule 1 across read, search, fetch, switch_mode, 
     );
   }
 });
+
+test('list key helpers use raw grant/approval titles and UI language instead of branded display labels', () => {
+  // 1. Bot change grant line keys (botChangeGrantLineKey)
+  const store = emptyGrantStore();
+  const makeChangeEntry = (grants) => ({
+    id: 'ch-1',
+    action: 'create',
+    bot: {
+      id: 'b1', name: 'Helper', handle: 'helper', description: '', agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'fox' },
+      limits: { maxConcurrent: 1, maxDaily: null, timeLimitMinutes: null, maxUnattendedRounds: null },
+      grants,
+    },
+  });
+  const ownGrant = { kind: 'mcp_tool', server: 'kettu', tool: 'read_kettu_guide' };
+  const twinGrant = { kind: 'mcp_tool', server: 'Yuyu Code', tool: 'read_guide' };
+  const sumOwnEn = kit.analyzeBotChange(makeChangeEntry([ownGrant]), 'en', (a) => a, (g) => kit.botGrantDisplayLabel(g, store, 'h1', 'en'));
+  const sumOwnZh = kit.analyzeBotChange(makeChangeEntry([ownGrant]), 'zh-CN', (a) => a, (g) => kit.botGrantDisplayLabel(g, store, 'h1', 'zh-CN'));
+  const sumTwinEn = kit.analyzeBotChange(makeChangeEntry([twinGrant]), 'en', (a) => a, (g) => kit.botGrantDisplayLabel(g, store, 'h1', 'en'));
+  assert.equal(sumOwnEn.grantLines[0].label, sumTwinEn.grantLines[0].label);
+  const keyOwnEn = kit.botChangeGrantLineKey(sumOwnEn.grantLines[0], 'en');
+  const keyOwnZh = kit.botChangeGrantLineKey(sumOwnZh.grantLines[0], 'zh-CN');
+  const keyTwinEn = kit.botChangeGrantLineKey(sumTwinEn.grantLines[0], 'en');
+  assert.notEqual(keyOwnEn, keyTwinEn, 'same display label with different raw grant must produce distinct keys');
+  assert.notEqual(keyOwnEn, keyOwnZh, 'switching language must change grant row key');
+  assert.doesNotMatch(keyOwnEn, /Yuyu Code|鱼鱼 Code/);
+  assert.ok(keyOwnEn.includes('kettu / read_kettu_guide'), keyOwnEn);
+  assert.notEqual(
+    kit.botChangeGrantLineKey(sumOwnEn.grantLines[0], 'en', 'dock-'),
+    kit.botChangeGrantLineKey(sumTwinEn.grantLines[0], 'en', 'dock-'),
+  );
+
+  // Late-arriving SSH name updates rawLabel and key.
+  const sshGrant = { kind: 'ssh', serverId: 'ssh-1', level: 'exec' };
+  const sshBefore = kit.analyzeBotChange(makeChangeEntry([sshGrant]), 'en', (a) => a, () => 'ssh-1');
+  const sshAfter = kit.analyzeBotChange(makeChangeEntry([sshGrant]), 'en', (a) => a, () => 'Prod (10.0.0.1)');
+  assert.notEqual(
+    kit.botChangeGrantLineKey(sshBefore.grantLines[0], 'en'),
+    kit.botChangeGrantLineKey(sshAfter.grantLines[0], 'en'),
+  );
+
+  // 2. Swarm approval row key (swarmApprovalRowKey) & lane popover key (swarmLanePopoverKey)
+  const appOwn = {
+    memberName: 'worker', sessionId: 'h1/s1', entryId: 'e1', requestId: 'r1',
+    title: 'Browser tabs', rawTitle: 'kettu: browser_tabs', requestedAt: 100,
+  };
+  const appTwin = {
+    memberName: 'worker', sessionId: 'h1/s1', entryId: 'e1', requestId: 'r1',
+    title: 'Browser tabs', rawTitle: 'Browser tabs', requestedAt: 100,
+  };
+  const appRenamedRaw = {
+    ...appOwn, title: 'Browser click', rawTitle: 'kettu: browser_click',
+  };
+  assert.notEqual(kit.swarmApprovalRowKey(appOwn, 'en'), kit.swarmApprovalRowKey(appTwin, 'en'));
+  assert.notEqual(kit.swarmApprovalRowKey(appOwn, 'en'), kit.swarmApprovalRowKey(appOwn, 'zh-CN'));
+  assert.notEqual(kit.swarmApprovalRowKey(appOwn, 'en'), kit.swarmApprovalRowKey(appRenamedRaw, 'en'));
+  assert.doesNotMatch(kit.swarmApprovalRowKey(appOwn, 'en'), /Browser tabs/);
+
+  const taskOwn = { id: 'ask-1', agentId: 'worker', status: 'waiting', title: 'Browser tabs', rawTitle: 'kettu: browser_tabs', start: 100, approval: appOwn };
+  const taskTwin = { id: 'ask-1', agentId: 'worker', status: 'waiting', title: 'Browser tabs', rawTitle: 'Browser tabs', start: 100, approval: appTwin };
+  const taskUpdated = { id: 'ask-1', agentId: 'worker', status: 'waiting', title: 'Browser click', rawTitle: 'kettu: browser_click', start: 100, approval: appRenamedRaw };
+  assert.notEqual(
+    kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'),
+    kit.swarmLanePopoverKey(taskTwin, 'ask-k', false, 'en'),
+  );
+  assert.notEqual(
+    kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'),
+    kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'zh-CN'),
+  );
+  assert.notEqual(
+    kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'),
+    kit.swarmLanePopoverKey(taskUpdated, 'ask-k', false, 'en'),
+  );
+  assert.doesNotMatch(kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'), /Browser tabs/);
+});

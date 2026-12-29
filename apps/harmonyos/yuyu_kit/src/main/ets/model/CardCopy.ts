@@ -260,6 +260,8 @@ export interface BotChangeGrantLine {
   key: string;
   kind: 'added' | 'removed' | 'changed' | 'create';
   label: string;
+  /** Unbranded grant label for list keys (server / tool for MCP, resolved name for other grants). */
+  rawLabel?: string;
   beforeLevel: string;
   afterLevel: string;
   grant: BotGrant;
@@ -393,6 +395,21 @@ function toolIdentityKey(item: BotToolItem): string {
   return `${item.kind}:${item.id}`;
 }
 
+function rawGrantLineLabel(g: BotGrant, displayLabel: string): string {
+  if (g.kind === 'mcp_tool') {
+    const server = visibleInlineText(g.server.trim());
+    const tool = visibleInlineText(g.tool.trim());
+    return server.length > 0 ? `${server} / ${tool}` : tool;
+  }
+  return displayLabel;
+}
+
+/** List key for a Bot change grant row using raw grant text and UI language (never branded display text). */
+export function botChangeGrantLineKey(line: BotChangeGrantLine, language: string, prefix: string = ''): string {
+  const raw = line.rawLabel ?? rawGrantLineLabel(line.grant, line.label);
+  return `${prefix}${JSON.stringify([line.key, raw, language])}`;
+}
+
 export function analyzeBotChange(
   entry: BotChangeEntry,
   language: string,
@@ -414,6 +431,7 @@ export function analyzeBotChange(
         key: `del-${i}-${grantIdentityKey(g)}`,
         kind: 'create',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -474,6 +492,7 @@ export function analyzeBotChange(
         key: `cr-${i}-${grantIdentityKey(g)}`,
         kind: 'create',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -581,6 +600,7 @@ export function analyzeBotChange(
         key: `add-${i}-${key}`,
         kind: 'added',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: '',
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -591,6 +611,7 @@ export function analyzeBotChange(
         key: `chg-${i}-${key}`,
         kind: 'changed',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: grantLevelSummary(prev, language),
         afterLevel: grantLevelSummary(g, language),
         grant: g,
@@ -606,6 +627,7 @@ export function analyzeBotChange(
         key: `rem-${i}-${key}`,
         kind: 'removed',
         label: resolveGrant(g),
+        rawLabel: rawGrantLineLabel(g, resolveGrant(g)),
         beforeLevel: grantLevelSummary(g, language),
         afterLevel: '',
         grant: g,

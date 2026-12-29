@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
 const samples = JSON.parse(
   readFileSync(new URL('../../../../../src/shared/yuyu/tool-name-samples.json', import.meta.url), 'utf8'),
 );
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
+import { extractPendingAsk, pendingBotAskDisplayHeadline } from '../main/ets/state/BotHelpers.ts';
 import { deviceProblemLines } from '../main/ets/state/MobileDeviceProblems.ts';
 import { SubagentReadsStore } from '../main/ets/state/SubagentReads.ts';
 import { extractSwarmPendingApprovals } from '../main/ets/state/SwarmProtocol.ts';
@@ -107,9 +108,9 @@ test('BotHelpers extractPendingAsk renames built-in kettu tools without altering
         },
       };
       for (const entry of [permEntry, wrEntry]) {
-        const ask = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [entry] }, lang);
+        const ask = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [entry] });
         assert.ok(ask, tc.label);
-        const shown = kit.wordedText(ask.headlineMessage, ask.headline, lang);
+        const shown = pendingBotAskDisplayHeadline(ask, lang);
         assert.equal(shown, expected, `${tc.label} (${entry.kind}, ${lang})`);
         assert.doesNotMatch(shown, /kettu/i);
         assert.equal(ask.approveOptionId, 'allow');
@@ -121,13 +122,13 @@ test('BotHelpers extractPendingAsk renames built-in kettu tools without altering
 
   // External and ambiguous legacy titles stay unchanged.
   const extPerm = { requestId: 'r-ext', toolKind: 'other', title: 'mcp__github__kettu_search', summary: '', options: OPTIONS };
-  const extAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: extPerm }] }, 'en');
-  assert.equal(extAsk.headline, 'github: kettu_search');
-  assert.doesNotMatch(extAsk.headline, /Yuyu Code|鱼鱼 Code/);
+  const extAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: extPerm }] });
+  assert.equal(pendingBotAskDisplayHeadline(extAsk, 'en'), 'github: kettu_search');
+  assert.doesNotMatch(pendingBotAskDisplayHeadline(extAsk, 'zh-CN'), /Yuyu Code|鱼鱼 Code/);
 
   const ambPerm = { requestId: 'r-amb', toolKind: 'other', title: 'kettu.browser_click', summary: '', options: OPTIONS };
-  const ambAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: ambPerm }] }, 'en');
-  assert.equal(ambAsk.headline, 'kettu.browser_click');
+  const ambAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: ambPerm }] });
+  assert.equal(pendingBotAskDisplayHeadline(ambAsk, 'en'), 'kettu.browser_click');
 });
 
 test('SubagentReads renames built-in kettu pending ask titles and keeps ambiguous/external titles raw', async () => {
@@ -759,4 +760,144 @@ test('formatContextListItem renames standalone built-in server rows in MCP tools
       assert.deepEqual(mem, { name: 'kettu', detail: undefined }, `Memory Files/kettu/${String(detail)} (${lang})`);
     }
   }
+});
+
+test('AppStore setPendingBotAsk caches by raw permission fingerprint across title changes and language switches (permission & bot_work_request)', () => {
+  const storeSource = readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8');
+  const start = storeSource.indexOf('  private setPendingBotAsk(');
+  assert.ok(start >= 0, 'setPendingBotAsk must exist in AppStore.ets');
+  const end = storeSource.indexOf('\n  }\n', start);
+  assert.ok(end > start);
+  const methodSource = storeSource.slice(start, end + 4).replace('private setPendingBotAsk', 'setPendingBotAsk');
+  const StoreShim = new Function(
+    'permissionFingerprint',
+    `${stripTypeScriptTypes(`class StoreShim { botPendingAsks = {}; ${methodSource} }`)}\nreturn StoreShim;`,
+  )(kit.permissionFingerprint);
+
+  for (const kind of ['permission', 'bot_work_request']) {
+    const makeThread = (title) => {
+      const perm = {
+        requestId: 'req-same',
+        sessionId: 's1',
+        actionKind: 'review',
+        toolKind: 'other',
+        title,
+        summary: '',
+        rawInput: '{}',
+        options: OPTIONS,
+      };
+      const entry = kind === 'permission'
+        ? { id: 'e1', kind: 'permission', createdAt: 1, permission: perm }
+        : {
+          id: 'e1',
+          kind: 'bot_work_request',
+          createdAt: 1,
+          botWorkRequest: {
+            id: 'wr-1', workSessionId: 'ws-1', workSessionTitle: 'Work',
+            toolKind: 'other', toolTitle: title, locations: [], permission: perm,
+          },
+        };
+      return { sessionId: 'h1/s1', entries: [entry] };
+    };
+
+    const store = new StoreShim();
+    kit.setShownLanguage('en');
+    const first = extractPendingAsk('h1', 's1', makeThread('kettu: browser_tabs'));
+    assert.ok(first);
+    assert.equal(pendingBotAskDisplayHeadline(first, 'en'), 'Browser tabs · {}');
+    assert.equal(pendingBotAskDisplayHeadline(first, 'zh-CN'), '浏览器标签页 · {}');
+    store.setPendingBotAsk('h1/s1', first);
+    const mapAfterFirst = store.botPendingAsks;
+    assert.equal(mapAfterFirst['h1/s1'].permission.title, 'kettu: browser_tabs');
+
+    // Switching UI language on the same raw request must NOT look like a change.
+    kit.setShownLanguage('zh-CN');
+    const sameAfterLangSwitch = extractPendingAsk('h1', 's1', makeThread('kettu: browser_tabs'));
+    store.setPendingBotAsk('h1/s1', sameAfterLangSwitch);
+    assert.equal(store.botPendingAsks, mapAfterFirst, `${kind}: switching language must keep cached entry unchanged`);
+
+    // Same session, same requestId, same rawInput "{}", title changes from "kettu: browser_tabs" to "Browser tabs":
+    // both display identically in English, but raw request changed so cache MUST update to the second one.
+    kit.setShownLanguage('en');
+    const second = extractPendingAsk('h1', 's1', makeThread('Browser tabs'));
+    assert.ok(second);
+    assert.equal(
+      pendingBotAskDisplayHeadline(second, 'en'),
+      kind === 'permission' ? 'Browser tabs · {}' : 'Browser tabs: Browser tabs · {}',
+    );
+    store.setPendingBotAsk('h1/s1', second);
+    assert.notEqual(store.botPendingAsks, mapAfterFirst, `${kind}: different raw title must replace cached entry`);
+    assert.equal(store.botPendingAsks['h1/s1'].permission.title, 'Browser tabs');
+  }
+});
+
+test('SwarmProtocol populates rawTitle and derived Swarm keys separate same-display tools and react to language or raw title changes', () => {
+  const mkPermSource = (title, lang) => extractSwarmPendingApprovals([{
+    memberName: 'worker',
+    sessionId: 'h1/s1',
+    summary: { id: 'h1/s1', hostId: 'h1', pendingRequestCount: 1, updatedAt: 100 },
+    requests: [{
+      id: 'r1', entryId: 'e1', kind: 'permission',
+      entry: {
+        id: 'e1', kind: 'permission', createdAt: 100,
+        permission: { requestId: 'r1', title, toolKind: 'other', summary: '', options: OPTIONS },
+      },
+    }],
+  }], 'Approval', lang)[0];
+
+  const ownEn = mkPermSource('kettu: browser_tabs', 'en');
+  const ownZh = mkPermSource('kettu: browser_tabs', 'zh-CN');
+  const twinEn = mkPermSource('Browser tabs', 'en');
+  const updatedEn = mkPermSource('kettu: browser_click', 'en');
+  assert.equal(ownEn.title, 'Browser tabs');
+  assert.equal(twinEn.title, 'Browser tabs');
+  assert.equal(ownEn.rawTitle, 'kettu: browser_tabs');
+  assert.equal(twinEn.rawTitle, 'Browser tabs');
+
+  assert.notEqual(kit.swarmApprovalRowKey(ownEn, 'en'), kit.swarmApprovalRowKey(twinEn, 'en'));
+  assert.notEqual(kit.swarmApprovalRowKey(ownEn, 'en'), kit.swarmApprovalRowKey(ownZh, 'zh-CN'));
+  assert.notEqual(kit.swarmApprovalRowKey(ownEn, 'en'), kit.swarmApprovalRowKey(updatedEn, 'en'));
+
+  const snap = {
+    swarmId: 'sw-1', title: 'Swarm', status: 'active', createdAt: '2026-12-08T12:00:00Z',
+    source: 'disk', channels: ['general'], posts: [],
+    members: [{
+      conversationId: 'c1', name: 'worker', role: 'worker', state: 'working',
+      model: 'claude', workspaceMode: 'inherit', channels: ['general'], lastReadSeq: 0, lastPostSeq: 0,
+    }],
+    overview: { doneCount: 0, totalCount: 1, streams: [] },
+  };
+  const taskOf = (approval) => kit.deriveSwarmLanes(snap, [approval], Date.UTC(2026, 11, 8, 12, 5)).tasks[0];
+  const tOwnEn = taskOf(ownEn);
+  const tOwnZh = taskOf(ownZh);
+  const tTwinEn = taskOf(twinEn);
+  const tUpdatedEn = taskOf(updatedEn);
+  assert.equal(tOwnEn.rawTitle, 'kettu: browser_tabs');
+  assert.notEqual(
+    kit.swarmLanePopoverKey(tOwnEn, 'same-ask', false, 'en'),
+    kit.swarmLanePopoverKey(tTwinEn, 'same-ask', false, 'en'),
+  );
+  assert.notEqual(
+    kit.swarmLanePopoverKey(tOwnEn, 'same-ask', false, 'en'),
+    kit.swarmLanePopoverKey(tOwnZh, 'same-ask', false, 'zh-CN'),
+  );
+  assert.notEqual(
+    kit.swarmLanePopoverKey(tOwnEn, 'same-ask', false, 'en'),
+    kit.swarmLanePopoverKey(tUpdatedEn, 'same-ask', false, 'en'),
+  );
+
+  // Activity fallback keeps raw activity title / detail in rawTitle.
+  const [actFromTitle] = extractSwarmPendingApprovals([{
+    memberName: 'worker', sessionId: 'h1/s2',
+    summary: { id: 'h1/s2', hostId: 'h1', pendingRequestCount: 1, updatedAt: 100, activity: { title: 'kettu: browser_tabs', detail: '', toolKind: 'other' } },
+    requests: [],
+  }], 'Approval', 'en');
+  const [actFromDetail] = extractSwarmPendingApprovals([{
+    memberName: 'worker', sessionId: 'h1/s2',
+    summary: { id: 'h1/s2', hostId: 'h1', pendingRequestCount: 1, updatedAt: 100, activity: { title: 'kettu: browser_tabs', detail: 'tab-2', toolKind: 'other' } },
+    requests: [],
+  }], 'Approval', 'en');
+  assert.equal(actFromTitle.rawTitle, 'kettu: browser_tabs');
+  assert.equal(actFromDetail.rawTitle, 'tab-2');
+  assert.notEqual(kit.swarmApprovalRowKey(actFromTitle, 'en'), kit.swarmApprovalRowKey(actFromDetail, 'en'));
 });
