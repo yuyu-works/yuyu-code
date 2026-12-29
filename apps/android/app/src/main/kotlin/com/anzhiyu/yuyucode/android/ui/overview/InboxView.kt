@@ -29,6 +29,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.LocalYuyuColors
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -470,22 +472,27 @@ internal fun InboxView(
                         }
                     } else {
                         key(selected.key) {
-                            AnswerPauseScope(pause) {
-                                OverviewDecisionStage(
-                                    app, selected, if (parentId.isNullOrBlank()) selectionIndex.coerceAtLeast(0) else 0,
-                                    if (selectionIndex < 0 || !parentId.isNullOrBlank()) 1 else visible.size,
-                                    embeddedInSplit = wide,
-                                    allHostStates = states, outputsByHost = outputs, answersByHost = answers,
-                                    requestSnapshot = snapshot, nowMs = now, onBack = ::closeDetail,
-                                    onStep = { step -> visible.getOrNull(selectionIndex + step)?.let { selectedKey = it.key } },
-                                    onNavigate = onNavigate, onShowToast = showToast,
-                                    onShowNoteFailure = { msg, label, action ->
-                                        feedback.show(msg, label, SnackbarDuration.Indefinite, withDismissAction = true, onAction = action)
-                                    },
-                                    thread = selectedThread,
-                                    onSelectMessage = { id -> selectedKey = "inbox:${selected.host.id}/$id" },
-                                    tracker = tracker,
-                                )
+                            // The shared danger button uses the solid-fill red as text.
+                            // Against its pale tint the inbox needs the semantic text red.
+                            val decisionColors = remember(colors) { colors.copy(dangerStrong = colors.danger) }
+                            CompositionLocalProvider(LocalYuyuColors provides decisionColors) {
+                                AnswerPauseScope(pause) {
+                                    OverviewDecisionStage(
+                                        app, selected, if (parentId.isNullOrBlank()) selectionIndex.coerceAtLeast(0) else 0,
+                                        if (selectionIndex < 0 || !parentId.isNullOrBlank()) 1 else visible.size,
+                                        embeddedInSplit = wide,
+                                        allHostStates = states, outputsByHost = outputs, answersByHost = answers,
+                                        requestSnapshot = snapshot, nowMs = now, onBack = ::closeDetail,
+                                        onStep = { step -> visible.getOrNull(selectionIndex + step)?.let { selectedKey = it.key } },
+                                        onNavigate = onNavigate, onShowToast = showToast,
+                                        onShowNoteFailure = { msg, label, action ->
+                                            feedback.show(msg, label, SnackbarDuration.Indefinite, withDismissAction = true, onAction = action)
+                                        },
+                                        thread = selectedThread,
+                                        onSelectMessage = { id -> selectedKey = "inbox:${selected.host.id}/$id" },
+                                        tracker = tracker,
+                                    )
+                                }
                             }
                         }
                     }
