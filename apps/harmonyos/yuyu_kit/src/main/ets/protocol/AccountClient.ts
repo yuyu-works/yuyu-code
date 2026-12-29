@@ -1328,6 +1328,7 @@ export class AccountSession {
   relayVault?: RelayVault;
   private relayReadId: number = 0;
   private readonly relayWaiters = new Set<() => void>();
+  private relayServiceError: boolean = false;
   private unreadRelayBinding: string | null = null;
   private relayRetryAt: number | null = null;
   private relayRepairAt: number | null = null;
@@ -2068,6 +2069,10 @@ export class AccountSession {
       }
       this.restoreRecord(value, !!marker || binding !== this.relayBinding());
       if (vault.readAsync && this.relay !== null) {
+        // Recovery only clears the error from this sign-in's relay request, never another action.
+        if (this.relayServiceError && this.relayTokenAllowed?.() !== false && this.availableRelay() !== null) {
+          this.publish();
+        }
         this.onRelayTokenChanged?.();
         this.relayWaiters.forEach((ready: () => void): void => ready());
       }
@@ -2411,7 +2416,7 @@ export class AccountSession {
       }
       return current !== refused ? current : null;
     } catch (error) {
-      this.handleError(error as Error, generation);
+      this.handleError(error as Error, generation, true);
       return null;
     }
   }
@@ -2550,7 +2555,7 @@ export class AccountSession {
     } catch (error) {
       if (generation === this.generation && this.hasRelayToken &&
         !(error instanceof AccountError && SIGN_IN_ENDS.includes(error.code))) return this.usableRelayToken;
-      this.handleError(error as Error, generation);
+      this.handleError(error as Error, generation, true);
       return null;
     }
   }
@@ -2703,7 +2708,7 @@ export class AccountSession {
     } catch (error) {
       if (renewingRelay && generation === this.generation && this.hasRelayToken &&
         !(error instanceof AccountError && SIGN_IN_ENDS.includes(error.code))) return null;
-      this.handleError(error as Error, generation);
+      this.handleError(error as Error, generation, renewingRelay);
       return null;
     }
   }
@@ -2806,7 +2811,7 @@ export class AccountSession {
     }
   }
 
-  private handleError(error: Error, generation: number): void {
+  private handleError(error: Error, generation: number, fromRelay: boolean = false): void {
     if (generation !== this.generation) {
       return;
     }
@@ -2828,9 +2833,12 @@ export class AccountSession {
       }
     }
     const code = this.errorCode(error);
+    // OAuth can finish after the dial has already recovered a usable credential.
+    if (fromRelay && code === 'service' && (this.state.error.length > 0 ||
+      (this.relayTokenAllowed?.() !== false && this.availableRelay() !== null))) return;
     // Why a sign-in gives no access for now has a place of its own in the state.
     this.publish(code === this.renewalView()?.trouble ? '' : code, false, false,
-      error instanceof AccountError ? error.reason : '');
+      error instanceof AccountError ? error.reason : '', fromRelay);
   }
 
   private errorCode(error: Error, surfacingNetwork: boolean = false): string {
@@ -2996,6 +3004,7 @@ export class AccountSession {
     this.relayReceipt = null;
     this.resetRelayRenewal();
     this.relayServerWait = 0;
+    this.relayServiceError = false;
     this.refusedCredentials.clear();
     this.relayWaiters.clear();
     this.refreshing = null;
@@ -3004,7 +3013,8 @@ export class AccountSession {
     return ++this.generation;
   }
 
-  private publish(error: string = '', busy: boolean = false, signingIn: boolean = false, reason: string = ''): void {
+  private publish(error: string = '', busy: boolean = false, signingIn: boolean = false, reason: string = '',
+    fromRelay: boolean = false): void {
     const cfg = this.service.instanceConfig();
     const status = this.saved.reading !== null ? 'signedIn' :
       signingIn || this.saved.pending !== null ? 'signingIn' : 'signedOut';
@@ -3035,6 +3045,7 @@ export class AccountSession {
     if (status === 'signedIn') {
       next.relayGroups = cfg.mode === 'self-hosted' ? [] : this.relayGroups;
     }
+    this.relayServiceError = fromRelay && error === 'service';
     this.state = next;
     this.changed(this.state);
   }

@@ -3780,6 +3780,52 @@ for (const extended of [false, true]) {
     silent.resolve({ responseCode: 503, status: 503, body: '{}' });
   });
 
+  for (const failure of ['first', 'second', 'empty', 'other action', 'expired login']) {
+    test('relay recovery keeps only relevant account errors for ' + kind + ': ' + failure, async () => {
+      const { f, relay, silent } = await savedRegion(extended, 1800000);
+      const read = Promise.withResolvers();
+      const second = Promise.withResolvers();
+      relay.readAsync = () => read.promise;
+      let calls = 0;
+      f.refreshReply = async () => {
+        if (++calls > 1) return second.promise;
+        if (failure === 'second') throw new Error('offline');
+        return { status: 503, body: '{}' };
+      };
+      assert.ok(f.account.initialize());
+      await f.initialize();
+      const answers = [];
+      const attempt = f.store.token().then(value => answers.push(value));
+      try {
+        await turn();
+        assert.equal(calls, 2);
+        if (failure === 'other action') f.account.publish('service');
+        read.resolve(failure === 'empty' ? null : relay.value);
+        await turn();
+        assert.deepEqual(answers, failure === 'empty' ? [] : ['kr1.near']);
+        if (failure === 'expired login') {
+          second.resolve({ status: 400, body: JSON.stringify({ error: 'invalid_grant' }) });
+        } else if (failure === 'first') {
+          second.resolve({ status: 200,
+            body: JSON.stringify({ access_token: 'again', refresh_token: 'third', expires_in: 3600 }) });
+        } else {
+          second.resolve({ status: 503, body: '{}' });
+        }
+        await turn();
+        assert.equal(f.account.state.status, failure === 'expired login' ? 'signedOut' : 'signedIn');
+        if (failure !== 'expired login') {
+          const expected = failure === 'empty' || failure === 'other action' ? 'service' : '';
+          assert.equal(f.account.state.error, expected);
+        }
+        assert.equal(calls, 2);
+      } finally {
+        second.resolve({ status: 503, body: '{}' });
+        silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+        await attempt;
+      }
+    });
+  }
+
   test('a restored ' + kind + ' main grant dials without waiting for the feature probe', async () => {
     const { f, relay, silent, requests } = await savedRegion(extended, 1800000);
     f.files.delete('/cache/relay-regions.json');
