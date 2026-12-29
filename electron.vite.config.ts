@@ -258,7 +258,13 @@ export default defineConfig({
               // Pinning the host client here makes the tray read its message catalogs at startup.
               {
                 name: 'tray-shared',
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
                 test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-folder-change|host-paths|host-retarget|host-session-qualify|host-session-routing|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+=======
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-errors|host-folder-change|host-paths|host-retarget|host-session-qualify|host-session-routing|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,

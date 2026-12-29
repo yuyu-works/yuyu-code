@@ -8,6 +8,7 @@ import { harnessOf } from '@shared/agents'
 import { pluginProvider } from '@shared/plugin-additions'
 import { PLUGIN_MODEL_DELTA_EVENT } from '@shared/plugin-events'
 import { PLUGIN_MODEL_WAIT_MS } from '@shared/plugin-host'
+import { isModelAskReadyProvider, NON_CHAT_MODEL_RE } from '@shared/plugin-model-ask'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -29,9 +30,16 @@ import {
 } from '../light-model'
 import { modelRefusal, RefusedLightModels } from '../light-refusals'
 import { askSmallModelWithModel, SMALL_MODEL, SMALL_MODELS_ASKED } from '../outline-titles'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { providerErrorRedactor } from '../providers/headers'
 import { launchedProvider, providerOwner } from '../providers/light-launches'
 import { NON_CHAT_MODEL_RE } from '../providers/probe'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { providerOwner } from '../providers/light-launches'
+import { NON_CHAT_MODEL_RE } from '../providers/probe'
+=======
+import { providerOwner } from '../providers/light-launches'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { recordHidden } from '../usage/record'
 import { flag, oneOf, options, optionalText, whole } from './args'
 import type { PluginCallContext } from './call'
@@ -249,11 +257,20 @@ function lightModels(provider: ModelProvider, refused: ReadonlySet<string>): Pro
   return [...new Set([...small.slice(0, SMALL_MODELS_ASKED), ...models.slice(0, 1)])]
 }
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 /** Whether it can be asked now: neither its key nor its headers wait for the user to confirm them. */
 function ready(provider: ModelProvider): boolean {
   if (provider.disabled || provider.key.unconfirmed || provider.key.headersHeld) return false
   return provider.key.set || provider.authKind === 'none' || provider.isLocal
 }
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+function ready(provider: ModelProvider): boolean {
+  if (provider.disabled || provider.key.unconfirmed) return false
+  return provider.key.set || provider.authKind === 'none' || provider.isLocal
+}
+=======
+const ready = isModelAskReadyProvider
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 export interface ModelAskParts {
   providers: Pick<PluginHostParts['providers'], 'getForHost' | 'listForHost' | 'getSecretKey'>

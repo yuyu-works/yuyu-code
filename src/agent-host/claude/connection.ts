@@ -129,7 +129,7 @@ import { linkedSkillsOff, ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { clearTurnTimers, preSteerResult, resumeTurnActivity } from './round-resume'
-import { loseSteers, turnSettled, withdrawSteers } from './unread-steers'
+import { loseSteers, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { paced, ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -183,6 +183,7 @@ import {
   markSteersRead,
   promoteQuickReply,
   resetSteerState,
+  settleTurnSteers,
   type ForegroundSteerState,
   type HeldQuickReply,
 } from './quick-reply'
@@ -3171,12 +3172,17 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     session.wake.endRequest()
     resetSteerState(session)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    resetSteerState(session)
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
-    turnSettled(session, turn)
+    settleTurnSteers(session, turn)
     for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
     if (turn.error && !turn.cancelled) {
       // A turn that failed for its sign-in or key reopens its query, which reads them again.
@@ -3865,6 +3871,9 @@ export class ClaudeConnection implements AgentConnection {
       session,
       messageRef,
       (prompt, at) => this.send(session!, prompt, at),
+      session && !session.options.hidden
+        ? (item) => this.targets.get(session.id)?.requeue?.([item])
+        : undefined,
     )
   }
 

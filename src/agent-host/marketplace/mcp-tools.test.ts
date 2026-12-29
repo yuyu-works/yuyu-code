@@ -112,6 +112,7 @@ function harness(
     library?: Pick<McpToolsDeps, 'servers' | 'put' | 'saveProjects'>
     tier?: AccessTier
     detectSignIn?: (url: string) => Promise<McpOAuth | null>
+    catalog?: readonly CatalogServer[]
   },
 ) {
   let servers = start
@@ -166,6 +167,7 @@ function harness(
       detectedUrls.push(url)
       return options?.detectSignIn ? await options.detectSignIn(url) : null
     },
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     catalogServer: async (id) => (id === CATALOG.id ? CATALOG : null),
     saveProjects: async (mcpProjects) => {
       options?.beforeWrite?.()
@@ -176,6 +178,12 @@ function harness(
       const patch = validateSettingsPatch({ marketplace: { mcpProjects } })
       servers = mergeSettings(current, patch).marketplace.mcp
     },
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    catalogServer: async (id) => (id === CATALOG.id ? CATALOG : null),
+=======
+    catalogServer: async (id) =>
+      (options?.catalog ?? [CATALOG]).find((entry) => entry.id === id) ?? null,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     put: async (next) => {
       options?.beforeWrite?.()
       puts.push(next)
@@ -853,6 +861,7 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
     await vi.waitFor(() => expect(h.checkedServers).toHaveLength(1))
   })
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   it('never bypasses confirmation cards for plugin callers even with Full access and directSwitch', async () => {
     const pluginCaller = { sessionId: pluginCallerId('p111111111111', 1), project: '/p' }
     const h = harness([github()], INSIGHT, { tier: 'full', directSwitch: true })
@@ -887,5 +896,56 @@ describe('app names for new MCP servers', () => {
     const result = await h.tools.call(CALLER, ADD_MCP_SERVER, { config, name: 'yuyu' })
     expect(result.isError).toBe(true)
     expect(h.puts).toEqual([])
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  it('names <vendor>/mcp and <vendor>/mcp-server registry installs after title/vendor instead of mcp (#13474)', async () => {
+    const notion: CatalogServer = {
+      ...CATALOG,
+      id: 'com.notion/mcp',
+      title: 'Notion',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.notion.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+    const stripe: CatalogServer = {
+      ...CATALOG,
+      id: 'com.stripe/mcp',
+      title: 'Stripe',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.stripe.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+    const miro: CatalogServer = {
+      ...CATALOG,
+      id: 'io.github.miroapp/mcp-server',
+      title: 'Miro',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://mcp.miro.com/mcp',
+        headers: [],
+        oauth: { flow: 'browser' },
+      },
+    }
+
+    const h = harness([], INSIGHT, { tier: 'full', catalog: [notion, stripe, miro] })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: notion.id })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: stripe.id })
+    await h.tools.call(CALLER, ADD_MCP_SERVER, { catalog: miro.id })
+
+    expect(h.servers().map((server) => ({ id: server.id, name: server.name }))).toEqual([
+      { id: 'com.notion/mcp', name: 'notion' },
+      { id: 'com.stripe/mcp', name: 'stripe' },
+      { id: 'io.github.miroapp/mcp-server', name: 'miro' },
+    ])
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   })
 })

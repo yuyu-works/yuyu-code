@@ -35,8 +35,12 @@ export interface ChatTurn {
   empty?: boolean
   /** Stop reason of the latest turn's `turn_end` marker, when present. */
   stopReason?: StopReason | null
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** yuyu: A user stop stays silent even when a steered reply had started streaming. */
   stoppedByUser?: boolean
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** Whether a follow-up message was steered into the latest turn. */
   steered?: boolean
   /** Whether the agent emitted visible reply text after the latest steered message. */
@@ -95,6 +99,7 @@ export function chatTurnOrigin(entries: readonly ThreadEntry[]): ChatTurnOrigin 
 
 function chatTurnMeta(
   entries: readonly ThreadEntry[],
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   userStoppedTurnId?: string,
 ): Pick<ChatTurn, 'stopReason' | 'stoppedByUser' | 'steered' | 'repliedAfterSteer'> {
   let stopReason: StopReason | null = null
@@ -124,6 +129,34 @@ function chatTurnMeta(
   return {
     ...(stopReason !== null ? { stopReason } : {}),
     ...(stoppedByUser ? { stoppedByUser: true } : {}),
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+): Pick<ChatTurn, 'stopReason' | 'steered' | 'repliedAfterSteer'> {
+  let stopReason: StopReason | null = null
+  let steered = false
+  let sawVisibleReply = false
+  let repliedAfterSteer = false
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (!entry) continue
+    if (entry.kind === 'turn_end' && stopReason === null) {
+      stopReason = entry.stopReason
+    } else if (entry.kind === 'agent' && !sawVisibleReply) {
+      if (splitLeadingThinking(entry.markdown).body.trim() !== '') sawVisibleReply = true
+    } else if (entry.kind === 'user') {
+      if (entry.steered) {
+        if (!steered) {
+          steered = true
+          repliedAfterSteer = sawVisibleReply
+        }
+        continue
+      }
+      break
+    }
+  }
+  return {
+    ...(stopReason !== null ? { stopReason } : {}),
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     ...(steered ? { steered: true, repliedAfterSteer } : {}),
   }
 }
@@ -139,7 +172,13 @@ export function chatTurnOf(
       origin,
       reply: latestTurnReply(entries),
       empty: endedEmpty(entries),
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       ...chatTurnMeta(entries, userStoppedTurnId),
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  return origin && { origin, reply: latestTurnReply(entries), empty: endedEmpty(entries) }
+=======
+      ...chatTurnMeta(entries),
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     }
   )
 }

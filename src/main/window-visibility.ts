@@ -1,6 +1,11 @@
 /** Default grace window after window blur before clearing front visibility (avoids dual-monitor glancing). */
 export const WINDOW_BLUR_GRACE_MS = 10_000
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 /** Sliding window for detecting rapid hide/show flicker storms. */
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+/** Sliding window for detecting rapid hide/show flicker storms (#13483). */
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 export const WINDOW_OSCILLATION_WINDOW_MS = 1_000
 /** Number of visibility flips within the sliding window before coalescing bursts. */
 export const WINDOW_OSCILLATION_MAX_FLIPS = 4
@@ -81,7 +86,12 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   private readonly blurredAway = new WeakSet<W>()
   /** Pending blur grace timers keyed by window so focus or close cancels them promptly. */
   private readonly blurTimers = new Map<W, ReturnType<typeof setTimeout>>()
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** Guards against synchronous re-entrant hide/show recursion on a single window. */
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  /** Guards against synchronous re-entrant hide/show recursion on a single window (#13483). */
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   private readonly syncingWindows = new WeakSet<W>()
   /** Marks a window needing one trailing sync pass after a re-entrant call unwinds. */
   private readonly pendingResync = new WeakSet<W>()

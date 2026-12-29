@@ -281,9 +281,50 @@ describe('model-mentions', () => {
       parentAgentId: 'claude-code',
       parentConfig,
     })
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const readOnly = { id: 'read-only', name: 'Read only', nameTemplate }
     expect(authoritative.allowedModes).toEqual([readOnly])
     expect(authoritative.inheritedMode).toEqual(readOnly)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
+    expect(authoritative.inheritedMode?.id).toBe('read-only')
+=======
+    expect(authoritative.allowedModes.map((m) => m.id)).toEqual(['read-only'])
+    expect(authoritative.inheritedMode?.id).toBe('read-only')
+
+    // Kimi Code (#13529): filter out Kimi's Full access `auto` below rank 4 while keeping `yolo`.
+    const kimiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'yolo', name: 'YOLO' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    const kimiUnderAcceptEdits = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
+
+    const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
+    const kimiUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig: fullParentConfig,
+    })
+    expect(kimiUnderFull.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   })
 
   it('serializes and round-trips remote target host coordinates on model assignment chips', () => {

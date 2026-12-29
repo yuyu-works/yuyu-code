@@ -539,9 +539,108 @@ describe('dispatchRemoteBotSession', () => {
     expect(oldHostHandoff.ok).toBe(false)
     expect(callHost).not.toHaveBeenCalled()
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // External channel/webhook dispatches stay strictly scope-gated without forwarding
     // an owner permissionMode or explicit mode.
     for (const sourceKind of ['channel', 'webhook'] as const) {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    // External channel/webhook and routine dispatches stay strictly scope-gated without forwarding
+    // an owner permissionMode or explicit mode.
+    for (const sourceKind of ['channel', 'webhook', 'routine'] as const) {
+=======
+    // Trusted non-outside routine dispatches forward their configured permissionMode and narrowing
+    // mode (matching main/handoff), while enforcing SESSION_SCOPE_FEATURE on non-full tiers (#13479).
+    callHost.mockClear()
+    const routineFull = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineFull.ok).toBe(true)
+    const routineFullPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineFullPayload?.permissionMode).toBe('full-access')
+    expect(routineFullPayload?.scope).toEqual({ level: 'commands', web: true })
+
+    // Narrowing mode on a trusted routine narrows permissionMode cleanly; widening is ignored.
+    callHost.mockClear()
+    const routineNarrow = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'accept-edits',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineNarrow.ok).toBe(true)
+    const routineNarrowPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineNarrowPayload?.permissionMode).toBe('accept-edits')
+    expect((routineNarrowPayload?.options as Record<string, unknown> | undefined)?.mode).toBe(
+      'accept-edits',
+    )
+
+    callHost.mockClear()
+    const routineCapped = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        mode: 'bypassPermissions',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineCapped.ok).toBe(true)
+    const routineCappedPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineCappedPayload?.permissionMode).toBe('auto')
+
+    // Older remote hosts lacking SESSION_SCOPE_FEATURE still reject non-full routine dispatches.
+    callHost.mockClear()
+    const oldHostRoutine = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldHostRoutine.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+
+    // External channel/webhook and outside-held routine dispatches stay strictly scope-gated
+    // without forwarding an owner permissionMode or explicit mode.
+    for (const [sourceKind, outside] of [
+      ['channel', false],
+      ['webhook', false],
+      ['routine', true],
+    ] as const) {
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       callHost.mockClear()
       const res = await dispatchRemoteBotSession({
         call: makeCall({
@@ -554,6 +653,9 @@ describe('dispatchRemoteBotSession', () => {
             ...makeCall().bot,
             sourceKind,
           },
+          ...(outside
+            ? { from: { sessionId: 'ext-rt', title: 'Outside Routine', outside: true as const } }
+            : {}),
         }),
         host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
         callHost,

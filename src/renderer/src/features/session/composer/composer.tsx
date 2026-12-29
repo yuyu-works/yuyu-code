@@ -108,7 +108,12 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { showSessionProvider } from '@renderer/stores/shown-provider'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+import { beginArchivedSend } from '../send-with-switch'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
@@ -143,8 +148,16 @@ import { openSide, type SideQuestion } from '@renderer/features/side-window/side
 import { useSideArrival } from '@renderer/features/side-window/use-side-arrival'
 import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
 import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
 import { ComposerQueueSlot } from '../queue-stack'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
+import { QueueStack } from '../queue-stack'
+=======
+import { ComposerTray } from '../composer-tray'
+import { QueueStack } from '../queue-stack'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { settleQueuedRequest } from '../queue-request'
 import { useSessionView } from '../use-thread'
 import {
@@ -231,8 +244,14 @@ import { useAddMenu } from './add-menu'
 import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { LetterCredit } from '../letter/letter-credit' // yuyu: ours
 import { PromptStashTrigger } from './prompt-stash-trigger'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { PromptStashTrigger } from './prompt-stash-trigger'
+=======
+import { PromptStashControl } from './prompt-stash-menu'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { usePromptStash } from './use-prompt-stash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
@@ -297,8 +316,14 @@ export interface ComposerProps {
   sessionId: string
   agentName: string
   mustSwitch?: boolean
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** What the empty box says in its own place, such as the workflow step it writes to. */
   line?: string
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  /** True while the session is archived: sending restores and delivers atomically. */
+  archivedRestore?: boolean
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** Active Swarm worker metadata when composing direct messages to a Swarm sub-session. */
   swarmWorker?: SwarmMemberInfo
   /** State row passed into the composer's top tray. */
@@ -324,7 +349,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer,
   showBackground,
   swarmWorker,
-  stash,
   onBeforeOpen,
   closeRef,
 }: {
@@ -336,7 +360,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
   showComputer: boolean
   showBackground: boolean
   swarmWorker?: SwarmMemberInfo
-  stash?: ComposerTrayStashProps
   onBeforeOpen?: () => void
   closeRef?: RefObject<(() => void) | null>
 }) {
@@ -371,7 +394,6 @@ const ComposerTopTray = memo(function ComposerTopTray({
       computerView={trayData.computer}
       showBackground={showBackground}
       swarmWorker={swarmWorker}
-      stash={stash}
       onBeforeOpen={onBeforeOpen}
       closeRef={closeRef}
     />
@@ -672,7 +694,20 @@ const PromptBoxTop = memo(function PromptBoxTop({
           <ModeSwitchStrip
             key="mode-switch"
             pending={mode.pending}
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
             modeName={choiceWords(mode, mode.pending.value) ?? mode.pending.value}
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+            modeName={
+              mode.choices.find((choice) => choice.value === mode.pending?.value)?.name ??
+              mode.pending.value
+            }
+=======
+            agentId={currentAgentId}
+            modeName={
+              mode.choices.find((choice) => choice.value === mode.pending?.value)?.name ??
+              mode.pending.value
+            }
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
         )}
@@ -856,7 +891,12 @@ function ComposerInner({
   session,
   agentName: ownName,
   mustSwitch = false,
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   line,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  archivedRestore = false,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   swarmWorker,
   trayState,
   trayAgentId,
@@ -1239,6 +1279,7 @@ function ComposerInner({
       : null,
   )
   const attaches =
+    !archivedRestore &&
     status === 'closed' &&
     !isSwarmWorker &&
     // A side chat forks its session with the first question, as that stands by then.
@@ -1575,6 +1616,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
+    agentId: pending?.agentId ?? session.agentId,
   })
   const modeControl = side?.mode ?? ownModeControl
 
@@ -1974,6 +2016,7 @@ function ComposerInner({
       if (carriesOn) endContinue(sessionId)
       return
     }
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const stagedProvider = useAgentSwitchStore.getState().providers[sessionId] ?? null
     const to =
       now.agentId === session.agentId && now.role
@@ -1984,6 +2027,41 @@ function ComposerInner({
     sendHandover(
       to,
       {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['switch', now], carriesOn, () => {
+      setPendingSwitch(sessionId, null)
+      setProviderSwitch(null)
+    })
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const releaseSuggestion = suppressSuggestion(sessionId)
+    const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
+    const language = i18n.language || undefined
+    const finishSend = trackSendStart()
+    run((requestId) =>
+      host('sessions.switchAgent', {
+        sessionId,
+=======
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['switch', now], carriesOn, () => {
+      setPendingSwitch(sessionId, null)
+      setProviderSwitch(null)
+    })
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const releaseSuggestion = suppressSuggestion(sessionId)
+    const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
+    const language = i18n.language || undefined
+    const finishSend = trackSendStart()
+    run((requestId) =>
+      sendCtl.send('sessions.switchAgent', {
+        sessionId,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         agentId: now.agentId,
         ...(Object.keys(now.values).length > 0 ? { options: now.values } : {}),
         ...(now.provider !== undefined ? { provider: now.provider } : {}),
@@ -2002,6 +2080,38 @@ function ComposerInner({
         }
       },
     )
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+      .then(() => {
+        releaseSuggestion(false)
+        setPendingSwitch(sessionId, null)
+        setProviderSwitch(null)
+        removeComments(sessionId, commentIds)
+      })
+      .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
+        releaseSuggestion(true)
+        if (sent) setPaneSelection(sent)
+        captureProviderDownError(reason)
+        giveBack(reason)
+      })
+      .finally(finishSend)
+=======
+      .then(() => {
+        releaseSuggestion(false)
+        setPendingSwitch(sessionId, null)
+        setProviderSwitch(null)
+        removeComments(sessionId, commentIds)
+      })
+      .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
+        releaseSuggestion(true)
+        if (sent) setPaneSelection(sent)
+        captureProviderDownError(reason)
+        giveBack(reason)
+      })
+      .finally(sendCtl.wrapFinish(finishSend))
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 
   const providerDown = useProviderDown({
@@ -2045,6 +2155,7 @@ function ComposerInner({
 
   const providerHandoffNow = (carriesOn = false) => {
     const target = handoffTarget()
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     if (!target || providerSwitch?.mode !== 'handoff') return
     const stagedProvider = providerSwitch
     sendHandover(
@@ -2058,7 +2169,82 @@ function ComposerInner({
           providerDown.clear()
         }
       },
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    if (!target) return
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['handoff', target], carriesOn, () =>
+      setProviderSwitch(null),
+=======
+    if (!target) return
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds } = message
+    const { run, giveBack } = sendTaken(message, ['handoff', target], carriesOn, () =>
+      setProviderSwitch(null),
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     )
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const releaseSuggestion = suppressSuggestion(sessionId)
+    const language = i18n.language || undefined
+    const finishSend = trackSendStart()
+    run((requestId) =>
+      host('sessions.switchAgent', {
+        sessionId,
+        content,
+        ...target,
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
+      .then(() => {
+        releaseSuggestion(false)
+        setProviderSwitch(null)
+        providerDown.clear()
+        removeComments(sessionId, commentIds)
+      })
+      .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
+        releaseSuggestion(true)
+        if (sent) setPaneSelection(sent)
+        captureProviderDownError(reason)
+        giveBack(reason)
+      })
+      .finally(finishSend)
+=======
+    const trackedId = trackComposerSend(sessionId, { taken, content, hostId })
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const releaseSuggestion = suppressSuggestion(sessionId)
+    const language = i18n.language || undefined
+    const finishSend = trackSendStart()
+    run((requestId) =>
+      sendCtl.send('sessions.switchAgent', {
+        sessionId,
+        content,
+        ...target,
+        ...(language ? { language } : {}),
+        requestId,
+      }),
+    )
+      .then(() => {
+        releaseSuggestion(false)
+        setProviderSwitch(null)
+        providerDown.clear()
+        removeComments(sessionId, commentIds)
+      })
+      .catch((reason: unknown) => {
+        untrackComposerSend(sessionId, trackedId)
+        releaseSuggestion(true)
+        if (sent) setPaneSelection(sent)
+        captureProviderDownError(reason)
+        giveBack(reason)
+      })
+      .finally(sendCtl.wrapFinish(finishSend))
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
@@ -2513,6 +2699,7 @@ function ComposerInner({
     })
   }
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** With `shown`, the session is free, so the message shows in the thread as it goes. */
   const queue = (
     steer: boolean | 'quickReply',
@@ -2532,23 +2719,48 @@ function ComposerInner({
       undefined,
       question,
     )
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  /** With `shown`, the session is free, so the message shows in the thread as it goes. */
+  const queue = (steer: boolean | 'quickReply', shown = false, carriesOn = false) => {
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds, summary } = message
+    const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
+=======
+  const queue = (steer: boolean | 'quickReply', shown = false, carriesOn = false) => {
+    const sendCtl = beginArchivedSend(sessionId, archivedRestore)
+    if (!sendCtl) return
+    const message = takeContent(carriesOn)
+    const { taken, sent, content, commentIds, summary } = message
+    const { again, run, giveBack } = sendTaken(message, ['queue', runsWith(session)], carriesOn)
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const trackedId = trackComposerSend(sessionId, {
       taken,
       content,
       hostId,
       queuedItemId: shown ? null : 'pending',
     })
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     if (!question) useSuggestionsStore.getState().stopEditing(sessionId)
     emitAppEvent({ kind: 'message-sent', sessionId, content })
     // One sent again may be in the thread already.
     const showNow = shown && !again
     const unshow = showNow ? showSending(sessionId, content) : null
     const releaseSuggestion = showNow ? null : suppressSuggestion(sessionId)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    // One sent again may be in the thread already.
+    const unshow = shown && !again ? showSending(sessionId, content) : null
+    const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
+=======
+    useSuggestionsStore.getState().stopEditing(sessionId)
+    const unshow = shown && !again ? showSending(sessionId, content) : null
+    const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
     let awaitingReceipt = false
     run((requestId) =>
-      host('sessions.queue', {
+      sendCtl.send('sessions.queue', {
         sessionId,
         content,
         ...(summary ? { comments: summary } : {}),
@@ -2605,6 +2817,12 @@ function ComposerInner({
         question?.release(awaitingReceipt)
         finishSend()
       })
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+      .finally(finishSend)
+=======
+      .finally(sendCtl.wrapFinish(finishSend))
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 
   /** Carries the stopped turn on with the agent, account and model picked now. */
@@ -2979,6 +3197,7 @@ function ComposerInner({
     effectiveEscapeCancels,
   )
   // The idle line, which the agent's guess at the next message takes the place of.
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   const idleLine = side
     ? side.idleLine
     : swarmWorker
@@ -2991,6 +3210,35 @@ function ComposerInner({
             })
           : isPersonalBot
             ? own('personalAgent.empty.placeholder')
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  const idleLine = side
+    ? side.idleLine
+    : swarmWorker
+      ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
+      : !isBotMain
+        ? t('prompt.placeholder.ask')
+        : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
+          ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
+              title: botChat.title || sessionTitle(session),
+            })
+          : tBots('page.placeholder', { name: botName })
+=======
+  const idleLine = archivedRestore
+    ? tSession('view.archivedReplyPlaceholder')
+    : side
+      ? side.idleLine
+      : swarmWorker
+        ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
+        : !isBotMain
+          ? t('prompt.placeholder.ask')
+          : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
+            ? tBots(
+                botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn',
+                {
+                  title: botChat.title || sessionTitle(session),
+                },
+              )
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
             : tBots('page.placeholder', { name: botName })
   const placeholderSpec = composerPlaceholderDescriptor({
     starting,
@@ -3029,7 +3277,7 @@ function ComposerInner({
         : t(placeholderSpec.key)
   // A phone has no Tab to take it with.
   const suggestion =
-    !isSwarmWorker && !side && placeholder === idleLine && idle && !phone
+    !archivedRestore && !isSwarmWorker && !side && placeholder === idleLine && idle && !phone
       ? (session.suggestion ?? null)
       : null
 
@@ -3351,24 +3599,6 @@ function ComposerInner({
       stableRemoveBotHandoff,
     ],
   )
-  const trayStash = useMemo<ComposerTrayStashProps>(
-    () => ({
-      items: stash.items,
-      draft: stash.draft,
-      disabled: stash.disabled,
-      onRestore: stash.restoreEntry,
-      onRemove: stash.removeEntry,
-      onClearAll: stash.clearAll,
-    }),
-    [
-      stash.items,
-      stash.draft,
-      stash.disabled,
-      stash.restoreEntry,
-      stash.removeEntry,
-      stash.clearAll,
-    ],
-  )
   const otherWorktreeRunningCount = useSessionsStore((s) => {
     const wt = s.byId[sessionId]?.worktree
     if (!wt || !isUsableExistingWorktree(wt)) return 0
@@ -3451,7 +3681,6 @@ function ComposerInner({
           showComputer={trayShowComputer}
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
-          stash={inSide ? undefined : trayStash}
           onBeforeOpen={closeQueueFan}
           closeRef={closeTrayRef}
         />
@@ -3468,7 +3697,6 @@ function ComposerInner({
       trayShowComputer,
       trayShowBackground,
       swarmWorker,
-      trayStash,
       closeQueueFan,
       inSide,
     ],
@@ -3648,12 +3876,15 @@ function ComposerInner({
             <>
               <ComposerSlot box={box} />
               {!starting && (
-                <PromptStashTrigger
+                <PromptStashControl
+                  scopeKey={stash.scopeKey}
+                  items={stash.items}
                   draft={stash.draft}
-                  count={stash.items.length}
                   disabled={stash.disabled}
                   onStash={stash.stashCurrent}
-                  onToggleTray={stash.toggleTray}
+                  onRestore={stash.restoreEntry}
+                  onRemove={stash.removeEntry}
+                  onClearAll={stash.clearAll}
                 />
               )}
               {controls && (
@@ -3768,7 +3999,9 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-          originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
+          originFullAccess={
+            typeof mode?.value === 'string' && isFullAccessMode(mode.value, session.agentId)
+          }
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

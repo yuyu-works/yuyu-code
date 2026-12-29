@@ -86,7 +86,7 @@ function returnToSessionsView(): void {
   }
 }
 
-export default function InboxPage() {
+export default function InboxPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation('overview')
   const narrow = useNarrowWindow()
   const inForeground = useWindowForeground()
@@ -97,8 +97,11 @@ export default function InboxPage() {
   const heldUnreadSenderKey = useInboxUiStore((s) => s.heldUnreadSenderKey)
   const heldNewsSenderKey = useInboxUiStore((s) => s.heldNewsSenderKey)
   const seenCollapsed = useInboxUiStore((s) => s.seenCollapsed)
+  const undoBanner = useInboxUiStore((s) => s.undoBanner)
+  const optimisticCommitsCount = useInboxUiStore((s) => s.optimisticCommits.length)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
+  const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
   const botChatShown = useBotsStore((s) => s.chatShown)
   const replyInputRef = useRef<HTMLInputElement>(null)
   const hadSendersRef = useRef(false)
@@ -113,18 +116,21 @@ export default function InboxPage() {
   )
   const visualOrder = grouped.ordered
 
-  // When Inbox had messages and the last one is removed, return to Sessions automatically.
+  // When standalone Inbox had messages and the last one is removed, return to Sessions once any
+  // active 6-second Undo commit has settled so users never lose the Undo button.
+  // Inside the Overview/Inbox switcher (`embedded`), stay on the Inbox empty state.
   useEffect(() => {
     if (senders.length > 0) {
       hadSendersRef.current = true
       return
     }
-    if (hadSendersRef.current && loaded) {
+    if (undoBanner !== null || optimisticCommitsCount > 0) return
+    if (!embedded && hadSendersRef.current && loaded) {
       hadSendersRef.current = false
       selectSender(null, { narrowOpen: false, showAllClear: false })
       returnToSessionsView()
     }
-  }, [senders.length, loaded, selectSender])
+  }, [embedded, senders.length, loaded, undoBanner, optimisticCommitsCount, selectSender])
 
   const selectedSender = useMemo(() => {
     if (senders.length === 0) return null
@@ -133,9 +139,26 @@ export default function InboxPage() {
       const found = senders.find((s) => s.key === selectedSenderKey)
       if (found) return found
     }
-    if (narrow && !narrowOpened) return null
+    if (narrow) return null
     return visualOrder[0] ?? senders[0]!
-  }, [senders, allClearShown, selectedSenderKey, narrow, narrowOpened, visualOrder])
+  }, [senders, allClearShown, selectedSenderKey, narrow, visualOrder])
+
+  // Clear stale narrow drill-in state whenever the opened sender disappears so later arrivals
+  // stay on the list instead of auto-opening and marking themselves read without a click.
+  useEffect(() => {
+    if (!narrow || !narrowOpened) return
+    if (selectedSenderKey && senders.some((s) => s.key === selectedSenderKey)) return
+    selectSender(null, { narrowOpen: false, showAllClear: false })
+  }, [narrow, narrowOpened, selectedSenderKey, senders, selectSender])
+
+  // Report the currently visible reading-pane sender so Back on narrow windows stops suppressing
+  // toasts for that sender.
+  const visibleReadingSenderKey =
+    (!narrow || narrowOpened) && selectedSender ? selectedSender.key : null
+  useLayoutEffect(() => {
+    setReadingPaneState(true, visibleReadingSenderKey)
+    return () => setReadingPaneState(false, null)
+  }, [visibleReadingSenderKey, setReadingPaneState])
 
   // Clear manual-unread and news-hold state when leaving Inbox so returning opens cleanly.
   useEffect(
@@ -244,7 +267,7 @@ export default function InboxPage() {
     if (senders.length <= 1) {
       hadSendersRef.current = false
       selectSender(null, { narrowOpen: false, showAllClear: false })
-      returnToSessionsView()
+      if (!embedded) returnToSessionsView()
       return
     }
     if (narrow) {
@@ -258,24 +281,36 @@ export default function InboxPage() {
       holdInNews: fallback?.baseGroup === 'news',
       showAllClear: false,
     })
-  }, [senders.length, narrow, closeNarrowMessage, selectedSender, visualOrder, selectSender])
+  }, [
+    embedded,
+    senders.length,
+    narrow,
+    closeNarrowMessage,
+    selectedSender,
+    visualOrder,
+    selectSender,
+  ])
+
+  const regionAttr = embedded ? undefined : 'overview'
 
   // Narrow window list view: full-width grouped senders list + Request Bar + floating Undo bar.
   if (narrow && (!narrowOpened || !selectedSender)) {
     return (
-      <div className="k-ib-sheet" data-kettu-region="overview">
-        <TopBar className="k-ib-top">
-          <span className="k-ib-top__name">{t('inbox.title')}</span>
-        </TopBar>
+      <div className="k-ib-sheet" data-kettu-region={regionAttr}>
+        {!embedded && (
+          <TopBar className="k-ib-top">
+            <span className="k-ib-top__name">{t('inbox.title')}</span>
+          </TopBar>
+        )}
         {senders.length > 0 ? (
           <>
             <InboxSenderList variant="narrow" />
-            <RequestBar variant="narrow" />
+            {!embedded && <RequestBar variant="narrow" />}
           </>
         ) : (
           <>
             <InboxEmptyState />
-            <RequestBar variant="narrow" />
+            {!embedded && <RequestBar variant="narrow" />}
           </>
         )}
         <InboxUndoBannerBar floating />
@@ -288,8 +323,8 @@ export default function InboxPage() {
     const unreadNews = grouped.news.filter((s) => s.isUnread)
     const firstNews = unreadNews[0] ?? grouped.news[0] ?? null
     return (
-      <div className="k-ib-sheet" data-kettu-region="overview">
-        <TopBar className="k-ib-top">{null}</TopBar>
+      <div className="k-ib-sheet" data-kettu-region={regionAttr}>
+        {!embedded && <TopBar className="k-ib-top">{null}</TopBar>}
         <div className="k-ib-none" data-kettu-region="inbox-clear">
           <span className="k-ib-none__glyph" aria-hidden="true">
             <Icon icon={TickDouble02Icon} size={20} stroke={1.8} />
@@ -324,8 +359,8 @@ export default function InboxPage() {
   // Empty Inbox state.
   if (!selectedSender) {
     return (
-      <div className="k-ib-sheet" data-kettu-region="overview">
-        <TopBar className="k-ib-top">{null}</TopBar>
+      <div className="k-ib-sheet" data-kettu-region={regionAttr}>
+        {!embedded && <TopBar className="k-ib-top">{null}</TopBar>}
         <InboxEmptyState />
       </div>
     )
@@ -356,14 +391,14 @@ export default function InboxPage() {
         />
       )
       return (
-        <div className="k-ib-sheet" data-kettu-region="overview">
+        <div className="k-ib-sheet" data-kettu-region={regionAttr}>
           <SessionView key={shownSessionId} sessionId={shownSessionId} header={botHeader} />
           {narrow && <InboxUndoBannerBar floating />}
         </div>
       )
     }
     return (
-      <div className="k-ib-sheet" data-kettu-region="overview">
+      <div className="k-ib-sheet" data-kettu-region={regionAttr}>
         <PartBoundary>
           <BotWorkbench key={bot.id} botId={bot.id} />
         </PartBoundary>
@@ -374,7 +409,7 @@ export default function InboxPage() {
 
   // Standard message reading view (session, routine, or workflow task).
   return (
-    <div className="k-ib-sheet" data-kettu-region="overview">
+    <div className="k-ib-sheet" data-kettu-region={regionAttr}>
       <InboxMessageView
         sender={selectedSender}
         narrow={narrow}

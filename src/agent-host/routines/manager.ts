@@ -125,6 +125,7 @@ import {
   savedTurnRunEnd,
   settleWaitingRoutineRun,
   type SavedRoutineTurn,
+  type SettledWaitingOutcome,
 } from './subsessions'
 import {
   armRunLimit,
@@ -242,6 +243,8 @@ export interface RoutineBotBridge {
   notifyRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void>
   /** Whether the Bot routine run still has open `report: true` child work. */
   hasOpenChildWork?(botId: string, runId: string): boolean
+  /** Outcome derived from the Bot routine parent ledger or settled child work. */
+  settledChildWorkOutcome?(botId: string, runId: string): SettledWaitingOutcome | null
   /** Sends all of a run's result to the chat the owner picked; resolves with what became of it. */
   deliverResult?(
     routine: Routine & { deliverTo: RoutineDelivery },
@@ -1880,7 +1883,12 @@ export class RoutinesManager {
       intent: live.intent,
       sessionIdleOrGone: isSessionIdleOrGone(this.deps.sessions, sessionId),
       sessionArchived: summary?.archivedAt != null,
+      sessionStatus: summary?.status ?? null,
       hasOpenChildWork: this.hasOpenRoutineChildren(routine, live, sessionId),
+      childOutcome:
+        routine?.botId != null
+          ? (this.deps.bots?.settledChildWorkOutcome?.(routine.botId, live.run.id) ?? null)
+          : null,
       lastTurn: live.lastTurn,
     })
     if (settled) this.finish(live, settled.status, settled.end)

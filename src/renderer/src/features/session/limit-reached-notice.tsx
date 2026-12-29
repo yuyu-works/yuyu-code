@@ -31,7 +31,18 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { resetTime } from '@renderer/lib/format'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { errorMessage, host } from '@renderer/lib/host'
+=======
+import { errorMessage, host } from '@renderer/lib/host'
+import {
+  dispatchCancelContinue,
+  dispatchPlanContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
@@ -403,8 +414,17 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const handleCancelContinue = () => {
     if (pageIsKept(sessionId) || togglingContinue || retryingBackup) return
     setTogglingContinue(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((e: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            e,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setTogglingContinue(false))
   }
 
@@ -412,8 +432,8 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     if (!canPlan) return
     if (pageIsKept(sessionId) || togglingContinue || retryingBackup) return
     setTogglingContinue(true)
-    host('sessions.planContinue', { sessionId })
-      .catch((e: unknown) => toast(errorMessage(e)))
+    dispatchPlanContinue(sessionId)
+      .catch((e: unknown) => toast(remoteSessionActionError('sessions.planContinue', sessionId, e)))
       .finally(() => setTogglingContinue(false))
   }
 

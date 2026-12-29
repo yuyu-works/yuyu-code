@@ -67,6 +67,7 @@ function refreshVisibleDomTerminals(): void {
   }
 }
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 // Window commands can disable WebGL before the first terminal loads this module.
 if (sharedWebglPolicy.isDisabledForSession()) setWebglAvailable(false)
 sharedWebglPolicy.onDisabled((reason) => {
@@ -75,6 +76,27 @@ sharedWebglPolicy.onDisabled((reason) => {
     releaseWebgl(instance, { skipLoseContext: true })
   }
   if (reason === 'gpu-process-crashed') refreshVisibleDomTerminals()
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+/**
+ * Disables WebGL for all terminals for the rest of this renderer session and cleanly falls back
+ * any active WebGL terminals to xterm's DOM renderer (#13187).
+ */
+export function disableTerminalWebgl(reason = 'webgl-fallback'): void {
+  sharedWebglPolicy.disableForSession(reason)
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+  refreshVisibleDomTerminals()
+}
+
+sharedWebglPolicy.onDisabled(() => {
+  setWebglAvailable(false)
+  for (const instance of [...webglPool]) {
+    releaseWebgl(instance, { skipLoseContext: true })
+  }
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 })
 
 /** 允许同时驻留内存的隐藏（离屏）xterm.js 实例上限，超出时按 LRU 释放并取消宿主数据订阅。 */
@@ -710,7 +732,14 @@ async function loadWebgl(instance: Instance): Promise<void> {
     const addon = new m.WebglAddon()
     // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer. Repeated
     // context losses (or a GPU process crash) permanently latch DOM fallback for this session so
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // terminals never keep triggering consecutive GPU crashes.
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    // On a lost context, xterm.js falls back to its DOM renderer and keeps the buffer; the next
+    // time the terminal shows, it tries WebGL again.
+=======
+    // terminals never keep triggering consecutive GPU crashes (#13187).
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     addon.onContextLoss(() => {
       try {
         addon.dispose()

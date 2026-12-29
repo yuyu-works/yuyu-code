@@ -19,10 +19,22 @@ import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { limitPhrase, resetTime } from '@renderer/lib/format'
+import { errorMessage, host } from '@renderer/lib/host'
+=======
+import { limitPhrase, resetTime } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
+import {
+  dispatchCancelContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { openProvidersSettings } from '@renderer/stores/agent-providers'
@@ -256,8 +268,17 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const stop = (): void => {
     if (pageIsKept(sessionId)) return
     setStopping(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((error: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            error,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setStopping(false))
   }
   return (

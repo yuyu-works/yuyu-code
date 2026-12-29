@@ -61,7 +61,14 @@
     "hostOffline": "The host is not connected. Try again once it is back.",
     "hostUnknown": "Could not determine which computer this session belongs to.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     "sendUnsure": "Yuyu Code got no answer in time and cannot tell yet whether the message arrived.",
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    "sendUnsure": "Kettu got no answer in time and cannot tell yet whether the message arrived.",
+=======
+    "hostTooOld": "That computer is running an older version of Kettu that does not support this action yet. Update Kettu on that computer and try again.",
+    "sendUnsure": "Kettu got no answer in time and cannot tell yet whether the message arrived.",
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
     "windowRevoked": "This window lost access to Kettu and needs to reload. Background tasks are not affected.",
     "windowRevokedTitle": "This window lost access to Kettu",

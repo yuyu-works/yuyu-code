@@ -37,7 +37,12 @@ import {
   type IslandHostMethod,
 } from './host-feed'
 import {
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   DENY_DURING_REFRESH,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  DISPLAY_FEATURE,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   ISLAND_PROTOCOL,
   islandLine,
   LineReader,
@@ -123,8 +128,14 @@ export interface IslandLog {
 }
 
 export interface IslandBridgeDeps {
-  /** The switch in Settings › Notifications. */
+  /** The switch in Settings › Notifications (macOS notch-island helper). */
   enabled(): boolean
+  /**
+   * Whether the cross-platform sanitized JSON snapshot (`state/island-snapshot.json`) is enabled.
+   * Defaults to `true` whenever `snapshot` is provided so Windows and Linux export snapshots
+   * without enabling or spawning the macOS helper.
+   */
+  snapshotEnabled?: () => boolean
   /** Whether a kind's notification switch is on, which governs the island's pops too. */
   allowed(kind: HostAttention['kind'] | 'update'): boolean
   windowFocused(): boolean
@@ -318,9 +329,13 @@ export class IslandBridge {
   private colorMode: ColorMode
   private reduceMotion: ReduceMotion
   private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
+  private helloStyle: IslandStyle | null = null
+  private helloDisplay: IslandDisplay | null = null
   private style: IslandStyle
   private allowApprovals: boolean
   private display: IslandDisplay
+  private supportsDisplay = false
+  private lastWindowDisplayId: number | null = null
   private limitView: LimitView
   private quitting = false
   private snapshotWritten = false
@@ -359,10 +374,19 @@ export class IslandBridge {
    */
   shows(message: HostAttention): boolean {
     return (
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       message.kind !== 'subscription-expiry' &&
       this.showing() &&
       !('taskId' in message) &&
       !attentionReminder(message)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    return this.showing() && !('taskId' in message) && !attentionReminder(message)
+=======
+      this.showing() &&
+      !('taskId' in message) &&
+      !attentionReminder(message) &&
+      !(message.kind === 'turn-ended' && Boolean(message.inboxItemId))
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     )
   }
 
@@ -384,7 +408,7 @@ export class IslandBridge {
   firstWindowShown(): void {
     this.windowShown = true
     this.apply()
-    if (this.snapshot && this.deps.enabled() && !this.quitting) {
+    if (this.snapshotActive()) {
       this.ensureHostsConnected()
       this.publishSnapshot()
     }
@@ -412,7 +436,7 @@ export class IslandBridge {
     const display = this.deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
     if (!sameIslandDisplay(display, this.display)) {
       this.display = display
-      if (this.phase === 'running') this.send({ type: 'display', display })
+      if (this.phase === 'running' && this.supportsDisplay) this.send({ type: 'display', display })
     }
     if (locale !== this.locale) {
       this.locale = locale
@@ -426,9 +450,14 @@ export class IslandBridge {
       this.changed()
     }
     this.appearanceChanged()
-    if (this.snapshot && this.windowShown && this.deps.enabled() && !this.quitting) {
+    if (this.windowShown && this.snapshotActive()) {
       this.ensureHostsConnected()
       this.publishSnapshot()
+    } else if (!this.snapshotActive()) {
+      this.snapshot?.cancel()
+      if ((this.phase === 'off' || this.phase === 'failed') && !this.trackingHosts()) {
+        this.disconnect()
+      }
     }
   }
 
@@ -443,8 +472,9 @@ export class IslandBridge {
 
   /** Notifies the helper when Kettu's focused main window moves onto another display. */
   windowDisplayChanged(displayId: number): void {
-    if (this.phase !== 'running') return
     if (!Number.isSafeInteger(displayId) || displayId <= 0) return
+    this.lastWindowDisplayId = displayId
+    if (this.phase !== 'running' || !this.supportsDisplay) return
     this.send({ type: 'windowDisplay', displayId })
   }
 
@@ -460,8 +490,12 @@ export class IslandBridge {
   /** This computer's agent host is ready, at launch or after a restart. */
   localHostReady(): void {
     if (this.quitting || this.local) return
-    if (!this.deps.enabled()) return
-    if (!this.snapshot && (this.phase === 'off' || this.phase === 'failed')) return
+    if (
+      !this.trackingHosts() &&
+      !(this.deps.enabled() && this.phase !== 'off' && this.phase !== 'failed')
+    ) {
+      return
+    }
     this.connectLocal()
   }
 
@@ -541,6 +575,7 @@ export class IslandBridge {
     if (!this.deps.allowed(message.kind)) return
     if (message.kind !== 'plan-limit' && 'taskId' in message) return
     if (attentionReminder(message)) return
+    if (message.kind === 'turn-ended' && Boolean(message.inboxItemId)) return
     const front = 'front' in message ? message.front : undefined
     if (this.deps.windowFocused() && front?.any) return
     // Flush deferred collapsed diffs or queued 50ms batches before emitting a pop so the helper's
@@ -761,6 +796,8 @@ export class IslandBridge {
       helper.kill()
     }, READY_WAIT_MS)
     this.helloAppearance = { colorMode: this.colorMode, reduceMotion: this.reduceMotion }
+    this.helloStyle = this.style
+    this.helloDisplay = this.display
     this.send({
       type: 'hello',
       features: [DENY_DURING_REFRESH],
@@ -929,6 +966,7 @@ export class IslandBridge {
       }
       this.deps.log.info(`The island ${message.version} is ready`)
       this.wholeText = message.features?.includes(WHOLE_TEXT_FEATURE) ?? false
+      this.supportsDisplay = message.features?.includes(DISPLAY_FEATURE) ?? false
       this.setPhase('running')
       if (
         this.helloAppearance &&
@@ -941,7 +979,22 @@ export class IslandBridge {
           reduceMotion: this.reduceMotion,
         })
       }
+      if (this.helloStyle !== null && this.helloStyle !== this.style) {
+        this.send({ type: 'style', style: this.style })
+      }
+      if (
+        this.supportsDisplay &&
+        this.helloDisplay !== null &&
+        !sameIslandDisplay(this.helloDisplay, this.display)
+      ) {
+        this.send({ type: 'display', display: this.display })
+      }
+      if (this.supportsDisplay && this.lastWindowDisplayId !== null) {
+        this.send({ type: 'windowDisplay', displayId: this.lastWindowDisplayId })
+      }
       this.helloAppearance = null
+      this.helloStyle = null
+      this.helloDisplay = null
       this.ensureHostsConnected()
       this.sendView()
       this.publishSnapshot()
@@ -1244,9 +1297,16 @@ export class IslandBridge {
     })
   }
 
+  private snapshotActive(): boolean {
+    return this.snapshot !== null && !this.quitting && (this.deps.snapshotEnabled?.() ?? true)
+  }
+
   private trackingHosts(): boolean {
-    if (this.quitting || !this.deps.enabled()) return false
-    return this.phase === 'running' || (this.windowShown && this.snapshot !== null)
+    if (this.quitting) return false
+    return (
+      (this.deps.enabled() && this.phase === 'running') ||
+      (this.windowShown && this.snapshotActive())
+    )
   }
 
   private syncRemoteHosts(): void {
@@ -1276,9 +1336,12 @@ export class IslandBridge {
     this.popActions.clear()
     this.sent = EMPTY_BUILT
     this.wholeText = false
+    this.supportsDisplay = false
     this.expanded = false
     this.dirtyWhileCollapsed = false
     this.helloAppearance = null
+    this.helloStyle = null
+    this.helloDisplay = null
     this.clearStuckSyncTimer()
   }
 
@@ -1345,9 +1408,9 @@ export class IslandBridge {
   }
 
   private publishSnapshot(): void {
-    if (!this.snapshot || this.quitting || !this.deps.enabled()) return
+    if (!this.windowShown || !this.snapshotActive()) return
     this.snapshotWritten = true
-    this.snapshot.schedule(this.buildCurrentSnapshot)
+    this.snapshot!.schedule(this.buildCurrentSnapshot)
   }
 
   private buildOfflineSnapshot(): IslandSnapshot {

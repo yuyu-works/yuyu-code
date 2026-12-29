@@ -12,7 +12,11 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { I18nextProvider, useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { isAgentId } from '@shared/agents'
-import type { ComputerOverlayApi, ComputerOverlayState } from '@shared/computer-overlay'
+import type {
+  ComputerOverlayAction,
+  ComputerOverlayApi,
+  ComputerOverlayState,
+} from '@shared/computer-overlay'
 import { stopShortcutText } from '@shared/computer-use'
 import type { RemoteDesktopIndicatorState } from '@shared/remote-desktop'
 import { overlayI18n } from '@renderer/components/control/overlay-i18n'
@@ -27,6 +31,38 @@ const AUTO_TUCK_MS = 3500
 const LEAVE_TUCK_MS = 600
 const MANUAL_TUCK_GUARD_MS = 250
 const DRAG_THRESHOLD_PX = 3
+/** Window during which a click following primary pointerdown on the same action is deduplicated. */
+const POINTER_CLICK_DEDUP_MS = 450
+
+/**
+ * Fires overlay button actions immediately on primary pointerdown (so Windows non-focusable
+ * WS_EX_NOACTIVATE overlay windows do not drop clicks) while preserving keyboard activation via
+ * onClick without double-firing.
+ */
+function useImmediateOverlayAction(api: ComputerOverlayApi) {
+  const lastPointerRef = useRef<{ action: ComputerOverlayAction; at: number } | null>(null)
+  return useCallback(
+    (action: ComputerOverlayAction) => ({
+      onPointerDown: (e: PointerEvent<HTMLButtonElement>) => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        e.stopPropagation()
+        lastPointerRef.current = { action, at: Date.now() }
+        api.act(action)
+      },
+      onClick: (e: MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation()
+        const last = lastPointerRef.current
+        if (last && last.action === action && Date.now() - last.at < POINTER_CLICK_DEDUP_MS) {
+          lastPointerRef.current = null
+          return
+        }
+        api.act(action)
+      },
+    }),
+    [api],
+  )
+}
 
 interface DragState {
   pointerId: number
@@ -86,6 +122,7 @@ function RemoteDesktopFloatingLabel({
 }) {
   const { t } = useTranslation(['control'])
   const box = useRef<HTMLDivElement>(null)
+  const actionHandlers = useImmediateOverlayAction(api)
 
   const triggerKey = `${rd.mode}|${rd.deviceId ?? ''}|${rd.deviceName}|${rd.covered ?? false}|${rd.reveal ?? 0}|${rd.lockFailed ?? false}`
   const [prevTriggerKey, setPrevTriggerKey] = useState(triggerKey)
@@ -342,6 +379,7 @@ function RemoteDesktopFloatingLabel({
             </span>
             {isControl ? (
               <>
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
                 {!rd.covered && (
                   <button
                     type="button"
@@ -351,10 +389,27 @@ function RemoteDesktopFloatingLabel({
                     {t('actions.readOnly')}
                   </button>
                 )}
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+                <button
+                  type="button"
+                  className="kco-float__btn"
+                  onClick={() => api.act('rd-read-only')}
+                >
+                  {t('actions.readOnly')}
+                </button>
+=======
+                <button
+                  type="button"
+                  className="kco-float__btn"
+                  {...actionHandlers('rd-read-only')}
+                >
+                  {t('actions.readOnly')}
+                </button>
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
                 <button
                   type="button"
                   className="kco-float__btn kco-float__btn--quiet"
-                  onClick={() => api.act('rd-disconnect')}
+                  {...actionHandlers('rd-disconnect')}
                 >
                   <Glyph icon={StopCircleIcon} />
                   {t('actions.disconnect')}
@@ -365,7 +420,7 @@ function RemoteDesktopFloatingLabel({
               <button
                 type="button"
                 className="kco-float__btn kco-float__btn--danger"
-                onClick={() => api.act('rd-disconnect')}
+                {...actionHandlers('rd-disconnect')}
               >
                 <Glyph icon={StopCircleIcon} />
                 {t(rd.lockFailed ? 'actions.removePrivacy' : 'actions.disconnect')}
@@ -401,6 +456,7 @@ function ComputerUseFloatingLabel({
 }) {
   const { t } = useTranslation(['control', 'session'])
   const box = useRef<HTMLDivElement>(null)
+  const actionHandlers = useImmediateOverlayAction(api)
 
   // The window takes the label's size, with room for its shadow.
   useLayoutEffect(() => {
@@ -463,7 +519,7 @@ function ComputerUseFloatingLabel({
               <button
                 type="button"
                 className="kco-float__btn kco-float__btn--solid"
-                onClick={() => api.act('hand-back')}
+                {...actionHandlers('hand-back')}
               >
                 {t('actions.handBack')}
               </button>
@@ -507,14 +563,14 @@ function ComputerUseFloatingLabel({
                   />
                 )}
               </span>
-              <button type="button" className="kco-float__btn" onClick={() => api.act('take-over')}>
+              <button type="button" className="kco-float__btn" {...actionHandlers('take-over')}>
                 {t('actions.takeOver')}
               </button>
               <button
                 type="button"
                 className="kco-float__btn kco-float__btn--quiet"
                 title={t('session:computerBar.stopLabel')}
-                onClick={() => api.act('stop')}
+                {...actionHandlers('stop')}
               >
                 <Glyph icon={StopCircleIcon} />
                 {t('actions.stop')}

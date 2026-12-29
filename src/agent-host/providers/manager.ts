@@ -58,9 +58,20 @@ import {
 import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
 import { managedProviderKey, validateBaseUrl, validateModelId, validateSecretToken } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { managedProviderKey, validateModelId } from './backup'
+=======
+import {
+  managedProviderKey,
+  resolveManagedModelBinding,
+  stripManagedProviderPrefix,
+  validateModelId,
+} from './backup'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { codexWindow, resolveBindingContextWindow } from './binding-window'
 import { listedModelId } from './disguised-ids'
 import { geminiProviderHome } from './gemini-home'
@@ -407,6 +418,21 @@ export class AgentProviderManager {
       }
     }
     return null
+  }
+
+  /** Resolves a synthetic `kettu_<slug>/<model>` identifier to its bound provider and bare model. */
+  resolveManagedModelKeySync(
+    agentId: AgentId,
+    rawModel: string,
+  ): { providerId: string; model: string } | null {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    return resolveManagedModelBinding({
+      harnessId,
+      rawModel,
+      bindings: this.getConfig(agentId).bindings,
+      getProviderSync: this.port.getProviderSync?.bind(this.port),
+    })
   }
 
   /**
@@ -1723,7 +1749,11 @@ export class AgentProviderManager {
       providerId: params.providerId,
       mainModel: params.model,
     }
+    const normalizedParamModel = params.model
+      ? stripManagedProviderPrefix(params.providerId, params.model)
+      : ''
     const resolvedModel =
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       params.model || binding.mainModel || defaultProviderModel(harnessId, provider.models)
     const routeNow = (current: ModelProvider) =>
       resolveRequiredProviderRoute(harnessId, current, binding, routedModel(current, resolvedModel))
@@ -1753,6 +1783,23 @@ export class AgentProviderManager {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
     const access = providerAccess(provider, protocol, apiKey)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+      params.model ||
+      binding.mainModel ||
+      provider.models.find((m) => m.enabled)?.id ||
+      provider.models[0]?.id ||
+      ''
+    const modelMeta = routeModelOf(provider, resolvedModel)
+    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
+=======
+      normalizedParamModel ||
+      binding.mainModel ||
+      provider.models.find((m) => m.enabled)?.id ||
+      provider.models[0]?.id ||
+      ''
+    const modelMeta = routeModelOf(provider, resolvedModel)
+    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
     const piUserCompat =
       harnessId === 'pi'

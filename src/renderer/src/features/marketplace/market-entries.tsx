@@ -504,11 +504,31 @@ function WorkflowCard({ entry, view }: { entry: WireWorkflowEntry; view: EntryVi
   const name = workflowName(entry, i18n.language)
   const kindLabel = useKindLabel('workflow', view)
   const steps = entry.workflow ? localSteps(entry.workflow, i18n.language) : []
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   const maker: Maker = workflowMaker(entry) ?? {
     name: t('workflow.by.you'),
     page: null,
     shape: 'person',
   }
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  const maker: Maker = kettuPublisher(entry)
+    ? KETTU_MAKER
+    : {
+        name: entry.origin?.kind === 'community' ? entry.origin.handle : t('workflow.by.you'),
+        page: null,
+        shape: 'person',
+      }
+=======
+  const maker: Maker = kettuPublisher(entry)
+    ? KETTU_MAKER
+    : entry.origin?.kind === 'community'
+      ? listingMaker({ handle: entry.origin.handle, official: entry.origin.official === true })
+      : {
+          name: t('workflow.by.you'),
+          page: null,
+          shape: 'person',
+        }
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   return (
     <MarketCard
       {...view}

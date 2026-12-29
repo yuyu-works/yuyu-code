@@ -51,7 +51,13 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import type { AgentInboxCardRef, AgentInboxKind } from '@shared/agent-inbox'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import type { AgentInboxKind } from '@shared/agent-inbox'
+=======
+import type { AgentInboxFinished, AgentInboxItem, AgentInboxKind } from '@shared/agent-inbox'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -262,6 +268,8 @@ export interface SessionEvents {
       soundScenario?: NotificationSoundScenario
       /** What the title and body are made of, for a device that writes them itself. */
       parts?: AttentionParts
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
     },
   ): void
   /** Away-only plan-limit notification scoped to one session (wait, stop, or resume). */
@@ -913,13 +921,23 @@ export interface SessionManagerDeps {
   }
   /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
   agentInbox?: {
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     /** Overview also reports unattended runs that do not post to Inbox on their own. */
     isUnattendedInboxSession?(record: SessionRecord): boolean
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+    get?(id: string): AgentInboxItem | null
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    updateAutoArchiveSummaryMeta?(
+      id: string,
+      meta: { finished?: AgentInboxFinished; sessionArchived?: boolean },
+    ): void
+    setSessionArchived?(sessionIds: readonly string[], archived: boolean): void
     resolveOpenFailuresForScope?(
       scope: { routineId?: string; botId?: string; projectPath?: string },
       options?: {

@@ -20,6 +20,7 @@ import {
 } from './bot-channel-roles'
 import type { BotPendingResume, BotRepeatable } from './bot-resume'
 import type { BotDelivery, BotDeliveryGoesOn } from './bot-delivery'
+import type { AutoArchiveSummaryPayload } from './session-auto-archive'
 import type { BotHandoffAsk } from './bot-handoff-ask'
 import { cleanBotLabel } from './bot-prompts'
 import type {
@@ -3563,8 +3564,19 @@ export type BotRemoteCall =
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
     } & BotRepeatable)
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** `ifUnused`: nobody asked for it, so the session stays while it is still used over there. */
   | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  | { kind: 'archive_session'; hostId: string; sessionId: string }
+=======
+  | {
+      kind: 'archive_session'
+      hostId: string
+      sessionId: string
+      summary?: AutoArchiveSummaryPayload
+    }
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }

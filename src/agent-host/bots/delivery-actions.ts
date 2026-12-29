@@ -11,10 +11,20 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import {
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   botDeliveryInto,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  botDeliveryCanAct,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   botDeliveryMerged,
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   botDeliveryWaits,
   isBotDeliveryPendingDecision,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  botDeliveryWaits,
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   type BotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -50,6 +60,7 @@ import {
   DELIVERY_CLEANUP_MAX_RETRIES,
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
+import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
 import { plannedLimitContinueAt } from './work-state'
 
 /** What it needs of the Bot manager. */
@@ -241,7 +252,9 @@ export class DeliveryActions {
     delivery: BotDelivery,
     action: BotDeliveryAction,
   ): void {
-    const reworked = delivery.passedAt !== undefined || delivery.triaging === true
+    const reworked =
+      (delivery.passedAt !== undefined && delivery.passedInChat !== true) ||
+      delivery.triaging === true
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
@@ -328,7 +341,7 @@ export class DeliveryActions {
       }
       const choosing = action === 'push_pr' || action === 'merge'
       if (choosing) this.assertDecides(bot, request, delivery, action)
-      if (choosing && !botDeliveryWaits(delivery)) {
+      if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
       if (action === 'merge' && request.worktree && request.sessionId) {
@@ -979,16 +992,22 @@ export class DeliveryActions {
     if (!this.canAutoArchiveFinishedWork(request)) return false
     const sessionId = request.sessionId!
     const targetHostId = request.targetHostId
+    const summary = buildBotWorkAutoArchiveSummary(request)
     this.host.autoArchivingWork.add(request.id)
     try {
       if (targetHostId === null) {
-        await this.host.deps.sessions.archiveSession(sessionId)
+        await this.host.deps.sessions.archiveSession(sessionId, { summary })
       } else {
         const res = await this.host.callRemote({
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
           ...(late ? { ifUnused: true as const } : {}),
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+          summary,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         })
         if (!res.ok) {
           this.host.deps.log(

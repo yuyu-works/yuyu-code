@@ -2840,6 +2840,7 @@ describe('a synced provider with a key here (#9003, #9080)', () => {
   })
 })
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 describe('what a listing found and what a user edited, in config sync', () => {
   const chat = 'https://relay.example.com/v1'
   const model = (id: string, extra: Partial<ProviderModel> = {}): ProviderModel => ({
@@ -2858,7 +2859,49 @@ describe('what a listing found and what a user edited, in config sync', () => {
       now,
       fetch: async () => Response.json({ data: listed }),
       saveSecretKey: async () => {},
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+describe('bundled 49-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 49-entry catalog across all five groups including partner and local loopback presets', () => {
+    const manifest = loadBundledProviderManifest()
+    expect(manifest.presets.length).toBe(49)
+    const packycode = manifest.presets.find((p) => p.id === 'packycode')
+    expect(packycode?.category).toBe('partner')
+    expect(packycode?.iconSvg).toBeTruthy()
+    expect(packycode?.balance).toEqual({ reader: 'new-api' })
+    expect(packycode?.keyUrl).toBe('https://www.kettu.sh/go/packycode/app-provider')
+    expect(packycode?.endpoints).toEqual({
+      anthropic: 'https://cf.api.fan',
+      chat: 'https://cf.api.fan/v1',
+      responses: 'https://cf.api.fan/v1',
+      gemini: 'https://cf.api.fan/v1beta',
+=======
+describe('bundled 51-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 51-entry catalog across all five groups including partner and local loopback presets', () => {
+    const manifest = loadBundledProviderManifest()
+    expect(manifest.presets.length).toBe(51)
+    expect(manifest.presets.filter((p) => p.category === 'partner').map((p) => p.id)).toEqual([
+      'packycode',
+      'modelgo',
+      'yuyu',
+      'infistar',
+      'hrouter',
+      'apophiscode',
+      'codecat',
+      'nexa-api',
+    ])
+    const packycode = manifest.presets.find((p) => p.id === 'packycode')
+    expect(packycode?.category).toBe('partner')
+    expect(packycode?.iconSvg).toBeTruthy()
+    expect(packycode?.balance).toEqual({ reader: 'new-api' })
+    expect(packycode?.keyUrl).toBe('https://www.kettu.sh/go/packycode/app-provider')
+    expect(packycode?.endpoints).toEqual({
+      anthropic: 'https://cf.api.fan',
+      chat: 'https://cf.api.fan/v1',
+      responses: 'https://cf.api.fan/v1',
+      gemini: 'https://cf.api.fan/v1beta',
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     })
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     await library.load()
     return library
   }
@@ -2921,6 +2964,43 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
   it('loads the bundled 44-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
     expect(manifest.presets.length).toBe(44)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    expect(packycode?.routes?.map((r) => r.endpoints.anthropic)).toEqual([
+      'https://cf.api.fan',
+      'https://slb-v1.api.fan',
+      'https://www.packyapi.ai',
+    ])
+    expect(packycode?.banner).toMatchObject({ zhOffer: '最高省 80%', facts: [{}, {}] })
+    expect(manifest.presets.filter((p) => p.banner).map((p) => p.id)).toEqual(['packycode'])
+=======
+    expect(packycode?.routes?.map((r) => r.endpoints.anthropic)).toEqual([
+      'https://cf.api.fan',
+      'https://slb-v1.api.fan',
+      'https://www.packyapi.ai',
+    ])
+    expect(packycode?.banner).toMatchObject({ zhOffer: '最高省 80%', facts: [{}, {}] })
+    expect(manifest.presets.filter((p) => p.banner).map((p) => p.id)).toEqual(['packycode'])
+    const modelgo = manifest.presets.find((p) => p.id === 'modelgo')
+    expect(modelgo?.category).toBe('partner')
+    expect(modelgo?.badge).toBe('Up to $25')
+    expect(modelgo?.zhBadge).toBe('首充赠 $25')
+    expect(modelgo?.currency).toBe('USD')
+    expect(modelgo?.keyUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.dashboardUrl).toBe('https://www.kettu.sh/go/modelgo/app-provider')
+    expect(modelgo?.endpoints).toEqual({
+      anthropic: 'https://api.modelgo.ai',
+      chat: 'https://api.modelgo.ai/v1',
+      responses: 'https://api.modelgo.ai/v1',
+      gemini: 'https://api.modelgo.ai/v1beta',
+    })
+    expect(modelgo?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5.5',
+      'claude-sonnet-5.5',
+      'gemini-3.7-flash',
+      'deepseek-flash',
+    ])
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })
@@ -2936,9 +3016,184 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
       { id: 'cn', chat: 'https://www.anzhiyu.com/v1' },
       { id: 'cf', chat: 'https://cf.anzhiyu.com/v1' },
     ])
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // Only the yuyu partner preset ships here. Infistar belongs to upstream.
     const partners = manifest.presets.filter((p) => p.category === 'partner')
     expect(partners.map((p) => p.id)).toEqual(['yuyu'])
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    const infistar = manifest.presets.find((p) => p.id === 'infistar')
+    expect(infistar?.category).toBe('partner')
+    expect(infistar?.badge).toBe('¥5 credit')
+    expect(infistar?.zhBadge).toBe('送 ¥5')
+    expect(infistar?.balance).toEqual({ reader: 'new-api' })
+    expect(infistar?.keyUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.dashboardUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.endpoints).toEqual({
+      anthropic: 'https://infistar.cc',
+      chat: 'https://infistar.cc/v1',
+      responses: 'https://infistar.cc/v1',
+      gemini: 'https://infistar.cc/v1beta',
+    })
+    expect(infistar?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'cn', chat: 'https://infistar.cc/v1' },
+      { id: 'global', chat: 'https://infistar.ai/v1' },
+    ])
+    const hrouter = manifest.presets.find((p) => p.id === 'hrouter')
+    expect(hrouter?.category).toBe('partner')
+    expect(hrouter?.badge).toBe('Invoices')
+    expect(hrouter?.zhBadge).toBe('可开票')
+    expect(hrouter?.currency).toBe('CNY')
+    expect(hrouter?.balance).toEqual({ reader: 'sub2api' })
+    expect(hrouter?.keyUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.dashboardUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.endpoints).toEqual({
+      anthropic: 'https://hrouter.net',
+      chat: 'https://hrouter.net/v1',
+      responses: 'https://hrouter.net/v1',
+      gemini: 'https://hrouter.net/v1beta',
+    })
+    const apophiscode = manifest.presets.find((p) => p.id === 'apophiscode')
+    expect(apophiscode?.category).toBe('partner')
+    expect(apophiscode?.badge).toBe('Free for OSS')
+    expect(apophiscode?.zhBadge).toBe('开源项目领Token')
+    expect(apophiscode?.currency).toBe('USD')
+    expect(apophiscode?.balance).toEqual({ reader: 'new-api' })
+    expect(apophiscode?.keyUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.dashboardUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.endpoints).toEqual({
+      anthropic: 'https://www.apophiscode.com',
+      chat: 'https://www.apophiscode.com/v1',
+      responses: 'https://www.apophiscode.com/v1',
+      gemini: 'https://www.apophiscode.com/v1beta',
+    })
+    expect(apophiscode?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'default', chat: 'https://www.apophiscode.com/v1' },
+      { id: 'asia', chat: 'https://speed.apophiscode.com/v1' },
+      { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
+    ])
+    const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.category).toBe('partner')
+    expect(codecat?.badge).toBe('Up to ¥6 Free')
+    expect(codecat?.zhBadge).toBe('最高送 ¥6')
+    expect(codecat?.currency).toBe('CNY')
+    expect(codecat?.balance).toEqual({ reader: 'sub2api' })
+    expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.endpoints).toEqual({
+      anthropic: 'https://api.catgw.com',
+      chat: 'https://api.catgw.com/v1',
+      responses: 'https://api.catgw.com/v1',
+      gemini: 'https://api.catgw.com/v1beta',
+    })
+    expect(codecat?.endpointHint).toBe(
+      'Codecat’s official API domain, separate from the main website for improved reliability.',
+    )
+    expect(codecat?.zhEndpointHint).toBe(
+      '这是 Codecat 官方专用 API 域名，与官网域名分离，降低同时受不可抗力影响的风险。',
+    )
+    expect(codecat?.models.map((m) => m.id)).toEqual([
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'gpt-6.2-sol',
+      'gpt-6.3-astra',
+      'gemini-4-carbon',
+    ])
+=======
+    const infistar = manifest.presets.find((p) => p.id === 'infistar')
+    expect(infistar?.category).toBe('partner')
+    expect(infistar?.badge).toBe('¥5 credit')
+    expect(infistar?.zhBadge).toBe('送 ¥5')
+    expect(infistar?.balance).toEqual({ reader: 'new-api' })
+    expect(infistar?.keyUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.dashboardUrl).toBe('https://www.kettu.sh/go/infistar/app-provider')
+    expect(infistar?.endpoints).toEqual({
+      anthropic: 'https://infistar.cc',
+      chat: 'https://infistar.cc/v1',
+      responses: 'https://infistar.cc/v1',
+      gemini: 'https://infistar.cc/v1beta',
+    })
+    expect(infistar?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'cn', chat: 'https://infistar.cc/v1' },
+      { id: 'global', chat: 'https://infistar.ai/v1' },
+    ])
+    const hrouter = manifest.presets.find((p) => p.id === 'hrouter')
+    expect(hrouter?.category).toBe('partner')
+    expect(hrouter?.badge).toBe('Invoices')
+    expect(hrouter?.zhBadge).toBe('可开票')
+    expect(hrouter?.currency).toBe('CNY')
+    expect(hrouter?.balance).toEqual({ reader: 'sub2api' })
+    expect(hrouter?.keyUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.dashboardUrl).toBe('https://www.kettu.sh/go/hrouter/app-provider')
+    expect(hrouter?.endpoints).toEqual({
+      anthropic: 'https://hrouter.net',
+      chat: 'https://hrouter.net/v1',
+      responses: 'https://hrouter.net/v1',
+      gemini: 'https://hrouter.net/v1beta',
+    })
+    const apophiscode = manifest.presets.find((p) => p.id === 'apophiscode')
+    expect(apophiscode?.category).toBe('partner')
+    expect(apophiscode?.badge).toBe('Free for OSS')
+    expect(apophiscode?.zhBadge).toBe('开源项目领Token')
+    expect(apophiscode?.currency).toBe('USD')
+    expect(apophiscode?.balance).toEqual({ reader: 'new-api' })
+    expect(apophiscode?.keyUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.dashboardUrl).toBe('https://www.kettu.sh/go/apophiscode/app-provider')
+    expect(apophiscode?.endpoints).toEqual({
+      anthropic: 'https://www.apophiscode.com',
+      chat: 'https://www.apophiscode.com/v1',
+      responses: 'https://www.apophiscode.com/v1',
+      gemini: 'https://www.apophiscode.com/v1beta',
+    })
+    expect(apophiscode?.routes?.map((r) => ({ id: r.id, chat: r.endpoints.chat }))).toEqual([
+      { id: 'default', chat: 'https://www.apophiscode.com/v1' },
+      { id: 'asia', chat: 'https://speed.apophiscode.com/v1' },
+      { id: 'hk', chat: 'https://hk.apophiscode.com/v1' },
+    ])
+    const codecat = manifest.presets.find((p) => p.id === 'codecat')
+    expect(codecat?.category).toBe('partner')
+    expect(codecat?.badge).toBe('Up to ¥6 Free')
+    expect(codecat?.zhBadge).toBe('最高送 ¥6')
+    expect(codecat?.currency).toBe('CNY')
+    expect(codecat?.balance).toEqual({ reader: 'sub2api' })
+    expect(codecat?.keyUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.dashboardUrl).toBe('https://www.kettu.sh/go/codecat/app-provider')
+    expect(codecat?.endpoints).toEqual({
+      anthropic: 'https://api.codecat.fun',
+      chat: 'https://api.codecat.fun/v1',
+      responses: 'https://api.codecat.fun/v1',
+      gemini: 'https://api.codecat.fun/v1beta',
+    })
+    expect(codecat?.endpointHint).toBeUndefined()
+    expect(codecat?.zhEndpointHint).toBeUndefined()
+    expect(codecat?.models.map((m) => m.id)).toEqual([
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+      'gpt-6.2-sol',
+      'gpt-6.3-astra',
+      'gemini-4-carbon',
+    ])
+    const nexa = manifest.presets.find((p) => p.id === 'nexa-api')
+    expect(nexa?.category).toBe('partner')
+    expect(nexa?.badge).toBe('Invoices')
+    expect(nexa?.zhBadge).toBe('自营可开票')
+    expect(nexa?.currency).toBe('USD')
+    expect(nexa?.balance).toEqual({ reader: 'sub2api' })
+    expect(nexa?.keyUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.dashboardUrl).toBe('https://www.kettu.sh/go/nexa-api/app-provider')
+    expect(nexa?.endpoints).toEqual({
+      anthropic: 'https://sub.nexastore.cn',
+      chat: 'https://sub.nexastore.cn/v1',
+      responses: 'https://sub.nexastore.cn/v1',
+      gemini: 'https://sub.nexastore.cn/v1beta',
+    })
+    expect(nexa?.models.map((m) => m.id)).toEqual([
+      'gpt-6.3-astra',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+      'gemini-4-carbon',
+      'deepseek-v4-pro',
+    ])
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const locals = manifest.presets.filter((p) => p.category === 'local')
     expect(locals.map((p) => p.id)).toEqual(['magpie', 'cliproxy', 'ollama', 'lmstudio', 'vllm'])
     for (const preset of manifest.presets) {

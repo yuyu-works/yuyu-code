@@ -302,11 +302,18 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
   })
 })
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
   // yuyu: both navigation modes keep Overview, independent of the Inbox count.
   it('keeps Overview in Activity bar and Classic nav before and after the first message', async () => {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
+  it('hides Inbox entry in Activity bar and Classic nav when empty (even with blocking requests) and shows on first message', async () => {
+=======
+describe('Overview entry visibility, partial items, 6s undo, and auto-advance', () => {
+  it('always keeps Overview entry visible in Activity bar and Classic nav even with zero messages', async () => {
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     applyLanguage('en')
-    // Seed a waiting permission request while keeping Inbox empty.
     useSessionsStore.setState((s) => ({
       byId: {
         ...s.byId,
@@ -327,11 +334,23 @@ describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () 
     )
     await settle()
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const overview = container.querySelector('[data-ab-item="overview"]')
     expect(overview).toBeTruthy()
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    expect(container.querySelector('[data-ab-item="overview"]')).toBeNull()
+    expect(screen.getByTestId('classic-nav').textContent).not.toContain('overview')
+=======
+    expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // The first message must not replace the Overview entry.
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    // First message arrives -> Inbox entry appears in both Classic and Activity bar.
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     act(() => {
       useAgentInboxStore.setState({
         byId: { 'first-msg': ITEMS[1]! },

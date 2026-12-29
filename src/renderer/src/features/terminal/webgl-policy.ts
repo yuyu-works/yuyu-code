@@ -1,4 +1,9 @@
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 // Circuit breaker for terminal/canvas WebGL2 rendering: falls back cleanly to DOM
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+// Circuit breaker for terminal/canvas WebGL2 rendering (#13187): falls back cleanly to DOM
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 // rendering after consecutive WebGL context losses, a GPU process crash, or disabled hardware
 // acceleration so broken GPU drivers cannot crash the GPU process repeatedly and exit the app.
 

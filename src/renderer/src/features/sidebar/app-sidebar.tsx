@@ -185,7 +185,13 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+
+const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
 import { useIdleBots } from '@renderer/features/bots/use-idle-bots'
@@ -546,6 +552,7 @@ export function SidebarList() {
     [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   if (activeTeam) {
     const { summary } = activeTeam
     const canCreateProject =
@@ -719,6 +726,36 @@ export function SidebarList() {
     )
   }
 
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  const isInboxOpen = useViewStore((s) => s.main.kind === 'overview')
+  const backToSessions = useCallback(() => {
+    const view = useViewStore.getState()
+    const resolved = resolveLastViewedSessionTarget({
+      target: view.lastViewedSession,
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: useBotsStore.getState().byId,
+      isSessionProjectArchived: (session) =>
+        isSessionInArchivedProject(session, useProjectsStore.getState().projects),
+      sessionTitleOf: (s) => s.title?.trim() || s.task?.taskTitle?.trim() || '',
+    })
+    if (resolved) {
+      if (resolved.target.kind === 'bot') openBot(resolved.target.botId)
+      else openSession(resolved.target.sessionId, resolved.target.projectPath)
+    } else {
+      openNewSession(null, null)
+    }
+  }, [])
+
+  if (isInboxOpen) {
+    return (
+      <PartBoundary>
+        <LazyInboxSenderList variant="classic" onBackToSessions={backToSessions} />
+      </PartBoundary>
+    )
+  }
+
+=======
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
       <AutoFollowActiveSession />

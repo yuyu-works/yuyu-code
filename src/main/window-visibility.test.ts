@@ -223,6 +223,7 @@ describe('WindowVisibilityTracker blur grace (#5160)', () => {
     tracker.dispose()
   })
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   it('distinguishes blur-only hidden from genuine surface hide and upgrades cleanly', () => {
     const win = makeWindow(1)
     const sent: Array<{
@@ -286,6 +287,72 @@ describe('WindowVisibilityTracker blur grace (#5160)', () => {
   })
 
   it('damps rapid hide/show oscillation bursts and emits the settled final state', () => {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  it('distinguishes blur-only hidden from genuine surface hide and upgrades cleanly (#13470)', () => {
+    const win = makeWindow(1)
+    const sent: Array<{
+      command: WindowVisibilityCommand
+      detail?: WindowVisibilityCommandDetail
+    }> = []
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      sendCommand: (_w, command, detail) => sent.push({ command, detail }),
+    })
+
+    tracker.registerWindow(win)
+    win.focused = false
+    tracker.onWindowBlur(win)
+    vi.advanceTimersByTime(WINDOW_BLUR_GRACE_MS)
+    expect(sent).toEqual([{ command: 'window-hidden', detail: { blurredOnly: true } }])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(false)
+
+    // Subsequent genuine surface hide sends window-hidden without blurredOnly.
+    win.visible = false
+    tracker.onWindowHide(win)
+    expect(sent).toEqual([
+      { command: 'window-hidden', detail: { blurredOnly: true } },
+      { command: 'window-hidden', detail: undefined },
+    ])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(true)
+
+    tracker.dispose()
+  })
+
+  it('guards against synchronous re-entrant hide/show recursion (#13483)', () => {
+    const win = makeWindow(1)
+    const sent: WindowVisibilityCommand[] = []
+    let reentered = false
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      sendCommand: (w, command) => {
+        sent.push(command)
+        if (!reentered && command === 'window-hidden') {
+          reentered = true
+          // Simulate a synchronous OS listener flipping visibility back during sendCommand.
+          w.visible = true
+          tracker.onWindowShow(w)
+        }
+      },
+    })
+
+    tracker.registerWindow(win)
+    win.visible = false
+    tracker.onWindowHide(win)
+
+    // Must complete cleanly without infinite recursion and settle on the latest visible state.
+    expect(sent).toEqual(['window-hidden', 'window-shown'])
+    expect(tracker.isWindowHidden(win)).toBe(false)
+
+    tracker.dispose()
+  })
+
+  it('damps rapid hide/show oscillation bursts and emits the settled final state (#13483)', () => {
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const win = makeWindow(1)
     let now = 1_000
     const sent: WindowVisibilityCommand[] = []

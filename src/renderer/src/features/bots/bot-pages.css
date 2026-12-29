@@ -3548,6 +3548,16 @@ button.kbs-crumb:hover {
   overflow: hidden;
 }
 
+/* Title-row drag strip across the docked Bot column (floating sits below the title row). */
+.kbp-drag-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--head-height);
+  pointer-events: none;
+}
+
 /* Corner controls (settings gear + collapse button), matching the top bar icon spot. */
 .kbp-tools {
   position: absolute;
@@ -4402,6 +4412,7 @@ button.kbs-crumb:hover {
 
 /* Back header for in-column Task detail and File preview, in the title row (clears the tools). */
 .kbp-subhead {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;

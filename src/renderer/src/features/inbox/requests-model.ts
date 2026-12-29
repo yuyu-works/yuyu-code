@@ -102,6 +102,8 @@ export interface InboxLoadingItem extends InboxItemBase {
   agentId: AgentId
   agentHostId: string | null
   projectPath: string
+  /** Non-null when fetching the session's pending requests failed transiently. */
+  error?: string | null
 }
 
 export type InboxRequestItem =

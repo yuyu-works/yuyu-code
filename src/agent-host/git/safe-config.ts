@@ -22,6 +22,62 @@ export const NETWORK_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'clone',
 ])
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+// Explicit user-initiated write/network subcommands where repository hooks (e.g. pre-commit,
+// pre-push, post-merge, post-checkout) are expected to run unless the caller disables them.
+const HOOK_BEARING_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'commit',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'revert',
+  'push',
+  'checkout',
+  'switch',
+  'pull',
+  'am',
+  'apply',
+])
+
+=======
+// Explicit user-initiated write/network subcommands where repository hooks (e.g. pre-commit,
+// pre-push, post-merge, post-checkout) are expected to run unless the caller disables them.
+const HOOK_BEARING_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'commit',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'revert',
+  'push',
+  'checkout',
+  'switch',
+  'pull',
+  'am',
+  'apply',
+])
+
+// Explicit user-initiated write/checkout/index subcommands where repository clean/smudge/process
+// filters (such as git-crypt or local git-lfs) must stay active so files are never silently
+// committed in plaintext or checked out unsmudged.
+const FILTER_BEARING_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'add',
+  'commit',
+  'update-index',
+  'checkout',
+  'switch',
+  'restore',
+  'reset',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'revert',
+  'pull',
+  'am',
+  'apply',
+])
+
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 const DIFF_CAPABLE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'diff',
   'show',
@@ -170,6 +226,39 @@ function isRead(args: readonly string[], parsed: ParsedGitInvocation): boolean {
   return READ_COMMANDS.has(subcommand)
 }
 
+function hasHashObjectWriteFlag(args: readonly string[], subcommandIndex: number): boolean {
+  if (subcommandIndex < 0) return false
+  for (let i = subcommandIndex + 1; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') break
+    if (arg === '-w' || (/^-[A-Za-z]+$/.test(arg) && arg.includes('w'))) return true
+  }
+  return false
+}
+
+/**
+ * Whether repository clean/smudge/process filters should remain enabled for this command.
+ * Background inspection commands (`status`, `diff`, `show`, `log`, `blame`, `cat-file`,
+ * `worktree list`, `stash list`/`show`, `fetch`, etc.) always neutralize repo-local filters so
+ * opening an untrusted repository never executes arbitrary commands; explicit write, staging,
+ * checkout, worktree-creation, and stash-mutation commands preserve repo-local filters (and
+ * `required = true`) so encryption/LFS drivers such as `git-crypt` and local `git-lfs` run or
+ * fail safely instead of silently committing plaintext.
+ */
+export function allowsRepoFilters(
+  subcommand: string | null,
+  nextArg: string | null,
+  args: readonly string[] = [],
+  subcommandIndex = -1,
+): boolean {
+  if (subcommand === null) return false
+  if (FILTER_BEARING_GIT_SUBCOMMANDS.has(subcommand)) return true
+  if (subcommand === 'worktree') return nextArg === 'add'
+  if (subcommand === 'stash') return nextArg !== 'list' && nextArg !== 'show'
+  if (subcommand === 'hash-object') return hasHashObjectWriteFlag(args, subcommandIndex)
+  return false
+}
+
 /**
  * Ensures diff- and blame-capable subcommands never invoke repo-configured `diff.external`,
  * `diff.<name>.command`, or `diff.<name>.textconv` drivers.
@@ -306,6 +395,7 @@ async function monitorSettings(file: string, disk: GitConfigFs): Promise<Monitor
   return settings
 }
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 async function readPointer(file: string, disk: GitConfigFs): Promise<string | undefined> {
   try {
     const stat = await disk.stat(file)
@@ -438,15 +528,77 @@ async function disableMonitor(parsed: ParsedGitInvocation, wait: ConfigWait): Pr
 }
 
 export async function hardenGitExec(
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+/**
+ * Hardens a `git` invocation against repository-local config code execution:
+ * - Always disables `core.fsmonitor`, `core.pager`, `core.alternateRefsCommand`,
+ *   `log.showSignature`, and `protocol.ext.allow`.
+ * - Neutralizes any repo-local/worktree/included/submodule `filter.<name>.{clean,smudge,process,required}`.
+ * - Injects `--no-ext-diff` and `--no-textconv` on diff-capable subcommands (`--no-textconv` on
+ *   `blame`/`annotate`).
+ * - Disables `core.hooksPath`, `gc.auto`, and `maintenance.auto` on non-hook-bearing commands, and
+ *   disables lazy fetch / protocols / `core.sshCommand` / `core.askPass` on non-network commands.
+ * - Skips `GIT_CONFIG_COUNT` injection for `git config` itself so callers inspecting config lists
+ *   see clean repository settings.
+ */
+export function hardenGitExec(
+=======
+/**
+ * Hardens a `git` invocation against repository-local config code execution:
+ * - Always disables `core.fsmonitor`, `core.pager`, `core.alternateRefsCommand`,
+ *   `log.showSignature`, and `protocol.ext.allow`.
+ * - Neutralizes repo-local/worktree/included/submodule `filter.<name>.{clean,smudge,process,required}`
+ *   on inspection/read commands, while preserving them on explicit write/checkout/worktree/stash
+ *   commands so required filters (e.g. `git-crypt`, local `git-lfs`) never silently commit
+ *   plaintext or check out unsmudged blobs.
+ * - Injects `--no-ext-diff` and `--no-textconv` on diff-capable subcommands (`--no-textconv` on
+ *   `blame`/`annotate`).
+ * - Disables `core.hooksPath`, `gc.auto`, and `maintenance.auto` on non-hook-bearing commands, and
+ *   disables lazy fetch / protocols / `core.sshCommand` / `core.askPass` on non-network commands.
+ * - Skips `GIT_CONFIG_COUNT` injection for `git config` itself so callers inspecting config lists
+ *   see clean repository settings.
+ */
+export function hardenGitExec(
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   cwd: string | undefined,
   wait: ConfigWait = {},
 ): Promise<{ args: readonly string[]; env: NodeJS.ProcessEnv }> {
   const parsed = parseGitInvocation(args, cwd, env)
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   if (!isRead(args, parsed)) return { args, env }
   const overrides: Array<[string, string]> = [
     ['core.hooksPath', '/dev/null'],
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  if (parsed.subcommand === null || parsed.subcommand === 'config') {
+    return { args, env }
+  }
+
+  const hardenedArgs = withSafeDiffArgs(args, parsed)
+  const isNetwork = NETWORK_GIT_SUBCOMMANDS.has(parsed.subcommand)
+  const keepHooks = allowsRepoHooks(parsed.subcommand, parsed.nextArg)
+
+  const configOverrides: Array<[string, string]> = [
+    ['core.fsmonitor', 'false'],
+=======
+  if (parsed.subcommand === null || parsed.subcommand === 'config') {
+    return { args, env }
+  }
+
+  const hardenedArgs = withSafeDiffArgs(args, parsed)
+  const isNetwork = NETWORK_GIT_SUBCOMMANDS.has(parsed.subcommand)
+  const keepHooks = allowsRepoHooks(parsed.subcommand, parsed.nextArg)
+  const keepFilters = allowsRepoFilters(
+    parsed.subcommand,
+    parsed.nextArg,
+    args,
+    parsed.subcommandIndex,
+  )
+
+  const configOverrides: Array<[string, string]> = [
+    ['core.fsmonitor', 'false'],
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     ['core.pager', 'cat'],
     ['core.alternateRefsCommand', ''],
     ['log.showSignature', 'false'],
@@ -458,4 +610,68 @@ export async function hardenGitExec(
     args: withSafeDiffArgs(args, parsed),
     env: appendGitConfig({ ...env, GIT_PAGER: 'cat' }, overrides),
   }
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  if (!isNetwork) {
+    configOverrides.push(['core.sshCommand', ''], ['core.askPass', ''])
+  }
+
+  const filterNames = discoverRepoLocalFilterNames(
+    parsed.effectiveCwd,
+    parsed.explicitGitDir,
+    parsed.explicitIndexFile,
+  )
+  for (const name of filterNames) {
+    configOverrides.push(
+      [`filter.${name}.clean`, ''],
+      [`filter.${name}.smudge`, ''],
+      [`filter.${name}.process`, ''],
+      [`filter.${name}.required`, 'false'],
+    )
+  }
+
+  let hardenedEnv = appendGitConfig(env, configOverrides)
+  if (!isNetwork) {
+    if (callerEnv?.GIT_NO_LAZY_FETCH === undefined) {
+      hardenedEnv = { ...hardenedEnv, GIT_NO_LAZY_FETCH: '1' }
+    }
+    if (callerEnv?.GIT_ALLOW_PROTOCOL === undefined) {
+      hardenedEnv = { ...hardenedEnv, GIT_ALLOW_PROTOCOL: 'none' }
+    }
+  }
+
+  return { args: hardenedArgs, env: hardenedEnv }
+=======
+  if (!isNetwork) {
+    configOverrides.push(['core.sshCommand', ''], ['core.askPass', ''])
+  }
+
+  if (!keepFilters) {
+    const filterNames = discoverRepoLocalFilterNames(
+      parsed.effectiveCwd,
+      parsed.explicitGitDir,
+      parsed.explicitIndexFile,
+    )
+    for (const name of filterNames) {
+      configOverrides.push(
+        [`filter.${name}.clean`, ''],
+        [`filter.${name}.smudge`, ''],
+        [`filter.${name}.process`, ''],
+        [`filter.${name}.required`, 'false'],
+      )
+    }
+  }
+
+  let hardenedEnv = appendGitConfig(env, configOverrides)
+  if (!isNetwork) {
+    if (callerEnv?.GIT_NO_LAZY_FETCH === undefined) {
+      hardenedEnv = { ...hardenedEnv, GIT_NO_LAZY_FETCH: '1' }
+    }
+    if (callerEnv?.GIT_ALLOW_PROTOCOL === undefined) {
+      hardenedEnv = { ...hardenedEnv, GIT_ALLOW_PROTOCOL: 'none' }
+    }
+  }
+
+  return { args: hardenedArgs, env: hardenedEnv }
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 }

@@ -44,7 +44,7 @@ import {
   fetchHostSessions,
   forgetArchivedHost,
 } from '@renderer/stores/archived-sessions'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
 import {
@@ -649,7 +649,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
           },
           failed: () => notifyHostListsChanged(hostId),
         })
-        void reattachTerminals(hostId)
+        void reattachTerminals(hostId, { allowSync: allowsTerminal(hostId) })
         break
       case 'closed':
         stopLists(hostId)

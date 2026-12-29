@@ -207,6 +207,12 @@ export interface Turn {
   endedFromWait?: boolean
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
   markReadOnEnd?: boolean
+  /** True once a human user sent or steered a message during this running turn. */
+  userInterrupted?: boolean
+  /** True when finishTurn scheduled an agent-requested auto-archive after a clean turn end. */
+  autoArchiveScheduled?: boolean
+  /** Callback registered by `endTurn` to emit one completion notice once auto-archive settles. */
+  autoArchiveNotify?: (outcome: 'archived' | 'failed', inboxItemId?: string) => void
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean
@@ -596,6 +602,8 @@ export interface Live {
   closing: boolean
   /** Set while a native branch switch is in progress for this session. */
   switchingBranch?: boolean
+  /** Permission rank ceiling carried from a pre-send at-limit switch on `sessions.create`. */
+  createMaxRank?: ModeRank | null
   /** Set as it is deleted, or its project removed, so a start it interrupts fails `not_found`. */
   removing: boolean
   /** Each entry's position in the stored thread, which pages are read by. */
@@ -901,18 +909,36 @@ export interface Live {
   lastBreakdown: ContextBreakdown | null
   /** Latest completed main-thread request, preserved when checkpointing mid-request. */
   lastCompletedRequest: SessionLastRequest | null
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** The agent that asked for this session to be archived once its running turn ends. */
   archiveAfterTurn: string | null
   /** Send now reserves this prompt through turn cleanup, compaction and deferred dispatch. */
   sendNext: string | null
   /** The waiting prompts the user sent on themselves, by item id. */
   sentOn: Set<string>
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  /** The agent that asked for this session to be archived once its running turn ends. */
+  archiveAfterTurn: string | null
+  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
+  sendNext: boolean
+=======
+  /** Pending agent-requested archive once this running turn ends cleanly. */
+  archiveAfterTurn: { byAgent: string; inboxItemId?: string; turnId?: string } | null
+  /** Send now stopped the running turn, so the queue's first prompt goes when the turn ends. */
+  sendNext: boolean
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** True while endTurn hands a Send now cancellation directly to the follow-up turn. */
   handoffSendNext?: boolean
   /** yuyu: Distinguish an explicit Stop from a cancelled response after a steer. */
   userStoppedTurnId?: string
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
+  handoffSendNext?: boolean
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession: QueuedPrompt[]
   /** Consecutive refusals to take the mode of this queued message. */

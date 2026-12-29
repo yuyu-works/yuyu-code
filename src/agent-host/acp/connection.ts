@@ -381,6 +381,7 @@ import {
   sessionModelStateConfigOption,
   withModelChoiceValue,
 } from './hermes-config'
+import { applySessionModelsMeta, initModelConfig } from './init-models'
 import { forkPointMeta, forksAtMessage } from './fork-point'
 import {
   describeHiddenDeniedTool,
@@ -3078,23 +3079,7 @@ export class AcpConnection implements AgentConnection {
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
     const mapped = mapConfig(options, modes)
-    if (meta) {
-      const modelIndex = mapped.findIndex((option) => option.category === 'model')
-      const existingModel = modelIndex >= 0 ? mapped[modelIndex] : undefined
-      const missingModelChoices =
-        !existingModel ||
-        existingModel.type !== 'select' ||
-        (existingModel.choices?.length ?? 0) === 0
-      if (missingModelChoices) {
-        const modelOption = sessionModelStateConfigOption(
-          readHermesSessionModelState(meta[SESSION_MODELS_META]),
-        )
-        if (modelOption) {
-          if (modelIndex >= 0) mapped[modelIndex] = modelOption
-          else mapped.push(modelOption)
-        }
-      }
-    }
+    applySessionModelsMeta(mapped, meta)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
@@ -3323,6 +3308,7 @@ export class AcpConnection implements AgentConnection {
     const canForkAtMessage =
       session.fork != null &&
       (forksAtMessage(init.agentInfo) || acpDeclaresForkAtMessage(session.fork, caps._meta))
+    const initialConfig = initModelConfig(init._meta, this.hooks.agentId)
     const result: AgentInit = {
       protocolVersion: init.protocolVersion,
       name: init.agentInfo?.title ?? init.agentInfo?.name ?? null,
@@ -3363,6 +3349,7 @@ export class AcpConnection implements AgentConnection {
         },
       },
       authMethods: (init.authMethods ?? []).map(authMethod),
+      ...(initialConfig ? { initialConfig } : {}),
       raw: init.agentCapabilities ?? null,
     }
     this.version = result.version

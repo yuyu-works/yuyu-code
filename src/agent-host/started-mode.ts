@@ -11,8 +11,14 @@
 import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   QODER_MODES,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  harnessOf,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   isFullAccessMode,
+  type AgentId,
   type HarnessId,
 } from '@shared/agents'
 import {
@@ -179,9 +185,14 @@ export function unrankedCeiling(
 }
 
 /** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
-export function isUnrankedFullAccessMode(mode: string): boolean {
+export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
   const trimmed = mode.trim()
-  return isFullAccessMode(trimmed) || UNRANKED_FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())
+  const lower = trimmed.toLowerCase()
+  if (agent !== undefined && harnessOf(agent) === 'kimi') {
+    if (lower === 'auto') return true
+    if (lower === 'yolo') return false
+  }
+  return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
 }
 
 /** Whether an unranked harness mode id is an explicit read-only or asking mode. */
@@ -197,9 +208,9 @@ export function isSafeUnrankedMode(mode: string): boolean {
  *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
  *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
  */
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank): boolean {
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
   if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode)) return false
+  if (isUnrankedFullAccessMode(mode, agent)) return false
   return isSafeUnrankedMode(mode)
 }
 

@@ -600,7 +600,12 @@ describe('finished replies before steered messages', () => {
     ])
   })
 
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   it('keeps pre-steer partial reply text out of turn_steps even when a trailing thought precedes the steer', () => {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  it('keeps pre-steer partial reply text out of turn_steps even when a trailing thought precedes the steer (#13477)', () => {
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const partialThenSteer = names('uastae')
     expect(partialThenSteer.kinds).toEqual(['u0', 'a1', 's2', 'turn_steps', 'a4', 'reply'])
     expect(partialThenSteer.items[3]).toMatchObject({ type: 'turn_steps', ids: ['t3'] })

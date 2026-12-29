@@ -117,7 +117,12 @@ export function startGraphics(): void {
     if (type === 'GPU' && reason !== 'clean-exit' && reason !== 'killed') {
       started.crashed(Date.now())
       // Tell open renderer windows immediately so terminals/canvases drop WebGL to DOM rendering
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       // instead of creating new WebGL contexts that trigger consecutive GPU crashes.
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+      // instead of creating new WebGL contexts that trigger consecutive GPU crashes (#13187).
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       void import('./events')
         .then(({ broadcast }) => broadcast('app:command', { kind: 'gpu-crashed' }))
         .catch(() => {})

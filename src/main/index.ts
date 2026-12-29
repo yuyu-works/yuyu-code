@@ -1529,8 +1529,7 @@ async function start(): Promise<void> {
     ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
     : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // The notch island: macOS only, managed as Tier 3 native plugin, started once the first window shows.
-  // The read-only sanitized JSON snapshot runs across all desktop platforms via the same multi-host feed.
+  // Notch island helper is macOS-only; sanitized JSON snapshot exports across all desktop platforms.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
@@ -1540,6 +1539,7 @@ async function start(): Promise<void> {
       process.platform === 'darwin' &&
       nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
       settings.get().notifications.island,
+    snapshotEnabled: () => true,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -4294,13 +4294,12 @@ async function start(): Promise<void> {
     startDeferredServices()
   }, 10_000)
   deferredServicesTimer.unref?.()
-  if (window.isVisible()) {
-    startDeferredServices()
-  }
-  window.once('show', () => {
+  const onFirstShown = (): void => {
     startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
-  })
+  }
+  if (window.isVisible()) onFirstShown()
+  else window.once('show', onFirstShown)
   ready = true
   deepLinks.markReady()
 

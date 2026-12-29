@@ -10,9 +10,18 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { createImeCompositionGuard, isRepeatedApprovalEnter, resolveApprovalCardKey } from "@shared/ime-guard";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 import { activeElementInRoot, guardModEnterButton } from "../../lib/affect-popover";
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
+import { activeElementInRoot } from "../../lib/affect-popover";
+=======
+import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
+import { activeElementInRoot } from "../../lib/affect-popover";
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 /*
  * Approval Card – an AI agent asks before it does something consequential, in a single self-contained file.
@@ -74,7 +83,13 @@ export type ApprovalCardProps = {
   note?: ReactNode;
   /** Approve shows but cannot be pressed yet */
   approveDisabled?: boolean;
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   actionsDisabled?: boolean;
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  /** Hide the card's internal title/description header when the surrounding reader already shows it */
+  hideHeader?: boolean;
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** No buttons and no shortcuts, e.g. while the approved action runs elsewhere */
   hideActions?: boolean;
   /** Key guard advertised for outer shortcut handlers (default "mod-enter"). */
@@ -110,7 +125,12 @@ export function ApprovalCard({
   actions = "card",
   note,
   approveDisabled = false,
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   actionsDisabled = false,
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+  hideHeader = false,
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   hideActions = false,
   confirmKey = "mod-enter",
   className,
@@ -453,7 +473,8 @@ export function ApprovalCard({
       ref={root}
       className={["ui-apc", className].filter(Boolean).join(" ")}
       role="group"
-      aria-labelledby={resolved ? rowTitleId : titleId}
+      aria-label={hideHeader && !resolved ? title : undefined}
+      aria-labelledby={resolved ? rowTitleId : hideHeader ? undefined : titleId}
       aria-describedby={describedBy || undefined}
       aria-busy={busy || undefined}
       data-status={status}
@@ -497,34 +518,36 @@ export function ApprovalCard({
             if (entering) setEntering(false);
           }}
         >
-          <div className="ui-apc__card">
-            <div className="ui-apc__head">
-              <span className="ui-apc__icon" aria-hidden="true">
-                {icon ?? (
-                  <svg viewBox="0 0 24 24">
-                    <path d="M12 3 5 5.8v5.4c0 4.3 2.9 8.2 7 9.8 4.1-1.6 7-5.5 7-9.8V5.8L12 3Z" />
-                    <path d="m9.2 12.2 2 2 3.8-4" />
-                  </svg>
-                )}
-              </span>
-              <div className="ui-apc__titles">
-                <h3 className="ui-apc__title" dir="auto" title={title} id={leaving ? undefined : titleId}>
-                  {title}
-                </h3>
-                {description && (
-                  <p className="ui-apc__desc" dir="auto" title={typeof description === "string" ? description : undefined} id={leaving ? undefined : descId}>
-                    {description}
-                  </p>
-                )}
-              </div>
-              {badge ?? (risk && (
-                <span className="ui-apc__risk" data-risk={risk}>
-                  <span className="ui-apc__risk-dot" aria-hidden="true" />
-                  {RISK_LABEL[risk]}
-                  <span className="ui-apc__risk-word"> risk</span>
+          <div className="ui-apc__card" data-no-head={hideHeader ? "" : undefined}>
+            {!hideHeader && (
+              <div className="ui-apc__head">
+                <span className="ui-apc__icon" aria-hidden="true">
+                  {icon ?? (
+                    <svg viewBox="0 0 24 24">
+                      <path d="M12 3 5 5.8v5.4c0 4.3 2.9 8.2 7 9.8 4.1-1.6 7-5.5 7-9.8V5.8L12 3Z" />
+                      <path d="m9.2 12.2 2 2 3.8-4" />
+                    </svg>
+                  )}
                 </span>
-              ))}
-            </div>
+                <div className="ui-apc__titles">
+                  <h3 className="ui-apc__title" dir="auto" title={title} id={leaving ? undefined : titleId}>
+                    {title}
+                  </h3>
+                  {description && (
+                    <p className="ui-apc__desc" dir="auto" title={typeof description === "string" ? description : undefined} id={leaving ? undefined : descId}>
+                      {description}
+                    </p>
+                  )}
+                </div>
+                {badge ?? (risk && (
+                  <span className="ui-apc__risk" data-risk={risk}>
+                    <span className="ui-apc__risk-dot" aria-hidden="true" />
+                    {RISK_LABEL[risk]}
+                    <span className="ui-apc__risk-word"> risk</span>
+                  </span>
+                ))}
+              </div>
+            )}
 
             {(body || details?.length) && (
               <div className="ui-apc__preview">
@@ -788,6 +811,12 @@ const css = /* css */ `
 }
 
 /* Preview: custom content and key-value rows, plain on the card under one hairline – no second gray panel */
+.ui-apc__card[data-no-head] .ui-apc__preview {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 .ui-apc__preview {
   display: grid;
   gap: 12px;

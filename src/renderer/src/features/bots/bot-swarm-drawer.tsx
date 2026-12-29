@@ -206,7 +206,13 @@ export function BotSwarmDrawer({
 
   return (
     <>
-      {overlay && <div className="kbp-browser-backdrop" aria-hidden="true" onClick={onClose} />}
+      {overlay && (
+        <div
+          className="kbp-browser-backdrop app-region-no-drag"
+          aria-hidden="true"
+          onClick={onClose}
+        />
+      )}
       <section
         ref={drawerRef}
         aria-label={t('swarm.title')}
@@ -224,6 +230,7 @@ export function BotSwarmDrawer({
         )}
         style={drawerStyle}
       >
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         {!overlay && !maximized && (
           <div
             role="separator"
@@ -237,6 +244,26 @@ export function BotSwarmDrawer({
           />
         )}
         <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+        {!overlay && !maximized && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('swarm.resize')}
+            tabIndex={0}
+            className="kbp-divider-handle"
+            data-separator={resizing ? 'active' : undefined}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
+          />
+        )}
+        <header className="kbp-browser__head app-region-no-drag">
+=======
+        <header
+          data-kettu-region={!overlay ? 'topbar' : undefined}
+          className={cn('kbp-browser__head', overlay ? 'app-region-no-drag' : 'app-region-drag')}
+        >
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
           <div className="kbp-browser__title">
             <Glyph icon={SWARM_ICON} size={14} className="shrink-0 text-secondary" />
             <span className="truncate">{t('swarm.title')}</span>
@@ -290,6 +317,18 @@ export function BotSwarmDrawer({
             />
           </PartBoundary>
         </div>
+        {!overlay && !maximized && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('swarm.resize')}
+            tabIndex={0}
+            className="kbp-divider-handle app-region-no-drag"
+            data-separator={resizing ? 'active' : undefined}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_SWARM_WIDTH)}
+          />
+        )}
       </section>
     </>
   )

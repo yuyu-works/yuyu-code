@@ -52,6 +52,11 @@ import {
   PS_NETWORK_CMDLETS,
   type PowerShellEvalDeps,
 } from './agy-powershell'
+import {
+  evaluateShellInterpreter as evaluateShellInterpreterWithDeps,
+  SHELL_INTERPRETERS,
+  type ShellInterpreterDeps,
+} from './agy-shell-interpreter'
 import { parseShellCommand, type ParsedClause, type ParsedCommand } from './shell-command'
 
 /** 权限卡片风险等级：与前端 affectUI PermissionRequest 三档风险一致。 */
@@ -329,16 +334,6 @@ const WRAPPERS = new Set([
   'xargs',
 ])
 
-const SHELL_INTERPRETERS = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'fish',
-  'dash',
-  'ksh',
-  'pwsh',
-  'powershell',
-])
 const SCRIPT_INTERPRETERS = new Set([
   'node',
   'nodejs',
@@ -1998,6 +1993,16 @@ function evaluateClauseWords(
   return SAFE_VERDICT
 }
 
+const SHELL_INTERPRETER_DEPS: ShellInterpreterDeps<AgyEvalContext> = {
+  evaluateCommand: evaluateAgyCommand,
+  evaluateClauseWords,
+  worseVerdict,
+  isInSafeWriteArea,
+  isSensitiveReadPath,
+  workspaceOf,
+  commandBaseName,
+}
+
 function evaluateShellInterpreter(
   head: string,
   args: readonly string[],
@@ -2005,6 +2010,7 @@ function evaluateShellInterpreter(
   ctx: AgyEvalContext,
   depth: number,
 ): CommandVerdict {
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   const innerShell: Shell = head === 'pwsh' || head === 'powershell' ? 'powershell' : 'posix'
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) return SAFE_VERDICT
   // sh -c "..." / bash -lc "..." / zsh -c "..."
@@ -2027,6 +2033,42 @@ function evaluateShellInterpreter(
     reason: t('antigravity.auto.reason.opaqueCommand', { command: head }),
     grantPrefix: null,
   }
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+  const innerShell: Shell = head === 'pwsh' || head === 'powershell' ? 'powershell' : 'posix'
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) return SAFE_VERDICT
+  // sh -c "..." / bash -lc "..." / zsh -c "..."
+  if (args.length >= 2 && /^-[A-Za-z]*c$/.test(args[0]!)) {
+    const exportsAssignments = ctx.exportsAssignments || /[ak]/.test(args[0]!)
+    return evaluateAgyCommand(
+      args[1]!,
+      { ...ctx, shell: innerShell, exportsAssignments },
+      depth + 1,
+    )
+  }
+  if (heredocBody !== null) {
+    return evaluateAgyCommand(heredocBody, { ...ctx, shell: innerShell }, depth + 1)
+  }
+  // 执行外部脚本文件：非安全区域或无法审查其内部命令，保守拦截。
+  const script = args.find((a) => !a.startsWith('-'))
+  if (script && isInSafeWriteArea(script, ctx)) {
+    return SAFE_VERDICT
+  }
+  return {
+    safe: false,
+    risk: 'risky',
+    reason: t('antigravity.auto.reason.opaqueCommand', { command: head }),
+    grantPrefix: null,
+  }
+=======
+  return evaluateShellInterpreterWithDeps(
+    head,
+    args,
+    heredocBody,
+    ctx,
+    depth,
+    SHELL_INTERPRETER_DEPS,
+  )
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 }
 
 /** 扫描内联脚本中是否存在破坏性删除、子进程执行、敏感凭据访问或文件写入。 */

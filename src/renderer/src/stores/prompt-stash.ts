@@ -11,7 +11,6 @@ import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,
@@ -48,7 +47,6 @@ import { useAccountStore } from './account'
 
 export {
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,

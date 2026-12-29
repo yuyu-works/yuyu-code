@@ -2,7 +2,30 @@
 
 import { Message01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import type { MarketListingRef } from '@shared/market-people'
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+import type { MarketListingRef, MarketTipReceived, MarketTipsReceived } from '@shared/market-people'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { toast } from '@renderer/components/ui/toast'
+import { SettingSwitch } from '@renderer/features/settings/controls'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
+import { useAccountStore } from '@renderer/stores/account'
+import { useHostScope } from '@renderer/stores/host-scope'
+=======
+import type { MarketListingRef, MarketTipReceived, MarketTipsReceived } from '@shared/market-people'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
+import { Icon } from '@renderer/components/affect/app-shell'
+import { toast } from '@renderer/components/ui/toast'
+import { SettingSwitch } from '@renderer/features/settings/controls'
+import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
+import { useAccountStore } from '@renderer/stores/account'
+import { useHostScope } from '@renderer/stores/host-scope'
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { IssueRow } from './feedback-parts'
 import { filterIssues, isOpenIssue, useIssueFilters } from './feedback-words'
 import { IssueBones } from './feedback-tab'
@@ -87,7 +110,7 @@ function WorkPick({ works }: { works: readonly MarketListingRef[] }) {
               show(null)
             }}
           />
-          <div className="mx-menu__sep" role="separator" />
+          <DropdownMenuSeparator />
           {each.map((work) => (
             <MarketChoice
               key={work.id}

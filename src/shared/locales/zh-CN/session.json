@@ -2015,8 +2015,16 @@
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
     "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     "archivedComposer": "已归档，只能看",
     "leftBotChatComposer": "「{{bot}}」已搬到 {{host}}，这个对话只能看，不能接着发。",
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+    "archivedComposer": "这个会话已归档，不能再发消息。",
+=======
+    "archivedComposer": "这个会话已归档。",
+    "autoArchivedLine": "总结已发到收件箱，会话已归档",
+    "archivedReplyPlaceholder": "说一句就恢复，接着干…",
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
     "restore": "取出来",
     "restoreProject": "恢复项目",
@@ -2063,6 +2071,11 @@
     "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
+  },
+  "remoteCompat": {
+    "hostTooOld": "那台电脑上的 Kettu 需要升级到 {{version}} 或更高版本才能使用此功能，请更新后重试。",
+    "hostTooOldNamed": "请将「{{host}}」上的 Kettu 更新到 {{version}} 或更高版本后再使用此功能。",
+    "hostTooOldNamedVersion": "「{{host}}」当前运行的是 Kettu {{currentVersion}}，暂不支持此功能。请将「{{host}}」上的 Kettu 更新到 {{version}} 或更高版本。"
   },
   "continueTurn": {
     "continue": "继续",

@@ -282,6 +282,7 @@ export class ChannelReplies {
     if (!this.armed.has(sessionId)) return
     // Read before anything waits: a queued message may start the next turn right after this one.
     const turn = this.host.sessions.chatTurn?.(sessionId) ?? null
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     if (update.lastTurnReason === 'cancelled' || turn?.stoppedByUser) {
       // An intermediate cancel from a `promptRequired` steer fallback may arrive while the
       // follow-up turn is already running: keep this chat armed and preserve attached files.
@@ -289,6 +290,15 @@ export class ChannelReplies {
       const completedAfterSteer =
         turn !== null &&
         !turn.stoppedByUser &&
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+    if (update.lastTurnReason === 'cancelled') {
+      // An intermediate cancel from a `promptRequired` steer fallback may arrive while the
+      // follow-up turn is already running: keep this chat armed and preserve attached files.
+      if (this.host.sessions.isSessionRunning(sessionId)) return
+      const completedAfterSteer =
+        turn !== null &&
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         (turn.stopReason === 'end_turn' ||
           (turn.steered === true &&
             turn.repliedAfterSteer !== false &&

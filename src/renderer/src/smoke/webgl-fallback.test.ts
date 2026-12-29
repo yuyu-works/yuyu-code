@@ -1,3 +1,4 @@
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 // Unit tests for terminal WebGL context-loss & GPU crash DOM fallback circuit breaker.
 
 import { describe, expect, it, vi } from 'vitest'
@@ -8,6 +9,19 @@ import {
 } from '@renderer/features/terminal/webgl-policy'
 
 describe('WebglFallbackPolicy', () => {
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+=======
+// Unit tests for terminal WebGL context-loss & GPU crash DOM fallback circuit breaker (#13187).
+
+import { describe, expect, it, vi } from 'vitest'
+import {
+  WEBGL_LOSS_WINDOW_MS,
+  WEBGL_RETRY_COOLDOWN_MS,
+  WebglFallbackPolicy,
+} from '@renderer/features/terminal/webgl-policy'
+
+describe('WebglFallbackPolicy (#13187)', () => {
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   it('coalesces simultaneous losses from one GPU hiccup and latches DOM fallback on consecutive losses', () => {
     let now = 10_000
     const policy = new WebglFallbackPolicy({ now: () => now })

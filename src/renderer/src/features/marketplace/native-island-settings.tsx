@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { IslandDisplayInfo } from '@shared/island'
 import type { IslandDisplay, IslandStyle } from '@shared/settings'
+import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
@@ -153,7 +154,7 @@ export function IslandSettings({ installed }: { installed: boolean }) {
                 />
                 {(displays.length > 0 || disconnectedPinned) && (
                   <>
-                    <hr className="mkt-menu-line" />
+                    <DropdownMenuSeparator />
                     <small className="mkt-menu-head">
                       {t('nativePlugins.islandSettings.displayGroupFixed')}
                     </small>

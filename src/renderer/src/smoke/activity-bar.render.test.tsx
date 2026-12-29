@@ -126,9 +126,18 @@ describe('ActivityBar Sessions button', () => {
       )
       expect(items[0]).toBe('newSession')
       expect(items[1]).toBe('sessions')
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       // yuyu: Overview stays between Sessions and Artifacts, even without Inbox messages.
       expect(items.slice(2, 4)).toEqual(['overview', 'artifacts'])
       expect(items.filter((item) => item === 'overview')).toHaveLength(1)
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+      // Inbox is hidden while there are no messages; seeding one brings `overview` right after Sessions.
+      expect(items[2]).toBe('artifacts')
+      expect(items).not.toContain('overview')
+=======
+      // Overview stays fixed right after Sessions even when there are zero messages.
+      expect(items[2]).toBe('overview')
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
       act(() => {
         useAgentInboxStore.setState({
@@ -366,12 +375,18 @@ describe('ActivityBar Sessions button', () => {
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowDown' })
       })
+<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       // yuyu: keyboard navigation follows the persistent Overview entry, too.
       expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowDown' })
       })
       expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('artifacts')
+||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('artifacts')
+=======
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
+>>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowUp' })
       })
