@@ -12,7 +12,6 @@ import { getEnv, type Env } from './find-command'
 import {
   clearOsProxyCache,
   isLoopbackHost,
-  matchesNoProxy,
   parsePacProxyResult,
   type SystemProxyResolver,
 } from './proxy-resolve'
@@ -22,15 +21,18 @@ export const SYSTEM_PROXY_WAIT_MS = 300
 /** An answer this young is used again, since one start asks for the environment several times. */
 const FRESH_MS = 1_000
 
-/** The addresses the system's proxy is asked about; a PAC file may answer each differently. */
-const SECURE_HOSTS = [
+/** Prefer an agent's proxy over one meant for a private npm registry. */
+const AGENT_HOSTS = [
   'https://api.anthropic.com/',
   'https://api.openai.com/',
-  'https://registry.npmjs.org/',
-  'https://github.com/',
   'https://chatgpt.com/',
   'https://claude.ai/',
+  'https://auth.openai.com/',
+  'https://cloudcode-pa.googleapis.com/',
+  'https://oauth2.googleapis.com/',
+  'https://generativelanguage.googleapis.com/',
 ]
+const INSTALL_HOSTS = ['https://registry.npmjs.org/', 'https://github.com/']
 const PLAIN_HOST = 'http://example.com/'
 
 /** This computer and the networks around it. `[::1]` is what npm reads, `::1` what the rest do. */
@@ -54,8 +56,6 @@ export interface SystemProxyDeps {
   resolve: SystemProxyResolver
   /** Read only when there is a proxy. */
   bypass?: SystemBypassReader
-  /** Whether the OS system proxy uses a PAC/WPAD script (cannot be flattened into global env vars). */
-  isPac?: () => Promise<boolean>
   /** The environment without the system's proxy, for the registries npm is told to use. */
   env: () => Env
   /** Addresses of services Kettu hands to agents, of which the local ones are named one by one. */
@@ -215,42 +215,22 @@ export class SystemProxyEnv {
 
   private async read(): Promise<SystemProxy | null> {
     const { platform, resolve } = this.deps
-    // yuyu: Keep other platforms' existing proxy behavior. A Windows PAC can route each
-    // domain differently, so no single probe can supply a global proxy for child processes.
-    const guardsPac = platform === 'win32'
-    if (guardsPac && (await this.deps.isPac?.().catch(() => false))) {
-      return null
-    }
     const env = this.deps.env()
     const ask = async (address: string): Promise<{ host: string; proxy: string | null }> => ({
       host: new URL(address).hostname.replace(/^\[|\]$/g, ''),
       proxy: parsePacProxyResult(await resolve(address).catch(() => null)),
     })
     const named = await registries(env, platform)
-    const asked = named.filter((address) => address.startsWith('https:'))
-    const [plain, ...secure] = await Promise.all([PLAIN_HOST, ...asked, ...SECURE_HOSTS].map(ask))
+    const npm = named.filter((address) => address.startsWith('https:'))
+    // yuyu: CLIs cannot read PAC scripts, so export the routes for these hosts as in 0.2.17.
+    const addresses = [PLAIN_HOST, ...AGENT_HOSTS, ...npm, ...INSTALL_HOSTS]
+    const [plain, ...secure] = await Promise.all(addresses.map(ask))
     const http = plain!.proxy
     const https = secure.find(({ proxy }) => proxy)?.proxy ?? null
     if (!http && !https) return null
     const bypass = await (this.deps.bypass?.().catch(() => []) ?? [])
-    const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
-    if (guardsPac) {
-      // Even when OS PAC metadata is unavailable, refuse to flatten split-horizon probe results
-      // (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
-      const coreSecure = secure.slice(asked.length)
-      // yuyu: A private registry may have its own proxy. It must not become Codex's proxy.
-      const distinctHttps = new Set(secure.map(({ proxy }) => proxy).filter((p) => p !== null))
-      if (distinctHttps.size > 1) return null
-      const bypassList = [...bypass, ...around].join(',')
-      const hasUnlistedDirect =
-        https !== null &&
-        coreSecure.some(
-          ({ host, proxy }) =>
-            proxy === null && !matchesNoProxy(new URL(`https://${host}/`), bypassList),
-        )
-      if (hasUnlistedDirect) return null
-    }
     const direct = https ? secure.filter(({ proxy }) => !proxy).map(({ host }) => host) : []
+    const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
     return { http, https, direct: [...direct, ...around, ...localHosts(named)] }
   }
 }
