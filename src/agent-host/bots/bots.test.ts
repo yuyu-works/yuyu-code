@@ -909,7 +909,7 @@ describe('BotManager & BotTools', () => {
     },
   )
 
-  it.each(['dispatch', 'retry', 'removed'])(
+  it.each(['dispatch', 'retry', 'retry-idle', 'removed'])(
     'rechecks the project after an explicit SSH wake, never during discovery (%s)',
     async (scenario) => {
       const hostId = 'host-linux'
@@ -984,7 +984,7 @@ describe('BotManager & BotTools', () => {
       expect(actions).toContain('projects')
       actions.length = 0
       let waitingId: string | undefined
-      if (scenario === 'retry') {
+      if (scenario.startsWith('retry')) {
         host.connection = {
           state: 'offline',
           disconnected: true,
@@ -994,7 +994,10 @@ describe('BotManager & BotTools', () => {
         expect(waiting.status).toBe('waiting_host')
         waitingId = waiting.id
       }
-      host.connection = { state: 'offline', sshFailure: { problem: 'failed' } }
+      host.connection =
+        scenario === 'retry-idle'
+          ? { state: 'offline', sshPaused: 'idle' }
+          : { state: 'offline', sshFailure: { problem: 'failed' } }
       await manager.listTargets(bot.id)
       if (waitingId) {
         const poller = manager as unknown as { reconcileWaitingHosts(): Promise<void> }

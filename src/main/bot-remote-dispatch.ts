@@ -1603,9 +1603,7 @@ export async function handleBotRemoteCall(params: {
         if (host?.ssh?.startup !== 'on_demand') return { ok: true, data: [] }
         const online =
           openHostIds.has(host.id) ||
-          (isHostOnDemandWakeable(host) &&
-            !isHostOnDemandStandby(host) &&
-            (await ensureHostOnline?.(host.id)))
+          (canWaitForHostPort(host, true) && (await ensureHostOnline?.(host.id)))
         if (!online) return { ok: true, data: [] }
         const data = await listRemoteBotTargets({
           hosts: [host],
