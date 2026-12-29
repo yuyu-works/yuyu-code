@@ -9,19 +9,10 @@ enum ModeIcon {
   static func icon(_ value: String, name: String, agentId: String) -> ImageResource {
     let text = "\(value) \(name)".lowercased()
     if BotPermissionMode.isFullAccess(value, agentId: agentId, name: name) { return .alert }
-    if BotPermissionMode.kimiLevel(agentId: agentId, mode: value) == .commands { return .shieldCheck }
     if text.contains("plan") || text.contains("read") { return .eye }
     if text.contains("accept") { return .edit }
     if text.contains("auto") { return .shieldCheck }
     return .shield
-  }
-
-  nonisolated static func kimiLabel(_ value: String, agentId: String) -> String? {
-    switch BotPermissionMode.kimiLevel(agentId: agentId, mode: value) {
-    case .full: return String(localized: "Full access")
-    case .commands: return String(localized: "Auto")
-    default: return nil
-    }
   }
 
   /// The mode in a word or two for the composer's button: Ask, Accept edits, Plan, Auto or Full
@@ -29,7 +20,7 @@ enum ModeIcon {
   static func shortLabel(_ value: String, name: String, shownName: String, agentId: String) -> String {
     let raw = value.lowercased()
     let lower = "\(value) \(name)".lowercased()
-    if let label = kimiLabel(value, agentId: agentId) { return label }
+    if BotPermissionMode.isKimiAuto(agentId: agentId, mode: value) { return shownName }
     if BotPermissionMode.isFullAccess(value, agentId: agentId, name: name) {
       return String(localized: "Full access")
     }
@@ -46,12 +37,6 @@ enum ModeIcon {
       return String(localized: "Ask")
     }
     return shownName
-  }
-}
-
-extension ConfigOption {
-  func shownModeName(for agentId: String) -> String {
-    ModeIcon.kimiLabel(stringValue ?? "", agentId: agentId) ?? shownValueName
   }
 }
 
@@ -116,18 +101,19 @@ enum ModeMenu {
     let held = option.idleOnly == true && running
     var items = choices.filter { !isFull($0) }.map { choice in
       row(
-        choice, in: option, title: ModeIcon.kimiLabel(choice.value, agentId: agentId) ?? choice.shownName,
+        choice, in: option, title: choice.shownName,
         icon: ModeIcon.icon(choice.value, name: choice.name, agentId: agentId),
         full: false, disabled: held || isDisabled?(choice.value) == true, pick: pick)
     }
     if !full.isEmpty {
       if !items.isEmpty { items.append(.line) }
+      // Kimi auto keeps the host's name without changing the title of an existing full access row.
+      let standard = full.filter { !BotPermissionMode.isKimiAuto(agentId: agentId, mode: $0.value) }
       items += full.map { choice in
         row(
           choice, in: option,
-          title: full.count == 1
-            ? String(localized: "Full access")
-            : ModeIcon.kimiLabel(choice.value, agentId: agentId) ?? choice.shownName,
+          title: standard.count == 1 && standard.first?.value == choice.value
+            ? String(localized: "Full access") : choice.shownName,
           icon: .alert, full: true, disabled: held || isDisabled?(choice.value) == true, pick: pick)
       }
     }
@@ -184,6 +170,6 @@ struct ModeButton: View {
       }
     }
     .buttonStyle(ComposerChipStyle(inset: 5))
-    .accessibilityLabel(Text("Mode, \(mode.shownModeName(for: agentId))"))
+    .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
   }
 }

@@ -586,19 +586,13 @@ object BotPermissionMode {
     fun harness(agentId: String): String =
         agentId.substringBefore('~').lowercase(Locale.ROOT)
 
-    /** Kimi calls Never Ask "auto" and Ask When Needed "yolo". */
-    fun kimiLevel(agentId: String?, mode: String): BotGrantLevel? {
-        if (agentId == null || harness(agentId) != "kimi") return null
-        return when (mode) {
-            "auto" -> BotGrantLevel.FULL
-            "yolo" -> BotGrantLevel.COMMANDS
-            else -> null
-        }
-    }
+    /** Kimi's auto also runs without confirmation. Keep yolo on the shared full access path. */
+    fun isKimiAuto(agentId: String?, mode: String): Boolean =
+        agentId != null && mode.equals("auto", ignoreCase = true) && harness(agentId) == "kimi"
 
     /** True when [mode] represents unconfirmed full access. */
     fun isFullAccess(mode: String, agentId: String? = null, name: String = ""): Boolean {
-        kimiLevel(agentId, mode)?.let { return it == BotGrantLevel.FULL }
+        if (isKimiAuto(agentId, mode)) return true
         val lower = "$mode $name".lowercase(Locale.ROOT)
         return fullAccessKeywords.any { lower.contains(it) }
     }
@@ -627,12 +621,13 @@ object BotPermissionMode {
     }
 
     /** Picks the host-consistent default native permission mode value for an unstarted Bot chat at [level]. */
-    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel): String? {
+    fun defaultMode(choices: List<ConfigOption.Choice>, level: BotGrantLevel, agentId: String = ""): String? {
+        if (harness(agentId) == "kimi") return null
         fun firstMatching(predicate: (String) -> Boolean): String? =
             choices.firstOrNull { predicate(it.value) }?.value
 
         return when (level) {
-            BotGrantLevel.FULL -> firstMatching { isFullAccess(it) }
+            BotGrantLevel.FULL -> firstMatching { isFullAccess(it, agentId) }
             BotGrantLevel.COMMANDS -> firstMatching { it == "auto" || it == "agent" }
             BotGrantLevel.WRITE -> firstMatching {
                 it == "accept-edits" || it == "acceptEdits" || it == "workspace-write"

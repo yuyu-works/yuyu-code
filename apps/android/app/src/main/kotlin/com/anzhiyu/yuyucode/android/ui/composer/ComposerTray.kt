@@ -3030,16 +3030,15 @@ internal fun ComposerModeIconButton(
     val pending = option.pending
     val modeValue = pending?.value ?: option.stringValue.orEmpty()
     val modeName = option.choiceName(modeValue).ifBlank { modeValue }
-    val kimiName = kimiModeName(agentId, modeValue)
-    val shownName = kimiName ?: option.shownChoiceName(modeValue).ifBlank { modeValue }
+    val shownName = option.shownChoiceName(modeValue).ifBlank { modeValue }
     val dangerous = BotPermissionMode.isFullAccess(modeValue, agentId, modeName)
     val a11yLabel = if (pending != null) {
         pendingModeBannerMessage(pending, shownName)
     } else {
         YuyuStrings.tf("Mode, %@", shownName)
     }
-    val shortLabel = remember(modeName, shownName, kimiName, YuyuStrings.currentLocale) {
-        kimiName ?: compactModeLabel(modeName, shownName)
+    val shortLabel = remember(agentId, modeValue, modeName, shownName, YuyuStrings.currentLocale) {
+        if (BotPermissionMode.isKimiAuto(agentId, modeValue)) shownName else compactModeLabel(modeName, shownName)
     }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -3599,8 +3598,7 @@ internal fun ModeSwitchBanner(
     val colors = Palette.colors
     val modeName = option.choiceName(pending.value)
     val dangerous = BotPermissionMode.isFullAccess(pending.value, agentId, modeName)
-    val shownName = kimiModeName(agentId, pending.value) ?: option.shownChoiceName(pending.value)
-    val message = pendingModeBannerMessage(pending, shownName)
+    val message = pendingModeBannerMessage(pending, option.shownChoiceName(pending.value))
     Row(
         modifier = Modifier
             .fillMaxWidth()

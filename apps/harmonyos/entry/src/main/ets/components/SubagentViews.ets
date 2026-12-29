@@ -12,7 +12,6 @@ import {
   isSubSessionFailed,
   isSubSessionRunning,
   isSubSessionWaiting,
-  isBooleanOption,
   modelLine,
   rawSessionIdOf,
   subagentDisplayTitle,
@@ -21,7 +20,6 @@ import type {
   AnswerCheck,
   OpenRequest,
   RanModel,
-  SessionConfig,
   SessionSummary,
   SessionThread,
   SubagentRawModel,
@@ -39,7 +37,6 @@ import { YuyuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
 import { BackgroundWait } from './BackgroundWait';
 import { ModelNameLine } from './ComposerParts';
-import { modeNameOf } from './ModeMenuCard';
 import { ContextPie } from './ContextMarks';
 import { YuyuIcon } from './YuyuIcon';
 import { PageTitleBar } from './PageTitleBar';
@@ -143,11 +140,7 @@ function subSessionKindFacts(
       out.push(copy.startedByAgent.replace('{agent}', (): string => agentName));
     }
     if (detail?.ownMode !== undefined && detail.ownMode.length > 0) {
-      const option = detail.ownConfig?.find((item: SessionConfig): boolean =>
-        item.category === 'mode' && !isBooleanOption(item));
-      out.push(typeof option?.value === 'string'
-        ? modeNameOf(option.value, detail.ownMode, summary.agentId, language)
-        : detail.ownMode);
+      out.push(detail.ownMode);
     }
   }
   return out;

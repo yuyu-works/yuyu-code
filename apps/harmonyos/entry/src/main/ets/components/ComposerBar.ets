@@ -110,7 +110,7 @@ import { ContextPie, LimitRing } from './ContextMarks';
 import { YuyuIcon } from './YuyuIcon';
 import { MentionList } from './MentionList';
 import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList';
-import { isFullAccessMode, modeIconOf, modeNameOf } from './ModeMenuCard';
+import { isFullAccessMode, modeIconOf } from './ModeMenuCard';
 import type { ComposerCardKind, ComposerGeometry } from './NewSessionComposer';
 import { TurnDots } from './TurnDots';
 import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
@@ -941,8 +941,7 @@ export struct ComposerBar {
     const target = this.pendingModeTargetValue();
     if (option === undefined || target.length === 0) return '';
     const choice = choiceForValue(option, target);
-    const name = wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
-    return modeNameOf(target, name, this.session.agentId, this.strings.language);
+    return wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
   }
 
   private handleCancelModeSwitch(): void {

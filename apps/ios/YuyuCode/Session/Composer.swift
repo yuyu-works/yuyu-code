@@ -1335,8 +1335,7 @@ private struct ModeSwitchTab: View {
 
   var body: some View {
     let rawModeName = option.choiceName(for: pending.value)
-    let shownModeName =
-      ModeIcon.kimiLabel(pending.value, agentId: agentId) ?? option.shownChoiceName(for: pending.value)
+    let shownModeName = option.shownChoiceName(for: pending.value)
     let dangerous = BotPermissionMode.isFullAccess(pending.value, agentId: agentId, name: rawModeName)
     let message = ModeSwitchCopy.bannerMessage(pending: pending, modeName: shownModeName)
     HStack(alignment: .center, spacing: 9) {

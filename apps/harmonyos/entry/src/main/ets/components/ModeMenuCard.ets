@@ -1,11 +1,10 @@
 // The permission mode menu, ported from Kettu for iOS ComposerMenus.swift: a heading, then each
 // mode's icon, name and what it allows, the current one checked. Full access comes last in red.
 
-import { isBotFullAccessMode, isBotPermissionModeAllowed, kimiModeKind, shortPermissionModeLabel, wordedText } from '@yuyu/kit';
+import { isBotFullAccessMode, isBotPermissionModeAllowed, wordedText } from '@yuyu/kit';
 import type { BotGrantLevel, ConfigChoice, SessionConfig } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { grantLevelShort } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { modePendingShortHintText } from '../yuyu/YuyuSessionText';
@@ -15,7 +14,6 @@ import { MenuRule } from './ComposerParts';
 export function modeIconOf(value: string, name: string, agentId: string): string {
   const text = `${value} ${name}`.toLowerCase();
   if (isFullAccessMode(value, name, agentId)) return 'alert';
-  if (kimiModeKind(agentId, value) === 'auto') return 'shield-check';
   if (text.includes('plan') || text.includes('read')) return 'eye';
   if (text.includes('accept')) return 'edit';
   if (text.includes('auto')) return 'shield-check';
@@ -25,13 +23,6 @@ export function modeIconOf(value: string, name: string, agentId: string): string
 /** A mode that never asks, which the menu draws in red. */
 export function isFullAccessMode(value: string, name: string, agentId: string): boolean {
   return isBotFullAccessMode(value, agentId, name);
-}
-
-export function modeNameOf(value: string, name: string, agentId: string, lang: AppLanguage): string {
-  const kind = kimiModeKind(agentId, value);
-  if (kind === 'full') return grantLevelShort('full', lang);
-  if (kind === 'auto' && name.toLowerCase() !== 'ask when needed') return shortPermissionModeLabel(kind, '', lang);
-  return name;
 }
 
 @Component
@@ -142,7 +133,7 @@ export struct ModeMenuCard {
         .alignSelf(ItemAlign.Start)
         .margin({ top: 2 });
       Column({ space: 2 }) {
-        Text(modeNameOf(choice.value, wordedText(choice.nameMessage, choice.name, this.lang), this.botAgentId, this.lang))
+        Text(wordedText(choice.nameMessage, choice.name, this.lang))
           .fontSize(scaledFont(16, this.textSizeIndex))
           .fontWeight(this.option.value === choice.value || this.isChoicePending(choice) ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(full ? this.palette.dangerStrong : this.palette.ink)

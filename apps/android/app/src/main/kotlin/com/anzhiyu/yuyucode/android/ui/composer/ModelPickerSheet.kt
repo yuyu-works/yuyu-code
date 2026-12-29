@@ -147,7 +147,6 @@ import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
-import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -2427,7 +2426,7 @@ private fun PermissionModeRow(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = kimiModeName(agentId, choice.value) ?: choice.shownName,
+                text = choice.shownName,
                 style = YuyuType.body.copy(
                     fontSize = 15.sp,
                     fontWeight = if (selected || isPending) FontWeight.Medium else FontWeight.Normal,
@@ -3575,13 +3574,6 @@ internal fun resolveModelVendorMark(choice: ConfigOption.Choice, agentId: String
     return agentId
 }
 
-internal fun kimiModeName(agentId: String?, value: String): String? =
-    when (BotPermissionMode.kimiLevel(agentId, value)) {
-        BotGrantLevel.FULL -> YuyuStrings.t("Full access")
-        BotGrantLevel.COMMANDS -> YuyuStrings.t("Auto")
-        else -> null
-    }
-
 /** Picks a permission mode at once, or Full access once verified when the user asked for that. */
 internal fun CoroutineScope.pickMode(
     lock: AppLockController?,
@@ -3601,7 +3593,6 @@ internal fun permissionModeIcon(agentId: String?, value: String, name: String): 
     val text = "$value $name".lowercase(Locale.ROOT)
     return when {
         BotPermissionMode.isFullAccess(value, agentId, name) -> YuyuIcon.Alert
-        BotPermissionMode.kimiLevel(agentId, value) == BotGrantLevel.COMMANDS -> YuyuIcon.ShieldCheck
         "plan" in text || "read" in text -> YuyuIcon.Eye
         "accept" in text || "edit" in text -> YuyuIcon.Edit
         "auto" in text -> YuyuIcon.ShieldCheck

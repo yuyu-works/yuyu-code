@@ -55,7 +55,7 @@ import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList
 import { TurnDots } from './TurnDots';
 import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
-import { isFullAccessMode, ModeMenuCard, modeIconOf, modeNameOf } from './ModeMenuCard';
+import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
 import type { DraftImageReader } from '../state/AttachmentPreview';
@@ -640,8 +640,7 @@ export struct NewSessionComposer {
   private modeChipLabel(): string {
     const option = this.modeOption();
     const message = option === undefined ? undefined : activeChoice(option)?.nameMessage;
-    const name = wordedText(message, this.modeChipName(), this.strings.language);
-    return modeNameOf(this.modeChipValue(), name, this.agentId, this.strings.language);
+    return wordedText(message, this.modeChipName(), this.strings.language);
   }
 
   @Builder

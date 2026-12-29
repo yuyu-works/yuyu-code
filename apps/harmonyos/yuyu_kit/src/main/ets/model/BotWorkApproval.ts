@@ -4,7 +4,7 @@
 import type { SessionConfig } from './DomainModels';
 import type { BotRequest } from './BotModels';
 import { isBotRequestTerminal } from './BotModels';
-import { botPermissionHarness, isBotFullAccessMode, kimiModeKind } from './BotModelsV2';
+import { botPermissionHarness, isBotFullAccessMode } from './BotModelsV2';
 import type { BotGrantLevel } from './BotModelsV2';
 import type { OpenRequestKind } from './OpenRequests';
 
@@ -198,11 +198,8 @@ export function resolveBotWorkExecutionLevel(
   request: BotRequest | undefined,
   config?: SessionConfig[],
 ): BotGrantLevel | undefined {
-  const mode = config?.find((item: SessionConfig): boolean => item.category === 'mode' && typeof item.value === 'string');
-  const modeVal = typeof mode?.value === 'string' ? mode.value.trim() : '';
-  const kimiAsks = kimiModeKind(agentId, modeVal) === 'auto';
   if (request?.level !== undefined) {
-    return request.level === 'full' && kimiAsks ? 'commands' : request.level;
+    return request.level;
   }
   if (request !== undefined) {
     switch (request.scope.level) {
@@ -211,11 +208,19 @@ export function resolveBotWorkExecutionLevel(
       case 'commands': return 'commands';
     }
   }
+  if (config === undefined) return undefined;
+  let modeVal = '';
+  for (let i = 0; i < config.length; i++) {
+    const item = config[i];
+    if (item.category === 'mode' && typeof item.value === 'string') {
+      modeVal = item.value.trim();
+      break;
+    }
+  }
   if (modeVal.length === 0) return undefined;
   const lower = modeVal.toLowerCase();
   if (lower === 'plan' || lower === 'read-only' || lower === 'read') return 'read';
   if (isBotFullAccessMode(modeVal, agentId)) return 'full';
-  if (kimiAsks) return 'commands';
   const harness = botPermissionHarness(agentId);
   if (harness === 'claude-code') {
     if (modeVal === 'auto') return 'commands';

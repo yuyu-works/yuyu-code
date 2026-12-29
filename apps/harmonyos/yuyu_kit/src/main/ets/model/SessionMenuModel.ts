@@ -12,7 +12,7 @@ import type {
 } from './DomainModels';
 import { isWindowsPath, quoteForFolder } from './ShellQuote';
 import { isSessionAtWork } from './SessionWork';
-import { kimiModeKind } from './BotModelsV2';
+import { isKimiAuto } from './BotModelsV2';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -668,7 +668,8 @@ export function shortPermissionModeLabel(
   shownName: string = name,
   agentId: string = '',
 ): string {
-  const val = kimiModeKind(agentId, value) ?? value.trim().toLowerCase();
+  if (isKimiAuto(agentId, value)) return shownName;
+  const val = value.trim().toLowerCase();
   const label = name.trim().toLowerCase();
   const zh = language === 'zh-CN';
   // Match canonical mode values first so "default" + "Ask before edits" resolves to Ask, not Auto-edit.

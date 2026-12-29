@@ -24,7 +24,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
-  kimiModeKind,
+  isKimiAuto,
   picksFullAccess,
   routableBots,
   modelNameOnly,
@@ -90,7 +90,7 @@ import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { isFullAccessMode, modeIconOf, modeNameOf } from '../components/ModeMenuCard';
+import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
 import { SlowConnectionBanner } from '../components/SlowConnectionBanner';
 import { TurnDots } from '../components/TurnDots';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -786,8 +786,7 @@ export struct BotChatPage {
   private effectiveModeLabel(): string {
     const val = this.effectiveModeValue();
     const hit = this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val);
-    const name = wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
-    return modeNameOf(val, name, this.effectiveAgentId(), this.lang());
+    return wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
   }
 
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
@@ -931,7 +930,7 @@ export struct BotChatPage {
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
       !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
       // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
-      if (kimiModeKind(this.effectiveAgentId(), this.pickedMode) !== 'full') {
+      if (!isKimiAuto(this.effectiveAgentId(), this.pickedMode)) {
         this.pickedMode = '';
         this.keepFirstOptions();
       }
@@ -1197,8 +1196,7 @@ export struct BotChatPage {
       const locked = this.isModeChoiceLocked(choice);
       return {
         key: `mode-${choice.value}`,
-        label: modeNameOf(choice.value, wordedText(choice.nameMessage, choice.name, this.lang()),
-          this.effectiveAgentId(), this.lang()) + (locked ? ' 🔒' : ''),
+        label: wordedText(choice.nameMessage, choice.name, this.lang()) + (locked ? ' 🔒' : ''),
         selected: active === choice.value,
         enabled: !locked,
         action: (): void => {

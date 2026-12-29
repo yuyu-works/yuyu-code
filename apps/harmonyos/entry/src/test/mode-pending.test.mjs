@@ -720,7 +720,6 @@ function modePage(name, lock, props = {}, parts = {}) {
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
-  if (name === 'BotChatPage') deps.modeNameOf = load('components/ModeMenuCard.ets', deps).modeNameOf;
   const Page = load('pages/' + name + '.ets', deps)[name];
   return Object.assign(new Page.struct(), {
     strings: { language: 'en' }, palette: {}, hostId: 'h1', visible: true, botId: 'bot',

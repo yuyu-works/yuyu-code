@@ -41,10 +41,8 @@ struct FileAccessWaitingCard: View {
   private var extraCount: Int { max(0, entry.paths.count - 3) }
 
   private var modeName: String? {
-    guard let session = model.session, let mode = session.config.first(where: { $0.category == .mode }) else {
-      return nil
-    }
-    let name = mode.shownModeName(for: session.agentId).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let mode = model.session?.config.first(where: { $0.category == .mode }) else { return nil }
+    let name = mode.shownValueName.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty ? nil : name
   }
 

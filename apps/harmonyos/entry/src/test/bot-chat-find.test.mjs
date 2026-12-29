@@ -64,7 +64,6 @@ function loadHarness(enabled = kit.IOS_PARITY_UI) {
     botStarterSuggestions: () => [],
     isFullAccessMode: () => false,
     modeIconOf: () => 'mode',
-    modeNameOf: (_, name) => name,
     usageLimitsBarName: () => '',
     resolveLimitBackupAccount: () => null,
     isBackupAccountAvailable: () => false,

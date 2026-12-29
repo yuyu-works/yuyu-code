@@ -90,7 +90,7 @@ struct SubSessionDetail {
   /// `above` names the models of the session a sub-agent works for, and so its own.
   init(thread: ThreadState, whole: Bool, above: ModelMenus?, host: HostModel) {
     let entries = thread.entries
-    mode = thread.session.config.first { $0.category == .mode }?.shownModeName(for: thread.session.agentId)
+    mode = thread.session.config.first { $0.category == .mode }?.shownValueName
     turnStartedAt = thread.session.turnStartedAt
     if thread.session.origin == .subagent {
       let ran = host.ranModel(
@@ -452,7 +452,7 @@ struct StartedSessionCard: View {
   }
 
   private static func mode(_ thread: ThreadState) -> String? {
-    thread.session.config.first { $0.category == .mode }?.shownModeName(for: thread.session.agentId)
+    thread.session.config.first { $0.category == .mode }?.shownValueName
   }
 
   /// What it waits on, with Deny and Allow once for a plain permission, else the way to its page.

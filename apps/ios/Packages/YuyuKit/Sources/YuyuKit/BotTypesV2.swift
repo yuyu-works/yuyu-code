@@ -807,19 +807,14 @@ public enum BotPermissionMode {
     return base.lowercased()
   }
 
-  /// Kimi calls Never Ask "auto" and Ask When Needed "yolo".
-  public static func kimiLevel(agentId: String, mode: String) -> BotGrantLevel? {
-    guard harness(of: agentId) == "kimi" else { return nil }
-    switch mode.lowercased() {
-    case "auto": return .full
-    case "yolo": return .commands
-    default: return nil
-    }
+  /// Kimi's auto also runs without confirmation. Keep yolo on the shared full access path.
+  public static func isKimiAuto(agentId: String, mode: String) -> Bool {
+    mode.lowercased() == "auto" && harness(of: agentId) == "kimi"
   }
 
   /// Whether the mode runs without confirmation, using its native ID before any display name.
   public static func isFullAccess(_ mode: String, agentId: String = "", name: String = "") -> Bool {
-    if let level = kimiLevel(agentId: agentId, mode: mode) { return level == .full }
+    if isKimiAuto(agentId: agentId, mode: mode) { return true }
     let text = "\(mode) \(name)".lowercased()
     return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
   }
