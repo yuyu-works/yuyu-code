@@ -787,6 +787,32 @@ export class ConfigWatch {
     slot.proxyRestartPending = true
   }
 
+  /** Recycle only processes following the system proxy, deferring work still in use. */
+  async reconcileSystemProxyChange(): Promise<void> {
+    if (this.host.stopped()) return
+    const affected = [...this.host.slots.values()].filter(
+      (slot) =>
+        !this.host.isDisabled(slot.id) &&
+        slot.runtime !== null &&
+        !slot.stopping &&
+        this.host.deps.env.followsSystemProxy(slot.id),
+    )
+    await Promise.all(
+      affected.map(async (slot) => {
+        if (slot.starting || busySessionCount(slot, this.host.hooks()) > 0) {
+          slot.proxyRestartPending = true
+          return
+        }
+        await this.reconcileProxyRuntime(slot)
+      }),
+    )
+  }
+
+  /** yuyu: detectAll already refreshes the proxy. Catch a change deferred during startup. */
+  shouldRecycleProxyBeforeReuse(slot: Slot): boolean {
+    return slot.proxyRestartPending && !slot.starting && !this.needed(slot)
+  }
+
   scheduleProxyPendingFlush(slot: Slot): void {
     if (slot.proxyIdleFlush || this.host.stopped()) return
     if (slot.idleTimer) {

@@ -21,6 +21,7 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents, SessionManagerDeps } from '../sessions/deps'
 import { EnvironmentService } from '../shell-env'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
+import { SystemProxyEnv } from '../system-proxy-env'
 import { FakeAppServer, FakeRpcError, threadResponse } from '../testing/fake-app-server'
 import { hostSettings } from '../../main/settings-schema'
 import { CodexConnection } from './connection'
@@ -256,6 +257,10 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
   it('opens a session when account/read stalls but local config/read answers', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
+    let networkTroubleCalls = 0
+    h.hooks.networkTrouble = () => {
+      networkTroubleCalls++
+    }
     server.on('config/read', () => ({ config: {} }))
     // Workspace routing discovery can hang account/read while app-server stays alive.
     server.on('account/read', () => new Promise(() => {}))
@@ -269,6 +274,7 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
       await connection.initialize('1.0.0')
       await vi.waitFor(() => {
         expect(server.sent('config/read')).toContainEqual({ includeLayers: false })
+        expect(networkTroubleCalls).toBe(1)
       })
       expect(server.sent('account/read')).toHaveLength(1)
       expect(h.unresponsive).toEqual([])
@@ -276,6 +282,7 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
       const opened = await connection.newSession('/tmp/work')
       expect(opened.sessionId).toBe('thr-proxy-ok')
       expect(h.unresponsive).toEqual([])
+      expect(networkTroubleCalls).toBe(2)
       expect(h.logs.some((msg) => /likely network or proxy stall/i.test(msg))).toBe(true)
 
       // Even an error proves the loop is alive. A missing response still times out.
@@ -318,6 +325,7 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
 
     interface LaunchRecord {
       id: number
+      httpsProxy: string | undefined
       stopped: boolean
       refuseStop: boolean
       closed: boolean
@@ -336,13 +344,14 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
       env,
       diagnostics: new Diagnostics(),
       launcher: {
-        launch: (_def, _spec, _env, output) => {
+        launch: (_def, _spec, launchEnv, output) => {
           let resolveExit!: (info: ExitInfo) => void
           const exitedPromise = new Promise<ExitInfo>((resolve) => {
             resolveExit = resolve
           })
           const rec: LaunchRecord = {
             id: launches.length + 1,
+            httpsProxy: launchEnv.HTTPS_PROXY,
             stopped: false,
             refuseStop: false,
             closed: false,
@@ -455,8 +464,75 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
       configChanged: () => {},
     }
 
-    return { agents, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
+    return { agents, env, platform, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
   }
+
+  async function createProxyHarness() {
+    const harness = await createCodexManagerHarness()
+    const { agents, env, platform } = harness
+    const proxy = { result: 'PROXY 10.8.0.1:8080', now: 0 }
+    env.followSystem(
+      new SystemProxyEnv({
+        platform,
+        resolve: async () => proxy.result,
+        env: () => env.ownEnv(),
+        now: () => proxy.now,
+      }),
+    )
+    env.onSystemProxy(() => {
+      void agents.systemProxyChanged()
+    })
+    return { ...harness, proxy }
+  }
+
+  it('recycles idle Codex when the system proxy changes after VPN disconnect', async () => {
+    const { agents, launches, setLiveCount, proxy } = await createProxyHarness()
+    try {
+      setLiveCount(0)
+      await agents.detectAll()
+      await agents.ensureReady('codex')
+      expect(launches).toHaveLength(1)
+      expect(launches[0]!.httpsProxy).toBe('http://10.8.0.1:8080')
+
+      proxy.result = 'DIRECT'
+      proxy.now = 2_000
+      await agents.ensureReady('codex')
+      expect(launches).toHaveLength(2)
+      expect(launches[0]!.stopped).toBe(true)
+      expect(launches[1]!.httpsProxy).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it.each(['busy', 'hidden'])(
+    'refreshes on network trouble and waits for a %s Codex session to finish',
+    async (kind) => {
+      const { agents, env, launches, setLiveCount, proxy } = await createProxyHarness()
+      try {
+        setLiveCount(kind === 'busy' ? 1 : 0)
+        await agents.detectAll()
+        const runtime = await agents.ensureReady('codex')
+        const release = kind === 'hidden' ? runtime.beginHiddenSession!() : null
+        expect(launches[0]!.httpsProxy).toBe('http://10.8.0.1:8080')
+
+        // A failed request forces a refresh even while the proxy cache is fresh.
+        proxy.result = 'DIRECT'
+        launches[0]!.hooks!.networkTrouble!()
+        await vi.waitFor(() => expect(env.agentEnv('codex').HTTPS_PROXY).toBeUndefined())
+        expect(await agents.ensureReady('codex')).toBe(runtime)
+        expect(launches[0]!.stopped).toBe(false)
+        if (release) release()
+        else {
+          setLiveCount(0)
+          agents.sessionsChanged('codex')
+        }
+        await vi.waitFor(() => expect(launches[0]!.stopped).toBe(true))
+      } finally {
+        await agents.stopAll()
+      }
+    },
+  )
 
   /** A start whose account read, on the first launch, is answered only by `answer`. */
   async function startReadingAccount(options: { probes?: boolean } = {}) {

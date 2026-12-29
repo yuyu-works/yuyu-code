@@ -6,6 +6,7 @@ import type { AgentId } from '@shared/thread'
 import type { Env } from './find-command'
 import { HostNetwork, type HostNetworkDeps } from './network'
 import {
+  isWindowsPacProxy,
   matchesNoProxy,
   parseWindowsRegQueryOutput,
   proxyBypassOf,
@@ -273,4 +274,113 @@ it.each([
   ['a*b.test', null],
 ])('writes the exception %s as %s', (entry, written) => {
   expect(noProxyEntry(entry)).toBe(written)
+})
+
+describe('Windows system PAC/WPAD proxy handling and forced refresh', () => {
+  it('distinguishes Windows PAC/WPAD settings from static manual proxy settings in registry output', () => {
+    const openVpnPac = `
+      ProxyEnable    REG_DWORD    0x0
+      AutoConfigURL    REG_SZ    http://10.8.0.1:8080/proxy.pac
+    `
+    const wpadOnly = `
+      ProxyEnable    REG_DWORD    0x0
+      AutoDetect    REG_DWORD    0x1
+    `
+    const manualWithIdleWpad = `
+      ProxyEnable    REG_DWORD    0x1
+      ProxyServer    REG_SZ    127.0.0.1:7890
+      AutoDetect    REG_DWORD    0x1
+    `
+    const manualOnly = `
+      ProxyEnable    REG_DWORD    0x1
+      ProxyServer    REG_SZ    127.0.0.1:7890
+    `
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(openVpnPac))).toBe(true)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(wpadOnly))).toBe(true)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(manualWithIdleWpad))).toBe(false)
+    expect(isWindowsPacProxy(parseWindowsRegQueryOutput(manualOnly))).toBe(false)
+    expect(isWindowsPacProxy(null)).toBe(false)
+  })
+
+  it('keeps Windows OpenVPN PAC out of Codex and picks up manual proxy changes on refresh', async () => {
+    let pacActive = true
+    let resolvedProxy = 'PROXY vpn-pac.corp:8080; DIRECT'
+    const env = environment('win32', {}, async () => resolvedProxy, {
+      systemIsPac: async () => pacActive,
+    })
+    await env.ready()
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+
+    pacActive = false
+    resolvedProxy = 'PROXY 127.0.0.1:7890'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(env.agentEnv('codex')).toMatchObject({
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+    })
+    expect(await env.refreshSystemProxy({ force: true })).toBe(false)
+
+    resolvedProxy = 'DIRECT'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+  })
+
+  it.each(['DIRECT', 'PROXY alt.test:8081'])(
+    'does not flatten split routing without registry metadata when ChatGPT uses %s',
+    async (route) => {
+      const env = environment(
+        'win32',
+        {},
+        async (url) => (url.includes('chatgpt.com') ? route : 'PROXY vpn.corp:8080'),
+      )
+      await env.ready()
+      expect(proxies(env.agentEnv('codex'))).toEqual({})
+    },
+  )
+
+  it('keeps a static proxy when the system explicitly exempts a site', async () => {
+    const env = environment(
+      'win32',
+      {},
+      async (url) => (url.includes('github.com') ? 'DIRECT' : 'PROXY system.test:7890'),
+      { systemBypass: async () => ['github.com'] },
+    )
+    await env.ready()
+    const applied = env.agentEnv('codex')
+    expect(applied.HTTPS_PROXY).toBe(PROXY)
+    expect(applied.NO_PROXY!.split(',')).toContain('github.com')
+  })
+
+  it('lets a forced refresh overtake a stalled PAC lookup and ignores its late answer', async () => {
+    let finish!: (pac: string) => void
+    const stale = new Promise<string>((resolve) => (finish = resolve))
+    let changed = false
+    const proxy = new SystemProxyEnv({
+      platform: 'win32',
+      env: () => ({}),
+      resolve: async () => (changed ? 'PROXY system.test:7890' : stale),
+      waitMs: 30,
+    })
+    await proxy.refresh()
+    changed = true
+    expect(await proxy.refresh({ force: true })).toBe(true)
+    finish('PROXY old.test:1')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(proxy.apply({}, { socks: true }).HTTPS_PROXY).toBe(PROXY)
+  })
+
+  it('preserves explicit environment, global and per-agent settings under Windows PAC', async () => {
+    const env = environment('win32', { HTTPS_PROXY: 'http://variable.test:1' }, system, {
+      systemIsPac: async () => true,
+    })
+    await env.ready()
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://variable.test:1')
+    expect(env.agentEnv('codex')).not.toHaveProperty('HTTP_PROXY')
+    env.setProxy({ mode: 'custom', url: 'http://custom.test:2', noProxy: 'corp.test' })
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://custom.test:2')
+    env.setAgentProxies({ codex: { mode: 'custom', url: 'http://own.test:3', noProxy: '' } })
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://own.test:3')
+    env.setAgentProxies({ codex: { mode: 'direct' } })
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+  })
 })
