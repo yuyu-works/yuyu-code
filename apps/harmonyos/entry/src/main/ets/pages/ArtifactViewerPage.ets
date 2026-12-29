@@ -1067,7 +1067,12 @@ export struct ArtifactViewerPage {
             })
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
-            .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+            .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.lang).closeLabel)
+            .onClick((): void => this.onClose());
 
           Column({ space: 2 }) {
             Row({ space: 5 }) {
@@ -1109,7 +1114,7 @@ export struct ArtifactViewerPage {
             .onClick((): void => { this.commentsOpen = true; });
           }
 
-          Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink }); }
+          Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink }).accessibilityLevel('no-hide-descendants'); }
             .width(36).height(36).borderRadius(18)
             .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
               policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
@@ -1119,6 +1124,9 @@ export struct ArtifactViewerPage {
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
             .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.lang).more)
             .bindMenu(this.MoreMenu);
         }
         .width('100%')
@@ -1170,7 +1178,15 @@ export struct ArtifactViewerPage {
               this.blockedUrl = '';
               askLinkConfirmation(target);
             });
-          YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 }).onClick((): void => { this.blockedUrl = ''; });
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
+          }
+          .width(32).height(32)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.lang).closeLabel)
+          .onClick((): void => { this.blockedUrl = ''; });
         }
         .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 }).backgroundColor(this.palette.subtle);
       }

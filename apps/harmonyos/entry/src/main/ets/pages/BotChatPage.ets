@@ -1402,6 +1402,10 @@ export struct BotChatPage {
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.onBack());
       }
 
@@ -1909,12 +1913,16 @@ export struct BotChatPage {
           Row({ space: 6 }) {
             // + menu: Photos, Camera, Files, Quick dispatch…
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink });
+              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(32)
             .height(32)
             .borderRadius(16)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.strings.language).addAttachment)
             .bindMenu(this.FirstPlusMenu);
 
             // Native Permission Mode picker
@@ -1991,6 +1999,9 @@ export struct BotChatPage {
             .borderRadius(17)
             .backgroundColor(this.canSendFirst() || this.isSendingFirst() ? this.palette.inkFill : this.palette.subtle)
             .opacity(this.isSendingFirst() && !this.isSpinning('send_first') ? 0.6 : 1)
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerSend)
             .onClick((): void => {
               if (this.canSendFirst()) {
                 void this.sendFirstMessage(this.firstDraft, 'send_first');
@@ -2250,6 +2261,10 @@ export struct BotChatPage {
               .borderRadius(19)
               .border({ width: 0.5, color: this.glassBorder() })
               .shadow(this.glassShadow())
+              .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.back)
               .onClick((): void => this.onBack());
             }
             Blank();

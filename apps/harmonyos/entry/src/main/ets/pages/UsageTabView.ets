@@ -506,12 +506,16 @@ export struct UsageTabView {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Button({ type: ButtonType.Normal }) {
-          YuyuIcon({ icon: 'close', iconSize: 18, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'close', iconSize: 18, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(40)
         .height(40)
         .borderRadius(12)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick((): void => { this.recordsOpen = false; });
       }
       .width('100%')

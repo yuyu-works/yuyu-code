@@ -397,3 +397,116 @@ test('WorkflowLibraryPage and WorkflowDetailPage header/search icon buttons are 
   assert.ok(moreBtn && hitDim(moreBtn.attrs, 'width') >= 48 && hitDim(moreBtn.attrs, 'height') >= 48);
   assert.ok(moreBtn.attrs.has('accessibilityText'));
 });
+
+test('BotChatPage, BotPage, and BotPanelPage header/composer icon buttons are 48x48 and labeled', () => {
+  const chat = readEts('pages/BotChatPage.ets');
+  for (const [needle, attrKey, attrNeedle, name] of [
+    ['BackArrow(', 'onClick', 'this.onBack()', 'back'],
+    ["'plus'", 'bindMenu', 'FirstPlusMenu', 'attach plus'],
+    ["'send-up'", 'onClick', 'sendFirstMessage', 'send'],
+  ]) {
+    const matches = [...components(chat, 'Stack')].filter(
+      n => n.children.includes(needle) && (n.attrs.get(attrKey) ?? '').includes(attrNeedle),
+    );
+    assert.ok(matches.length >= 1, `BotChatPage ${name} not found`);
+    for (const btn of matches) {
+      assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `BotChatPage ${name} L${btn.line} < 48`);
+      assert.ok(btn.attrs.has('accessibilityText'), `BotChatPage ${name} L${btn.line} missing accessibilityText`);
+    }
+  }
+
+  const bot = readEts('pages/BotPage.ets');
+  for (const [needle, attrKey, attrNeedle, name] of [
+    ['BackArrow(', 'onClick', 'this.onBack()', 'back'],
+    ["'more'", 'bindMenu', 'MoreMenu', 'more'],
+    ["'close'", 'onClick', "searchQuery = ''", 'clear search'],
+  ]) {
+    const btn = [...components(bot, 'Stack')].find(
+      n => n.children.includes(needle) && (n.attrs.get(attrKey) ?? '').includes(attrNeedle),
+    );
+    assert.ok(btn, `BotPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `BotPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `BotPage ${name} missing accessibilityText`);
+  }
+
+  const panel = readEts('pages/BotPanelPage.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'this.onBack()', 'back'],
+    ["'history'", 'onOpenWorkRecord', 'history'],
+    ["'plus'", 'memoryAddTrigger', 'add memory'],
+    ["'plus'", 'spaceUploadTrigger', 'upload file'],
+    ["'settings'", 'onOpenSettings', 'settings'],
+  ]) {
+    const btn = [...components(panel, 'Stack')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn, `BotPanelPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `BotPanelPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `BotPanelPage ${name} missing accessibilityText`);
+  }
+});
+
+test('ArtifactViewerPage and RecentlyDeletedArtifactsPage header/dismiss buttons are 48x48 and labeled', () => {
+  const viewer = readEts('pages/ArtifactViewerPage.ets');
+  const back = [...components(viewer, 'Row|Stack|Button')].find(
+    n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.onClose()'),
+  );
+  assert.ok(back && hitDim(back.attrs, 'width') >= 48 && hitDim(back.attrs, 'height') >= 48 && back.attrs.has('accessibilityText'));
+
+  const more = [...components(viewer, 'Row|Stack|Button')].find(
+    n => n.children.includes("'more'") && (n.attrs.get('bindMenu') ?? '').includes('MoreMenu'),
+  );
+  assert.ok(more && hitDim(more.attrs, 'width') >= 48 && hitDim(more.attrs, 'height') >= 48 && more.attrs.has('accessibilityText'));
+
+  const closeBlocked = [...components(viewer, 'Stack|Row|Button')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes("blockedUrl = ''"),
+  );
+  assert.ok(closeBlocked && hitDim(closeBlocked.attrs, 'width') >= 48 && hitDim(closeBlocked.attrs, 'height') >= 48 && closeBlocked.attrs.has('accessibilityText'));
+
+  const del = readEts('pages/RecentlyDeletedArtifactsPage.ets');
+  const delBack = [...components(del, 'Row|Stack|Button')].find(
+    n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.onBack()'),
+  );
+  assert.ok(delBack && hitDim(delBack.attrs, 'width') >= 48 && hitDim(delBack.attrs, 'height') >= 48 && delBack.attrs.has('accessibilityText'));
+});
+
+test('ProjectPage, SettingsPage, UsageTabView, and NewSessionPage icon buttons are 48x48 and labeled', () => {
+  const proj = readEts('pages/ProjectPage.ets');
+  for (const [needle, attrKey, attrNeedle, name] of [
+    ["'close'", 'onClick', 'showBotsWorkingSheet = false', 'close bots working sheet'],
+    ["'more'", 'bindMenu', 'TrailingMenu', 'more menu'],
+    ["'close'", 'onClick', "searchQuery = ''", 'clear search'],
+  ]) {
+    const btn = [...components(proj, 'Stack')].find(
+      n => n.children.includes(needle) && (n.attrs.get(attrKey) ?? '').includes(attrNeedle),
+    );
+    assert.ok(btn, `ProjectPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `ProjectPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `ProjectPage ${name} missing accessibilityText`);
+  }
+
+  const settings = readEts('pages/SettingsPage.ets');
+  const dismissStar = [...components(settings, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('dismissStarPrompt'),
+  );
+  assert.ok(dismissStar && hitDim(dismissStar.attrs, 'width') >= 48 && hitDim(dismissStar.attrs, 'height') >= 48 && dismissStar.attrs.has('accessibilityText'));
+
+  const usage = readEts('pages/UsageTabView.ets');
+  const closeRecords = [...components(usage, 'Button')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('recordsOpen = false'),
+  );
+  assert.ok(closeRecords && hitDim(closeRecords.attrs, 'width') >= 48 && hitDim(closeRecords.attrs, 'height') >= 48 && closeRecords.attrs.has('accessibilityText'));
+
+  const ns = readEts('pages/NewSessionPage.ets');
+  for (const [clickNeedle, name] of [
+    ['dismissStarPrompt', 'dismiss star'],
+    ['previewArtifact = null', 'close artifact preview'],
+  ]) {
+    const btn = [...components(ns, 'Stack')].find(
+      n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn, `NewSessionPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `NewSessionPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `NewSessionPage ${name} missing accessibilityText`);
+  }
+});

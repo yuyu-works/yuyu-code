@@ -1190,12 +1190,16 @@ export struct ProjectPage {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => { this.showBotsWorkingSheet = false; });
         }
         .width('100%')
@@ -1558,13 +1562,17 @@ export struct ProjectPage {
               colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
               inactiveColor: this.palette.card,
             });
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(38)
         .height(38)
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.ovMore)
         .bindMenu(this.TrailingMenu);
       }
       .alignItems(VerticalAlign.Center);
@@ -1606,19 +1614,23 @@ export struct ProjectPage {
           .placeholderColor(this.palette.faint)
           .backgroundColor(Color.Transparent)
           .layoutWeight(1)
-          .height(36)
+          .constraintSize({ minHeight: 38 })
           .padding(0)
           .onChange((val: string): void => { this.searchQuery = val; });
         if (this.searchQuery.length > 0) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(24)
-          .height(24)
+          .width(28)
+          .height(28)
+          .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => { this.searchQuery = ''; });
         }
       }
-      .height(38)
+      .constraintSize({ minHeight: 40 })
       .padding({ left: 12, right: 10 })
       .margin({ left: 16, right: 16, bottom: 8 })
       .borderRadius(12)

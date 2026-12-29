@@ -2210,10 +2210,14 @@ export struct NewSessionPage {
                 .layoutWeight(1)
                 .onClick((): void => { void this.handleStarLineTap(); });
               Stack() {
-                YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(24)
-              .height(24)
+              .width(28)
+              .height(28)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.nsClose)
               .onClick((): void => this.store.dismissStarPrompt());
             }
             .width('100%')
@@ -2538,12 +2542,16 @@ export struct NewSessionPage {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(30)
-              .height(30)
-              .borderRadius(15)
+              .width(32)
+              .height(32)
+              .borderRadius(16)
               .backgroundColor(this.palette.subtle)
+              .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.nsClose)
               .onClick((): void => { this.previewArtifact = null; });
             }
             .width('100%');

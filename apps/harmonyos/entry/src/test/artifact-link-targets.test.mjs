@@ -10,6 +10,7 @@ import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import * as linkText from '../main/ets/yuyu/YuyuArtifactLinkText.ts';
 import { botAsksText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { resolvePlanOptionLabel } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
 const markdown = '[See prototype](' + url + ')';
@@ -77,7 +78,7 @@ function interactiveCard() {
 
 function requestPanel(t, entry) {
   let viewer;
-  const scope = { ...parts, ...requests, botAsksText, GenUiCard: interactiveCard(),
+  const scope = { ...parts, ...requests, botAsksText, yuyuUiCopy, GenUiCard: interactiveCard(),
     ArtifactViewerPage: props => { viewer = props; } };
   for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
     'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
