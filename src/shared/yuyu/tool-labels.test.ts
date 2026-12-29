@@ -16,6 +16,8 @@ import {
   displayServerName,
   displayToolTitle,
   displayUsageServerName,
+  hasBlockedAmbiguousBuiltinTitle,
+  normalizeBuiltInToolTitle,
   permissionBody,
 } from './tool-labels'
 
@@ -362,5 +364,54 @@ describe('built-in brand and template edge cases (#2227)', () => {
     expect(displayUsageServerName('kettu-fork', 'en')).toBe('kettu-fork')
     expect(builtinToolName('read_kettu_guide')).toBe('read_guide')
     expect(builtinToolName('call_kettu_tool')).toBe('call_tool')
+  })
+
+  it('blocks only ambiguous built-in segments on disallowed kinds and leaves explicit MCP titles alone', () => {
+    for (const blocked of [
+      { toolKind: 'read' as const, title: 'kettu.log' },
+      { toolKind: 'read' as const, title: 'Run kettu.log' },
+      { toolKind: 'execute' as const, title: 'kettu/log', rawInput: '{"command":"kettu/log"}' },
+      { toolKind: 'execute' as const, title: 'Run kettu/log', rawInput: '{"command":"kettu/log"}' },
+      { toolKind: 'fetch' as const, title: 'kettu.dev' },
+      { toolKind: 'execute' as const, title: 'kettu_sync' },
+      { toolKind: 'execute' as const, title: 'Run kettu_sync' },
+      { toolKind: 'execute' as const, title: 'kettu.log, github.search' },
+    ]) {
+      expect(hasBlockedAmbiguousBuiltinTitle(blocked), blocked.title).toBe(true)
+    }
+
+    for (const allowed of [
+      { toolKind: 'execute' as const, title: 'mcp__kettu__browser_tabs' },
+      { toolKind: 'execute' as const, title: 'kettu: browser_tabs' },
+      { toolKind: 'execute' as const, title: 'kettu：browser_tabs' },
+      { toolKind: 'read' as const, title: 'mcp__github__search_issues' },
+      { toolKind: 'execute' as const, title: 'call_mcp_tool', rawInput: '{"serverName":"kettu"}' },
+      { toolKind: 'execute' as const, title: 'Run mcp_kettu_browser_tabs' },
+      { toolKind: 'execute' as const, title: 'MCP (?)' },
+      { toolKind: 'other' as const, title: 'kettu_browser_tabs' },
+      { toolKind: 'execute' as const, title: 'kettu_browser_tabs', rawInput: '{"tab":1}' },
+    ]) {
+      expect(hasBlockedAmbiguousBuiltinTitle(allowed), allowed.title).toBe(false)
+    }
+
+    expect(normalizeBuiltInToolTitle('kettu_browser_tabs', { toolKind: 'other' })).toBe(
+      'kettu: browser_tabs',
+    )
+    expect(
+      normalizeBuiltInToolTitle('kettu.browser_tabs', {
+        toolKind: 'execute',
+        rawInput: '{"tab":1}',
+      }),
+    ).toBe('kettu: browser_tabs')
+    expect(normalizeBuiltInToolTitle('kettu_sync', { toolKind: 'execute' })).toBe('kettu_sync')
+    expect(
+      normalizeBuiltInToolTitle('kettu/log', {
+        toolKind: 'execute',
+        rawInput: '{"command":"kettu/log"}',
+      }),
+    ).toBe('kettu/log')
+    expect(normalizeBuiltInToolTitle('mcp__kettu__browser_tabs', { toolKind: 'other' })).toBe(
+      'mcp__kettu__browser_tabs',
+    )
   })
 })

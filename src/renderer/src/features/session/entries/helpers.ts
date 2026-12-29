@@ -16,7 +16,7 @@ import {
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayToolTitle, hasBlockedAmbiguousBuiltinTitle } from '@shared/yuyu/tool-labels'
 import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
@@ -120,7 +120,9 @@ export function toolLabel(
       kind: 'tool',
     }
   }
-  const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
+  const mcp =
+    (hasBlockedAmbiguousBuiltinTitle(entry) ? null : mcpLabel(entry, projectPath, CALL_NAMES)) ??
+    agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
   const hookFailure = parseHookFailureEntry(entry)
   if (hookFailure) {
@@ -170,7 +172,7 @@ export function toolLabel(
             .trim()
         : ''
       if (titled !== '') {
-        const summary = mcpToolSummaryOf(entry.rawInput, [stripped, titled])
+        const summary = mcpToolSummaryOf(entry.rawInput, [entry.title, stripped])
         if (summary) return { verb: titled, target: summary, kind: 'tool' }
         if (/^\S+\s*[:：]\s*\S+$/.test(stripped)) {
           return { verb: null, target: titled, kind: 'title' }
@@ -302,7 +304,11 @@ const DRAWING_STATUS: Partial<Record<ToolDrawing['state'], ToolEntry['status']>>
 /** A tool call as a step of a folded run. */
 export function toolStep(entry: ToolEntry): Extract<RunStep, { kind: 'tool' }> {
   const toolKind: ToolKind =
-    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+    entry.toolKind === 'execute' &&
+    !hasBlockedAmbiguousBuiltinTitle(entry) &&
+    isMcpToolDisplay(entry)
+      ? 'other'
+      : entry.toolKind
   const drawing = drawingOfEntry(entry)
   const base = {
     kind: 'tool' as const,

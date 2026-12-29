@@ -903,7 +903,7 @@ function buildRequest(
         const heading = listedChange ? islandT('request.pathsOnly', { title }) : title
         return permit(heading, paths.join('\n'), paths, false)
       }
-      const rawToolTitle = titleOf(tool)
+      const shownToolTitle = titleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
         const command = formatInputLines(commandWithDirectory(tool.rawInput))
@@ -913,12 +913,21 @@ function buildRequest(
       }
       const formatted = formatInputLines(tool.rawInput)
       if (formatted === null) {
-        const words = clip(rawToolTitle)
+        const words = clip(shownToolTitle)
         return permit(title, null, words ? [words] : [], false)
       }
-      const namedTitle = rawToolTitle.trim()
-      const cardTitle = namedTitle || title
-      const cardTitleIssue = namedTitle ? titleIssueOf(rawToolTitle) : null
+      const namedTitle = shownToolTitle.trim()
+      const originalTitle = tool.title.trim()
+      let cardTitle = namedTitle || title
+      let cardTitleIssue: 'hidden' | 'part' | null = namedTitle
+        ? titleIssueOf(shownToolTitle)
+        : null
+      if (hidesText(tool.title)) {
+        cardTitleIssue = 'hidden'
+      } else if (cardTitleIssue === 'part' && originalTitle && titleIssueOf(tool.title) === null) {
+        cardTitle = originalTitle
+        cardTitleIssue = null
+      }
       return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
     }
     case 'origin': {

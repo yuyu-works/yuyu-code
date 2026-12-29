@@ -15,6 +15,7 @@ import { Trans } from '@renderer/components/trans'
 import { approvalInputOf } from '@shared/command-input'
 import { markHidden } from '@shared/hidden-text'
 import { isMcpToolDisplay } from '@shared/mcp-call'
+import { hasBlockedAmbiguousBuiltinTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -370,7 +371,11 @@ export function PermissionEntry({
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' && isRealCommandInput(entry) ? label.target : null
   const displayKind =
-    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+    entry.toolKind === 'execute' &&
+    !hasBlockedAmbiguousBuiltinTitle(entry) &&
+    isMcpToolDisplay(entry)
+      ? 'other'
+      : entry.toolKind
   const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
   const title = toolTitle(entry)
   const target =

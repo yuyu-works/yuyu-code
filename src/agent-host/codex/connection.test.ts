@@ -12867,14 +12867,14 @@ describe('leading <thinking> streaming with Codex marker stripping and turn abor
 })
 
 describe('Codex built-in tool and MCP server display branding (#2227)', () => {
-  it('brands kettu sideStep titles and /mcp status names while keeping raw error lookup and third-party servers', () => {
+  it('keeps raw kettu sideStep titles across host locales and brands /mcp status names', () => {
     const prev = currentLocale()
     try {
-      for (const [locale, appName] of [
+      for (const [hostLocale, appName] of [
         ['en', 'Yuyu Code'],
         ['zh-CN', '鱼鱼 Code'],
       ] as const) {
-        setLocale(locale)
+        setLocale(hostLocale)
         const own = sideStep({
           type: 'mcpToolCall',
           id: 'i1',
@@ -12887,7 +12887,7 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
         })
         expect(own).toEqual({
           kind: 'other',
-          title: locale === 'zh-CN' ? '鱼鱼 Code：read_guide' : 'Yuyu Code: read_guide',
+          title: 'kettu read_kettu_guide',
         })
 
         const other = sideStep({

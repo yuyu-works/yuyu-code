@@ -1,4 +1,4 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -478,7 +478,7 @@ export function YuyuEventLine({
   const label =
     event.kind === 'work_asks'
       ? event.ask === 'permission' && event.label
-        ? displayToolTitle(event.label, currentLocale())
+        ? displayExplicitToolTitle(event.label, currentLocale())
         : event.label
       : ''
   const icon =

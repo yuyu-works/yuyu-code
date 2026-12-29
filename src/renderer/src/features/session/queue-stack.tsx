@@ -48,7 +48,7 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { fullTime, sentTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
@@ -124,7 +124,7 @@ function decisionEventText(event: FromYuyuEvent | undefined, t: Translate): stri
     if (event.ask === 'plan') return t('kettuEvent.workAsks.plan')
     const label =
       event.ask === 'permission' && event.label
-        ? displayToolTitle(event.label, currentLocale())
+        ? displayExplicitToolTitle(event.label, currentLocale())
         : event.label
     return label
       ? t(`kettuEvent.workAsks.${event.ask}`, { label })

@@ -60,6 +60,8 @@ export function displayContextTool(
 }
 
 const EXPLICIT_BUILTIN = /^(?:mcp__kettu__(\S+)|kettu\s*[:：]\s*([a-z0-9_]+))$/
+const RUN_PREFIX = /^run\s+/i
+const AMBIGUOUS_BUILTIN = /^kettu[_./]([a-z0-9_]+)$/
 const AMBIGUOUS_TOOL_KINDS = new Set<ToolKind>([
   'execute',
   'read',
@@ -82,6 +84,63 @@ export function allowsAmbiguousToolTitle(toolKind?: ToolKind | null, rawInput?: 
   if (!toolKind || !AMBIGUOUS_TOOL_KINDS.has(toolKind)) return true
   if (toolKind === 'execute') return isNonCommandExecuteInput(rawInput)
   return false
+}
+
+/**
+ * Display-only guard for MCP tool label, icon, and action helpers: blocks only when `title`
+ * (after stripping a leading `Run `) has an ambiguous built-in segment (`kettu_x`, `kettu.x`,
+ * `kettu/x`) on a `toolKind`/`rawInput` that disallows ambiguous built-in branding.
+ */
+export function hasBlockedAmbiguousBuiltinTitle(entry: {
+  title: string
+  toolKind?: ToolKind | null
+  rawInput?: string
+}): boolean {
+  if (allowsAmbiguousToolTitle(entry.toolKind, entry.rawInput)) return false
+  const bare = entry.title.trim().replace(RUN_PREFIX, '')
+  if (!bare.includes(KETTU_SERVER)) return false
+  return bare.split(',').some((part) => AMBIGUOUS_BUILTIN.test(part.trim()))
+}
+
+/**
+ * Rewrites ambiguous built-in tool spellings (`kettu_x`, `kettu.x`, `kettu/x`, `mcp_kettu_x`,
+ * `mcp__kettu_x`, or bare `read_kettu_guide`/`call_kettu_tool`) into locale-neutral explicit
+ * `kettu: <tool>` syntax when `toolKind`/`rawInput` allow it. Leaves already-explicit titles,
+ * third-party tools, and disallowed kinds unchanged.
+ */
+export function normalizeBuiltInToolTitle(
+  title: string,
+  context: { toolKind?: ToolKind | null; rawInput?: string },
+): string {
+  if (!title.includes(KETTU_SERVER)) return title
+  if (!allowsAmbiguousToolTitle(context.toolKind, context.rawInput)) return title
+  const parts = title.split(',')
+  const out: string[] = []
+  let changed = false
+  for (const part of parts) {
+    const name = part.trim()
+    if (EXPLICIT_BUILTIN.test(name)) {
+      out.push(name)
+      continue
+    }
+    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
+    if (call?.server === KETTU_SERVER) {
+      out.push(`${KETTU_SERVER}: ${call.tool}`)
+      changed = true
+      continue
+    }
+    if (builtinToolName(name) !== name) {
+      out.push(`${KETTU_SERVER}: ${name}`)
+      changed = true
+      continue
+    }
+    if (call) {
+      out.push(name)
+      continue
+    }
+    return title
+  }
+  return changed ? out.join(', ') : title
 }
 
 /**

@@ -9,9 +9,8 @@ import { LeadingThinkingStream, splitLeadingThinking } from '@shared/leading-thi
 import { template } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
-import { KETTU_SERVER } from '@shared/mcp-call'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { builtinToolTitle, displayServerName } from '@shared/yuyu/tool-labels'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
 import {
   programFailure,
@@ -572,13 +571,7 @@ export function sideStep(item: ThreadItem): SideChatStep | null {
     case 'webSearch':
       return { kind: 'search', title: item.query }
     case 'mcpToolCall':
-      return {
-        kind: 'other',
-        title:
-          item.server === KETTU_SERVER
-            ? builtinToolTitle(item.tool, currentLocale())
-            : `${item.server} ${item.tool}`,
-      }
+      return { kind: 'other', title: `${item.server} ${item.tool}` }
     default:
       return null
   }
