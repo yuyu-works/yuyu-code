@@ -1647,7 +1647,8 @@ private fun NewSessionComposerBar(
     val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty || form.documents.isNotEmpty())
     val voice = compositionKey(form, selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
         rememberVoiceInput(
-            selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel, draftHostOnline = isOnline,
+            selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel,
+            draftHostOnline = isOnline, draftHost = selectedHost,
         ) { text, send ->
             form.draftFieldValue = insertVoiceTranscript(form.draftFieldValue, text) ?: return@rememberVoiceInput
             form.errorText = null

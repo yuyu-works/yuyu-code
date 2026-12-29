@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YouSubPage
@@ -102,6 +103,7 @@ internal class VoiceInput(
     private val sample: Boolean,
     private val scope: CoroutineScope,
     val controller: VoiceInputController,
+    private val onStart: () -> Unit,
 ) {
     var requestPermission by mutableStateOf(false)
     var waitingForGrant = false
@@ -116,6 +118,7 @@ internal class VoiceInput(
     fun start(systemOnce: Boolean = false) {
         if (active) return
         cancel()
+        onStart()
         val language = app?.state?.value?.language ?: YuyuStrings.currentLocale
         if (systemOnce || sample || app == null || !app.voiceInputUsesVolcengine()) {
             controller.start(language, false)
@@ -167,6 +170,7 @@ internal fun rememberVoiceInput(
     app: AppModel?,
     isSample: Boolean,
     draftHostOnline: Boolean? = null,
+    draftHost: HostModel? = null,
     onResult: (String, Boolean) -> Unit,
 ): VoiceInput {
     val context = LocalContext.current
@@ -174,11 +178,14 @@ internal fun rememberVoiceInput(
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
     val session = app?.account?.sessions?.collectAsState()?.value
-    val voice = remember(app, isSample, session?.generation) {
+    val voice = remember(app, isSample, session?.generation, draftHost) {
+        var startedOn: Any? = null
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            if (session?.isCurrent != false) current(text, send)
+            // A user who started offline may explicitly queue. A lost connection cannot opt in.
+            val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
+            if (session?.isCurrent != false) current(text, send && canSend)
         }
-        VoiceInput(app, isSample, scope, controller)
+        VoiceInput(app, isSample, scope, controller) { startedOn = draftHost?.voiceConnection }
     }
     val controller = voice.controller
     // Disposal runs inside the outgoing composer's key. Deliver the partial synchronously while

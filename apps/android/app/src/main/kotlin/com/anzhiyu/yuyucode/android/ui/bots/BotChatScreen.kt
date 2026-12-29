@@ -4641,7 +4641,9 @@ private fun BotComposerBar(
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
     val canReturnSubmit = hasDraftPayload && readyToSend
     val voice = compositionKey(host, composerKey, isChatArchived) {
-        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline) { text, send ->
+        rememberVoiceInput(
+            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
+        ) { text, send ->
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
                 ?: return@rememberVoiceInput
             textFieldValue = next

@@ -8,13 +8,20 @@ import android.speech.SpeechRecognizer
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.time.Duration
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,15 +50,24 @@ class VoiceInputInterruptionTest {
         ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
     }
 
-    private fun withComposer(verify: LargeTextAndNarrowLayoutTest.Scene.() -> Unit) {
+    private fun withComposer(
+        host: HostModel? = null,
+        verify: LargeTextAndNarrowLayoutTest.Scene.() -> Unit,
+    ) {
         LargeTextAndNarrowLayoutTest().withScene(411, 891, 1f, content = {
             val owner = chat.value
             CompositionLocalProvider(LocalAppLocked provides locked.value) {
                 if (owner != null) key(owner) {
-                    voice = rememberVoiceInput(null, isSample = true, draftHostOnline = online.value) { words, send ->
+                    voice = rememberVoiceInput(
+                        null, isSample = true, draftHostOnline = online.value, draftHost = host,
+                    ) { words, send ->
                         val field = programmaticDraftValue(drafts.getValue(owner))
                         drafts[owner] = requireNotNull(insertVoiceTranscript(field, words)).text
                         if (send) sends.add(owner)
+                        host?.sessionModel(owner)?.let { model ->
+                            model.updateDraft(drafts.getValue(owner))
+                            if (send) model.send()
+                        }
                     }
                 }
             }
@@ -110,6 +126,64 @@ class VoiceInputInterruptionTest {
         settle()
         assertEquals("start one two", drafts["first"])
         assertEquals(emptyList<String>(), sends)
+    }
+
+    private fun withComputer(verify: LargeTextAndNarrowLayoutTest.Scene.(HostModel) -> Unit) {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            withComposer(host) { verify(host) }
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun finalBeforeTheOfflineFrameDoesNotQueueOrResend() = withComputer { host ->
+        val recognizer = listen()
+        voice.controller.finish(send = true)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+        online.value = false
+        recognizer.triggerOnResults(result("final words"))
+        val model = host.sessionModel("first")
+        assertEquals("start final words", model.state.value.draft)
+        assertTrue(model.state.value.unsent.isEmpty())
+        host.handleChannelMessage(ChannelMessage.Resumed)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        online.value = true
+        settle()
+        assertEquals("start final words", model.state.value.draft)
+        assertTrue(sends.isEmpty())
+        assertFalse((host.channel as FixtureChannel).recorded.any { it.method == "sessions.prompt" })
+    }
+
+    @Test
+    fun resumedConnectionBeforeTheNextFrameStillDropsSend() = withComputer { host ->
+        val recognizer = listen()
+        voice.controller.finish(send = true)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+        host.handleChannelMessage(ChannelMessage.Resumed)
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+        recognizer.triggerOnResults(result("final words"))
+        settle()
+        assertTrue(sends.isEmpty())
+        assertEquals("start final words", host.sessionModel("first").state.value.draft)
+    }
+
+    @Test
+    fun recordingStartedOfflineCanStillBeQueuedDeliberately() = withComputer { host ->
+        host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+        online.value = false
+        settle()
+        val recognizer = listen()
+        voice.controller.finish(send = true)
+        recognizer.triggerOnResults(result("final words"))
+        assertEquals(listOf("first"), sends)
+        assertEquals("start final words", host.sessionModel("first").state.value.unsent.single().text)
     }
 
     @Test
