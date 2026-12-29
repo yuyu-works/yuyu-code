@@ -112,6 +112,38 @@ describe('hosted relayDial when signed out', () => {
 })
 
 describe('prioritizeRelays for discovery and code pairing', () => {
+  it('tries a pairing code immediately and only adds fresh routes after a miss', async () => {
+    const loaded = Promise.withResolvers<void>()
+    const opened: string[] = []
+    class OfflineSocket {
+      constructor(url: string) {
+        opened.push(new URL(url).hostname)
+        throw new Error('offline')
+      }
+    }
+    vi.stubGlobal('WebSocket', OfflineSocket)
+    const available = [{ url: MAIN }]
+    const regions: DialRegions = {
+      endpoints: () => available,
+      dialed: () => {},
+      drained: () => {},
+    }
+    const dial = relayDial(
+      { id: 'host-1', urls: [MAIN], groups: ['official', 'community'] },
+      async () => 'token',
+      () => {},
+      regions,
+      undefined,
+      loaded.promise,
+    )
+    const result = dial().catch((error: unknown) => error)
+    await vi.waitFor(() => expect(opened).toEqual(['relay.kettu.sh']))
+    available.push({ url: 'https://sg.relay.kettu.sh' })
+    loaded.resolve()
+    expect(await result).toBeInstanceOf(RelayMiss)
+    expect(opened).toEqual(['relay.kettu.sh', 'sg.relay.kettu.sh'])
+  })
+
   it('places confirmed host relays before speculative cold-start regions while preserving relative order', () => {
     const COLD_A = 'https://la-1.o.relay.kettu.sh:24443'
     const COLD_B = 'https://hk-1.o.relay.kettu.sh:24443'
