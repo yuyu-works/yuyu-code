@@ -141,10 +141,15 @@ describe('Marketplace UI installServer naming for <vendor>/mcp (#13474)', () => 
       { id: 'com.cloudflare.mcp/mcp', name: 'cloudflare-docs', title: 'Cloudflare Docs' },
     ])
 
-    // Reinstalling keeps the original handle and the projects it was chosen for.
-    const projects = { mode: 'only' as const, paths: ['/repo'] }
+    // Reinstalling keeps the existing handle and the user's access choices.
+    const existing = {
+      name: 'mcp',
+      projects: { mode: 'only' as const, paths: ['/repo'] },
+      toolsOff: ['delete_page'],
+      terminal: false,
+    }
     kept = kept.map((server) =>
-      server.id === 'com.notion/mcp' ? { ...server, name: 'mcp', projects } : server,
+      server.id === 'com.notion/mcp' ? { ...server, ...existing } : server,
     )
     expect(
       await installServer(
@@ -155,7 +160,7 @@ describe('Marketplace UI installServer naming for <vendor>/mcp (#13474)', () => 
         { silentToast: true },
       ),
     ).toBe(true)
-    expect(kept.find(({ id }) => id === 'com.notion/mcp')).toMatchObject({ name: 'mcp', projects })
+    expect(kept.find(({ id }) => id === 'com.notion/mcp')).toMatchObject(existing)
   })
 })
 

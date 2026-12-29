@@ -189,6 +189,8 @@ export async function installServer(
       id: server.id,
       name: had?.name ?? nameOf(server, kept),
       ...(had?.projects && { projects: had.projects }),
+      ...(had?.toolsOff && { toolsOff: had.toolsOff }),
+      ...(had?.terminal !== undefined && { terminal: had.terminal }),
       title: server.title,
       source: sourceOf(server),
       version: server.version,
