@@ -16422,7 +16422,8 @@ describe('a start that leaves the running tasks paused (#12815)', () => {
     await again.settle()
     expect(again.created).toEqual([])
     expect(again.sent).toEqual([])
-    const round = (id: string) => again.store.get(id)!.rounds[0]!
+    // yuyu: Retry is available immediately, but a temporary host-wide hold stays off disk.
+    const round = (id: string) => again.engine.get(id).rounds[0]!
     expect(round(task.id)).toMatchObject({
       state: 'stuck',
       sessionId: working,

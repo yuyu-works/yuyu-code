@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -408,6 +408,146 @@ describe('background worktree reconciliation', () => {
     await scan
     await h.settle()
     expect(h.engine.get(task.id).rounds[0]?.state).toBe('working')
+  })
+})
+
+describe('healthy recovery after repeated host crashes', () => {
+  it('keeps a breaker that trips during the grace period resumable across another crash', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    task.circuitBreaker = { maxRounds: null, maxDurationMinutes: 1, tripped: null, pausedMs: 0 }
+    const restart = async (stored: TaskRecord) => {
+      const next = await createEngineHarness({
+        storeInitial: [stored],
+        liveSessions: h.sessions,
+        summaries: h.summaries,
+        existingWorktrees: h.existingWorktrees,
+        load: false,
+      })
+      await next.engine.load({ hold: true })
+      return next
+    }
+    const interrupted = await restart(task)
+    interrupted.setNow(task.createdAt + 60_001)
+    await interrupted.engine.syncCircuitBreakers()
+    interrupted.engine.close()
+    const again = await restart(interrupted.store.get(task.id)!)
+    expect(again.sent).toEqual([])
+    await again.engine.extendCircuitBreaker(task.id, { unlimited: true })
+    await again.settle()
+    expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+  })
+
+  it('starts the grace period at readiness and skips a step already retried by hand', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    const again = await createEngineHarness({
+      storeInitial: [task],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      existingWorktrees: h.existingWorktrees,
+      load: false,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await again.engine.load({ hold: true, deferRemote: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(again.sent).toEqual([])
+      again.engine.startRemote()
+      await again.engine.retry(task.id, 'build', null)
+      await again.settle()
+      expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      await vi.advanceTimersByTimeAsync(60_000)
+      await again.settle()
+      expect(again.sent).toHaveLength(1)
+    } finally {
+      again.engine.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not persist a temporary hold across another crash during the grace period', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    const restart = async (stored: TaskRecord) => {
+      const next = await createEngineHarness({
+        storeInitial: [stored],
+        liveSessions: h.sessions,
+        summaries: h.summaries,
+        existingWorktrees: h.existingWorktrees,
+        load: false,
+      })
+      await next.engine.load({ hold: true })
+      return next
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const interrupted = await restart(task)
+      await vi.advanceTimersByTimeAsync(30_000)
+      interrupted.engine.close()
+      const healthy = await restart(interrupted.store.get(task.id)!)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(interrupted.sent).toEqual([])
+      expect(healthy.sent).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      await healthy.settle()
+      expect(healthy.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      healthy.engine.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resumes unrelated queued and working steps once while leaving a failed step alone', async () => {
+    const h = await createEngineHarness()
+    const queued = await startBuild(h)
+    const working = await startBuild(h)
+    const failed = await startBuild(h)
+    h.engine.close()
+    const sid = working.rounds[0]!.sessionId!
+    const bad = failed.rounds[0]!.sessionId!
+    h.sessions.delete(queued.rounds[0]!.sessionId!)
+    Object.assign(queued.rounds[0]!, { state: 'queued', sessionId: null, startedAt: null })
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    h.summaries.set(bad, { ...h.summaries.get(bad)!, status: 'failed', error: 'Agent exited' })
+    const again = await createEngineHarness({
+      storeInitial: [queued, working, failed],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      existingWorktrees: h.existingWorktrees,
+      load: false,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await again.engine.load({ hold: true })
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(again.sent).toEqual([])
+      expect(again.engine.get(queued.id).rounds[0]?.sessionId).toBeNull()
+      for (const task of [queued, working]) {
+        expect(again.store.get(task.id)?.needing).toBe(task.needing)
+        expect(again.store.get(task.id)?.unread).toBe(task.unread)
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      await again.settle()
+      expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      expect(again.engine.get(queued.id).rounds[0]?.state).toBe('working')
+      expect(again.engine.get(failed.id).rounds[0]?.state).toBe('stuck')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(again.sent).toHaveLength(1)
+      expect(again.engine.get(queued.id).rounds).toHaveLength(1)
+    } finally {
+      again.engine.close()
+      vi.useRealTimers()
+    }
   })
 })
 

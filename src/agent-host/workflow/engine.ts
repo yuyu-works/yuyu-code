@@ -254,6 +254,7 @@ import {
   isTransientBusyError,
   refusedBefore,
   samePick,
+  StartupHolds,
 } from './round-state'
 import { canPinStep, heldWorking, LIVE, needsOf, summaryOf, viewOf, WORKING } from './views'
 
@@ -892,6 +893,7 @@ export class TaskEngine implements TaskSessionHooks {
   private remoteDeferred = false
   private pendingBootRemoteRefresh = false
   private pendingBootReconcile: { taskId: string; roundId: string }[] = []
+  private readonly startupHolds = new StartupHolds()
   private readonly roundChecks = new AbandonedRoundChecks()
   /**
    * Remote rounds marked stuck because their host was unreachable on boot or could not read their
@@ -1009,10 +1011,12 @@ export class TaskEngine implements TaskSessionHooks {
     await this.remoteStops.load()
     this.remoteDeferred = options?.deferRemote === true
     const toReconcile: { taskId: string; roundId: string }[] = []
-    await this.locked(async () => {
+    const resume = (recovering = false): void => {
+      if (this.closed) return
       const reconcileHost = this.reconcileHost()
       for (const task of this.tasks.values()) {
-        let changed = dropRepeatedRounds(task)
+        if (recovering && !this.startupHolds.has(task)) continue
+        let changed = !recovering && dropRepeatedRounds(task)
         if (task.outside === undefined && this.settleOrigin(task)) changed = true
         if (task.status !== 'running') {
           if (changed) this.save(task)
@@ -1021,6 +1025,7 @@ export class TaskEngine implements TaskSessionHooks {
         // Check elapsed duration limits before resuming or reconciling in-flight rounds on boot.
         if (this.checkDurationBreaker(task)) changed = true
         if (
+          !recovering &&
           recoverStrandedEnding(
             task,
             (stepId) => isInteractiveStep(task, stepId),
@@ -1030,6 +1035,10 @@ export class TaskEngine implements TaskSessionHooks {
           changed = true
         }
         for (const round of task.rounds) {
+          if (recovering) {
+            if (!this.startupHolds.restore(round)) continue
+            changed = true
+          }
           if (round.asking) {
             // Pending permission/question cards live in memory and do not survive a restart.
             round.asking = false
@@ -1041,9 +1050,9 @@ export class TaskEngine implements TaskSessionHooks {
             this.interruptedRemoteOnBoot.add(round.id)
             toReconcile.push({ taskId: task.id, roundId: round.id })
           }
-          const held = options?.hold ? heldAtStart(round) : null
+          const held = !recovering && options?.hold ? heldAtStart(round) : null
           if (held) {
-            this.stick(round, held, t('tasks.heldAtStart'))
+            this.startupHolds.pause(round, () => this.stick(round, held, t('tasks.heldAtStart')))
             changed = true
           } else if (round.state === 'starting') {
             // Its session may not have been made before the restart; make it again.
@@ -1134,11 +1143,20 @@ export class TaskEngine implements TaskSessionHooks {
       this.syncRemoteEvents()
       this.pump()
       this.armBreakerTimer()
-    })
+    }
+    await this.locked(() => resume())
+    if (options?.hold) {
+      this.startupHolds.recover = () => {
+        void this.locked(() => {
+          resume(true)
+          this.startupHolds.close()
+        })
+      }
+    }
     this.pendingBootRemoteRefresh = hasRemoteWork
     this.pendingBootReconcile = toReconcile
-    void this.reconcileAbandonedRounds()
     // Reads the disk, which may be slow, so the start does not wait for it.
+    void this.reconcileAbandonedRounds()
     void this.branches.reconcile().catch((error: unknown) => {
       this.deps.log('warn', `Could not check the tasks' worktrees: ${(error as Error).message}`)
     })
@@ -1170,6 +1188,7 @@ export class TaskEngine implements TaskSessionHooks {
     const wasDeferred = this.remoteDeferred
     this.remoteDeferred = false
     if (this.closed) return
+    this.startupHolds.ready()
     const needsRefresh = this.pendingBootRemoteRefresh
     this.pendingBootRemoteRefresh = false
     const toReconcile = this.pendingBootReconcile.splice(0)
@@ -1189,6 +1208,7 @@ export class TaskEngine implements TaskSessionHooks {
 
   close(): void {
     this.closed = true
+    this.startupHolds.close()
     if (!this.closeController.signal.aborted) {
       this.closeController.abort(new Error('Workflow engine closed'))
     }
@@ -9084,6 +9104,8 @@ export class TaskEngine implements TaskSessionHooks {
     const counts = recordTrippedBreaker(task, kind, now, elapsedMs, limit)
     if (!counts) return
     for (const round of task.rounds) {
+      // The breaker owns this pause, including across a restart before the host is healthy.
+      this.startupHolds.restore(round)
       if (round.state === 'starting' || round.state === 'working' || round.state === 'picking') {
         round.pausedByCircuitBreaker = true
         round.reminded = false
@@ -9160,10 +9182,12 @@ export class TaskEngine implements TaskSessionHooks {
   private save(task: TaskRecord, options: { touchUpdatedAt?: boolean } = {}): void {
     if (this.closed || this.tasks.get(task.id) !== task) return
     if (options.touchUpdatedAt !== false) task.updatedAt = this.now()
-    const needing = needsOf(task).some((need) => need.kind !== 'asking' || need.question)
+    // The temporary Retry action during startup needs no user attention.
+    const durable = this.startupHolds.forStorage(task)
+    const needing = needsOf(durable).some((need) => need.kind !== 'asking' || need.question)
     if (needing && !task.needing) {
       task.unread = true
-      this.deps.events.attention(summaryOf(task), 'needs-you')
+      this.deps.events.attention(summaryOf(durable), 'needs-you')
     }
     task.needing = needing
     this.write(task)
@@ -9172,7 +9196,8 @@ export class TaskEngine implements TaskSessionHooks {
 
   /** Stores the task as it stands. */
   private write(task: TaskRecord): void {
-    const write: Promise<void> = this.deps.store.put(task).then(
+    const record = this.startupHolds.forStorage(task)
+    const write: Promise<void> = this.deps.store.put(record).then(
       () => undefined,
       (error: unknown) => {
         this.deps.log('error', `Could not store task ${task.id}: ${(error as Error).message}`)
