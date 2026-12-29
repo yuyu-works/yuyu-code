@@ -4492,7 +4492,7 @@ private fun SideChatTurnCard(
         // 工具中间步提示
         if (entry.steps.isNotEmpty()) {
             Text(
-                text = entry.steps.joinToString(" · ") { it.title },
+                text = entry.steps.joinToString(" · ") { sideChatStepDisplayTitle(it) },
                 style = YuyuType.tag,
                 color = colors.faint,
                 maxLines = 2,

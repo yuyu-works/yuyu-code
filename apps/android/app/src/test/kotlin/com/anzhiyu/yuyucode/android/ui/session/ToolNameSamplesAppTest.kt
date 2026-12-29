@@ -12,6 +12,8 @@ import com.anzhiyu.yuyucode.android.system.resolveLiveNotificationActions
 import com.anzhiyu.yuyucode.android.ui.composer.formatContextListItem
 import com.anzhiyu.yuyucode.android.ui.home.cards.currentWorkText
 import com.anzhiyu.yuyucode.android.ui.marketplace.builtinServerDisplayTitle
+import com.anzhiyu.yuyucode.android.ui.marketplace.workflowMcpUseState
+import com.anzhiyu.yuyucode.android.ui.marketplace.workflowSkillUseState
 import com.anzhiyu.yuyucode.android.ui.requests.OrderedPermissionOption
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionActionRole
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
@@ -27,6 +29,9 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.ContextList
 import com.anzhiyu.yuyucode.kit.model.FromYuyuEvent
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
+import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -895,5 +900,88 @@ class ToolNameSamplesAppTest {
         val zh = YuyuStrings.t("Unsupported Kettu link.")
         assertNoKettu(zh, "unsupportedLink.zh")
         assertEquals("不支持的鱼鱼 Code 链接。", zh)
+    }
+
+    @Test
+    fun `pluginDenialDisplayRequest brands only explicit built-in MCP tool ids`() {
+        inBothLanguages { chinese, appName ->
+            val sep = if (chinese) "：" else ": "
+            assertEquals(
+                "$appName${sep}list_sessions",
+                pluginDenialDisplayRequest("mcp__kettu__list_sessions"),
+            )
+            assertEquals(
+                "$appName${sep}browser_navigate",
+                pluginDenialDisplayRequest("kettu: browser_navigate"),
+            )
+            assertEquals(
+                "$appName${sep}list_sessions, mcp__github__list_issues",
+                pluginDenialDisplayRequest("mcp__kettu__list_sessions, mcp__github__list_issues"),
+            )
+            for (verbatim in listOf(
+                "kettu/log",
+                "kettu_sync",
+                "echo kettu: x",
+                "mcp__github__list_issues",
+                "mcp__kettu__list_sessions, kettu_sync",
+            )) {
+                assertEquals(verbatim, pluginDenialDisplayRequest(verbatim))
+            }
+        }
+    }
+
+    @Test
+    fun `sideChatStepDisplayTitle renames Codex other steps and leaves commands verbatim`() {
+        inBothLanguages { chinese, appName ->
+            val sep = if (chinese) "：" else ": "
+            assertEquals(
+                "$appName${sep}read_guide",
+                sideChatStepDisplayTitle(SideChatEntry.Step(kind = "other", title = "kettu read_kettu_guide")),
+            )
+            assertEquals(
+                "kettu status",
+                sideChatStepDisplayTitle(SideChatEntry.Step(kind = "run", title = "kettu status")),
+            )
+        }
+    }
+
+    @Test
+    fun `workflow use state marks built-in kettu server and skills ready while respecting user library`() {
+        inBothLanguages { _, appName ->
+            val empty = MarketSettings()
+            val builtinServer = workflowMcpUseState("kettu", empty, emptyMap())
+            assertEquals(appName, builtinServer.displayName)
+            assertTrue(builtinServer.ready)
+
+            val builtinServerUpper = workflowMcpUseState("Kettu", empty, emptyMap())
+            assertEquals(appName, builtinServerUpper.displayName)
+            assertTrue(builtinServerUpper.ready)
+
+            val missingServer = workflowMcpUseState("github", empty, emptyMap())
+            assertEquals("github", missingServer.displayName)
+            assertFalse(missingServer.ready)
+
+            val builtinSkill = workflowSkillUseState("kettu-artifacts", empty)
+            assertEquals("yuyu-artifacts", builtinSkill.displayName)
+            assertTrue(builtinSkill.ready)
+
+            val shadowedOff = MarketSettings(
+                skills = listOf(MarketSkill(id = "local:kettu-x", name = "kettu-x", source = "local", on = false)),
+            )
+            val shadowedOffRow = workflowSkillUseState("kettu-x", shadowedOff)
+            assertEquals("kettu-x", shadowedOffRow.displayName)
+            assertFalse(shadowedOffRow.ready)
+
+            val shadowedOn = MarketSettings(
+                skills = listOf(MarketSkill(id = "local:kettu-x", name = "kettu-x", source = "local", on = true)),
+            )
+            val shadowedOnRow = workflowSkillUseState("kettu-x", shadowedOn)
+            assertEquals("kettu-x", shadowedOnRow.displayName)
+            assertTrue(shadowedOnRow.ready)
+
+            val externalSkill = workflowSkillUseState("my-kettu-tool", empty)
+            assertEquals("my-kettu-tool", externalSkill.displayName)
+            assertFalse(externalSkill.ready)
+        }
     }
 }

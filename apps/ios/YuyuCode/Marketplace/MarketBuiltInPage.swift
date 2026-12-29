@@ -85,7 +85,7 @@ struct MarketBuiltInPage: View {
 
   private struct BuiltInRowModel: Identifiable {
     var id: String { name }
-    var displayName: String { name.replacingOccurrences(of: "kettu-", with: "yuyu-", options: .anchored) }
+    var displayName: String { YuyuBrand.builtinSkillName(name) }
     let name: String
     let description: String
     let enabled: Bool

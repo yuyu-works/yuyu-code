@@ -249,8 +249,27 @@ export function isBuiltinYuyuContextServer(server: string): boolean {
   return BUILTIN_CONTEXT_SERVER_RE.test(server);
 }
 
+const BUILTIN_SKILL_PREFIX: string = 'kettu-';
+
 export function displayYuyuServerName(server: string, chinese: boolean): string {
   return server === KETTU_SERVER ? yuyuShownName(chinese) : server;
+}
+
+/** Display-only name for built-in skills (`kettu-*` -> `yuyu-*`); other skill names stay verbatim. */
+export function displayBuiltinSkillName(name: string): string {
+  return name.startsWith(BUILTIN_SKILL_PREFIX)
+    ? `yuyu-${name.substring(BUILTIN_SKILL_PREFIX.length)}`
+    : name;
+}
+
+/** True when a workflow MCP server entry names the built-in server (case-insensitive exact `kettu`). */
+export function isBuiltinWorkflowServer(name: string): boolean {
+  return name.toLowerCase() === KETTU_SERVER;
+}
+
+/** Display-only MCP server name for workflow lists (case-insensitive exact `kettu`). */
+export function displayWorkflowServerName(name: string, chinese: boolean): string {
+  return isBuiltinWorkflowServer(name) ? yuyuShownName(chinese) : name;
 }
 
 export function displayYuyuMcpToolName(server: string, tool: string): string {

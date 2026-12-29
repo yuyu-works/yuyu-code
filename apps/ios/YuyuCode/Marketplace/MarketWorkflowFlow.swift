@@ -656,14 +656,19 @@ private struct MarketStepNode: View {
   /// "Auto · First step", how its agent is picked otherwise, or the user's own step.
   private var line: String {
     if step.by == .you { return String(localized: "Step the user does", defaultValue: "Yours") }
-    let tools = step.tools.mcp + step.tools.skills
+    let tools =
+      step.tools.mcp.map { name in
+        let resolved = title(name)
+        return resolved == name ? YuyuBrand.workflowServerName(name) : resolved
+      }
+      + step.tools.skills.map { title(YuyuBrand.builtinSkillName($0)) }
     let detail: String =
       if first {
         String(localized: "First step")
       } else if !step.reviewOf.isEmpty {
         String(localized: "Another agent")
       } else if !tools.isEmpty {
-        String(localized: "Uses \(TaskWords.list(tools.map(title)))")
+        String(localized: "Uses \(TaskWords.list(tools))")
       } else {
         String(localized: "Picked when it starts")
       }

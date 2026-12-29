@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.StepBy
 import com.anzhiyu.yuyucode.kit.model.StepPick
 import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
@@ -628,9 +629,7 @@ fun WorkflowDetailScreen(
                                 Spacer(Modifier.height(4.dp))
                                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
                                     neededMcp.forEach { name ->
-                                        val srv = marketSettings?.mcp?.firstOrNull { it.name == name || it.id == name }
-                                        val conn = srv?.let { connections[it.id] }
-                                        val ready = srv != null && srv.on && (srv.spec.oauthFlow == null || conn is MarketConnection.Connected)
+                                        val row = workflowMcpUseState(name, marketSettings, connections)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -638,17 +637,16 @@ fun WorkflowDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Text(text = "MCP · $name", style = YuyuType.facts, color = colors.ink)
+                                            Text(text = "MCP · ${row.displayName}", style = YuyuType.facts, color = colors.ink)
                                             YuyuTag(
-                                                text = if (ready) YuyuStrings.t("Ready") else YuyuStrings.t("Missing"),
-                                                color = if (ready) colors.success else colors.warning,
-                                                background = if (ready) colors.successTint else colors.warningTint,
+                                                text = if (row.ready) YuyuStrings.t("Ready") else YuyuStrings.t("Missing"),
+                                                color = if (row.ready) colors.success else colors.warning,
+                                                background = if (row.ready) colors.successTint else colors.warningTint,
                                             )
                                         }
                                     }
                                     neededSkills.forEach { name ->
-                                        val sk = marketSettings?.skills?.firstOrNull { it.name == name || it.id == name }
-                                        val ready = sk != null && sk.on
+                                        val row = workflowSkillUseState(name, marketSettings)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -656,11 +654,11 @@ fun WorkflowDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Text(text = "Skill · $name", style = YuyuType.facts, color = colors.ink)
+                                            Text(text = "Skill · ${row.displayName}", style = YuyuType.facts, color = colors.ink)
                                             YuyuTag(
-                                                text = if (ready) YuyuStrings.t("Ready") else YuyuStrings.t("Missing"),
-                                                color = if (ready) colors.success else colors.warning,
-                                                background = if (ready) colors.successTint else colors.warningTint,
+                                                text = if (row.ready) YuyuStrings.t("Ready") else YuyuStrings.t("Missing"),
+                                                color = if (row.ready) colors.success else colors.warning,
+                                                background = if (row.ready) colors.successTint else colors.warningTint,
                                             )
                                         }
                                     }
@@ -1205,4 +1203,40 @@ private fun WorkflowFileSheet(
             }
         }
     }
+}
+
+internal data class WorkflowUseRowState(
+    val displayName: String,
+    val ready: Boolean,
+)
+
+internal fun workflowMcpUseState(
+    name: String,
+    marketSettings: MarketSettings?,
+    connections: Map<String, MarketConnection>,
+): WorkflowUseRowState {
+    val srv = marketSettings?.mcp?.firstOrNull { it.name == name || it.id == name }
+    if (srv == null && YuyuBrand.isBuiltinWorkflowServer(name)) {
+        return WorkflowUseRowState(
+            displayName = YuyuBrand.shownName(YuyuStrings.isChinese()),
+            ready = true,
+        )
+    }
+    val conn = srv?.let { connections[it.id] }
+    val ready = srv != null && srv.on && (srv.spec.oauthFlow == null || conn is MarketConnection.Connected)
+    return WorkflowUseRowState(displayName = name, ready = ready)
+}
+
+internal fun workflowSkillUseState(
+    name: String,
+    marketSettings: MarketSettings?,
+): WorkflowUseRowState {
+    val sk = marketSettings?.skills?.firstOrNull { it.name == name || it.id == name }
+    if (sk != null) {
+        return WorkflowUseRowState(displayName = sk.name, ready = sk.on)
+    }
+    if (YuyuBrand.isBuiltinSkill(name)) {
+        return WorkflowUseRowState(displayName = YuyuBrand.builtinSkillName(name), ready = true)
+    }
+    return WorkflowUseRowState(displayName = name, ready = false)
 }

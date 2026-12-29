@@ -732,16 +732,17 @@ function plainOnLine(text: string): boolean {
   return !text.includes('\n') && visibleText(text) === text;
 }
 
-/**
- * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
- * and it is one step or one file. The computer has the same rule for the notifications it sends.
- */
+/** Formats a legacy unbranded tool title on one line with its detail for width gating. */
 function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string {
   const line = previewLine(legacyTitle, false, false);
   if (target.detail.trim().length === 0) return line;
   return `${line} · ${detailLine(target.detail)}`;
 }
 
+/**
+ * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
+ * and it is one step or one file. The computer has the same rule for the notifications it sends.
+ */
 export function permissionFitsLine(permission: PermissionRequest, folder: string = ''): boolean {
   if (permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
