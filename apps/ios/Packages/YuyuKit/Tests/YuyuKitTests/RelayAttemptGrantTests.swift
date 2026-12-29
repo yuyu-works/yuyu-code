@@ -110,6 +110,39 @@ import Testing
     }
   }
 
+  @Test func aMainRefusalCannotBypassRetryAfterWhileANodeStillWorks() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    try await f.loadList(service)
+    let main = RelayEndpoint(origin: f.main)
+    f.advance(3000)
+    f.retryAfter.withLock { $0 = 900 }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == 2)
+    f.retryAfter.withLock { $0 = nil }
+
+    let socket = Socket(answering: { throw RelaySocketClosed(code: 4403) })
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service, open: { _, _ in socket })
+    _ = try await access.dial(id: Self.host, timeout: .seconds(2), stagger: .zero, plan: { ([main], .auto) })
+    #expect(socket.tokens == ["kr1.1"])
+
+    for step: TimeInterval in [0, 1, 898] {
+      f.advance(step)
+      #expect(await service.token(refused: "kr1.1") == nil)
+      #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
+      #expect(await service.mainIfNeeded(for: [main]) == "access")
+      _ = await service.exchanging?.value
+      #expect(f.calls.withLock { $0 } == 2)
+    }
+    f.advance(1)
+    #expect(await service.token(refused: nil) == nil)
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == 3)
+    #expect(await service.token(refused: nil) == "kr1.3")
+  }
+
   @Test func aCloseWhenTheConnectWriteFailsDoesNotRefuseTheGrant() async throws {
     let f = Fixture()
     let service = f.service()
