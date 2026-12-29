@@ -4,7 +4,7 @@
 // Captures per-step counts when an agent reports them mid-turn (e.g. Qwen Code's `_meta.usage` on
 // `agent_message_chunk`, or Goose's `_goose/unstable/session/update` `message_usage`), and falls
 // back to the turn-end `PromptResult.tokens` summary when an agent only reports totals at the end
-// of the prompt. An agent that keeps its own record of each request (OMP) is read from that record
+// of the prompt. An agent that keeps its own record of each request is read from that record
 // first. A turn that ran tools and that nothing timed shows no speed, not an earlier turn's.
 
 import type { LastRequest } from '@shared/model-requests'
@@ -27,11 +27,10 @@ export interface LoggedRequest {
 
 /** An agent's own record of its model requests, for one that reports only a turn's total. */
 export interface RequestLog {
-  /**
-   * The requests completed since `since` that no read gave yet, oldest first; null when the
-   * session has no record.
-   */
-  read(sessionId: string, cwd: string, since: number): Promise<LoggedRequest[] | null>
+  /** A tool can finish before the agent commits its request to the log. */
+  readonly writesAfterTools?: boolean
+  /** Unseen requests from this turn, oldest first, or null when the session has no record. */
+  read(sessionId: string, cwd: string, since: number, until?: number): Promise<LoggedRequest[] | null>
   forget(sessionId: string): void
 }
 
@@ -47,6 +46,8 @@ const LOG_RETRIES_MS = [80, 160] as const
 interface Turn {
   /** When its prompt went out. */
   since: number
+  /** Keeps late reads out of the next turn, even if that turn has started already. */
+  until?: number
   /** Whether a request of it was counted or timed on its own. */
   recorded: boolean
   /** Whether a read of the log waits to start, which takes in what is written until then. */
@@ -274,6 +275,7 @@ export class AcpMetrics {
       turn: state.turn,
       turnSince: this.turnSince(sessionId),
     }
+    if (end.turn) end.turn.until = end.endedAt
     state.sentAt = null
     state.firstOutputAt = null
     state.firstToolAt = null
@@ -352,14 +354,24 @@ export class AcpMetrics {
   }
 
   /** Reads what the agent recorded once a tool ends, so a long turn shows its speed as it runs. */
-  private readDuringTurn(sessionId: string, state: SessionTiming): void {
+  private readDuringTurn(sessionId: string, state: SessionTiming, retry = 0): void {
     const { turn } = state
     if (!this.host.log || !turn || turn.reading || turn.unlogged || state.logless) return
     const turnSince = this.turnSince(sessionId)
     turn.reading = true
     this.enqueue(sessionId, state, async () => {
       turn.reading = false
-      if ((await this.readLog(sessionId, state, turn, turnSince)) === null) turn.unlogged = true
+      const read = await this.readLog(sessionId, state, turn, turnSince)
+      if (read === null) turn.unlogged = true
+      const wait = LOG_RETRIES_MS[retry]
+      if (read !== 0 || !this.host.log?.writesAfterTools || wait === undefined) return
+      if (turn.reading || state.turn !== turn) return
+      turn.reading = true
+      setTimeout(() => {
+        if (this.states.get(sessionId) !== state || state.turn !== turn) return
+        turn.reading = false
+        this.readDuringTurn(sessionId, state, retry + 1)
+      }, wait)
     })
   }
 
@@ -378,7 +390,8 @@ export class AcpMetrics {
         if (end.tokens && end.tokens.output > 0) state.logless = true
         return
       }
-      if (read > 0) return
+      // A late tool step can be the only new row while the final reply is being written.
+      if (read > 0 && !(end.hadTools && this.host.log?.writesAfterTools)) return
     }
     // The session may go on in another file, which the next turn looks for.
     if (!turn.recorded) this.host.log?.forget(sessionId)
@@ -393,7 +406,7 @@ export class AcpMetrics {
   ): Promise<number | null> {
     const cwd = this.host.target(sessionId)?.context().thread.session.projectPath
     if (!this.host.log || cwd === undefined) return null
-    const requests = await this.host.log.read(sessionId, cwd, turn.since)
+    const requests = await this.host.log.read(sessionId, cwd, turn.since, turn.until)
     if (!requests || this.states.get(sessionId) !== state) return requests && 0
     for (const { sample, request } of requests) {
       const target = this.host.target(sessionId)

@@ -8,7 +8,7 @@ import type { AgentId } from '@shared/thread'
 import type { LogReader } from '../model'
 import { createOpenCodeStoreReader, type OpenCodeStore } from './opencode'
 
-const KILO: OpenCodeStore = {
+export const KILO: OpenCodeStore = {
   agentId: 'kilo',
   folder: 'kilo',
   variable: 'KILO_DB',

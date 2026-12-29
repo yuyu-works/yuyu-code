@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
@@ -9,7 +9,9 @@ import { KILO } from '../agents/kilo'
 import { newTurnScope, type MapperOutput } from '../session-updates'
 import { tempFolder } from '../testing/temp'
 import { inProcessTransport } from './connection'
+import { AcpMetrics } from './acp-metrics'
 import { ACP_DRIVER } from './driver'
+import { OpenCodeRequestLog } from './opencode-log'
 
 function database(file: string) {
   mkdirSync(path.dirname(file), { recursive: true })
@@ -40,6 +42,14 @@ function database(file: string) {
       part.run('s', id, JSON.stringify(data))
     },
   }
+}
+
+function clock() {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  vi.setSystemTime(1000)
 }
 
 function session(agentId: AgentId) {
@@ -99,11 +109,7 @@ describe('OpenCode request timing over ACP', () => {
       const file = path.join(home, 'data', 'deveco', 'work.db')
       const { step, part } = database(file)
       const target = session(def.id)
-      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
-      onTestFinished(() => {
-        vi.useRealTimers()
-      })
-      vi.setSystemTime(1000)
+      clock()
       const app = agent()
         .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
         .onRequest(methods.agent.session.new, () => ({ sessionId: 's' }))
@@ -182,4 +188,120 @@ describe('OpenCode request timing over ACP', () => {
       }
     },
   )
+})
+
+async function fixture() {
+  const home = await tempFolder('kettu-step-log-')
+  const file = path.join(home, 'steps.db')
+  const log = new OpenCodeRequestLog(file)
+  return { ...database(file), log }
+}
+
+describe('the OpenCode request log', () => {
+  it('retries a step still being written after its tool finished', async () => {
+    const { log, step } = await fixture()
+    clock()
+    const target = session('deveco')
+    const metrics = new AcpMetrics({ target: () => target, log })
+    metrics.onPromptStart('s')
+    step('a', 1000, null)
+    metrics.onToolState('s', 't', true)
+    await vi.advanceTimersByTimeAsync(100)
+    step('a', 1000, 3000)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(target.view().speed?.turn).toMatchObject({ requests: 1, ms: 2000 })
+    metrics.stop()
+  })
+
+  it('keeps looking for the final step after catching up on a tool at turn end', async () => {
+    const { log, step, part } = await fixture()
+    clock()
+    const target = session('deveco')
+    const metrics = new AcpMetrics({ target: () => target, log })
+    metrics.onPromptStart('s')
+    metrics.onToolState('s', 'tool', false)
+    step('a', 1000, 4000)
+    part('a', { type: 'tool', state: { time: { start: 3000 } } })
+    vi.setSystemTime(6000)
+    metrics.onPromptEnd('s', 'end_turn', null)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(target.view().speed?.turn.requests).toBe(1)
+    metrics.onPromptStart('s')
+    step('b', 4000, 6000)
+    step('next', 6100, 8100)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(target.view().speed?.turn).toMatchObject({ requests: 2, tokens: 240, ms: 4000 })
+    expect(target.view().lastRequest?.at).toBe(4000)
+    expect(await log.read('s', '/repo', 6100)).toHaveLength(1)
+    metrics.stop()
+  })
+
+  it('skips other turns, copies, children, failed, aborted and summary messages', async () => {
+    const { db, log, step, part } = await fixture()
+    step('copied', 500, 1200)
+    step('previous', 1500, 2100)
+    step('failed', 2000, 3000, { error: { name: 'APIError' } })
+    step('stopped', 2000, 3000, { error: { name: 'MessageAbortedError' } })
+    step('unfinished', 2000, null)
+    step('summary', 2000, 3000, { summary: true })
+    step('user', 2000, 3000, { role: 'user' })
+    step('child', 2000, 3000, {}, 'child')
+    db.exec(`INSERT INTO message VALUES ('bad', 's', 2000, '{');
+             INSERT INTO part (session_id, message_id, data) VALUES ('s', 'a', '{')`)
+    step('a', 5000, 8000)
+    part('a', { type: 'tool', state: { status: 'pending' } })
+    step('b', 2000, 4900)
+    part('b', { type: 'reasoning', time: { start: 2200, end: 4200 } })
+    part('b', { type: 'text', time: { start: 2100, end: 3200 } })
+    const read = (since: number) => log.read('s', '/repo', since)
+    expect(await read(2000)).toMatchObject([
+      { request: { at: 2000 }, sample: { firstTokenMs: 100, ms: 2200, streamedTokens: 120 } },
+      { request: { at: 5000 }, sample: { firstTokenMs: null, ms: 3000 } },
+    ])
+    expect(await read(2000)).toEqual([])
+    log.forget('s')
+    expect((await read(0))?.map((r) => r.request.at)).toEqual([1500, 2000, 5000])
+    expect(await log.read('absent', '/repo', 0)).toBeNull()
+  })
+
+  it('does not create a database or read unrelated layouts', async () => {
+    const home = await tempFolder('kettu-no-steps-')
+    const file = path.join(home, 'missing.db')
+    const log = new OpenCodeRequestLog(file)
+    expect(await log.read('s', '/repo', 0)).toBeNull()
+    expect(existsSync(file)).toBe(false)
+    const db = new DatabaseSync(file)
+    try {
+      expect(await log.read('s', '/repo', 0)).toBeNull()
+      db.exec(`CREATE TABLE session (id TEXT); INSERT INTO session VALUES ('s');
+               CREATE TABLE message (id TEXT); CREATE TABLE part (id TEXT)`)
+      expect(await log.read('s', '/repo', 0)).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('returns promptly under an exclusive lock and retries the same request', async (ctx) => {
+    const { db, log, step } = await fixture()
+    step('a', 1000, 3000)
+    db.exec('BEGIN EXCLUSIVE')
+    const start = performance.now()
+    const locked = await log.read('s', '/repo', 1000)
+    const elapsed = performance.now() - start
+    db.exec('ROLLBACK')
+    await ctx.annotate(`Locked read took ${elapsed.toFixed(2)} ms`)
+    expect(locked).toEqual([])
+    expect(await log.read('s', '/repo', 1000)).toHaveLength(1)
+  }, 500)
+
+  it('bounds a read and makes progress past the first batch', async () => {
+    const { db, log, step } = await fixture()
+    db.exec('BEGIN')
+    for (let i = 0; i < 501; i++) step(String(i), 1000 + i, 2000 + i)
+    db.exec('COMMIT')
+    const first = await log.read('s', '/repo', 1000)
+    expect(first!.length).toBeLessThan(501)
+    const second = await log.read('s', '/repo', 1000)
+    expect(second![0]!.request.at).toBe(1000 + first!.length)
+  })
 })
