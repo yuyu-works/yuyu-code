@@ -103,6 +103,25 @@ class OverviewProjectionTest {
     }
 
     @Test
+    fun workflowDetailsSkipOnlyRepeatedTitlesAndStepNames() {
+        val running = task.copy(
+            title = "导出快捷键", workflowName = "导出快捷键", needsYou = false, needKinds = emptyList(),
+            steps = listOf(step.copy(name = "实现", state = StepState.RUNNING)),
+        )
+        val work = project(state(running)).active.single { it.task != null }
+        val name = running.overviewFocus()?.shownName
+        assertEquals("实现", work.activity)
+        assertNull(work.activity.workflowDetailLine(work.title, name))
+        assertNull(" 实现 ".workflowDetailLine(work.title, name))
+        assertNull(work.title.workflowDetailLine(work.title, name))
+        assertNull(running.overviewFooter(work.title))
+        assertEquals("实现快捷键", "实现快捷键".workflowDetailLine(work.title, name))
+        assertEquals("实现", "实现".workflowDetailLine(work.title, "审查"))
+        assertEquals("发布", running.copy(workflowName = "发布").overviewFooter(work.title))
+        assertEquals("导出快捷键 · main", running.copy(branch = "main").overviewFooter(work.title))
+    }
+
+    @Test
     fun computerFilterScopesBatchTargetsAndAwayReportsButKeepsTheRemoteBotOwner() {
         val remote = HostModel(
             knownHost = KnownHost(name = "Laptop", publicKey = ByteArray(32) { 12 }),

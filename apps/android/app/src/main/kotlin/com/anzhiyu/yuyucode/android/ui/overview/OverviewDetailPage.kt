@@ -54,9 +54,19 @@ import com.anzhiyu.yuyucode.kit.model.HandedDocument
 import com.anzhiyu.yuyucode.kit.model.OverviewDocumentExcerpt
 import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import kotlinx.coroutines.CancellationException
+
+internal fun String?.workflowDetailLine(title: String, stepName: String? = null): String? =
+    this?.takeUnless {
+        val text = it.trim()
+        text.isEmpty() || text == title.trim() || text == stepName?.trim()
+    }
+
+internal fun TaskSummary.overviewFooter(title: String): String? =
+    listOfNotNull(shownWorkflowName, branch?.takeIf { it.isNotBlank() }).joinToString(" · ").workflowDetailLine(title)
 
 @Composable
 internal fun OverviewDetailPage(
@@ -89,14 +99,20 @@ internal fun OverviewDetailPage(
                 ).joinToString(" · "),
                 style = YuyuType.facts, color = colors.ink2,
             )
-            if (item.activity.isNotBlank()) Text(item.activity, style = YuyuType.body, color = colors.ink)
+            val selected = item.task?.let { task ->
+                task.steps.firstOrNull { it.id == requestedStep } ?: task.overviewFocus()
+            }
+            val activity = if (item.task != null) {
+                item.activity.workflowDetailLine(item.title, selected?.shownName)
+            } else item.activity.takeIf { it.isNotBlank() }
+            if (activity != null) Text(activity, style = YuyuType.body, color = colors.ink)
             item.waiting?.let { route ->
                 TextButton(onClick = { onNavigate(route) }) {
                     Text(YuyuStrings.t("Needs you (Inbox)"), color = colors.att)
                 }
             }
             when {
-                item.task != null -> WorkflowBody(app, item, requestedStep, onSelectStep, onNavigate)
+                item.task != null -> WorkflowBody(app, item, selected?.id, onSelectStep, onNavigate)
                 item.session != null -> SessionBody(app, item, onNavigate)
                 item.routine != null -> {
                     val routine = item.routine
@@ -155,7 +171,7 @@ internal fun OverviewDetailPage(
 private fun WorkflowBody(
     app: AppModel,
     item: OverviewWorkItem,
-    requestedStep: String?,
+    selected: String?,
     onSelectStep: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -177,7 +193,6 @@ private fun WorkflowBody(
     }
     val view = loaded?.takeIf { it.summary.updatedAt == task.updatedAt }
         ?: requests.taskViewFor(host.id, task.id)?.takeIf { it.summary.updatedAt == task.updatedAt }
-    val selected = requestedStep?.takeIf { id -> task.steps.any { it.id == id } } ?: task.overviewFocus()?.id
     OverviewMiniFlowchart(task, item.state, expanded = true, selected = selected, onStep = onSelectStep)
     if (view != null) {
         if (view.text.isNotBlank()) Text(view.text, style = YuyuType.body, color = colors.ink)
@@ -190,7 +205,9 @@ private fun WorkflowBody(
                 Text(row.name, style = YuyuType.rowTitle, color = colors.ink)
                 val under = listOfNotNull(row.under.takeIf { it.isNotBlank() }, row.standing(item.state.hostNow()))
                 if (under.isNotEmpty()) Text(under.joinToString(" · "), color = colors.ink2, style = YuyuType.facts)
-                row.line?.let { Text(it, style = YuyuType.body, color = colors.ink2) }
+                row.line.workflowDetailLine(item.title, row.name)?.let {
+                    Text(it, style = YuyuType.body, color = colors.ink2)
+                }
                 StepFacts(
                     row, view, host, hostById = app::hostById,
                     openSession = { onHost, sessionId ->
@@ -222,7 +239,7 @@ private fun WorkflowBody(
         }
         if (task.isActiveWorkflowTask && view.needs.isEmpty() && online) WorkflowNoteField(app, host, view)
     }
-    Text(listOfNotNull(task.shownWorkflowName, task.branch).joinToString(" · "), color = colors.ink2, style = YuyuType.facts)
+    task.overviewFooter(item.title)?.let { Text(it, color = colors.ink2, style = YuyuType.facts) }
 }
 
 @Composable
