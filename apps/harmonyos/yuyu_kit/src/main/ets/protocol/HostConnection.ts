@@ -1455,10 +1455,11 @@ export class HostConnection {
 
       const dialMode: RelayRoutingMode = options.preferredOnly === true ? 'auto' : effective.mode;
       let rejectedToken: string | undefined;
+      let sameLogin: (() => boolean) | undefined;
       const runDial = (list: RelayEndpoint[], currentToken: string | null): Promise<RelayDialResult> => {
         const sent = new Map<RelayEndpoint, SponsorNode>();
-        const grants = currentToken === null ? undefined :
-          new RelayDialCredentials(currentToken, this.options.relayCredentialCheck?.(currentToken));
+        const check = currentToken === null ? undefined : this.options.relayCredentialCheck?.(currentToken);
+        const grants = currentToken === null ? undefined : new RelayDialCredentials(currentToken, check);
         return dialRelays({
           endpoints: list,
           timeoutMs: timeout(),
@@ -1473,6 +1474,7 @@ export class HostConnection {
           credentialRefused: (target: RelayEndpoint): void => {
             grants?.refuse(target);
             rejectedToken = grants?.rejected;
+            sameLogin = check?.sameLogin;
           },
           open: (target: RelayEndpoint, attemptSignal: CancelSignal): Promise<FrameTransport> => {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
@@ -1541,7 +1543,9 @@ export class HostConnection {
         }
         let result = await runDial(targets(), token);
         if ((result.kind === 'forbidden' || result.kind === 'unauthorized') && token && fetchToken && allowed()) {
+          if (sameLogin?.() === false) return { kind: 'unreachable' };
           const fresh = await prepare(fetchToken(rejectedToken ?? token));
+          if (sameLogin?.() === false) return { kind: 'unreachable' };
           if (fresh === null) return missingCredential();
           if (fresh !== (rejectedToken ?? token)) {
             token = fresh;

@@ -1636,6 +1636,7 @@ class RelayRegionStore {
         accountSession.relayGroups.includes(group);
     };
     return {
+      sameLogin: (): boolean => generation === accountSession.sessionGeneration,
       canSend: (origin: string): boolean => authorized(origin) && (!scoped || accountSession.relayTokenUsable(scoped)),
       credential: (origin: string): string | null => {
         if (!authorized(origin)) return null;

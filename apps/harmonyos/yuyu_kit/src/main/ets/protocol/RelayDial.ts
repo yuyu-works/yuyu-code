@@ -76,6 +76,8 @@ export type RelayDialResult =
 
 export interface RelayCredentialCheck {
   canSend: (origin: string) => boolean;
+  /** A refused value cannot be sent again, but its login may still request a replacement. */
+  sameLogin?: () => boolean;
   credential?: (origin: string) => string | null;
   refused: (sent?: string) => void;
 }

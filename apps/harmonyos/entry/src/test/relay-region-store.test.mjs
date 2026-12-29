@@ -3342,6 +3342,38 @@ test('disabling official relays discards a background exchange', async () => {
   assert.ok(f.account.usableRelayToken?.token === held, 'disabled relay kept a late renewal');
 });
 
+test('a previous login cannot initiate a retry or redial with the next login after a refusal', async () => {
+  for (const change of ['during dial', 'during retry']) {
+    const f = await coldStore();
+    const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+    const id = kit.encodeBase64Url(key.publicKey);
+    const requested = [];
+    const sent = [];
+    const link = new kit.HostConnection({
+      async dialRelay(_origin, _relayId, token) {
+        sent.push(token);
+        if (change === 'during dial') f.account.generation++;
+        throw new kit.HostClosedError('forbidden');
+      },
+    }, {
+      prepareRelayToken: async refused => {
+        requested.push(refused);
+        if (!refused) return f.store.token();
+        f.account.generation++;
+        f.account.access = { accessToken: 'another-login', expiresAt: f.wall + 3600000 };
+        return 'another-login';
+      },
+      relayCredentialCheck: token => f.store.relayCredentialCheck(token),
+      resolveRelayTargets: (_, opts) => opts.includeOfficial ? [{ origin: main, sendsToken: true, pin: null }] : [],
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    await link.prepareRelay({ id, hostKey: id, addresses: [], relay: { id: 'a'.repeat(26), urls: [main] } },
+      key, { timeoutMs: 2000 }).catch(error => error);
+    assert.deepEqual(requested, change === 'during dial' ? [undefined] : [undefined, 'held'], change);
+    assert.deepEqual(sent, ['held'], change);
+    if (change === 'during dial') assert.equal(f.account.usableRelayToken.token, 'held');
+  }
+});
+
 test('an official refusal stops other handshakes before the retry', async () => {
   const f = await coldStore();
   const origin = region('hk').origin;
