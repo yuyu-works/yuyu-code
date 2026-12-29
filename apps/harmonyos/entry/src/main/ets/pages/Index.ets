@@ -2421,7 +2421,7 @@ struct Index {
       false,
       this.store.homeProjectStyle,
     );
-    if (this.store.homeProjectStyle === 'tree' && summary !== undefined) {
+    if (!IOS_PARITY_UI && this.store.homeProjectStyle === 'tree' && summary !== undefined) {
       const origin = summary.origin ?? 'user';
       if (origin === 'user' || origin === 'subagent' || origin === 'task') {
         const targetPath: string | null =
@@ -2447,7 +2447,7 @@ struct Index {
       return;
     }
     if (item.kind === 'task' && item.task !== undefined) {
-      if (this.store.homeProjectStyle === 'tree') {
+      if (!IOS_PARITY_UI && this.store.homeProjectStyle === 'tree') {
         const taskPath: string | null = item.task.projectPath.length > 0 ? item.task.projectPath : null;
         this.store.ensureHomeProjectExpanded(item.hostId, taskPath);
       }
