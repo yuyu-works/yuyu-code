@@ -7,9 +7,17 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AccountApi } from '@shared/account-api'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { generateKeyPair } from '@shared/remote/noise'
-import { MAX_REGIONS, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import {
+  MAX_REGIONS,
+  importRelayKey,
+  newRelaySeed,
+  parseNodeTokens,
+  relayHostId,
+  type NodeTokens,
+} from '@shared/remote/relay'
 import { dialRelay, type RelayEndpoint } from '@shared/remote/relay-device'
 import type { SponsorSource } from '@shared/remote/region-source'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -25,6 +33,8 @@ import {
 } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
 import nodes from '@shared/remote/node-vectors.json'
+import rdVector from '@shared/remote/rd-relay-vectors.json'
+import { RelayToken } from '../main/relay-token'
 import { ActivityLog } from './activity'
 import { HostClient, type ClientRegions } from './client'
 import { DeviceStore } from './devices'
@@ -612,9 +622,12 @@ describe('a device dialing a node someone shares', () => {
     pin: string
   }
   const NODE = sponsor.url
+  const hour = 3_600_000
+  const day = 24 * hour
 
-  async function dialer() {
+  async function dialer(grants?: NodeTokens) {
     const t = await host()
+    const missing = vi.fn()
     const loaded = await RemoteRegions.load({
       userDataPath: tempDir(),
       main: MAIN,
@@ -623,9 +636,9 @@ describe('a device dialing a node someone shares', () => {
       device: true,
       accessToken: () => 'access-token',
       relayToken: () => state.relayToken,
-      nodeTokens: () => ({
-        [sponsor.id]: { token: 'node-token', expiresAt: Date.now() + 60_000 },
-      }),
+      nodeTokens: () =>
+        grants ?? { [sponsor.id]: { token: 'node-token', expiresAt: Date.now() + 60_000 } },
+      nodeTokenMissing: missing,
       officialOnly: () => state.officialOnly,
       relayOn: () => true,
       plan: () => {},
@@ -639,7 +652,7 @@ describe('a device dialing a node someone shares', () => {
     )
     // The main relay says for now that it takes access tokens alone.
     ;(loaded as unknown as { features: string[] }).features = []
-    t.relays.accounts.set('node-token', 'account')
+    t.relays.accounts.set(grants?.[sponsor.id]?.token ?? 'node-token', 'account')
     t.relays.accounts.set('access-token', 'account')
     t.relay.setPlan([
       { id: 'main', url: MAIN },
@@ -658,6 +671,7 @@ describe('a device dialing a node someone shares', () => {
         main: MAIN,
         token: () => state.relayToken ?? 'access-token',
         tokenFor: (url) => loaded.tokenFor(url),
+        nodeRefused: (url) => loaded.tokenMissing(url),
         openSocket: t.relays.openSocket,
         fetchJson: t.relays.fetchJson,
         regions: loaded,
@@ -672,10 +686,70 @@ describe('a device dialing a node someone shares', () => {
       )
     const dialed = () =>
       t.relays.relay(NODE).sockets.filter((socket) => socket.url.endsWith('/connect'))
-    return { ...t, client, loaded, route, dialed }
+    return { ...t, client, loaded, route, dialed, missing }
   }
   const state = { relayToken: 'relay-token' as string | null, officialOnly: false }
   afterEach(() => Object.assign(state, { relayToken: 'relay-token', officialOnly: false }))
+
+  async function timedDialer(skew: number) {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'hrtime'] })
+    cleanups.push(() => void vi.useRealTimers())
+    const { now, ordinary, regionId } = rdVector
+    const expiresAt = now + hour
+    vi.setSystemTime(now + skew)
+    const api = new AccountApi('https://accounts.example.test', async () =>
+      Response.json(
+        {
+          token: 'relay-token',
+          expiresAt,
+          nodeTokens: { [regionId]: { token: ordinary, expiresAt } },
+        },
+        { headers: { date: new Date(now).toUTCString() } },
+      ),
+    )
+    let grants: NodeTokens = {}
+    const relay = new RelayToken({
+      current: async () => ({ token: 'access-token', expiresAt: Date.now() + 2 * hour }),
+      exchange: (token) => api.relayToken(token),
+      signedIn: () => true,
+      needed: () => true,
+      send: (_access, _relay, tokens) => {
+        grants = parseNodeTokens(structuredClone(tokens), 'ipc')
+      },
+    })
+    await relay.ready()
+    relay.stop()
+    expect(grants[regionId]?.expiresAt).toBe(expiresAt)
+    return dialer(grants)
+  }
+
+  it('reuses the same node token without requesting replacements a day ahead', async () => {
+    const t = await timedDialer(day)
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(60_000)
+      const joined = await t.route(NODE)(new AbortController().signal)
+      expect(joined.relay).toBe(NODE)
+      joined.transport.close()
+    }
+    expect(t.missing).not.toHaveBeenCalled()
+  })
+
+  it.each(['slow clock', 'clock rollback', 'sleep', 'sleep after rollback'])(
+    'honors the node token lifetime despite %s',
+    async (mode) => {
+      const t = await timedDialer(-day)
+      expect(t.loaded.tokenFor(NODE)).toBe(rdVector.ordinary)
+      if (mode.includes('rollback')) {
+        vi.setSystemTime(Date.now() - day)
+        expect(t.loaded.tokenFor(NODE)).toBe(rdVector.ordinary)
+      }
+      if (mode.includes('sleep')) vi.setSystemTime(Date.now() + hour)
+      else vi.advanceTimersByTime(hour)
+      expect(t.loaded.tokenFor(NODE)).toBeNull()
+      await expect(t.route(NODE)(new AbortController().signal)).rejects.toThrow()
+      expect(t.missing).toHaveBeenCalledOnce()
+    },
+  )
 
   it('is not dialed once the relay token went between choosing the path and taking it', async () => {
     const t = await dialer()

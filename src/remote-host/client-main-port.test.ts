@@ -5,12 +5,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
+import { setCompression } from '@shared/remote/channel'
+import { noblePrimitives } from '@shared/remote/noble-primitives'
 import { generateKeyPair } from '@shared/remote/noise'
+import { currentPrimitives, setPrimitives } from '@shared/remote/primitives'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
 import { MainPort, MAX_WAITING } from './client-main-port'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
+import { nodeCompression } from './node-channel'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -296,6 +300,30 @@ describe('MainPort', () => {
 })
 
 describe("a host client's port to main", () => {
+  // Keep the handshake and compression on the same clock as the in-memory transports.
+  beforeEach(() => {
+    const primitives = currentPrimitives()
+    const compression = setCompression(nodeCompression)
+    setPrimitives(noblePrimitives)
+    cleanups.push(() => {
+      setPrimitives(primitives)
+      setCompression(compression)
+    })
+  })
+
+  // Deliver the next messages without running the clock into a scheduled port retry.
+  async function until(check: () => void): Promise<void> {
+    const end = Date.now() + 1000
+    while (Date.now() < end) {
+      try {
+        return check()
+      } catch {
+        await vi.advanceTimersByTimeAsync(10)
+      }
+    }
+    check()
+  }
+
   it('opens after a failed try, and main hears that messages were dropped', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-main-port-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -368,13 +396,12 @@ describe("a host client's port to main", () => {
     })
     cleanups.push(() => client.stop())
     client.start()
-    // The fake clock moves with each look, in far smaller steps than the retry's delay.
-    await vi.waitFor(() => {
+    await until(() => {
       expect(client.statusOf(host.id)?.connection.state).toBe('online')
       expect(opens).toBe(1)
     })
     for (let n = 0; n <= MAX_WAITING; n++) agent.send(other(n))
-    await vi.waitFor(() => expect(arrived).toBeGreaterThan(MAX_WAITING), { interval: 5 })
+    await until(() => expect(arrived).toBeGreaterThan(MAX_WAITING))
     ready = true
     await vi.advanceTimersByTimeAsync(30_000)
     expect(opens).toBe(2)
@@ -428,6 +455,7 @@ describe("a host client's port to main", () => {
 
     const first = fakePort()
     const second = fakePort()
+    const queued: unknown[] = []
     let reopenReady = false
     let opens = 0
     let activeHostEnd: ReturnType<typeof memoryTransports>[1] | null = null
@@ -440,6 +468,10 @@ describe("a host client's port to main", () => {
         opens++
         if (opens === 1) return first.port
         return reopenReady ? second.port : null
+      },
+      dispatchToMain: (_hostId, message, toMain) => {
+        toMain(message)
+        queued.push(message)
       },
       changed: () => {},
       pairing: () => {},
@@ -456,7 +488,7 @@ describe("a host client's port to main", () => {
     cleanups.push(() => client.stop())
     client.start()
 
-    await vi.waitFor(() => {
+    await until(() => {
       expect(client.statusOf(host.id)?.connection.state).toBe('online')
       expect(opens).toBe(1)
     })
@@ -467,21 +499,23 @@ describe("a host client's port to main", () => {
     expect(opens).toBe(2)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(opens).toBe(3)
+    const retryAt = Date.now() + 20_000
 
     // Message arrives while main port is closed, then transport drops and resumes at 10s
     // (well before main port's 20s backoff expires); resume must reopen main port at once.
     agent.send(other(7))
-    await vi.advanceTimersByTimeAsync(20)
+    await until(() => expect(queued).toContainEqual(other(7)))
     reopenReady = true
     activeHostEnd!.close()
 
     await vi.advanceTimersByTimeAsync(10_500)
-    await vi.waitFor(() => {
+    await until(() => {
       expect(client.statusOf(host.id)?.connection.state).toBe('online')
       expect(opens).toBe(4)
       expect(second.sent).toContainEqual(RESYNC)
       expect(second.sent).toContainEqual(other(7))
     })
+    expect(Date.now()).toBeLessThan(retryAt)
     expect(first.sent).not.toContainEqual(other(7))
   })
 })

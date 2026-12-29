@@ -100,7 +100,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsGroupSection
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
-import com.anzhiyu.yuyucode.android.ui.settings.settingsTopBarFitsSubtitle
+import com.anzhiyu.yuyucode.android.ui.settings.settingsTopBarHeightDp
 import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
 import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
@@ -169,14 +169,11 @@ internal fun ServerReviewScaffold(
                                 .padding(
                                     start = 16.dp,
                                     end = 16.dp,
-                                    top = statusTop + PHONE_TOP_BAR_HEIGHT_DP.dp + 12.dp,
+                                    top = statusTop + settingsTopBarHeightDp(!subtitle.isNullOrBlank()) + 12.dp,
                                     bottom = 24.dp,
                                 ),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            if (!subtitle.isNullOrBlank() && !settingsTopBarFitsSubtitle()) {
-                                Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
-                            }
                             content(useTwoColumns, groupsPerLine)
                             if (notesScroll) ServerNotes(notes)
                         }

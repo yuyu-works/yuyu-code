@@ -255,6 +255,41 @@ test('a phone that was revoked clears this team and says why', async () => {
   assert.deepEqual([phone.team.farewell, phone.team.name], [{ ...farewell, reason: 'removed' }, '支付组']);
 });
 
+test('a revoked phone keeps its notice until the missing membership is confirmed', async () => {
+  const { phone, world, chen, device } = await chensPhone();
+  await phone.sync.refresh();
+  await world.revoke(device);
+  await phone.sync.refresh();
+  const { farewell } = phone.team;
+  assert.equal(farewell.reason, 'revoked');
+
+  world.isMember = () => false;
+  world.answer = ({ path }) => path.includes(`${world.teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : null;
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  assert.deepEqual(phone.team.farewell, farewell);
+  assert.equal(world.count(`${world.teamId}/chain/`), 1);
+  assert.equal(world.seen.some(({ method }) => method === 'POST'), false);
+  await phone.restart();
+  assert.deepEqual(phone.team.farewell, farewell);
+
+  for (const probe of [reply(409, { error: 'restore_replay_mode' }), reply(503, { error: 'unavailable' })]) {
+    const isProbe = ({ method, path }) => method === 'POST' && path === '/api/v1/teams';
+    world.answer = (request) => isProbe(request) ? probe : null;
+    world.seen.length = 0;
+    await phone.sync.refresh();
+    assert.deepEqual(phone.team.farewell, farewell);
+    assert.ok(world.seen.some(isProbe));
+  }
+  delete world.isMember;
+  world.answer = null;
+  await world.remove(chen);
+  await phone.sync.refresh();
+  await phone.restart();
+  assert.deepEqual(phone.team.farewell, { ...farewell, reason: 'removed' });
+});
+
 test('a record that does not know this phone pauses the team and leaves the keys', async () => {
   const { world, chen, chenComputer } = await paymentsTeam();
   const phone = new Phone(world, chen);

@@ -431,6 +431,7 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                     : t('agentSettings.agent.followAgent'),
                 icon: <AgentMark agent={status.id} size={14} hostId={hostId} />,
               },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
               ...view.choices.map((choice, index) => {
                 const danger =
                   isFullAccessMode(choice.value, status.id) ||
@@ -455,6 +456,17 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                   danger,
                 }
               }),
+=======
+              ...view.choices.map((choice) => ({
+                value: choice.value,
+                label: choice.offered
+                  ? choice.name
+                  : t('agents.startMode.unoffered', { mode: choice.name }),
+                danger:
+                  isFullAccessMode(choice.value, status.id) ||
+                  isUnrestrictedSandboxMode(choice.value),
+              })),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
             ]}
             onChange={(next) =>
               apply({ startModes: { [status.id]: next === FOLLOW_AGENT ? null : next } })

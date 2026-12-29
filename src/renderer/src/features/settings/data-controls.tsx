@@ -5,7 +5,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { isWeb } from '@renderer/lib/platform'
@@ -134,16 +134,11 @@ export function LogsFolderActions() {
 
 /** Copies `text` from a labelled row button; its icon turns into a check for a moment. */
 function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <SetButton
       icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-      onClick={() => {
-        void copyOrTell(text, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }}
+      onClick={() => copy(text)}
     >
       {label}
     </SetButton>

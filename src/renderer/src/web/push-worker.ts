@@ -7,6 +7,7 @@ import type { AppCommand } from '@shared/ipc'
 import { isLocale, matchLocale, type Locale } from '@shared/locale'
 import { openWebPush, unreadWebExpiry, type WebPushContent } from '@shared/remote/web-push'
 import { alertText, templateText } from '@shared/template-text'
+import { permissionBody } from '@shared/yuyu/tool-labels'
 import {
   keepClick,
   loadExpiryReceipts,
@@ -156,7 +157,11 @@ async function show(
     host: content.host,
     command: commandOf(content),
   }
-  const { title, body } = alertText(content, locale)
+  const { title, body: rawBody } = alertText(content, locale)
+  const body =
+    rawBody && content.kind === 'permission' && !content.bodyTemplate
+      ? permissionBody(rawBody, locale)
+      : rawBody
   await worker.registration.showNotification(title ?? content.hostName, {
     ...(title && body ? { body } : {}),
     tag: content.tag,

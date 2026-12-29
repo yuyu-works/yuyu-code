@@ -1,5 +1,12 @@
 import Foundation
 
+/// A project export awaiting confirmation before syncing can resume.
+public struct ArtifactProjectFilePending: Codable, Hashable, Sendable {
+  public var path: String
+  public var reason: String
+  public var currentHash: String?
+}
+
 /// An artifact as the host lists it.
 public struct ArtifactSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
@@ -23,6 +30,8 @@ public struct ArtifactSummary: Codable, Hashable, Sendable, Identifiable {
   public var canvas: Bool
   /// The type it was made from, such as "document" or "slides"; nil for a page.
   public var type: String?
+  public var projectFile: String?
+  public var projectFilePending: ArtifactProjectFilePending?
 
   public init(
     id: String, title: String, project: String, scratch: Bool, sessionId: String, version: Int, pages: Int,
@@ -59,6 +68,8 @@ public struct ArtifactSummary: Codable, Hashable, Sendable, Identifiable {
     // Older hosts leave both out.
     canvas = try c.decodeIfPresent(Bool.self, forKey: .canvas) ?? false
     type = try c.decodeIfPresent(String.self, forKey: .type)
+    projectFile = try c.decodeIfPresent(String.self, forKey: .projectFile)
+    projectFilePending = try c.decodeIfPresent(ArtifactProjectFilePending.self, forKey: .projectFilePending)
   }
 
   public var isCanvas: Bool { canvas || pages >= 2 }

@@ -23,6 +23,8 @@ import {
   isRankedHarness,
   permissionModeRank,
   resolveInheritedParentMode,
+  starterRank,
+  unrankedModeAllowed,
   type ModeRank,
 } from './permission-modes'
 import type { Platform } from './platform'
@@ -157,17 +159,18 @@ export function resolveTargetAgentModes(input: {
       : null
   if (parentAgentId && parentMode) {
     const parentHarness = harnessOf(parentAgentId)
-    if (isRankedHarness(parentHarness)) {
-      ceilingRank = parentMode.planning
-        ? 1
-        : (permissionModeRank(parentHarness, parentMode.value) ?? 1)
-    }
+    ceilingRank = starterRank(parentHarness, parentMode.value, parentMode.planning)
   }
 
   const allowedModes = allFromOptions.filter((choice) => {
     if (ceilingRank === null) return true
     if (!isRankedHarness(targetHarness)) {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       return ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
+=======
+      // yuyu: Keep other unranked agents' choices as offered.
+      return targetHarness !== 'kimi' || unrankedModeAllowed(choice.id, ceilingRank, targetAgentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     if (isUnrestrictedSandboxMode(choice.id)) {
       return ceilingRank >= 4 || parentMode?.value === choice.id
@@ -197,7 +200,9 @@ export function resolveTargetAgentModes(input: {
 
   return {
     allModes: allFromOptions,
-    allowedModes: allowedModes.length > 0 ? allowedModes : allFromOptions,
+    // yuyu: A partial Kimi menu can contain only auto. Do not put it back above the ceiling.
+    allowedModes:
+      allowedModes.length > 0 || targetHarness === 'kimi' ? allowedModes : allFromOptions,
     inheritedMode: defaultChoice,
   }
 }

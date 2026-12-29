@@ -20,7 +20,7 @@ import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import { SheetInput } from '@renderer/components/ui/themed-field'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -99,7 +99,7 @@ function AntigravityLoginDialogBody({
   const [openedBrowser, setOpenedBrowser] = useState(false)
   const [url, setUrl] = useState<string | null>(null)
   const [code, setCode] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   const [error, setError] = useState<string | null>(null)
   const [showTerminalFallback, setShowTerminalFallback] = useState(false)
   const [shell, setShell] = useState<FallbackShell>(() => defaultFallbackShell(targetPlatform))
@@ -177,10 +177,7 @@ function AntigravityLoginDialogBody({
 
   const copyLink = (): void => {
     if (!url) return
-    void copyOrTell(url, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
+    copy(url)
   }
 
   const commands = status.isolation?.loginCommands

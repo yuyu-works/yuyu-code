@@ -12,7 +12,10 @@ import { getEnv, type Env } from './find-command'
 import {
   clearOsProxyCache,
   isLoopbackHost,
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   matchesNoProxy,
+=======
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   parsePacProxyResult,
   type SystemProxyResolver,
 } from './proxy-resolve'
@@ -22,15 +25,18 @@ export const SYSTEM_PROXY_WAIT_MS = 300
 /** An answer this young is used again, since one start asks for the environment several times. */
 const FRESH_MS = 1_000
 
-/** The addresses the system's proxy is asked about; a PAC file may answer each differently. */
-const SECURE_HOSTS = [
+/** Prefer an agent's proxy over one meant for a private npm registry. */
+const AGENT_HOSTS = [
   'https://api.anthropic.com/',
   'https://api.openai.com/',
-  'https://registry.npmjs.org/',
-  'https://github.com/',
   'https://chatgpt.com/',
   'https://claude.ai/',
+  'https://auth.openai.com/',
+  'https://cloudcode-pa.googleapis.com/',
+  'https://oauth2.googleapis.com/',
+  'https://generativelanguage.googleapis.com/',
 ]
+const INSTALL_HOSTS = ['https://registry.npmjs.org/', 'https://github.com/']
 const PLAIN_HOST = 'http://example.com/'
 
 /** This computer and the networks around it. `[::1]` is what npm reads, `::1` what the rest do. */
@@ -119,15 +125,21 @@ export class SystemProxyEnv {
   constructor(private readonly deps: SystemProxyDeps) {}
 
   /**
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
    * Reads the system's proxy unless it was just read. Never takes longer than the limit: past it
    * there is no proxy until the read ends. While reads are that slow, such as with a PAC file
    * that is far away, nobody waits for the next ones either and the last answer stays.
+=======
+   * Reads the system's proxy unless it was just read. Keep the last answer while a slow PAC
+   * lookup finishes. An initial start waits only up to the limit, and later starts need not wait.
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
    * Returns `true` when this refresh observed a change in the effective system proxy.
    */
   refresh(options?: { force?: boolean }): Promise<boolean> {
     const force = options?.force === true
     if (force) {
       clearOsProxyCache()
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       this.readAt = -Infinity
       if (this.reading) {
         return this.reading.then(() => this.refresh({ force: true }))
@@ -137,10 +149,23 @@ export class SystemProxyEnv {
     if (!this.reading) {
       if (!force && now() - this.readAt < FRESH_MS) return Promise.resolve(false)
       this.reading = this.read()
+=======
+      // yuyu: The previous network's PAC may never answer. Supersede it even on reload.
+      this.reading = null
+    }
+    const now = this.deps.now ?? Date.now
+    if (!this.reading) {
+      const started = now()
+      if (!force && started - this.readAt < FRESH_MS) return Promise.resolve(false)
+      const waitMs = this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS
+      const reading: Promise<boolean> = this.read()
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         .catch(() => null)
         .then((found) => {
+          if (this.reading !== reading) return false
           this.reading = null
           this.readAt = now()
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
           return this.set(found)
         })
       const { reading } = this
@@ -151,15 +176,30 @@ export class SystemProxyEnv {
           const changed = !known ? this.set(null) : false
           resolve(changed)
         }, this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
+=======
+          this.slow = this.readAt - started > waitMs
+          return this.set(found)
+        })
+      this.reading = reading
+      const known = this.slow && !force
+      const inTime = new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.reading === reading) this.slow = true
+          resolve(false)
+        }, waitMs)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         void reading.then((changed) => {
           clearTimeout(timer)
           resolve(changed)
         })
       })
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       const started = now()
       void reading.then(() => {
         this.slow = now() - started > (this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
       })
+=======
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       this.wait = known ? Promise.resolve(false) : inTime
     }
     return this.wait ?? Promise.resolve(false)
@@ -232,8 +272,10 @@ export class SystemProxyEnv {
       proxy: parsePacProxyResult(await resolve(address).catch(() => null)),
     })
     const named = await registries(env, platform)
-    const asked = named.filter((address) => address.startsWith('https:'))
-    const [plain, ...secure] = await Promise.all([PLAIN_HOST, ...asked, ...SECURE_HOSTS].map(ask))
+    const npm = named.filter((address) => address.startsWith('https:'))
+    // yuyu: CLIs cannot read PAC scripts, so export the routes for these hosts as in 0.2.17.
+    const addresses = [PLAIN_HOST, ...AGENT_HOSTS, ...npm, ...INSTALL_HOSTS]
+    const [plain, ...secure] = await Promise.all(addresses.map(ask))
     const http = plain!.proxy
     const https = secure.find(({ proxy }) => proxy)?.proxy ?? null
     if (!http && !https) return null

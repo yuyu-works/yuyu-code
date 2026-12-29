@@ -14,12 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -121,68 +124,85 @@ internal fun MarketTopBar(
 ) {
     val colors = Palette.colors
     val startAligned = alignTitleStart || hostSwitcher != null
-    Column(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.app)
             .topSafeInsetPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
+        val stackHostSwitcher = hostSwitcher != null &&
+            (maxWidth < 370.dp || (trailing != null && fontScale > 1.4f && maxWidth < 430.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = if (startAligned) Alignment.Start else Alignment.CenterHorizontally,
-            ) {
-                if (title.isNotEmpty()) {
-                    Text(
-                        text = title,
-                        style = YuyuType.navTitle.copy(
-                            fontSize = if (startAligned) 18.sp else 17.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.card)
+                        .border(0.5.dp, colors.line, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
                 }
-                if (hostSwitcher == null && !subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = if (startAligned) Alignment.Start else Alignment.CenterHorizontally,
+                ) {
+                    if (title.isNotEmpty()) {
+                        Text(
+                            text = title,
+                            style = YuyuType.navTitle.copy(
+                                fontSize = if (startAligned) 18.sp else 17.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hostSwitcher == null && !subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = YuyuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (hostSwitcher != null && !stackHostSwitcher) {
+                    hostSwitcher()
+                }
+                if (trailing != null) {
+                    trailing()
+                } else if (!startAligned) {
+                    Spacer(Modifier.size(38.dp))
                 }
             }
-            if (hostSwitcher != null) {
-                hostSwitcher()
+            if (hostSwitcher != null && stackHostSwitcher) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    hostSwitcher()
+                }
             }
-            if (trailing != null) {
-                trailing()
-            } else if (!startAligned) {
-                Spacer(Modifier.size(38.dp))
+            if (showDivider) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             }
-        }
-        if (showDivider) {
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
     }
 }
@@ -264,12 +284,12 @@ internal fun MarketHostSwitchCapsule(
     val hostUi by host.state.collectAsState()
     Row(
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(colors.card)
             .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -216,6 +216,20 @@ describe('shouldBotChatInheritAgentStartMode & botChatLevel', () => {
 })
 
 describe('resolveBotEmptyPermissionMode', () => {
+  it('shows the Kimi mode offered by the host until the user chooses another one', () => {
+    const input = {
+      agentId: 'kimi',
+      bot: { chatLevel: 'commands' },
+      chat: MAIN_CHAT,
+      choices: ['default', 'yolo', 'auto'].map((value) => ({ value })),
+      fallbackValue: 'default',
+    } as const
+    expect(resolveBotEmptyPermissionMode(input)).toBe('default')
+    expect(resolveBotEmptyPermissionMode({ ...input, bot: { chatLevel: 'full' } })).toBe('default')
+    expect(resolveBotEmptyPermissionMode({ ...input, explicitMode: 'auto' })).toBe('auto')
+    expect(resolveBotEmptyPermissionMode({ ...input, explicitMode: 'yolo' })).toBe('yolo')
+  })
+
   it('aligns Claude Code empty composer with backend startup mode across inheritance, pins, and ceilings', () => {
     // Unset bot.chatLevel & unset agentStartMode: matches backend gated asking mode ('default'), not 'auto' or remembered fallback.
     expect(

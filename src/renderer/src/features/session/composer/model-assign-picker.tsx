@@ -73,7 +73,11 @@ function PermissionModePanelBody({
   focusOnMount = false,
   showActiveOnMount = false,
 }: {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   agentId?: AgentId
+=======
+  agentId: AgentId
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   modes: TargetAgentModes
   selectedModeId: string | null
   onPick: (choice: ModelMentionModeChoice) => void
@@ -692,8 +696,12 @@ export function ModelAssignPopover({
     return false
   }, [activeFlyout, closeFlyoutPanel, onEscapeMenu])
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
   const showExtraSettings = showHostRow || showModeRow
+=======
+  const showModeRow = !inBotChat && targetModes.allowedModes.length > 0
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id, activeAgentForMode) : 'asks'
   const modeIsFull = effectiveMode
     ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id, activeAgentForMode)
@@ -800,6 +808,7 @@ export function ModelAssignPopover({
   )
 
   const sidePanel = useCallback(
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     (flySide: 'left' | 'right') => {
       if (showHostRow && hostPanelOpen) {
         return (
@@ -811,6 +820,30 @@ export function ModelAssignPopover({
             onPointerEnter={clearFlyoutTimer}
             onPointerLeave={(event) => {
               if (event.pointerType === 'mouse') closeFlyoutSoon()
+=======
+    (flySide: 'left' | 'right') =>
+      showModeRow && modePanelOpen ? (
+        <div
+          ref={modeSideRef}
+          data-kettu-keep-picker-open=""
+          data-side={flySide}
+          className="kettu-assign-mode-side"
+          onPointerEnter={clearModeTimer}
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse') closeModeSoon()
+          }}
+        >
+          <PermissionModePanelBody
+            agentId={activeAgentForMode}
+            modes={targetModes}
+            selectedModeId={effectiveMode?.id ?? null}
+            flySide={flySide}
+            focusOnMount={modeOpenTrigger === 'click' || modeOpenTrigger === 'keyboard'}
+            showActiveOnMount={modeOpenTrigger === 'keyboard'}
+            onPick={(picked) => {
+              setModeByAgent((prev) => ({ ...prev, [activeAgentForMode]: picked.id }))
+              closeModePanel(modeOpenTrigger === 'keyboard')
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
             }}
           >
             <TargetComputerPanelBody

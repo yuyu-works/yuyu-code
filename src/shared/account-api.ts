@@ -7,6 +7,7 @@ import {
   parseAccountRelayGroups,
   parseNodeTokens,
   relayTokenGroups,
+  relayTokenLifetime,
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
@@ -296,18 +297,35 @@ const isCount = (value: unknown): value is number =>
 const isFiniteNonNegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 function parseRetryAfterSeconds(bodyValue: unknown, headerValue: string | null): number | null {
   if (typeof bodyValue === 'number' && Number.isFinite(bodyValue) && bodyValue > 0) {
     return bodyValue
   }
+=======
+function parseRetryAfterSeconds(
+  bodyValue: unknown,
+  headerValue: string | null,
+  relay: boolean,
+): number | null {
+  const seconds = isFiniteNonNegative(bodyValue) && bodyValue > 0 ? bodyValue : null
+  if (seconds !== null && !relay) return seconds
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   if (headerValue) {
     const trimmed = headerValue.trim()
     if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
       const parsed = Number(trimmed)
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       if (Number.isFinite(parsed) && parsed > 0) return parsed
     }
   }
   return null
+=======
+      if (Number.isFinite(parsed) && parsed > 0) return Math.max(seconds ?? 0, parsed)
+    }
+  }
+  return seconds
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 }
 
 function betaSummaryOf(value: unknown): BetaVerificationSummary | null {
@@ -803,6 +821,7 @@ export class AccountApi {
     if (!isText(token) || token.length > MAX_RELAY_TOKEN || !isCount(expiresAt)) {
       throw this.unexpected('/api/v1/relay/token')
     }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     let localExpiresAt = expiresAt
     const expiresIn = body?.expiresIn
     if (typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0) {
@@ -813,6 +832,27 @@ export class AccountApi {
       if (Number.isFinite(serverNow)) {
         localExpiresAt = this.now() + Math.max(0, expiresAt - serverNow)
       }
+=======
+    // The latest plausible service time gives the shortest remaining lifetime. A proxy
+    // may have cached Date, so even that estimate cannot predate the token's issuance.
+    const now = this.now()
+    const date = Date.parse(response.headers.get('date') ?? '')
+    const expiresIn = body?.expiresIn
+    const hintedNow = Math.max(
+      Number.isFinite(date) ? date : -Infinity,
+      isFiniteNonNegative(expiresIn) ? expiresAt - Math.floor(expiresIn * 1000) : -Infinity,
+    )
+    const serverNow = Math.max(
+      Number.isFinite(hintedNow) ? hintedNow : now,
+      expiresAt - relayTokenLifetime(token),
+    )
+    const nodeTokens = body?.nodeTokens === undefined ? undefined : parseNodeTokens(body.nodeTokens)
+    // yuyu: Keep the signed expiry intact for Remote Desktop. Only ordinary relay selection
+    // uses the local cutoff, calculated from the same response as the main token.
+    for (const node of Object.values(nodeTokens ?? {})) {
+      node.localExpiresAt =
+        now + Math.min(node.expiresAt - serverNow, relayTokenLifetime(node.token))
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     const relayGroups =
       parseAccountRelayGroups(body?.relayGroups) ??
@@ -821,9 +861,13 @@ export class AccountApi {
       undefined
     return {
       token,
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       expiresAt: localExpiresAt,
+=======
+      expiresAt: now + (expiresAt - serverNow),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       ...(relayGroups ? { relayGroups } : {}),
-      ...(body?.nodeTokens !== undefined ? { nodeTokens: parseNodeTokens(body.nodeTokens) } : {}),
+      ...(nodeTokens ? { nodeTokens } : {}),
     }
   }
 
@@ -895,7 +939,15 @@ export class AccountApi {
         throw this.unexpected(path)
       return { body, response }
     }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     const retryAfter = parseRetryAfterSeconds(body?.retryAfter, response.headers.get('retry-after'))
+=======
+    const retryAfter = parseRetryAfterSeconds(
+      body?.retryAfter,
+      response.headers.get('retry-after'),
+      path === '/api/v1/relay/token' || path === '/api/v1/relay/token?rd=1',
+    )
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const code = body?.error
     if (!isText(code)) {
       throw new AccountServiceError(

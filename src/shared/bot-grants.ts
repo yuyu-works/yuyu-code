@@ -106,11 +106,15 @@ const FULL_ACCESS_MODE_ALIASES: ReadonlySet<string> = new Set([
 
 function isFullAccessModeString(value: string, agentId?: AgentId): boolean {
   const lower = value.toLowerCase()
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   if (agentId !== undefined && harnessOf(agentId) === 'kimi') {
     if (lower === 'auto') return true
     if (lower === 'yolo') return false
   }
   return isFullAccessMode(value, agentId) || FULL_ACCESS_MODE_ALIASES.has(lower)
+=======
+  return isFullAccessMode(lower, agentId) || FULL_ACCESS_MODE_ALIASES.has(lower)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 }
 
 /**
@@ -155,7 +159,11 @@ export function requestedModeGrantLevel(
   ) {
     return 'write'
   }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   if (lower === 'auto' || lower === 'agent' || (harness === 'kimi' && lower === 'yolo')) {
+=======
+  if (lower === 'auto' || lower === 'agent') {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     return 'commands'
   }
   return null

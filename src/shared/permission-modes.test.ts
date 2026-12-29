@@ -1514,3 +1514,88 @@ it('strips forged read-only step approvals', () => {
     stripReservedPermissionOptions([{ id: '__kettu_allow_read_only__' }, { id: 'once' }]),
   ).toEqual([{ id: 'once' }])
 })
+
+it('keeps Kimi auto and yolo at Full access across helpers', () => {
+  expect(isFullAccessMode('auto', 'kimi')).toBe(true)
+  expect(isFullAccessMode('yolo', 'kimi')).toBe(true)
+  expect(isFullAccessMode('auto', 'claude-code')).toBe(false)
+  expect(isFullAccessMode('yolo', 'zcode')).toBe(true)
+  expect(isFullAccessMode('yolo')).toBe(true)
+
+  expect(botModeAllowedByCeiling('kimi', 'auto', 'read')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'auto', 'write')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'auto', 'commands')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'auto', 'full')).toBe(true)
+
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'read')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'write')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'commands')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'full')).toBe(true)
+
+  const kimiPendingAuto: ConfigOption = {
+    ...modeSelect('default', ['default', 'plan', 'yolo', 'auto']),
+    pending: { value: 'auto', wait: 'turn' },
+  }
+  const kimiPendingYolo: ConfigOption = {
+    ...modeSelect('default', ['default', 'plan', 'yolo', 'auto']),
+    pending: { value: 'yolo', wait: 'turn' },
+  }
+  expect(effectiveModeOf('kimi', [kimiPendingAuto])?.value).toBe('auto')
+  expect(effectiveModeOf('kimi', [kimiPendingYolo])?.value).toBe('yolo')
+
+  const kimiConfig = [modeSelect('default', ['default', 'plan', 'yolo', 'auto'])]
+  const inherited = {
+    parentAgentId: 'kimi' as const,
+    parentConfig: [modeSelect('auto', ['default', 'yolo', 'auto'])],
+    targetAgentId: 'kimi~work' as const,
+    targetConfig: kimiConfig,
+  }
+  expect(
+    resolveInheritedParentMode({
+      ...inherited,
+      targetConfig: [
+        { ...modeSelect('plain', ['plain', 'auto']), category: 'other' },
+        modeSelect('default', ['default', 'auto'], '__mode'),
+      ],
+    }),
+  ).toEqual({ optionId: '__mode', value: 'auto' })
+  expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: false })).toBeNull()
+  expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: true })).toEqual({
+    optionId: 'mode',
+    value: 'auto',
+  })
+  expect(
+    resolveWorkflowStepPermission({
+      policy: {
+        source: 'inherited',
+        level: null,
+        agentId: 'kimi',
+        mode: 'auto',
+        ceiling: 'auto',
+      },
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+    }),
+  ).toEqual({ mode: { optionId: 'mode', value: 'auto' }, fullAccess: false })
+  expect(
+    resolveWorkflowStepPermission({
+      policy: { source: 'inherited', level: null, agentId: 'kimi', mode: 'auto' },
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      allowFullAccess: false,
+    }),
+  ).toEqual({ mode: null, fullAccess: false })
+  expect(
+    resolveWorkflowStepPermission({
+      policy: {
+        source: 'inherited',
+        level: null,
+        agentId: 'kimi',
+        mode: 'yolo',
+        ceiling: 'auto',
+      },
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+    }),
+  ).toEqual({ mode: { optionId: 'mode', value: 'yolo' }, fullAccess: false })
+})

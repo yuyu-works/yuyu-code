@@ -4,7 +4,7 @@ import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import type { ActiveComponent } from '@renderer/features/theme-components/active'
 import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
-import { useCopied } from '../entries/use-copied'
+import { useCopied } from '@renderer/lib/use-copied'
 
 /** The row over a block of code as the theme draws it. */
 export function ThemedCodeHeader({

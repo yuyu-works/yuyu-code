@@ -34,7 +34,7 @@ export interface HandoffModeDeps {
   settings: () => HostSettings
   botChatCeiling?: (botId: string, sessionId: string) => 'read' | 'write' | 'commands' | 'full'
   isRankedTarget: (harness: ReturnType<typeof harnessOf>) => boolean
-  allowsAgentFullAccess: (agentId: AgentId) => boolean
+  allowsAgentFullAccess: (agentId: AgentId, config?: readonly ConfigOption[]) => boolean
   modeOptionIdsOf: (agentId: AgentId, config?: readonly ConfigOption[]) => Set<string>
   knownOptionsOf: (agentId: AgentId) => ConfigOption[]
   onWarn: (message: string) => void
@@ -103,7 +103,11 @@ export function sameHarnessTakeoverFallback(
     }
     if (prevModeVal !== undefined) {
       const allowFull =
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId)
+=======
+        !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId, prevConfig)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       const allowChannel =
         live.record.origin !== 'bot_main' ||
         live.record.bot?.sourceKind !== 'channel' ||
@@ -432,9 +436,12 @@ export function prepareTakeoverModeGuard(params: {
         const candidate = takeoverMode(harness, current, maxRank, allowFull, params.carry, modeIds)
         if (isValueOf(option, candidate)) clamped = candidate
       } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         for (const k of Object.keys(values)) {
           if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
         }
+=======
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null && isValueOf(option, safe)) clamped = safe
       }
@@ -460,7 +467,11 @@ export function prepareTakeoverModeGuard(params: {
   }
   if (wantedMode !== undefined) {
     const fullBlocked =
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId)
+=======
+      isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId, config)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const supported = modeOpt !== undefined && isValueOf(modeOpt, wantedMode) && !fullBlocked
     if (!supported) {
       unsatisfied.push(wantedModeOptionForNotice(deps.options, agentId, modeOpt, wantedMode, own))

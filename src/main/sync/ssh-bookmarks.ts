@@ -11,6 +11,7 @@ import {
   type SshSyncCredentialIssue,
 } from '@shared/ssh-vault'
 import type { CollectionItemRecord } from './merge'
+import { clearPendingApply, type PendingApply } from './pending-apply'
 
 export type PortableHostKey = Pick<SshHostKey, 'algorithm' | 'fingerprint'>
 
@@ -18,6 +19,8 @@ const SSH_BOOKMARK_PREFIX = 'ssh-bookmark:'
 
 interface Bookmark {
   kind: 'ssh_bookmark'
+  signIn?: SshSignInMode
+  credentialId?: string
   host: string
   port: number
   hostKey?: PortableHostKey
@@ -125,6 +128,55 @@ export function settleAgreedBookmarks(
   }
 }
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+/** A successful partial write is visible to its user, unlike a failed first write. */
+export function stagedBookmark(entry: PendingApply & { record: CollectionItemRecord }): boolean {
+  return (
+    entry.pendingLocalChecksum != null &&
+    isBookmark(entry.record.value) &&
+    (entry.pendingApplyReason === 'missing_ssh_credential' ||
+      entry.pendingApplyReason === 'ssh_credential_source_conflict')
+  )
+}
+
+/** Choosing a login while waiting leaves the remote reference as a suggestion on this computer. */
+export function keepsLocalLogin(server: ManagedSshServer | undefined, id?: string): boolean {
+  return Boolean(
+    server &&
+    id &&
+    server.syncCredentialHint?.id === id &&
+    !server.syncCredentialIssue &&
+    !server.missingCredentialSecret &&
+    (server.credentialId || server.signIn === 'ssh_config'),
+  )
+}
+
+/** Compare against the saved bookmark before the next retry in either domain. */
+export function settleBookmarkLogin(
+  entry: (PendingApply & { record: CollectionItemRecord; writtenChecksum?: string }) | undefined,
+  servers: readonly ManagedSshServer[] | undefined,
+  value: unknown,
+  checksum: (value: unknown) => string,
+): void {
+  if (!entry || !isBookmark(value)) return
+  const remote = entry.record.value
+  if (!isBookmark(remote) || !remote.credentialId) return
+  const server = servers?.find((s) => SSH_BOOKMARK_PREFIX + s.id === entry.record.itemId)
+  if (!keepsLocalLogin(server, remote.credentialId)) return
+  if (!entry.pendingApply) {
+    // Metadata may have landed before the password or private key.
+    const original = { ...value, signIn: remote.signIn, credentialId: remote.credentialId }
+    if (checksum(original) === entry.record.checksum) entry.writtenChecksum = checksum(value)
+    return
+  }
+  if (!stagedBookmark(entry)) return
+  const waiting = { ...value, signIn: 'credential', credentialId: undefined }
+  if (checksum(waiting) === entry.pendingLocalChecksum) entry.writtenChecksum = checksum(value)
+  clearPendingApply(entry)
+}
+
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 export interface SyncedBookmarkCredentialResolution {
   signIn: SshSignInMode | undefined
   credentialId: string | null | undefined

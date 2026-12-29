@@ -420,6 +420,7 @@ describe('what xlsxWorkbook says it left out', () => {
     expect((await xlsxWorkbook(written)).lost).toEqual([])
   })
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   it('preserves native Excel error values distinct from same-text strings across round-trip', async () => {
     const errors = ['#N/A', '#DIV/0!', '#REF!', '#VALUE!', '#NAME?', '#NUM!', '#NULL!'] as const
     const source = new ExcelJS.Workbook()
@@ -559,6 +560,56 @@ describe('what xlsxWorkbook says it left out', () => {
 
     // Excess filter count (> filterValues), mixed dateGroupItem, and partially over-limit customFilters
     // must each report filter loss and drop that column criterion whole instead of truncating it.
+=======
+  it.each([255, 256])(
+    'keeps both matching rows in CSV and XLSX with a %i-character filter value',
+    async (length) => {
+      const value = 'a'.repeat(length)
+      const read = await made(
+        (_, sheet) => {
+          sheet.getCell('A1').value = 'Code'
+          sheet.getCell('A2').value = value
+          sheet.getCell('A3').value = '12'
+          sheet.getCell('A4').value = 'other'
+          sheet.getRow(4).hidden = true
+        },
+        {
+          'xl/worksheets/sheet1.xml': (xml) =>
+            xml.replace(
+              '</sheetData>',
+              `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${value}"/></filters></filterColumn></autoFilter>`,
+            ),
+        },
+      )
+      expect(read.lost).toEqual(length === 255 ? [] : [{ kind: 'filters', count: 1 }])
+      const filter =
+        length === 255
+          ? { range: 'A1:A4', columns: { A: { values: ['12', value] } } }
+          : { range: 'A1:A4' }
+      expect(read.book.sheets[0]!.filter).toEqual(filter)
+
+      // Round-trip through the same workbook reader as 0.2.17 before exporting.
+      const saved = parseWorkbook(workbookText(read.book))
+      if ('problems' in saved) throw new Error(saved.problems.join(' '))
+      const sheet = saved.book.sheets[0]!
+      sheet.cells.D1 = 'edit'
+      expect(sheetCsv(saved.book, sheet)).toBe(`Code,,,edit\r\n${value},,,\r\n12,,,\r\n`)
+
+      const written = await workbookXlsx('Test', saved.book)
+      const zip = await JSZip.loadAsync(written)
+      const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+      expect(xml).not.toMatch(/<row r="[23]"[^>]*hidden="1"/)
+      expect(xml).toMatch(/<row r="4"[^>]*hidden="1"/)
+      const reopened = await xlsxWorkbook(written)
+      expect(reopened.lost).toEqual([])
+      expect(reopened.book.sheets[0]!.filter).toEqual(filter)
+      expect(reopened.book.sheets[0]!.cells).toEqual(sheet.cells)
+    },
+  )
+
+  it('reports each unsupported filter column and drops all of its criteria', async () => {
+    const overLimit = 'a'.repeat(SHEET_LIMITS.filterValue + 1)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const manyFilters = Array.from(
       { length: SHEET_LIMITS.filterValues + 1 },
       (_, i) => `<filter val="v${i}"/>`,

@@ -12,6 +12,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { agentName } from '@renderer/stores/agents'
 import type { HostScope } from '@renderer/stores/host-scope'
 import type { ConnectFlow } from '@renderer/stores/marketplace'
@@ -30,7 +31,7 @@ export function LineButton({
   done?: string
   onClick: () => void | Promise<unknown>
 }) {
-  const [said, setSaid] = useState(false)
+  const [said, setSaid] = useTimedValue(false, 1500)
   return (
     <button
       type="button"
@@ -39,7 +40,6 @@ export function LineButton({
         void Promise.resolve(onClick()).then(() => {
           if (!done) return
           setSaid(true)
-          window.setTimeout(() => setSaid(false), 1500)
         })
       }}
     >

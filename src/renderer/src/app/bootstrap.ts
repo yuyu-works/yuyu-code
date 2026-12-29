@@ -9,7 +9,7 @@ import {
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
 import { hostOfDevice } from '@shared/remote/device'
-import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
+import { explicitHostOfProjectPath, hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -24,7 +24,12 @@ import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { initSessionPages } from '@renderer/app/session-pages'
 import { launchTarget } from '@renderer/app/restore'
-import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
+import {
+  migrateDraftAttachments,
+  restoreDraftAttachments,
+} from '@renderer/features/session/composer/attachments'
+import { canRestoreDraft, showRestoredDraft } from '@renderer/features/session/composer/draft-send'
+import { refreshMigratedDraft } from '@renderer/features/session/composer/drafts'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
 import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
@@ -50,6 +55,7 @@ import { watchPresses } from '@renderer/lib/asks' // yuyu
 import {
   finalizeSessionStorageMigration,
   hasPendingSessionStorageMigration,
+  hasUnresolvedDrafts,
 } from '@renderer/lib/session-storage-migration'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -282,6 +288,7 @@ import {
 } from '@renderer/stores/fleet-updates'
 import {
   initHosts,
+  isHostOnline,
   loadHosts,
   otherHosts,
   resolveHostLabel,
@@ -733,10 +740,36 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
 }
 
-/** Finishes Phase 2 storage key cleanup once this computer's session list has loaded. */
-async function finalizePendingSessionMigration(): Promise<void> {
-  if (typeof localStorage === 'undefined' || !hasPendingSessionStorageMigration(localStorage)) {
-    return
+// Use the accepted Bot views, including later pages, never a request mentioning
+// another computer's session. Let concurrent host lists finish before choosing.
+function botDraftSessions(): Set<string> {
+  const ids = new Set<string>()
+  const { byId, homes, loadedHosts, loadingHosts } = useBotsStore.getState()
+  if (Object.keys(loadingHosts).length) return ids
+  const hosts = otherHosts(useHostsStore.getState())
+  if (hosts.some((h) => isHostOnline(h.connection) && !hostListed(h.id))) return ids
+  for (const bot of Object.values(byId)) {
+    const home = homes[bot.id]
+    if (home === undefined || !loadedHosts[home ?? '']) continue
+    for (const id of [bot.mainSessionId, ...(bot.chats ?? []).map((chat) => chat.sessionId)]) {
+      if (id && hostOfSessionKey(id) === home) ids.add(id)
+    }
+  }
+  return ids
+}
+
+// A Bot list can arrive while the previous pass is probing local archives.
+let migration = Promise.resolve()
+function finalizePendingSessionMigration(): Promise<void> {
+  migration = migration.then(finishSessionMigration, finishSessionMigration)
+  return migration
+}
+
+async function finishSessionMigration(): Promise<void> {
+  if (typeof localStorage === 'undefined') return
+  if (!hasPendingSessionStorageMigration(localStorage)) {
+    if (!hasUnresolvedDrafts(localStorage)) return
+    if (!Object.keys(useBotsStore.getState().loadedHosts).some(Boolean)) return
   }
   const { loaded, error, byId } = useSessionsStore.getState()
   if (!loaded || error !== null) return
@@ -756,8 +789,20 @@ async function finalizePendingSessionMigration(): Promise<void> {
   const result = await finalizeSessionStorageMigration(localStorage, localIds, checkLocal, () => {
     const current = useSessionsStore.getState()
     if (!current.loaded || current.error !== null) return null
-    return { byId: current.byId, layout: useViewStore.getState().layout.root, resolveSessionHost }
+    return {
+      byId: current.byId,
+      layout: useViewStore.getState().layout.root,
+      resolveSessionHost,
+      botSessions: botDraftSessions(),
+      canRestoreDraft,
+    }
   })
+  for (const draft of result.restoredDrafts) {
+    const from = rawSessionId(draft)
+    refreshMigratedDraft(from, draft)
+    migrateDraftAttachments(from, draft)
+    showRestoredDraft(draft, hostOfSessionKey(draft)!)
+  }
   if (result.migratedLastSessionId) {
     updateMigratedLastSessionId(result.migratedLastSessionId.from, result.migratedLastSessionId.to)
   }
@@ -1265,6 +1310,9 @@ export function bootstrap(): Promise<unknown> {
   })
   useSessionsStore.subscribe((state, prev) => {
     if (state.byId !== prev.byId) refreshStashVisibility()
+    if (prev.error !== null && state.error === null && state.loaded) {
+      void finalizePendingSessionMigration()
+    }
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()
     if (visibleIds.some((id) => unreadByItself(state.byId[id]) && !unreadByItself(prev.byId[id]))) {
@@ -1272,6 +1320,19 @@ export function bootstrap(): Promise<unknown> {
     }
   })
   useBotsStore.subscribe((state, prev) => {
+    if (
+      (state.loadingHosts !== prev.loadingHosts || state.byId !== prev.byId) &&
+      !Object.keys(state.loadingHosts).length &&
+      typeof localStorage !== 'undefined' &&
+      hasUnresolvedDrafts(localStorage) &&
+      (state.loadingHosts !== prev.loadingHosts ||
+        Object.values(state.byId).some((bot) => {
+          const before = prev.byId[bot.id]
+          return bot.mainSessionId !== before?.mainSessionId || bot.chats !== before?.chats
+        }))
+    ) {
+      void finalizePendingSessionMigration()
+    }
     const activeBotId = windowHidden ? null : shownBotId(useViewStore.getState())
     if (!activeBotId) return
     const nextBot = state.byId[activeBotId]

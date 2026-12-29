@@ -76,6 +76,7 @@ import {
   modeLabel,
   modeRank,
   normalizeModeAlias,
+  safeUnrankedModeFrom,
   STARTED_MAX,
   startableModes,
   startedCeiling,
@@ -244,6 +245,20 @@ import { sliceReply } from './session-tools/reply'
 import { withRemoteStops } from './sessions/remote-cascade'
 
 const BOT_MAIN_HINT = 'Use handoff_to_bot instead of sending directly to a Bot main conversation.'
+
+/** A new Kimi child can start in an offered asking mode when its parent's grant is narrower. */
+function allowedNativeMode<T extends { id: string }>(
+  agentId: AgentId,
+  modes: readonly T[],
+  matched: T,
+  ceiling: ModeRank,
+  action: 'start' | 'switch',
+): T | undefined {
+  if (unrankedModeAllowed(matched.id, ceiling, agentId)) return matched
+  if (action !== 'start' || harnessOf(agentId) !== 'kimi') return undefined
+  const safe = safeUnrankedModeFrom(modes.map((m) => m.id))
+  return modes.find((m) => m.id === safe)
+}
 
 export class SessionTools {
   private readonly now: () => number
@@ -1533,6 +1548,7 @@ export class SessionTools {
     value: string,
     { starter, scope }: Standing,
     caller: Caller,
+    action: 'start' | 'switch',
   ): Promise<
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
@@ -1568,14 +1584,19 @@ export class SessionTools {
         )
       }
       const ceiling = unrankedCeiling(starter, scope)
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       if (!unrankedModeAllowed(matched.id, ceiling, agentId)) {
+=======
+      const selected = allowedNativeMode(agentId, unranked.modes, matched, ceiling, action)
+      if (!selected) {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         throw new SessionToolError(
           'not_allowed',
           `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
             'list_agents gives the modes you can choose.',
         )
       }
-      return { kind: 'unranked', optionId: unranked.optionId, value: matched.id }
+      return { kind: 'unranked', optionId: unranked.optionId, value: selected.id }
     }
     const normalized = normalizeModeAlias(harness, value)
     if (!startableModes(harness, FULL_ACCESS_RANK).includes(normalized)) {
@@ -3282,6 +3303,7 @@ export class SessionTools {
                 workCeiling,
               ),
               caller,
+              'start',
             )
       wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
       const carried = external ? {} : this.deps.carried(caller.sessionId, target)
@@ -3952,15 +3974,26 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         if (!unrankedModeAllowed(matched.id, unrankedCap, chosenAgent.id)) {
+=======
+        const selected = allowedNativeMode(
+          chosenAgent.id,
+          unrankedModes,
+          matched,
+          unrankedCap,
+          'start',
+        )
+        if (!selected) {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
           )
         }
-        options.mode = matched.id
-        resolvedMode = { id: matched.id, name: matched.name }
-        remotePermissionMode = isSafeUnrankedMode(matched.id)
+        options.mode = selected.id
+        resolvedMode = { id: selected.id, name: selected.name }
+        remotePermissionMode = isSafeUnrankedMode(selected.id)
           ? 'ask'
           : workflowPermissionForRank(unrankedCap)
       } else {
@@ -4933,6 +4966,7 @@ export class SessionTools {
           scope,
         },
         caller,
+        'switch',
       )
       if (resolved.kind === 'ranked') {
         const allowed = startableModes(targetHarness as RankedHarness, effectiveCeiling, {

@@ -342,6 +342,8 @@ final class SessionModel {
     replyingInstead = false
   }
 
+  let elicitationLinks = ElicitationLinks()
+
   /// The requests of the dock answered on this device a moment ago.
   @ObservationIgnored private var ownAnswers = OwnAnswers()
 
@@ -749,7 +751,7 @@ final class SessionModel {
     }
   }
 
-  private func reveal(entryId: String) {
+  func reveal(entryId: String) {
     let pos = turns.rows.firstIndex { $0.id == entryId } ?? max(0, turns.rows.count - 1)
     revealOnOpen = (entryId: entryId, pos: pos)
     highlightedEntryId = entryId
@@ -3312,7 +3314,8 @@ final class SessionModel {
   func refreshModels() {
     Task { [host, id] in
       do { try await host.client.refreshModels(id) } catch {
-        Logger.models.error("Could not read the agent's models again: \(error.localizedDescription, privacy: .public)")
+        Logger.models.error(
+          "Could not read the agent's models again: \(DiagnosticRedaction.errorSummary(error), privacy: .public)")
       }
     }
   }

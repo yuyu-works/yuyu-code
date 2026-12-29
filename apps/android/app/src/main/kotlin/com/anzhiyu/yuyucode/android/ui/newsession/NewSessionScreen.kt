@@ -1964,6 +1964,7 @@ private fun NewSessionComposerBar(
                         mode = { showLabel ->
                             pillsState.mode?.let { modePill ->
                                 ComposerModeIconButton(
+                                    agentId = effectiveAgentId,
                                     option = modePill,
                                     open = form.activeSheet == NewSessionSheetKind.Mode,
                                     enabled = !form.submitting && isOnline,
@@ -2274,6 +2275,7 @@ private fun NewSessionModalSheets(
             val modeOption = pillsState.mode
             if (modeOption != null) {
                 PermissionModeSheet(
+                    agentId = form.effectiveAgentId,
                     option = modeOption,
                     running = false,
                     onSelect = { chosen ->
@@ -2292,6 +2294,7 @@ private fun NewSessionModalSheets(
                         } else {
                             scope.pickMode(
                                 lock = app.lock,
+                                agentId = form.effectiveAgentId,
                                 choice = choice,
                                 current = (modeOption.value as? ConfigValue.Text)?.value,
                                 pick = apply,
@@ -2382,7 +2385,7 @@ private fun NewSessionModalSheets(
                         }
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
-                            scope.pickMode(app.lock, choice, (opt.value as? ConfigValue.Text)?.value) {
+                            scope.pickMode(app.lock, aid, choice, opt.stringValue) {
                                 if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
                             }
                         } else {

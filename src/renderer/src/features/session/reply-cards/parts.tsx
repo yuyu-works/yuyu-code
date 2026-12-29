@@ -1,4 +1,8 @@
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 import { useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+=======
+import { useMemo, type ComponentProps, type ReactNode } from 'react'
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -11,7 +15,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { stateOf, withoutMark, type CardState } from '@shared/reply-cards'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { cn } from '@renderer/lib/utils'
 import { WritingContext } from '../markdown/live'
 import { InlineCode, Link } from '../markdown/markdown-impl'
@@ -201,19 +205,14 @@ export function CopyValue({
   label: string
   size?: number
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <button
       type="button"
       className="rc-copy"
       aria-label={label}
       data-copied={copied || undefined}
-      onClick={() =>
-        void copyOrTell(value, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }
+      onClick={() => copy(value)}
     >
       <Icon icon={copied ? Tick02Icon : Copy01Icon} size={size} />
     </button>

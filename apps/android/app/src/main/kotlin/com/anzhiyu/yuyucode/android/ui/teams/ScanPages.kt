@@ -241,7 +241,7 @@ internal fun ScannedPages(place: ErrandPlace, device: ScannedDevice) {
     val app = place.app
     val view = place.view
     var result by remember(device) { mutableStateOf<ScanResult?>(null) }
-    WhileShown(device) {
+    WhileShown(app, device) {
         while (result.isOpen) {
             result = app.teams.recognise(device)
             if (result.isOpen) delay(RETRY_PAUSE_MS)

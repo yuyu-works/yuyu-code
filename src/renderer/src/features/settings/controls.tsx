@@ -31,8 +31,13 @@ import { ThemedLabelButton } from '@renderer/components/ui/themed-button'
 import { SheetInput } from '@renderer/components/ui/themed-field'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUiPart } from '@renderer/components/ui/ui-part'
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 import { ModelParts } from '@renderer/features/agents/model-words'
 import { copyOrTell } from '@renderer/lib/clipboard'
+=======
+import { OriginWords } from '@renderer/features/agents/model-words'
+import { useCopied } from '@renderer/lib/use-copied'
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
@@ -662,17 +667,12 @@ export function IconAction({
 
 /** Copies `text`; the icon turns into a check for a moment, which is the confirmation. */
 export function CopyAction({ text, label }: { text: string | (() => string); label: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
     <IconAction
       label={label}
       icon={copied ? Tick02Icon : Copy01Icon}
-      onClick={() => {
-        void copyOrTell(typeof text === 'function' ? text() : text, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }}
+      onClick={() => copy(typeof text === 'function' ? text() : text)}
     />
   )
 }

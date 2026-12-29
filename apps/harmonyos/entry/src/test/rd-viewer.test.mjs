@@ -1471,6 +1471,104 @@ test('a config-only packet still allows startup recovery retry', async t => {
   assert.equal(f.state.issue, 'timeout');
 });
 
+for (const [blocked, cleared] of [
+  ['screen_locked', 'screen_unlocked'],
+  ['screen_saver_protected', 'screen_saver_cleared'],
+]) {
+  for (const wake of [false, true]) {
+    const kind = wake ? 'failed wake JPEG' : 'config-only startup';
+    test(kind + ' recovers once after ' + cleared + ' without extending the deadline', async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const f = await binary(t);
+      const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+      const notice = code => f.control('notice', { code });
+      const requests = () => f.messages.filter(m => m.type === 'video.pause' || m.type === 'video.requestKeyframe');
+      f.ready();
+      if (wake) {
+        f.video(1);
+        f.presented();
+        notice('display_asleep');
+        notice(blocked);
+        f.video(2);
+        f.viewer.decodeFailed();
+      } else {
+        f.video(1, 0, 'config');
+        notice(blocked);
+      }
+      tick(3000);
+      assert.deepEqual(requests(), []);
+      notice(cleared);
+      const expected = wake ? { type: 'video.requestKeyframe' } : { type: 'video.pause', paused: false };
+      assert.deepEqual(requests(), [expected]);
+      notice(cleared);
+      tick(11999);
+      assert.notEqual(f.state.phase, 'stopped');
+      assert.deepEqual(requests(), [expected]);
+      tick(1);
+      assert.equal(f.state.issue, 'timeout');
+    });
+  }
+}
+
+test('only the current display recovers when the lock and screen saver both clear', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  const notice = code => f.control('notice', { code });
+  const requests = () => f.messages.filter(m => m.type === 'video.pause' || m.type === 'video.requestKeyframe');
+  f.ready();
+  notice('screen_saver_active');
+  notice('screen_locked');
+  t.mock.timers.tick(2000);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  notice('screen_unlocked');
+  assert.deepEqual(requests(), []);
+  notice('screen_saver_cleared');
+  assert.deepEqual(requests(), [{ type: 'video.requestKeyframe' }]);
+  f.video(1, 1);
+  f.presented();
+  t.mock.timers.tick(15000);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(requests().length, 1);
+});
+
+test('a newer failed keyframe survives a throttled retry while locked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1, 0, 'config');
+  f.video(2, 0, 'key');
+  f.viewer.decodeFailed();
+  f.video(3, 0, 'key');
+  f.viewer.decodeFailed();
+  f.control('notice', { code: 'screen_locked' });
+  f.video(4, 0, 'key');
+  f.viewer.decodeFailed();
+  f.now += 300;
+  t.mock.timers.tick(300);
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  assert.equal(requests(), 1);
+  f.control('notice', { code: 'screen_unlocked' });
+  assert.equal(requests(), 2);
+});
+
+test('a legacy decode retry due while locked is retired by a successful draw or sent once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const drawn of [true, false]) {
+    const f = fixture(t);
+    await f.start();
+    f.frame(1);
+    f.viewer.decodeFailed();
+    f.viewer.decodeFailed();
+    f.emit('notice', { code: 'screen_locked' });
+    f.now += 1000;
+    t.mock.timers.tick(1000);
+    assert.equal(f.sent('requestKeyframe').length, 1);
+    if (drawn) { f.frame(2); f.presented(); }
+    f.emit('notice', { code: 'screen_unlocked' });
+    assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 2);
+  }
+});
+
 test('switching displays re-evaluates startup recovery for the newly selected display', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
 

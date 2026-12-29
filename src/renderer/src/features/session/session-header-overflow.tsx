@@ -49,6 +49,12 @@ const SessionFamilyPopoverContent = lazySoon(() =>
   })),
 )
 
+const SessionFamilyPopoverContent = lazySoon(() =>
+  import('./session-family-popover').then((module) => ({
+    default: module.SessionFamilyPopoverContent,
+  })),
+)
+
 export interface HeaderOverflowSwarmState {
   title: string
   workingCount: number

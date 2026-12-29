@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import {
   Copy01Icon,
   Download04Icon,
@@ -14,7 +13,7 @@ import type { GitStatus, GitTools } from '@shared/git'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
@@ -319,7 +318,7 @@ function SyncGroupButton({
 /** Once the conflicts are resolved, copies the command that carries the operation on. */
 function ContinueButton({ command, primary }: { command: string; primary: boolean }) {
   const { t } = useTranslation('git')
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   const label = copied ? t('timeline.copied') : t('pane.copyContinue')
   return (
     <GitButton
@@ -329,12 +328,7 @@ function ContinueButton({ command, primary }: { command: string; primary: boolea
       aria-label={label}
       label={label}
       tip={t('pane.continueHint', { command })}
-      onClick={() =>
-        void copyOrTell(command, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }
+      onClick={() => copy(command)}
     />
   )
 }

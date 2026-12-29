@@ -429,7 +429,11 @@ describe('flushBeforeExit', () => {
   })
 })
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 describe('UTF-8 BOM JSON reading (#13436)', () => {
+=======
+describe('UTF-8 BOM JSON reading', () => {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
 
   it('readJsonFile parses valid JSON prefixed with a UTF-8 BOM and rejects corrupt or double-BOM JSON', async () => {
@@ -482,6 +486,44 @@ describe('UTF-8 BOM JSON reading (#13436)', () => {
 
     const reloaded = await SettingsStore.load(dir)
     expect(reloaded.get().general.language).toBe('zh-CN')
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+    await reloaded.flush()
+  })
+
+  // yuyu: a BOM-only edit must change the disk fingerprint without changing the saved preferences.
+  it('tracks the original bytes and keeps the usual JSON format on a locked update', async () => {
+    const file = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ general: { language: 'en' } })
+    await store.flush()
+    const edited = Buffer.concat([UTF8_BOM, await readFile(file)])
+    await writeFile(file, edited)
+
+    expect(await store.syncFromDisk({ strict: true })).toBe(true)
+    expect(await store.syncFromDisk({ strict: true })).toBe(false)
+    expect(await readFile(file)).toEqual(edited)
+
+    await SettingsStore.updateOnDisk(dir, { appearance: { theme: 'dark' } })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      general: { language: 'en' },
+      appearance: { theme: 'dark' },
+    })
+    expect(await readdir(dir)).not.toContain('settings.json.lock')
+  })
+
+  it('reads a BOM-prefixed preference copy for the same settings file', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { theme: 'dark' } })
+    await store.flush()
+    const copy = join(dir, 'settings.preferences.json')
+    await writeFile(copy, Buffer.concat([UTF8_BOM, await readFile(copy)]))
+    await writeFile(join(dir, 'settings.json'), '{"version":1,')
+
+    const restored = await SettingsStore.load(dir)
+    expect(restored.get().appearance.theme).toBe('dark')
+    await restored.flush()
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
 
   it('SettingsStore.load still quarantines genuinely corrupt JSON that also has a UTF-8 BOM', async () => {

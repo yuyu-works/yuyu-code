@@ -807,18 +807,22 @@ public enum BotPermissionMode {
     return base.lowercased()
   }
 
-  /// 是否属于无确认完全访问模式。
-  public static func isFullAccess(_ mode: String) -> Bool {
-    let lower = mode.lowercased()
-    return lower == "bypasspermissions" || lower == "agent-full-access"
-      || lower == "danger-full-access" || lower == "full-access"
-      || ["bypass", "full", "yolo", "danger"].contains { lower.contains($0) }
+  /// Kimi's auto also runs without confirmation. Keep yolo on the shared full access path.
+  public static func isKimiAuto(agentId: String, mode: String) -> Bool {
+    mode.lowercased() == "auto" && harness(of: agentId) == "kimi"
+  }
+
+  /// Whether the mode runs without confirmation, using its native ID before any display name.
+  public static func isFullAccess(_ mode: String, agentId: String = "", name: String = "") -> Bool {
+    if isKimiAuto(agentId: agentId, mode: mode) { return true }
+    let text = "\(mode) \(name)".lowercased()
+    return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
   }
 
   /// 校验指定原生权限模式是否在入口权限上限（`read` / `write` / `commands` / `full`）允许范围内。
   public static func isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel) -> Bool {
     if ceiling == .full { return true }
-    if isFullAccess(mode) { return false }
+    if isFullAccess(mode, agentId: agentId) { return false }
     let harnessId = harness(of: agentId)
     if let table = rankedModes[harnessId] {
       let maxRank: Int =
@@ -840,13 +844,17 @@ public enum BotPermissionMode {
   }
 
   /// 根据 Bot 对话预设级别，为尚未启动的空白对话挑选与后端一致的默认原生模式值。
-  public static func defaultMode(choices: [ConfigOption.Choice], level: BotGrantLevel) -> String? {
+  public static func defaultMode(
+    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = ""
+  ) -> String? {
+    // Kimi has no level-to-mode mapping. Keep the host's value until the user chooses one.
+    guard harness(of: agentId) != "kimi" else { return nil }
     func firstMatching(_ predicate: (String) -> Bool) -> String? {
       choices.first(where: { predicate($0.value) })?.value
     }
     switch level {
     case .full:
-      return firstMatching { isFullAccess($0) }
+      return firstMatching { isFullAccess($0, agentId: agentId) }
     case .commands:
       return firstMatching { $0 == "auto" || $0 == "agent" }
     case .write:

@@ -191,6 +191,7 @@ function fallbackStepState(
 function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts | null {
   const step = view.workflow.steps.find((s) => s.id === stepId)
   if (!step) return null
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   const summary = view.steps.find((s) => s.id === stepId)
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
@@ -206,6 +207,16 @@ function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string)
     sessionId: round?.sessionId ?? null,
     startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
     endedAt: round?.endedAt ?? null,
+=======
+  const round = latestRound(view, stepId)
+  const waiting = view.waiting.find((w) => w.stepId === stepId)
+  const live = round && round.state !== 'stopped' ? round : undefined
+  // yuyu: stepLook uses the first round's start time, as the host does even on a retry.
+  const summary = view.steps.find((s) => s.id === stepId) ?? {
+    id: stepId,
+    state: fallbackStepState(view, round, waiting),
+    startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
   return {
     id: stepId,

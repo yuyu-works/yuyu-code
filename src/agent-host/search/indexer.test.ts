@@ -9,6 +9,7 @@ import { ThreadDb } from '../threads/db'
 import { INLINE_MEDIA_LIMIT, type ThreadHead, type ThreadWrite } from '../threads/model'
 import { INDEX_FILE, SearchIndex } from './index'
 import { Indexer } from './indexer'
+import { messageText } from './messages'
 import { IndexReads } from './reads'
 
 const dirs: string[] = []
@@ -980,4 +981,61 @@ describe('Indexer streaming deferral and crash recovery', () => {
       db.close()
     }
   })
+})
+
+describe('elicitation search indexing omits built-in server name (#2227)', () => {
+  it.each([
+    ['en', 'Confirm settings'],
+    ['zh-CN', '确认设置'],
+  ] as const)(
+    'omits built-in kettu server name while keeping message and third-party servers in %s',
+    (_locale, message) => {
+      const ownPending: ThreadEntry = {
+        kind: 'tool',
+        id: 'elicit-own-pending',
+        title: 'kettu',
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        elicitation: { kind: 'form', server: 'kettu' },
+        permission: {
+          requestId: 'req-own',
+          options: [{ id: 'cancel', name: 'Cancel', kind: 'reject_once' }],
+          elicitation: {
+            kind: 'form',
+            server: 'kettu',
+            message,
+            fields: [],
+          },
+        },
+        permissionResult: null,
+      }
+      const ownText = messageText(ownPending)
+      expect(ownText).toContain(message)
+      expect(ownText).not.toMatch(/\bkettu\b/i)
+
+      for (const otherServer of ['kettu-fork', 'github'] as const) {
+        const otherEntry: ThreadEntry = {
+          ...ownPending,
+          id: `elicit-${otherServer}`,
+          title: otherServer,
+          elicitation: { kind: 'form', server: otherServer },
+          permission: {
+            requestId: `req-${otherServer}`,
+            options: [{ id: 'cancel', name: 'Cancel', kind: 'reject_once' }],
+            elicitation: {
+              kind: 'form',
+              server: otherServer,
+              message,
+              fields: [],
+            },
+          },
+        }
+        const otherText = messageText(otherEntry)
+        expect(otherText).toContain(otherServer)
+        expect(otherText).toContain(message)
+      }
+    },
+  )
 })

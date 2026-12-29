@@ -1,11 +1,26 @@
-import { mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { rewriteMarkdownImages } from '@shared/artifact-document'
 import type { OfficeLoss } from '@shared/artifact-office-file'
 import { readCsvWorkbook, workbookText } from '@shared/artifact-sheet'
 import { projectFileProblem } from '@shared/artifact-project-file'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
+import { contentHash } from './content'
+import { HostError } from '../errors'
 import { FilesService } from '../files'
+import { isAtomicWriteTempName } from '../files/write'
 import type { Exec } from '../git/exec'
 import { tempFolder } from '../testing/temp'
 import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData, sameStamp } from './project-files'
@@ -39,6 +54,8 @@ async function setup(
     base?: string
     asked?: boolean[]
     text?: () => string
+    unavailable?: number
+    beforeWrite?: (relative: string) => Promise<void>
   } = {},
 ) {
   const base = options.base ?? (await realpath(await tempFolder('kettu-project-files-')))
@@ -68,7 +85,10 @@ async function setup(
   const store = new ArtifactProjectFiles({
     userDataPath: base,
     log: () => {},
-    read: async (_id, version) => found(version ?? head),
+    read: async (_id, version) => {
+      if (version && version === options.unavailable) throw new Error('Version unavailable')
+      return found(version ?? head)
+    },
     markdown: async (version) => [
       { path: 'document.md', bytes: Buffer.from(texts.get(version.version.version)!) },
       ...(version.version.version >= 2
@@ -88,11 +108,18 @@ async function setup(
           : `${format} v${version.version.version}`,
       )
     },
-    write: (root, relative, bytes, replace, expectedStamp) =>
-      files.save(root, relative, bytes, replace, expectedStamp),
+    write: async (root, relative, bytes, replace, expectedStamp) => {
+      await options.beforeWrite?.(relative)
+      return files.save(root, relative, bytes, replace, expectedStamp)
+    },
+    exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
     stamp: (root, relative) => files.fileStamp(root, relative),
     bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     remove: (root, relative) => files.delete(root, [relative], true),
+=======
+    remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     lost: async (_file, _bytes, before) => {
       options.asked?.push(before)
       return before ? [{ kind: 'hidden', count: 1 }] : []
@@ -155,7 +182,14 @@ describe('ArtifactProjectFiles', () => {
     ).rejects.toMatchObject({ code: 'conflict' })
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('mine')
     expect(await store.synced(ID)).toBeNull()
-    await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: true })
+    await store.save({
+      id: ID,
+      version: 1,
+      file: 'plan.md',
+      sync: true,
+      replace: true,
+      confirmedHash: contentHash(Buffer.from('mine')),
+    })
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
   })
 
@@ -219,6 +253,10 @@ describe('ArtifactProjectFiles', () => {
       markdown: async () => [],
       office: async () => new Uint8Array(),
       write: async () => ({ mtime: 0, size: 0 }),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+      exportStamp: async () => null,
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       stamp: async () => null,
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -294,8 +332,9 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -373,6 +412,7 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -479,8 +519,9 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -524,6 +565,7 @@ describe('ArtifactProjectFiles', () => {
       office: async (found) => Buffer.from(`xlsx v${found.version.version}`),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -576,8 +618,9 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -638,8 +681,9 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -698,8 +742,9 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -777,8 +822,9 @@ describe('ArtifactProjectFiles', () => {
         writeCalls += 1
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: async () => new Uint8Array(),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -837,6 +883,7 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -869,6 +916,415 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v1\n')
   })
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+  it('reconstructs an unchanged legacy export without interrupting new versions', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { project, store, newVersion, stopped } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, '# Plan\n\nFirst.\n')
+    await newVersion('second')
+    expect(await readFile(file, 'utf8')).toBe('second')
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('third')
+    expect(stopped).toEqual([])
+    expect(await store.synced(ID)).toBe('plan.md')
+  })
+
+  it('recovers the last legacy export when two version notifications arrive together', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { project, newVersion, stopped } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, '# Plan\n\nFirst.\n')
+    await Promise.all([newVersion('second'), newVersion('third')])
+    expect(stopped).toEqual([])
+    expect(await readFile(file, 'utf8')).toBe('third')
+  })
+
+  it('retains an unverifiable link across restarts without blocking subsequent work', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { project, store, newVersion, stopped } = await setup({ base, unavailable: 1 })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, 'original')
+    await newVersion('second')
+    await newVersion('third')
+    expect(stopped).toHaveLength(1)
+    await store.flush()
+    const again = await setup({ base })
+    const { projectFile, projectFilePending: pending } = (await again.store.summaries())(ID)
+    expect(projectFile).toBeNull()
+    expect(pending).toEqual({
+      path: 'plan.md',
+      reason: 'unverified',
+      currentHash: contentHash(Buffer.from('original')),
+    })
+    expect(await readFile(file, 'utf8')).toBe('original')
+    await again.store.save({
+      id: ID,
+      version: 1,
+      file: 'plan.md',
+      sync: true,
+      replace: true,
+      confirmedHash: pending?.currentHash,
+    })
+    expect((await again.store.summaries())(ID).projectFilePending).toBeUndefined()
+    await again.newVersion('resumed')
+    expect(await readFile(file, 'utf8')).toBe('resumed')
+  })
+
+  it('keeps sync active during a temporary read failure and retries the next version', async () => {
+    const { files, store, newVersion, project, stopped } = await setup()
+    await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: false })
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = async () => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    }
+    await newVersion('second')
+    const summary = (await store.summaries())(ID)
+    expect(summary.projectFile).toBe('plan.md')
+    expect(summary.projectFilePending).toBeUndefined()
+    expect(stopped).toEqual([])
+    const file = path.join(project, 'plan.md')
+    expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+    files.exportStamp = read
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('third')
+  })
+
+  it('still reports a temporary read failure on a manual save', async () => {
+    const { files, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    files.exportStamp = async () => {
+      throw new Error('busy')
+    }
+    await expect(store.save(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'unverified' },
+    })
+  })
+
+  it('keeps the original legacy baseline after an offline first update', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { files, project, store, newVersion } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, '# Plan\n\nFirst.\n')
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = async () => {
+      throw new Error('offline')
+    }
+    await newVersion('second')
+    files.exportStamp = read
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('third')
+    expect(await store.synced(ID)).toBe('plan.md')
+  })
+
+  it('does not reuse a confirmation of absence after a file reappears', async () => {
+    const { store, newVersion, project } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true }
+    await store.save({ ...save, replace: false })
+    const file = path.join(project, 'plan.md')
+    await rm(file)
+    await newVersion('second')
+    const confirmedHash = (await store.summaries())(ID).projectFilePending?.currentHash
+    expect(confirmedHash).toBe('missing')
+    await writeFile(file, 'recreated')
+    await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: contentHash(Buffer.from('recreated')) },
+    })
+    expect(await readFile(file, 'utf8')).toBe('recreated')
+  })
+
+  it('returns a sibling path for a legacy dialog opened before sync stopped', async () => {
+    const { project, store, newVersion } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true }
+    await store.save({ ...save, replace: false })
+    expect(await store.save({ ...save, replace: true })).toBe('plan.md')
+    await writeFile(path.join(project, 'plan.md'), 'mine')
+    await newVersion('second')
+    expect((await store.summaries())(ID).projectFilePending?.path).toBe('plan.md')
+    const copy = await store.save({ ...save, version: 2, replace: true })
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('mine')
+    expect(copy).toBe('plan 2.md')
+    expect(await readFile(path.join(project, copy), 'utf8')).toBe('second')
+    await newVersion('third')
+    expect(await readFile(path.join(project, copy), 'utf8')).toBe('third')
+  })
+
+  it('binds replacement to the confirmed bytes even during a picture write', async () => {
+    const { project, store, newVersion } = await setup({
+      beforeWrite: async (relative) => {
+        if (relative.endsWith('.png')) await writeFile(path.join(project, 'plan.md'), 'later')
+      },
+    })
+    await newVersion('second')
+    await writeFile(path.join(project, 'plan.md'), 'first')
+    const save = { id: ID, version: 2, file: 'plan.md', sync: true }
+    const confirmedHash = contentHash(Buffer.from('first'))
+    await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: confirmedHash },
+    })
+    await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: contentHash(Buffer.from('later')), reason: 'changed' },
+    })
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('later')
+  })
+
+  it.each([true, false])('avoids a changed picture parent (occupied: %s)', async (occupied) => {
+    const { project, store, newVersion, base } = await setup()
+    const md = '![chart](images/chart.png)'
+    await newVersion(md)
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    await store.flush()
+    const folder = path.join(project, 'images/plan')
+    await rename(folder, path.join(project, 'old'))
+    const shared = path.join(project, 'shared')
+    await mkdir(shared)
+    await symlink(shared, folder, 'dir')
+    const file = path.join(shared, 'chart.png')
+    if (occupied) await writeFile(file, 'png 2')
+    const again = await setup({ base })
+    await again.newVersion(md)
+    await again.newVersion(md)
+    if (occupied) expect(await readFile(file, 'utf8')).toBe('png 2')
+    else await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(path.join(shared, 'chart-2.png'), 'utf8')).toBe('png 3')
+  })
+
+  it('continues syncing after rewriting a picture URL grows a 20 MiB export', async () => {
+    const { project, store, newVersion } = await setup()
+    // Pad a code block to exercise the disk limit without parsing a 20 MiB paragraph.
+    await newVersion('![chart](images/chart.png)\n\n~~~\n'.padEnd(DISK_FILE_BYTES, 'x'))
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    const file = path.join(project, 'plan.md')
+    expect((await stat(file)).size).toBeGreaterThan(DISK_FILE_BYTES)
+    await newVersion('next')
+    expect((await stat(file)).size).toBe(4)
+  })
+
+  // yuyu: Old hosts did not record the contents last written to disk.
+  it('requires confirmation for an externally edited legacy Markdown link', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { project, store, newVersion, stopped } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, 'mine')
+    expect(await store.synced(ID)).toBe('plan.md')
+    await newVersion('replacement')
+    expect(await readFile(file, 'utf8')).toBe('mine')
+    expect(await store.synced(ID)).toBeNull()
+    expect(stopped).toEqual([`${ID} plan.md`])
+    const save = { id: ID, version: 2, file: 'plan.md', sync: true }
+    await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await store.save({ ...save, replace: true, confirmedHash: contentHash(Buffer.from('mine')) })
+    await newVersion('resumed')
+    expect(await readFile(file, 'utf8')).toBe('resumed')
+  })
+
+  it('keeps syncing after a timestamp-only change across a restart', async () => {
+    const { base, project, store, newVersion } = await setup()
+    await newVersion('![chart](images/chart.png)')
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    await store.flush()
+    const file = path.join(project, 'plan.md')
+    const time = new Date(1_600_000_000_000)
+    await utimes(file, time, time)
+    const again = await setup({ base })
+    await again.newVersion('updated')
+    expect(await readFile(file, 'utf8')).toBe('updated')
+    expect(again.stopped).toEqual([])
+    expect(await again.store.synced(ID)).toBe('plan.md')
+  })
+
+  it.each([false, true])(
+    'honors a legacy replacement at a different path (already syncing: %s)',
+    async (linked) => {
+      const { project, store } = await setup()
+      const save = { id: ID, version: 1, file: 'other.md', sync: true }
+      if (linked) await store.save({ ...save, file: 'plan.md', replace: false })
+      const file = path.join(project, 'other.md')
+      await writeFile(file, 'original')
+      await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      expect(await readFile(file, 'utf8')).toBe('original')
+      expect(await store.save({ ...save, replace: true })).toBe('other.md')
+      expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+      expect(await store.synced(ID)).toBe('other.md')
+      await expect(stat(path.join(project, 'other 2.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
+
+  it('uses a watcher-ignored name while staging a synced replacement', async () => {
+    const { files, project, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    const read = files.exportStamp.bind(files)
+    const staged = new Set<string>()
+    files.exportStamp = async (...args) => {
+      for (const name of await readdir(project)) if (name !== save.file) staged.add(name)
+      return read(...args)
+    }
+    await store.save(save)
+    expect(staged.size).toBe(1)
+    expect([...staged].every(isAtomicWriteTempName)).toBe(true)
+  })
+
+  it('pins a legacy replacement even when the default comparison limit is smaller', async () => {
+    const { files, project, store } = await setup()
+    const file = path.join(project, 'other.md')
+    await writeFile(file, 'original')
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = (root, name, limit = 4) => read(root, name, limit)
+    await store.save({ id: ID, version: 1, file: 'other.md', sync: false, replace: true })
+    expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('keeps pictures referenced by Markdown already committed before a backup conflict', async () => {
+    const { files, project, store, newVersion } = await setup()
+    await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: false })
+    const save = files.save.bind(files)
+    files.save = async (...args) => {
+      const result = await save(...args)
+      if (args[1] === 'plan.md')
+        throw new HostError('conflict', 'Backup edited', { committed: true })
+      return result
+    }
+    await newVersion('![chart](images/chart.png)')
+    expect((await store.summaries())(ID).projectFilePending?.path).toBe('plan.md')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart.png)',
+    )
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png 2')
+  })
+
+  it('saves an unchanged synced file in one step without a replacement flag', async () => {
+    const { project, store, stopped, newVersion } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    expect(await store.save(save)).toBe('plan.md')
+    expect(await store.synced(ID)).toBe('plan.md')
+    expect(stopped).toEqual([])
+    await newVersion('second')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('second')
+  })
+
+  it('asks again when a synced file changes between Save and Replace', async () => {
+    const { project, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    const file = path.join(project, save.file)
+    await writeFile(file, 'mine')
+    const confirmedHash = contentHash(Buffer.from('mine'))
+    await expect(store.save(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'changed', currentHash: confirmedHash },
+    })
+    expect(await readFile(file, 'utf8')).toBe('mine')
+    await writeFile(file, 'later')
+    await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'changed', currentHash: contentHash(Buffer.from('later')) },
+    })
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('checks an implicit replacement of the synced path on a manual save', async () => {
+    const { project, store, stopped } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true }
+    await store.save({ ...save, replace: false })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, 'mine')
+    expect(await store.synced(ID)).toBe('plan.md')
+    expect(await store.save({ ...save, replace: true })).toBe('plan 2.md')
+    expect(await readFile(file, 'utf8')).toBe('mine')
+    expect(await readFile(path.join(project, 'plan 2.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
+    expect(stopped).toEqual([])
+    expect(await store.synced(ID)).toBe('plan 2.md')
+  })
+
+  it('preserves an externally edited picture and remembers its replacement name', async () => {
+    const { project, store, newVersion } = await setup()
+    const md = '![chart](images/chart.png)'
+    await newVersion(md)
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    const file = path.join(project, 'images/plan/chart.png')
+    await writeFile(file, 'mine!')
+    await newVersion(md)
+    await newVersion(md)
+    expect(await readFile(file, 'utf8')).toBe('mine!')
+    expect(await readFile(path.join(project, 'images/plan/chart-2.png'), 'utf8')).toBe('png 4')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart-2.png)',
+    )
+  })
+
+  it('uses a free name when a replacement picture is too large to read', async () => {
+    const { project, store, newVersion } = await setup()
+    const md = '![chart](images/chart.png)'
+    await newVersion(md)
+    await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
+    const file = path.join(project, 'images/plan/chart.png')
+    await writeFile(file, Buffer.alloc(1_000_001))
+    await newVersion(md)
+    expect((await stat(file)).size).toBe(1_000_001)
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart-2.png)',
+    )
+  })
+
+  it('does not treat permission to replace Markdown as permission to replace pictures', async () => {
+    const { project, store, newVersion } = await setup()
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    const file = path.join(project, 'images/plan/chart.png')
+    await writeFile(file, 'mine')
+    await writeFile(path.join(project, 'plan.md'), 'old')
+    await newVersion('![chart](images/chart.png)')
+    await store.save({
+      id: ID,
+      version: 2,
+      file: 'plan.md',
+      sync: true,
+      replace: true,
+      confirmedHash: contentHash(Buffer.from('old')),
+    })
+    expect(await readFile(file, 'utf8')).toBe('mine')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '![chart](images/plan/chart-2.png)',
+    )
+  })
+
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   it('stops syncing and preserves external edits to a synced Markdown file', async () => {
     const { project, store, newVersion, stopped } = await setup()
     await store.save({ id: ID, version: 1, file: 'docs/plan.md', sync: true, replace: false })
@@ -894,7 +1350,18 @@ describe('ArtifactProjectFiles', () => {
     expect(stopped).toEqual([`${ID} docs/plan.md`])
 
     // Re-saving explicitly with replace resumes syncing with the new stamp.
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     await store.save({ id: ID, version: 3, file: 'docs/plan.md', sync: true, replace: true })
+=======
+    await store.save({
+      id: ID,
+      version: 3,
+      file: 'docs/plan.md',
+      sync: true,
+      replace: true,
+      confirmedHash: contentHash(Buffer.from('# Externally edited\n')),
+    })
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     expect(await store.synced(ID)).toBe('docs/plan.md')
     await newVersion('# Plan v4\n')
     await store.flush()
@@ -948,9 +1415,16 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1026,9 +1500,16 @@ describe('ArtifactProjectFiles', () => {
         }
         return stamp
       },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1088,16 +1569,34 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
     await expect(
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       store.save({ id: ID, version: 1, file: 'report.md', sync: false, replace: true }),
+=======
+      store.save({
+        id: ID,
+        version: 1,
+        file: 'report.md',
+        sync: false,
+        replace: true,
+        confirmedHash: contentHash(Buffer.from('original')),
+      }),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     ).rejects.toMatchObject({ code: 'ENOSPC' })
 
     expect(await readFile(path.join(project, 'report.md'), 'utf8')).toBe('original')
@@ -1172,13 +1671,26 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: async (root, relative, bytes, replace, expectedStamp) => {
         if (failSecondImage && relative.endsWith('/b.png')) {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+          // yuyu: Sync software may touch the first picture before rollback.
+          const time = new Date(1_600_000_000_000)
+          await utimes(path.join(project, 'images/report/a.png'), time, time)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1250,16 +1762,34 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
     await expect(
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       store.save({ id: ID, version: 1, file: 'report.md', sync: false, replace: true }),
+=======
+      store.save({
+        id: ID,
+        version: 1,
+        file: 'report.md',
+        sync: false,
+        replace: true,
+        confirmedHash: contentHash(Buffer.from('original')),
+      }),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     ).rejects.toMatchObject({ code: 'ENOSPC' })
 
     expect(await readFile(path.join(project, 'report.md'), 'utf8')).toBe('original')
@@ -1323,9 +1853,16 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1410,9 +1947,16 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1503,9 +2047,16 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1578,15 +2129,33 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative) => files.delete(root, [relative], true),
+=======
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
+      stamp: (root, relative) => files.fileStamp(root, relative),
+      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
+      remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     await store.save({ id: ID, version: 1, file: 'final.md', sync: true, replace: true })
+=======
+    await store.save({
+      id: ID,
+      version: 1,
+      file: 'final.md',
+      sync: true,
+      replace: true,
+      confirmedHash: contentHash(Buffer.from('old')),
+    })
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     head = 2
     await store.versioned(ID, 2)
     await store.flush()
@@ -1801,6 +2370,7 @@ describe('Office files', () => {
         office: async () => Buffer.from('written'),
         write: (root, relative, bytes, replace, stamp) =>
           files.save(root, relative, bytes, replace, stamp),
+        exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
         stamp: (root, relative) => files.fileStamp(root, relative),
         bytes: async () => new Uint8Array(),
         lost: async () => lost,
@@ -1932,6 +2502,7 @@ describe('Office files', () => {
       },
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -1985,6 +2556,7 @@ describe('Office files', () => {
       },
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -2041,6 +2613,7 @@ describe('Office files', () => {
       },
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -2157,6 +2730,7 @@ describe('Office files', () => {
         await resume.promise
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async () => new Uint8Array(),
       lost: async () => [],

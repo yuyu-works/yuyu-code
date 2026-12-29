@@ -13,6 +13,8 @@ export class Phone {
   scope = 'self-hosted:shanque';
   /** Wednesday, 9:12 in Shanghai. */
   now = Date.UTC(2026, 11, 23, 1, 12);
+  /** A change to the phone's date, independent of elapsed time. */
+  drift = 0;
   changes = 0;
   /** What it put off for a while, in milliseconds. That is done at once here, unless no time goes by. */
   waited = [];
@@ -39,7 +41,7 @@ export class Phone {
     this.sync = new TeamSync({
       place: { isHosted: this.world.mode === 'hosted', origin: this.world.origin, accountId: this.who.id },
       store: this.store, sender: this.world.sender(this.who, this.login), signer: () => this.signer(),
-      now: () => this.now, changed: () => { this.changes++; },
+      now: () => this.now + this.drift, uptime: () => this.now, changed: () => { this.changes++; },
       after: (delayMs, run) => {
         this.waited.push(delayMs);
         const timer = setImmediate(this.isStill ? () => {} : () => this.meanwhile().then(run));

@@ -285,6 +285,7 @@ import type {
   BotList,
   BotMoveBundle,
   BotMoveInResult,
+  BotMoveWithdrawal,
   BotPairingCode,
   BotPersonalState,
   BotReassignParams,
@@ -3472,12 +3473,20 @@ export interface HostContract
       hostId: string
       skipUnread?: string
       keepHere?: string
-      confirmOffline?: boolean
+      confirmArrived?: boolean
+      keepThere?: boolean
     }
-    result: void | { confirmOffline: true }
+    result: void | { confirmArrived: true }
   }
-  // From the computer a Bot moves away from: takes the Bot in here.
-  'bots.moveIn': { params: BotMoveBundle; result: BotMoveInResult }
+  // Only the original sender may retire a received transfer.
+  'bots.moveIn': {
+    params: BotMoveBundle | { botId: string; cancelMove: string; withdraw?: BotMoveWithdrawal }
+    result:
+      | BotMoveInResult
+      | { cancelled: string }
+      | { arrived: true }
+      | { movedTo: string; onward: string }
+  }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
   'bots.archiveRequests': {
@@ -4923,12 +4932,18 @@ export interface HostContract
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
-  // A document's version written into its project as `path`, a `.md` file relative to the
-  // project, with its pictures under `images/` beside it; `conflict` when a file is there and
-  // `replace` is false. With `sync`, every later version is written there too. The answer is the
-  // path written.
+  // A document saved as Markdown with its pictures under images/. A conflict may include
+  // data.currentHash for a replacement. The returned path may be a sibling for older clients.
   'artifacts.saveToProject': {
-    params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
+    params: {
+      id: string
+      version: number
+      path: string
+      sync: boolean
+      replace: boolean
+      /** yuyu: The file the user agreed to replace, absent on older clients. */
+      confirmedHash?: string
+    }
     result: { path: string }
   }
   // Stops writing new versions to the file `projectFile` names, or `officeFile`; the file stays.
@@ -6558,13 +6573,12 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
-  // Syncing an Office file stopped on its own: the file changed outside Kettu, or holds more than
-  // was read in; older hosts send no reason and mean the first.
+  // Syncing a project or Office file stopped. Older hosts omit the reason and mean "changed".
   | {
       type: 'artifacts.syncStopped'
       id: string
       path: string
-      reason?: 'changed' | 'incomplete'
+      reason?: 'changed' | 'incomplete' | 'unverified'
     }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.

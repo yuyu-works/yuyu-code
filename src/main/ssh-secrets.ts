@@ -278,6 +278,11 @@ export class SshSecretsStore {
     return id in this.secrets
   }
 
+  hasLogin(id: string, type: 'managed_key' | 'managed_password'): boolean {
+    const entry = this.secrets[id]
+    return Boolean(type === 'managed_key' ? entry?.privateKey : entry?.password)
+  }
+
   get(id: string): SshCredentialSecret | undefined {
     const entry = this.secrets[id]
     return entry ? { ...entry } : undefined
@@ -326,6 +331,14 @@ export class SshSecretsStore {
       throw error
     }
     this.onChanged(this.pushPayload())
+  }
+
+  /** Retire only the entry that was current when the vault started writing its metadata. */
+  prepareDeletion(id: string): () => Promise<void> {
+    const entry = this.secrets[id]
+    return async () => {
+      if (entry && this.secrets[id] === entry) await this.delete(id)
+    }
   }
 
   async delete(id: string): Promise<void> {

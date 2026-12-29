@@ -173,6 +173,8 @@ export const SHEET_LIMITS = {
   chartTitle: 120,
   chartSize: 2_000,
   filterValues: 1_000,
+  // yuyu: Raise this only after viewers through 0.2.17 retire, as they reject the entire
+  // workbook if a filter value exceeds 255 characters.
   filterValue: 255,
 } as const
 

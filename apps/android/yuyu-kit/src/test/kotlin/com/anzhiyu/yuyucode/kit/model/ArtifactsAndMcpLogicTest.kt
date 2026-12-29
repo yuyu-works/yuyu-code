@@ -17,6 +17,37 @@ import com.anzhiyu.yuyucode.kit.client.readArtifact
 class ArtifactsAndMcpLogicTest {
 
     @Test
+    fun artifactListDistinguishesSyncedAndPendingProjectFiles() = runBlocking {
+        val hash = "a".repeat(64)
+        val channel = FixtureChannel()
+        channel.handle("artifacts.list") {
+            ModelJson.parseToJsonElement(
+                """
+                [
+                  {"id":"a","title":"A","project":"/p","version":1,"projectFile":"a.md"},
+                  {"id":"b","title":"B","project":"/p","version":2,"projectFile":null,
+                   "projectFilePending":{"path":"b.md","reason":"changed","currentHash":"$hash"}},
+                  {"id":"c","title":"C","project":"/p","version":3,"projectFile":null,
+                   "projectFilePending":{"path":"c.md","reason":"unverified"}},
+                  {"id":"d","title":"D","project":"/p","version":1}
+                ]
+                """.trimIndent(),
+            )
+        }
+        val summaries = HostClient(channel).artifacts()
+        assertEquals(4, summaries.size)
+        assertEquals("a.md", summaries[0].projectFile)
+        assertNull(summaries[0].projectFilePending)
+        assertNull(summaries[1].projectFile)
+        assertEquals("b.md", summaries[1].projectFilePending?.path)
+        assertEquals("changed", summaries[1].projectFilePending?.reason)
+        assertEquals(hash, summaries[1].projectFilePending?.currentHash)
+        assertEquals("unverified", summaries[2].projectFilePending?.reason)
+        assertNull(summaries[2].projectFilePending?.currentHash)
+        assertNull(summaries[3].projectFilePending)
+    }
+
+    @Test
     fun artifactCopyablePathPrefersOfficeAndProjectFileAndNeverReturnsTitle() {
         val officeArt = ArtifactSummary(
             id = "a1",
@@ -262,5 +293,57 @@ class ArtifactsAndMcpLogicTest {
 
         assertEquals(ArtifactTypeName.knownRawValues, listTypes)
         assertEquals(ArtifactTypeName.knownRawValues, readTypes)
+    }
+
+    @Test
+    fun mcpImportKeepsEditingAnAppNameWhileTypingItsReplacement() {
+        val row = McpDiscoveryRow(id = "server", name = "yuyu", spec = McpSpec(JsonObject(emptyMap())))
+        val pick = McpImportPlan.picks(listOf(row), add = true).single()
+        assertTrue(McpImportPlan.needsNameField(row, pick))
+        assertNull(McpImportPlan.choices(listOf(pick), add = true, keptNames = emptyList()))
+
+        val replacement = "myserver"
+        for (length in 1..replacement.length) {
+            val renamed = pick.copy(name = replacement.take(length))
+            assertTrue(McpImportPlan.needsNameField(row, renamed))
+            assertFalse(McpImportPlan.isReservedName(renamed.name))
+        }
+        val renamed = pick.copy(name = replacement)
+        assertEquals(replacement, McpImportPlan.choices(listOf(renamed), add = true, keptNames = emptyList())?.single()?.name)
+        assertNull(McpImportPlan.choices(listOf(renamed.copy(name = "yuyu-code")), add = true, keptNames = emptyList()))
+
+        val ordinary = row.copy(name = "github")
+        val initial = McpImportPick.from(ordinary, checked = true)
+        assertFalse(McpImportPlan.needsNameField(ordinary, initial))
+        assertTrue(McpImportPlan.needsNameField(ordinary.copy(nameConflict = true), renamed))
+        assertTrue(McpImportPlan.needsNameField(ordinary, renamed.copy(copy = true)))
+    }
+
+    @Test
+    fun mcpImportPlanAndMarketServerReserveAllAppNames() {
+        val reservedNames = listOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
+        for (reserved in reservedNames) {
+            assertTrue(McpImportPlan.isReservedName(reserved), "$reserved should be reserved")
+            assertFalse(McpImportPlan.validName(reserved), "$reserved should be rejected")
+            assertEquals("$reserved-2", MarketServer.nameFor(reserved, emptyList()))
+
+            val row = McpDiscoveryRow(id = "row-$reserved", name = reserved, spec = McpSpec(JsonObject(emptyMap())))
+            val pick = McpImportPick.from(row, checked = true)
+            assertEquals("", pick.name)
+            assertFalse(pick.checked)
+
+            val forcedPick = McpImportPick(
+                rowId = row.id,
+                sourceId = null,
+                name = reserved,
+                agents = MarketAgents.All,
+                checked = true,
+            )
+            assertNull(McpImportPlan.choices(listOf(forcedPick), add = true, keptNames = emptyList()))
+        }
+
+        assertEquals("yuyu-code-2", MarketServer.nameFor("org/mcp-yuyu-code", emptyList()))
+        assertTrue(McpImportPlan.validName("github"))
+        assertFalse(McpImportPlan.isReservedName("github"))
     }
 }

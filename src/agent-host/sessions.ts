@@ -146,7 +146,6 @@ import {
   type HarnessId,
 } from '@shared/agents'
 import {
-  applyStepDefaultPermissionFallback,
   botModeAllowedByCeiling,
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -158,7 +157,6 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
   stripReservedPermissionOptions,
   modeOptionIdFor,
-  needsStepDefaultPermissionFallback,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   resolveWorkflowStepPermission,
@@ -486,6 +484,11 @@ import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
 import { isInBotWorkspace, isInBotsRoot, resolveBotWorkspaceRoots } from './bots/own-workspace'
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+import { workRequestContent, workRequestInput } from './bots/work-permissions'
+import { bindWorkMode } from './bots/work-mode'
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -1141,6 +1144,8 @@ import {
   modeOptionId,
   resetFirstStart,
   finishFirstStart,
+  verifyNativeStartMode,
+  nativeModeOption,
   pendingStartPermission,
   savedConfigMode,
   restoredOptions,
@@ -7747,8 +7752,12 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     const requestedMode = params.mode ?? null
     this.configureBotLevel(live, params.agentId, level, requestedMode, params.from)
+=======
+    this.configureBotLevel(live, params.agentId, level, params.mode ?? null)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     const fromBot = params.from ?? this.botWorkFromSession(params.bot, level)
     live.first = {
@@ -7773,18 +7782,7 @@ export class SessionManager {
       )
       if (built.explicitCategories.size > 0) live.explicitStartCategories = built.explicitCategories
       if (record.provider) live.skipRememberKeys = this.modelOptionIdsOf(params.agentId)
-      const mergedOptions = built.values
-      if (live.routineScope !== null || live.routineMode !== null) {
-        live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
-      } else {
-        live.startValues = this.scopedStartValues(params.agentId, mergedOptions)
-        // Carry over an explicit non-ranked mode (e.g. OpenCode plan/build) when allowed.
-        const harness = harnessOf(params.agentId)
-        if (!isRanked(harness) && requestedMode !== null) {
-          const modeOptId = Object.keys(extraOptions).find((k) => extraOptions[k] === requestedMode)
-          if (modeOptId) live.startValues[modeOptId] = requestedMode
-        }
-      }
+      live.startValues = this.scopedStartValues(params.agentId, built.values)
       if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
       await this.startNew(live)
     } catch (error) {
@@ -16826,6 +16824,7 @@ export class SessionManager {
         } else {
           live.startValues = this.scopedStartValues(params.agentId, base)
         }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         const harness = harnessOf(params.agentId)
         if (
           !isRanked(harness) &&
@@ -16836,6 +16835,8 @@ export class SessionManager {
           const modeOptId = Object.keys(options).find((k) => options[k] === rawRequestedMode)
           if (modeOptId) live.startValues[modeOptId] = rawRequestedMode
         }
+=======
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       } else if (
         params.startedBy !== undefined ||
         params.remoteStartedBy !== undefined ||
@@ -17001,42 +17002,16 @@ export class SessionManager {
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
     live.used = true
-    const harness = harnessOf(params.agentId)
-    const allowFullAccess = this.allowsAgentFullAccess(params.agentId)
-    const givenPermission = params.permission ?? null
-    const givenResolved = givenPermission
-      ? resolveWorkflowStepPermission({
-          policy: givenPermission,
-          targetAgentId: params.agentId,
-          allowFullAccess,
-        })
-      : { mode: null, fullAccess: false }
-    // Fall back to Settings > Harness > New session mode (or remembered mode) when the task
-    // carries no policy or an unranked policy from another harness that cannot map to this step,
-    // then apply any step-declared ceiling/readOnly strictly as a narrowing cap.
-    const rawFallback =
-      givenResolved.mode === null &&
-      needsStepDefaultPermissionFallback(givenPermission, params.agentId)
-        ? this.workflowDefaultPermission(params.agentId)
-        : null
-    const fallbackPermission =
-      rawFallback !== null ? applyStepDefaultPermissionFallback(givenPermission, rawFallback) : null
-    const effectivePermission = fallbackPermission ?? givenPermission
-    const resolved =
-      fallbackPermission !== null
-        ? resolveWorkflowStepPermission({
-            policy: fallbackPermission,
-            targetAgentId: params.agentId,
-            allowFullAccess,
-          })
-        : givenResolved
-    live.taskPermission = effectivePermission ? { ...effectivePermission } : null
+    setStepStartMode(
+      live,
+      params.permission ?? null,
+      this.allowsAgentFullAccess(params.agentId),
+      () => this.workflowDefaultPermission(params.agentId),
+    )
     live.stepFallbackPrompt = params.fallbackPrompt ?? null
-    if (effectivePermission) live.record.permissionPolicy = { ...effectivePermission }
-    if (effectivePermission?.readOnly === true && BOT_GATED_HARNESSES.has(harness)) {
+    if (live.taskPermission?.readOnly && BOT_GATED_HARNESSES.has(harnessOf(params.agentId))) {
       live.routineScope = scopeOfLevel('read')
     }
-    setStepStartMode(live, harness, effectivePermission, resolved)
     const content: UserContent[] = [{ type: 'text', text: params.prompt }]
     // The step's prompt is Kettu's, written from the workflow, not the user's.
     const entryId = this.addPrompt(live, content, now, undefined, undefined, undefined, true)
@@ -17865,8 +17840,12 @@ export class SessionManager {
       const openedMode = setup.config.find(
         (item) => item.category === 'mode' && item.type === 'select',
       )?.value
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       live.prepared.fullAccess =
         typeof openedMode === 'string' && isFullAccessMode(openedMode, live.record.agentId)
+=======
+      live.prepared.fullAccess = isFullAccessMode(openedMode, agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
@@ -18418,8 +18397,12 @@ export class SessionManager {
       const openedMode = setup.config.find(
         (item) => item.category === 'mode' && item.type === 'select',
       )?.value
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       live.prepared.fullAccess =
         typeof openedMode === 'string' && isFullAccessMode(openedMode, live.record.agentId)
+=======
+      live.prepared.fullAccess = isFullAccessMode(openedMode, agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
@@ -19182,6 +19165,7 @@ export class SessionManager {
         throw failed
       }
     }
+    const botMode = bindWorkMode(live, setup.config)
     if (live.startedMode) this.holdStartedMode(live, setup.config)
     if (gone() || aborted()) {
       attach.providerLaunch?.bridgeLease?.release()
@@ -19303,9 +19287,10 @@ export class SessionManager {
         await this.letGo(live).catch(() => {})
         throw routineStartCancelled()
       }
-      for (const id of live.inheritedModeKeys) {
-        if (id in exact) live.startValues[id] = exact[id]!
-        else delete live.startValues[id]
+      for (const id of live.inheritedModeKeys) delete live.startValues[id]
+      for (const [id, value] of Object.entries(exact)) {
+        live.startValues[id] = value
+        live.skipRememberKeys?.add(id)
       }
     }
     // Apply unranked same-harness workflow step permission modes against live `session/new` choices.
@@ -19318,7 +19303,7 @@ export class SessionManager {
         policy: live.taskPermission,
         targetAgentId: agentId,
         targetConfig: own,
-        allowFullAccess: this.allowsAgentFullAccess(agentId),
+        allowFullAccess: this.allowsAgentFullAccess(agentId, own),
       })
       if (resolved.mode !== null) {
         const harness = harnessOf(agentId)
@@ -19377,6 +19362,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (runtime.connection.isClosed) {
+      verifyNativeStartMode(live, own, botMode, true)
       // The agent went while the values were set, which leaves the session stored and closed. Its
       // values were not refused, only not set, so there is nothing to say.
       this.update(live, {
@@ -19434,6 +19420,8 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     const finalConfig = live.thread.session.config
+    const modeNotice = verifyNativeStartMode(live, own, botMode)
+    if (modeNotice) this.emitNotice(live, { kind: 'notice', ...modeNotice })
     finishFirstStart(live, finalConfig, live.startValues)
     // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
     // policy-resolved task step's initial mode is settled so later resumes preserve the effective mode directly.
@@ -20441,12 +20429,17 @@ export class SessionManager {
         (candidate) => candidate.category === 'mode' && candidate.type === 'select',
       )
       for (const option of modeOptions) {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         if (
           typeof option.value !== 'string' ||
           unrankedModeAllowed(option.value, ceiling, agentId)
         ) {
           continue
         }
+=======
+        const mode = option.value
+        if (typeof mode !== 'string' || unrankedModeAllowed(mode, ceiling, agentId)) continue
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null) {
           try {
@@ -22322,12 +22315,25 @@ export class SessionManager {
     const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
     if (!parent) return {}
     const parentConfig = await this.toolConfig(parent)
+    // A closed Kimi session may have only a saved value. Recheck it against
+    // the child's actual select once session/new has supplied its choices.
+    if (
+      harnessOf(parent.agentId) === 'kimi' &&
+      harnessOf(targetAgentId) === 'kimi' &&
+      !effectiveModeOf(parent.agentId, parentConfig)
+    ) {
+      const saved = this.storedModeOf(parent)
+      if (saved === undefined) return {}
+      if (!targetConfig) return { mode: saved }
+      const option = nativeModeOption(targetConfig)
+      return option && isValueOf(option, saved) ? { [option.id]: saved } : {}
+    }
     const resolved = resolveInheritedParentMode({
       parentAgentId: parent.agentId,
       parentConfig,
       targetAgentId,
       targetConfig,
-      allowFullAccess: this.allowsAgentFullAccess(targetAgentId),
+      allowFullAccess: this.allowsAgentFullAccess(targetAgentId, targetConfig ?? parentConfig),
     })
     return resolved ? { [resolved.optionId]: resolved.value } : {}
   }
@@ -22389,7 +22395,16 @@ export class SessionManager {
     return config.filter((option) => option.category !== 'model')
   }
 
-  private allowsAgentFullAccess(agentId: AgentId): boolean {
+  private allowsAgentFullAccess(agentId: AgentId, config?: readonly ConfigOption[]): boolean {
+    // yuyu: Kimi publishes native choices, not a ranked Full access capability.
+    if (harnessOf(agentId) === 'kimi' && config) {
+      return config.some(
+        (option) =>
+          option.category === 'mode' &&
+          option.type === 'select' &&
+          option.choices?.some((choice) => isFullAccessMode(choice.value, agentId)),
+      )
+    }
     if (typeof this.deps.agents.offersFullAccess === 'function') {
       return this.deps.agents.offersFullAccess(agentId)
     }
@@ -22569,11 +22584,15 @@ export class SessionManager {
       return false
     }
     const mode = values[optionId]
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return (
       this.allowsAgentFullAccess(agentId) &&
       typeof mode === 'string' &&
       isFullAccessMode(mode, agentId)
     )
+=======
+    return this.allowsAgentFullAccess(agentId) && isFullAccessMode(mode, agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   /**
@@ -23832,7 +23851,11 @@ export class SessionManager {
           const savedMode = this.savedModeOf(live, live.thread.session.config)
           if (
             this.startsInFullAccess(live, targetValues) ||
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
             (typeof savedMode === 'string' && isFullAccessMode(savedMode, live.record.agentId))
+=======
+            isFullAccessMode(savedMode, live.record.agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           ) {
             attach = { ...attach, fullAccess: true }
           }
@@ -26272,6 +26295,7 @@ export class SessionManager {
     targetMode?: string,
   ): string | undefined {
     const knownConfig = this.deps.options?.get(agentId)?.config ?? []
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return resolveTakeoverTargetMode({
       deps: this.handoffModeDeps(),
       agentId,
@@ -26279,6 +26303,36 @@ export class SessionManager {
       merged: this.mergedTakeoverValues(agentId, knownConfig, carry, targetMode),
       carry,
     })
+=======
+    const modeIds = this.modeOptionIdsOf(agentId, knownConfig)
+    const merged = this.mergedTakeoverValues(agentId, knownConfig, carry, targetMode)
+    let mode: string | undefined
+    for (const [key, value] of Object.entries(merged)) {
+      if (typeof value !== 'string') continue
+      if (key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)) {
+        mode = value
+      }
+    }
+    const maxRank = carry.maxRank
+    if (maxRank === undefined) return mode
+    const harness = harnessOf(agentId)
+    const ranked = this.isRankedTarget(harness)
+    const allowFull = maxRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(agentId)
+    const modeOpt = knownConfig.find(
+      (option) => option.category === 'mode' && option.type === 'select',
+    )
+    const current = mode ?? (typeof modeOpt?.value === 'string' ? modeOpt.value : undefined)
+    if (current === undefined) return undefined
+    if (ranked) {
+      return takeoverMode(harness, current, maxRank, allowFull, carry, modeIds)
+    }
+    if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+      return (
+        safeUnrankedModeFrom(modeOpt?.choices?.map((choice) => choice.value) ?? []) ?? undefined
+      )
+    }
+    return current
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   /**
@@ -26315,7 +26369,10 @@ export class SessionManager {
       !(takeover && carry?.maxRank !== undefined && carry.maxRank < FULL_ACCESS_RANK) &&
       piModeAllowed &&
       this.allowsAgentFullAccess(record.agentId) &&
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
       typeof resumeMode === 'string' &&
+=======
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       isFullAccessMode(resumeMode, record.agentId)
     return { resumeMode, resumeFullAccess }
   }
@@ -26391,7 +26448,7 @@ export class SessionManager {
       settings: () => this.deps.settings(),
       botChatCeiling: this.deps.botChatCeiling,
       isRankedTarget: (harness) => this.isRankedTarget(harness),
-      allowsAgentFullAccess: (agentId) => this.allowsAgentFullAccess(agentId),
+      allowsAgentFullAccess: (agentId, config) => this.allowsAgentFullAccess(agentId, config),
       modeOptionIdsOf: (agentId, config) => this.modeOptionIdsOf(agentId, config),
       knownOptionsOf: (agentId) => this.knownOptionsOf(agentId),
       onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
@@ -26443,12 +26500,48 @@ export class SessionManager {
     carry: PendingCarry,
     targetMode?: string,
   ): ConfigOption[] {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return resolveTakeoverConfigValues({
       deps: this.handoffModeDeps(),
       agentId,
       config,
       merged: this.mergedTakeoverValues(agentId, config, carry, targetMode),
       carry,
+=======
+    const merged = this.mergedTakeoverValues(agentId, config, carry, targetMode)
+    const byId = new Map<string, string | boolean>()
+    for (const [id, raw] of Object.entries(merged)) {
+      const resolved = resolveStartOption(config, id, raw)
+      if (resolved && isValueOf(resolved.option, resolved.value)) {
+        byId.set(resolved.option.id, resolved.value)
+      }
+    }
+    const maxRank = carry.maxRank
+    const harness = harnessOf(agentId)
+    const ranked = this.isRankedTarget(harness)
+    const allowFull =
+      maxRank !== undefined && maxRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(agentId)
+    return config.map((option): ConfigOption => {
+      let value: string | boolean | undefined = byId.get(option.id)
+      if (maxRank !== undefined && option.category === 'mode' && option.type === 'select') {
+        const current = typeof value === 'string' ? value : String(option.value)
+        if (ranked) {
+          const clamped = takeoverMode(
+            harness,
+            current,
+            maxRank,
+            allowFull,
+            carry,
+            this.modeOptionIdsOf(agentId, config),
+          )
+          if (isValueOf(option, clamped)) value = clamped
+        } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
+          const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+          if (safe !== null && isValueOf(option, safe)) value = safe
+        }
+      }
+      return value !== undefined && isValueOf(option, value) ? { ...option, value } : option
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     })
   }
 
@@ -32494,7 +32587,11 @@ export class SessionManager {
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
     )?.value
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return typeof carriedMode === 'string' && isFullAccessMode(carriedMode, source.record.agentId)
+=======
+    return isFullAccessMode(carriedMode, source.record.agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       ? { ...attach, fullAccess: true }
       : attach
   }
@@ -41730,10 +41827,15 @@ export class SessionManager {
         ) {
           const updated = live.thread.session.config.find((o) => o.id === optionId)
           const activeOrPendingFull =
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
             (typeof updated?.value === 'string' &&
               isFullAccessMode(updated.value, live.record.agentId)) ||
             (typeof updated?.pending?.value === 'string' &&
               isFullAccessMode(updated.pending.value, live.record.agentId))
+=======
+            isFullAccessMode(updated?.value, live.record.agentId) ||
+            isFullAccessMode(updated?.pending?.value, live.record.agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           if (activeOrPendingFull) this.allowPendingForFullAccess(live)
         }
         if (live.prepared) {
@@ -43370,11 +43472,24 @@ export class SessionManager {
     hasMode: boolean
     rank: ModeRank | null
   } {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return resolveSavedModeRankOfRecord(
       record,
       this.deps.settings(),
       this.cachedModeIdOf(record.agentId),
     )
+=======
+    const harness = harnessOf(record.agentId)
+    const saved = record.config
+    const piNative = harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
+    if (!saved) return { hasMode: false, rank: isRanked(harness) && !piNative ? 1 : null }
+    const rawMode = this.storedModeOf(record)
+    const planning =
+      rawMode === 'plan' || (harness === 'codex' && saved[CODEX_COLLABORATION_OPTION_ID] === 'plan')
+    const hasMode = rawMode !== undefined || planning
+    if (piNative && rawMode === undefined) return { hasMode, rank: null }
+    return { hasMode, rank: starterRank(harness, rawMode, planning) }
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   /** Restores permission mode rank from a persisted session record's `config` field. */
@@ -43386,7 +43501,16 @@ export class SessionManager {
     agentId: AgentId,
     config: readonly ConfigOption[],
   ): ModeRank | null {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return resolveStarterRankFromConfig(agentId, config, this.deps.settings())
+=======
+    const harness = harnessOf(agentId)
+    const effective = effectiveModeOf(agentId, config)
+    if (harness === 'pi' && effective === null && !piPermissionModesEnabled(this.deps.settings())) {
+      return null
+    }
+    return starterRank(harness, effective?.value, effective?.planning === true)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   /** Reads `starterRank` from memory when live, or from the stored thread when closed. */
@@ -43423,7 +43547,11 @@ export class SessionManager {
 
   /** The permission mode a session's stored options hold, for a session with no live mode yet. */
   private storedModeOf(record: SessionRecord): string | undefined {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return storedModeOfRecord(record, this.cachedModeIdOf(record.agentId))
+=======
+    return savedConfigMode(record, [], this.deps.options)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {
@@ -43607,10 +43735,14 @@ export class SessionManager {
       ...(this.live.get(sessionId)?.thread.session.config ?? []),
       ...(this.deps.options?.get(agentId)?.config ?? []),
     ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     return (
       choices.length > 0 &&
       !choices.some((choice) => isUnrankedFullAccessMode(choice.value, agentId))
     )
+=======
+    return choices.length > 0 && !choices.some((c) => isUnrankedFullAccessMode(c.value, agentId))
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   /**
@@ -44583,15 +44715,7 @@ export class SessionManager {
   private taskPermissionFromRecord(record: SessionRecord): TaskPermissionPolicy | null {
     const saved = record.config
     if (!saved) return null
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    const rawMode =
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    const rawMode = this.storedModeOf(record)
     if (rawMode === undefined) return null
     const harness = harnessOf(record.agentId)
     const planning =

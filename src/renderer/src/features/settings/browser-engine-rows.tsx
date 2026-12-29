@@ -35,7 +35,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { SignInBrowserId } from '@shared/signins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
@@ -312,7 +312,7 @@ export function BrowserExternalConnectionRow() {
   const testRefresh = useRefresh()
   const registerRefresh = useRefresh()
   const recheckRefresh = useRefresh()
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied(1600)
 
   const applyLatestStatus = useCallback((seq: number, next: ExternalBrowserStatus): void => {
     if (!mountedRef.current || statusSeq.current !== seq) return
@@ -414,12 +414,7 @@ export function BrowserExternalConnectionRow() {
     applyLatestStatus(reqSeq, next)
   }
 
-  const copyUrl = (): void => {
-    void copyOrTell(REMOTE_DEBUGGING_URL, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1600)
-    })
-  }
+  const copyUrl = (): void => copy(REMOTE_DEBUGGING_URL)
 
   const testing = testRefresh.phase === 'turning'
   const registering = registerRefresh.phase === 'turning'

@@ -336,6 +336,8 @@ export default class EntryAbility extends UIAbility {
     if (isBack) {
       accountSession.wake();
       void teamDesk()?.networkIsBack();
+    } else if (status.length === 0) {
+      teamDesk()?.networkIsDown();
     }
   }
 

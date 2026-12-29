@@ -859,7 +859,7 @@ export class ConfigWatch {
       slot.proxyRestartPending = false
       return
     }
-    if (!this.needed(slot)) {
+    if (!slot.signInAbort && !this.needed(slot)) {
       slot.proxyRestartPending = false
       await this.host.stopProcess(slot)
       return
@@ -867,6 +867,7 @@ export class ConfigWatch {
     slot.proxyRestartPending = true
   }
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   /** Recycles idle processes (and defers busy ones) whose effective proxy changed in settings. */
   async reconcileSettingsProxyChanges(
     previous: HostSettings,
@@ -883,11 +884,15 @@ export class ConfigWatch {
   }
 
   /** Recycles idle processes (and defers busy ones) that follow the OS system proxy after a change. */
+=======
+  /** Recycle only processes following the system proxy, deferring work still in use. */
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   async reconcileSystemProxyChange(): Promise<void> {
     if (this.host.stopped()) return
     const affected = [...this.host.slots.values()].filter(
       (slot) =>
         !this.host.isDisabled(slot.id) &&
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         slot.runtime !== null &&
         this.host.deps.env.followsSystemProxy(slot.id),
     )
@@ -911,10 +916,30 @@ export class ConfigWatch {
     if (!changed || !slot.runtime) return !slot.runtime
     await this.reconcileProxyRuntime(slot)
     return !slot.runtime
+=======
+        (slot.runtime !== null || slot.starting !== null) &&
+        !slot.stopping &&
+        this.host.deps.env.followsSystemProxy(slot.id),
+    )
+    await Promise.all(
+      affected.map(async (slot) => {
+        if (slot.starting || slot.signInAbort || busySessionCount(slot, this.host.hooks()) > 0) {
+          slot.proxyRestartPending = true
+          return
+        }
+        await this.reconcileProxyRuntime(slot)
+      }),
+    )
+  }
+
+  /** yuyu: detectAll already refreshes the proxy. Catch a change deferred during startup. */
+  shouldRecycleProxyBeforeReuse(slot: Slot): boolean {
+    return slot.proxyRestartPending && !slot.starting && !slot.signInAbort && !this.needed(slot)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   scheduleProxyPendingFlush(slot: Slot): void {
-    if (slot.proxyIdleFlush || this.host.stopped()) return
+    if (slot.proxyIdleFlush || slot.starting || slot.signInAbort || this.host.stopped()) return
     if (slot.idleTimer) {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
@@ -931,7 +956,7 @@ export class ConfigWatch {
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.needed(slot)) return
+        if (slot.signInAbort || this.needed(slot)) return
         slot.proxyRestartPending = false
         if (slot.runtime) await this.host.stopProcess(slot)
       } finally {

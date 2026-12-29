@@ -100,8 +100,10 @@ import {
 } from './manager'
 import {
   applySyncedCustomSkillUpserts,
+  mergeMarketChanges,
   upsertMarketEntryById,
   applySyncedSkillRefUpserts,
+  type MarketConflict,
   type PendingSkillRefUpsert,
 } from './market-apply'
 import {
@@ -109,6 +111,7 @@ import {
   exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
+  sanitizeSshBookmark,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
   type LocalOriginals,
@@ -137,8 +140,14 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 import { SPLIT_SETTINGS, portableAtLimit, splitSetting } from './split-settings'
 import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
+=======
+import { mergeSyncedRelayOrder, portableRelayOrder } from './relay-order'
+import { SPLIT_SETTINGS, splitSetting } from './split-settings'
+import { keepsLocalLogin, resolveSyncedBookmarkCredential } from './ssh-bookmarks'
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -285,66 +294,6 @@ async function unreadHostIds(dir: string, hasNames: boolean): Promise<string[] |
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function insertOwnRelaySlotInOrder(order: readonly string[], id: string): string[] {
-  const slot = `own:${id}`
-  const filtered = order.filter((item) => item !== slot)
-  const communityIdx = filtered.indexOf('community')
-  if (communityIdx >= 0) {
-    filtered.splice(communityIdx, 0, slot)
-    return filtered
-  }
-  return [...filtered, slot]
-}
-
-function defaultRelayOrderFor(
-  nonOwnOrder: readonly string[],
-  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
-): string[] {
-  let order = [...nonOwnOrder]
-  for (const entry of ownRelays) {
-    order = insertOwnRelaySlotInOrder(order, entry.id)
-  }
-  return order
-}
-
-/**
- * Strips default-positioned `own:<id>` slots from `relayOrder` on export so adding or removing
- * per-ID self-hosted relays never mutates `relay-prefs:default` unless the user explicitly reordered them.
- */
-function portableRelayOrder(
-  relayOrder: readonly string[],
-  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
-): string[] {
-  const nonOwnOrder = relayOrder.filter((slot) => !slot.startsWith('own:'))
-  const expectedDefault = defaultRelayOrderFor(nonOwnOrder, ownRelays)
-  if (
-    expectedDefault.length === relayOrder.length &&
-    expectedDefault.every((slot, index) => slot === relayOrder[index])
-  ) {
-    return nonOwnOrder
-  }
-  return [...relayOrder]
-}
-
-/** Merges a synced `relayOrder` with the local `ownRelays` list without displacing or dropping relays. */
-function mergeSyncedRelayOrder(
-  incomingOrder: readonly string[],
-  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
-): string[] {
-  const hasExplicitOwnSlot = incomingOrder.some((slot) => slot.startsWith('own:'))
-  if (!hasExplicitOwnSlot) {
-    return defaultRelayOrderFor(incomingOrder, ownRelays)
-  }
-  let merged = [...incomingOrder]
-  for (const entry of ownRelays) {
-    const slot = `own:${entry.id}`
-    if (!merged.includes(slot)) {
-      merged = insertOwnRelaySlotInOrder(merged, entry.id)
-    }
-  }
-  return merged
 }
 
 /** What became of reading a folder; a missing one may be a first start or lost content. */
@@ -961,6 +910,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       skills: {
         disabledBuiltinSkills: file.marketplace.disabledBuiltinSkills ?? [],
         refs: skillRefs,
+        customRefs: file.marketplace.skills.filter((skill) => skill.source === 'local'),
         ...(hostSnapshot ? { custom: hostSnapshot.customSkills } : {}),
       },
       mcp: {
@@ -1085,6 +1035,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     let nextMcpServers: MarketServer[] | null = null
     let nextSkillRefs: MarketSkill[] | null = null
+    const marketIds = { mcp: new Map<string, string>(), skills: new Map<string, string>() }
     let mcpServersMutated = false
     let skillRefsMutated = false
     let nextDisabledBuiltinSkills: string[] | null = null
@@ -1278,11 +1229,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     const ensureMcpServers = (): MarketServer[] => {
-      if (!nextMcpServers) nextMcpServers = structuredClone(current.marketplace.mcp)
+      if (!nextMcpServers) nextMcpServers = [...current.marketplace.mcp]
       return nextMcpServers
     }
     const ensureSkillRefs = (): MarketSkill[] => {
-      if (!nextSkillRefs) nextSkillRefs = structuredClone(current.marketplace.skills)
+      if (!nextSkillRefs) nextSkillRefs = [...current.marketplace.skills]
       return nextSkillRefs
     }
 
@@ -1349,6 +1300,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (isAccepted({ mcp: kettuMcp })) nextKettuMcp = kettuMcp
           else refuse(upsert)
         } else if (mcpItem.kind === 'server') {
+          marketIds.mcp.set(mcpItem.id, upsert.itemId)
           mcpServerUpserts.push({ upsert, item: mcpItem })
         }
         continue
@@ -1363,8 +1315,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             nextDisabledBuiltinSkills = disabledBuiltinSkills
           } else refuse(upsert)
         } else if (skillItem.kind === 'ref') {
+          marketIds.skills.set(skillItem.id, upsert.itemId)
           skillRefUpserts.push({ itemId: upsert.itemId, item: skillItem })
         } else if (skillItem.kind === 'custom') {
+          marketIds.skills.set(normalizeLocalCustomSkillId(skillItem.id), upsert.itemId)
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
@@ -1718,6 +1672,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         // 绝不误删随插件自动注册的 MCP 服务器
         const filtered = list.filter((s) => !(s.id === serverId && s.source !== 'plugin'))
         if (filtered.length !== list.length) {
+          marketIds.mcp.set(serverId, del.itemId)
           nextMcpServers = filtered
           mcpServersMutated = true
         }
@@ -1733,6 +1688,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             (s) => !(s.source === 'local' && (s.id === rawId || s.id === normalizedId)),
           )
           if (filtered.length !== list.length) {
+            marketIds.skills.set(normalizedId, del.itemId)
             nextSkillRefs = filtered
             skillRefsMutated = true
           }
@@ -1744,6 +1700,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             (s) => !(s.id === refId && s.source !== 'plugin' && s.source !== 'local'),
           )
           if (filtered.length !== list.length) {
+            marketIds.skills.set(refId, del.itemId)
             nextSkillRefs = filtered
             skillRefsMutated = true
           }
@@ -1894,9 +1851,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     for (const { upsert, item: mcpItem } of mcpServerUpserts) {
       const list = ensureMcpServers()
-      const existing = [...(originals?.servers ?? []), ...list].find(
-        (item) => item.id === mcpItem.id,
-      )
+      const kept = list.find((item) => item.id === mcpItem.id)
+      const existing = originals?.servers?.find((item) => item.id === mcpItem.id) ?? kept
+      const projects = (kept ?? existing)?.projects
       const { spec, missing } = keepSpecSecrets(
         structuredClone(mcpItem.spec),
         existing?.spec,
@@ -1913,9 +1870,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         on: mcpItem.on,
         ...(mcpItem.run !== undefined ? { run: structuredClone(mcpItem.run) } : {}),
         ...(mcpItem.toolsOff !== undefined ? { toolsOff: [...mcpItem.toolsOff] } : {}),
-        ...(existing?.projects !== undefined
-          ? { projects: structuredClone(existing.projects) }
-          : {}),
+        ...(projects ? { projects: structuredClone(projects) } : {}),
         ...(existing?.importedFrom !== undefined
           ? { importedFrom: structuredClone(existing.importedFrom) }
           : {}),
@@ -1972,6 +1927,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // 确保 host:settings 推送到达时磁盘目录已就绪，且不产生悬空路径。
     const customSkillRes = await applySyncedCustomSkillUpserts({
       upserts: customSkillUpserts,
+      originals: originals?.skills,
       itemIds: customSkillUpsertIds,
       currentSkills: nextSkillRefs ?? current.marketplace.skills,
       ensureList: ensureSkillRefs,
@@ -1986,13 +1942,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // 阶段 2：先提交主进程配置（settings / mcp / skills / themes / sshVault），
     // 避免与阶段 3 中 PluginsService.editSettings 修改 marketplace 发生覆写竞态。
     if (nextKettuMcp) settingsPatch.mcp = nextKettuMcp
-    if (mcpServersMutated || skillRefsMutated || nextDisabledBuiltinSkills) {
-      settingsPatch.marketplace = {
-        ...(mcpServersMutated && nextMcpServers ? { mcp: nextMcpServers } : {}),
-        ...(skillRefsMutated && nextSkillRefs ? { skills: nextSkillRefs } : {}),
-        ...(nextDisabledBuiltinSkills ? { disabledBuiltinSkills: nextDisabledBuiltinSkills } : {}),
-      }
-    }
 
     // Apply per-ID own-relay deletes and upserts without wiping unrelated peer relays.
     const handledOwnRelayIds = new Set<string>()
@@ -2232,6 +2181,40 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         }
       }
+    }
+
+    if (mcpServersMutated || skillRefsMutated || nextDisabledBuiltinSkills) {
+      const defer = (entry: MarketSkill | MarketServer, change: MarketConflict): void => {
+        const domain = 'spec' in entry ? 'mcp' : 'skills'
+        const itemId = marketIds[domain].get(entry.id)!
+        const outcomes = change === 'remove' ? deleteOutcomes : upsertOutcomes
+        const prior = outcomes.find((o) => o.domain === domain && o.itemId === itemId)
+        const reason = change === 'name_conflict' ? change : 'local_change'
+        const skipped = { domain, itemId, status: 'deferred', reason } as const
+        if (prior) Object.assign(prior, skipped)
+        else outcomes.push(skipped)
+        if (domain === 'mcp') {
+          const index = approvedServers.findIndex(({ id }) => id === entry.id)
+          if (index >= 0) approvedServers.splice(index, 1)
+        } else if (change === 'remove' && entry.source === 'local') {
+          const index = customSkillDeleteIds.indexOf(itemId)
+          if (index < 0) return
+          customSkillDeletes.splice(index, 1)
+          customSkillDeleteIds.splice(index, 1)
+        }
+      }
+      if (mcpServersMutated || skillRefsMutated) await this.deps.settings.waitForMcpProjects()
+      const before = current.marketplace
+      const latest = this.deps.settings.get().marketplace
+      const patch: NonNullable<SettingsPatch['marketplace']> = {}
+      if (nextDisabledBuiltinSkills) patch.disabledBuiltinSkills = nextDisabledBuiltinSkills
+      if (mcpServersMutated && nextMcpServers) {
+        patch.mcp = mergeMarketChanges(before.mcp, nextMcpServers, latest.mcp, defer)
+      }
+      if (skillRefsMutated && nextSkillRefs) {
+        patch.skills = mergeMarketChanges(before.skills, nextSkillRefs, latest.skills, defer)
+      }
+      settingsPatch.marketplace = patch
     }
 
     if (Object.keys(settingsPatch).length > 0) {
@@ -2511,14 +2494,30 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+            const keep = !replaces && keepsLocalLogin(existingServer, item.credentialId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
             const resolved = resolveSyncedBookmarkCredential({
               item,
               existingServer,
               credentials: snap.credentials,
               deletedCredentialIds: deletedCredIds,
             })
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 
             await this.deps.sshVault.upsertServer(
+=======
+            const hint =
+              item.credentialId && (keep || resolved.syncCredentialIssue)
+                ? (sshCredentialUpserts.find((c) => c.item.id === item.credentialId)?.item ??
+                  (existingServer?.syncCredentialHint?.id === item.credentialId
+                    ? existingServer.syncCredentialHint
+                    : { id: item.credentialId }))
+                : null
+
+            const saved = await this.deps.sshVault.upsertServer(
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
               {
                 id: item.id,
                 alias: item.alias,
@@ -2528,20 +2527,43 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 groups: item.groups,
                 tier: item.tier,
                 note: item.note,
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
                 ...(resolved.signIn !== undefined ? { signIn: resolved.signIn } : {}),
                 ...(resolved.credentialId !== undefined
                   ? { credentialId: resolved.credentialId }
                   : {}),
                 syncCredentialIssue: resolved.syncCredentialIssue,
+=======
+                signIn: keep ? existingServer?.signIn : resolved.signIn,
+                credentialId: keep ? existingServer?.credentialId : resolved.credentialId,
+                syncCredentialIssue: keep ? null : resolved.syncCredentialIssue,
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
                 jumpServerId: item.jumpServerId ?? null,
               },
               {
                 preserveId: true,
-                ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
+                syncCredentialHint: hint,
+                // yuyu: A retry must not take a host key skipped when the address changed.
+                ...(item.hostKey && (replaces || !existingServer?.syncCredentialIssue)
+                  ? { hostKey: item.hostKey, replaceHostKey: replaces }
+                  : {}),
               },
             )
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
             const outcome: SyncApplyItemOutcome = resolved.deferredReason
               ? { domain, itemId, status: 'deferred', reason: resolved.deferredReason }
+=======
+            const reason = keep ? null : resolved.deferredReason
+            const outcome: SyncApplyItemOutcome = reason
+              ? {
+                  domain,
+                  itemId,
+                  status: 'deferred',
+                  reason,
+                  // yuyu: The saved bookmark without its login is not a concurrent local edit.
+                  pendingLocalChecksum: computeSyncChecksum(sanitizeSshBookmark(saved)),
+                }
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
               : { domain, itemId, status: 'applied' }
             applied.set(itemId, { checksum, replaces: replaces === true, outcome })
             upsertOutcomes.push(outcome)

@@ -14,7 +14,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { SegmentedControl } from '@renderer/components/segmented-control'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { cn } from '@renderer/lib/utils'
 
@@ -385,6 +385,7 @@ export function BlockCopy({
   label: string
   className?: string
 }) {
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   const [copied, setCopied] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -399,6 +400,9 @@ export function BlockCopy({
     host.removeAttribute('data-has-copied')
     return undefined
   }, [copied])
+=======
+  const [copied, copyText] = useCopied()
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   return (
     <BlockAction
       ref={buttonRef}
@@ -408,10 +412,7 @@ export function BlockCopy({
       onClick={() => {
         const copy = typeof text === 'function' ? text() : text
         if (copy === '') return
-        void copyOrTell(copy, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
+        copyText(copy)
       }}
     >
       {copied ? (

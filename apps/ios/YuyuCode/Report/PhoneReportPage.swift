@@ -9,8 +9,7 @@ import YuyuKit
 struct PhoneReportPage: View {
   struct ScreenshotItem: Identifiable {
     let id = UUID()
-    let data: Data
-    let kind: String
+    let image: SanitizedImage
     let thumb: UIImage?
   }
 
@@ -319,7 +318,7 @@ struct PhoneReportPage: View {
                   if current, event == draftID { pickedItems = items }
                 }),
               maxSelectionCount: Self.maxScreenshots - screenshots.count,
-              matching: .images
+              matching: .images, preferredItemEncoding: .current
             ) {
               VStack(spacing: 4) {
                 Image(icon: .plus).font(Typography.icon(20, .medium)).foregroundStyle(Palette.primaryInk)
@@ -617,20 +616,19 @@ struct PhoneReportPage: View {
     guard remaining > 0 else { return }
     for item in items.prefix(remaining) {
       do {
-        let kind = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-        let transferred = try await item.loadTransferable(type: PickedImageTransfer.self)
+        let transferred = try await item.loadTransferable(type: PhotoLibraryAttachment.ReportImageTransfer.self)
         guard !Task.isCancelled, current, event == draftID else { return }
         guard let transferred else {
           failure = String(localized: "This picture can't be read.")
           continue
         }
-        let data: Data
+        let rawBytes: Data
         switch transferred.outcome {
         case .data(let bytes):
-          data = bytes
+          rawBytes = bytes
         case .tooLarge:
-          failure = RemoteChannel.tooLarge
-          continue
+          if transferred.oversizedAnimation { throw PhotoLibraryAttachment.ReportImageFailure.animationTooLarge }
+          throw PhotoLibraryAttachment.ReportImageFailure.tooLarge
         case .unreadable:
           failure = String(localized: "This picture can't be read.")
           continue
@@ -638,23 +636,39 @@ struct PhoneReportPage: View {
           failure = message
           continue
         }
-        let thumb = await Task.detached(priority: .userInitiated) {
-          guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let cg = CGImageSourceCreateThumbnailAtIndex(
-              source, 0,
-              [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 180,
-              ] as CFDictionary)
-          else { return UIImage(data: data) }
-          return UIImage(cgImage: cg)
-        }.value
+        let (sanitized, thumb) =
+          try await Task.detached(priority: .userInitiated) { () throws -> (SanitizedImage, UIImage?) in
+            let sanitized = try PhotoLibraryAttachment.stripImageMetadata(from: rawBytes)
+            let thumb: UIImage?
+            if let source = CGImageSourceCreateWithData(sanitized.data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 180,
+                ] as CFDictionary)
+            {
+              thumb = UIImage(cgImage: cg)
+            } else {
+              thumb = UIImage(data: sanitized.data)
+            }
+            return (sanitized, thumb)
+          }.value
         guard !Task.isCancelled, current, event == draftID else { return }
-        screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
+        screenshots.append(ScreenshotItem(image: sanitized, thumb: thumb))
       } catch {
         guard !Task.isCancelled, current, event == draftID else { return }
-        failure = error.localizedDescription
+        switch error {
+        case PhotoLibraryAttachment.ReportImageFailure.animationTooLarge:
+          failure = String(localized: "This animated image is too large to attach.")
+        case PhotoLibraryAttachment.ReportImageFailure.tooLarge:
+          failure = RemoteChannel.tooLarge
+        case PhotoLibraryAttachment.ReportImageFailure.unreadable:
+          failure = String(localized: "This picture can't be read.")
+        default:
+          failure = error.localizedDescription
+        }
       }
     }
   }
@@ -682,7 +696,7 @@ struct PhoneReportPage: View {
       local == nil
       ? receipt.description : String(localized: "Computer logs for a phone report", table: "Yuyu")
     let metricFiles = withMetrics ? metrics : []
-    let shotList = screenshots.map { (data: $0.data, kind: $0.kind) }
+    let shotList = screenshots.map(\.image)
     let chosenRange = computerRange
     Task {
       defer { packing = false }
@@ -806,7 +820,8 @@ nonisolated struct PhoneBundle: Sendable {
 
   nonisolated static func make(
     device: [String: String], log: Bool, review: CrashReportStore.Review, metrics: [URL] = [],
-    screenshots: [(data: Data, kind: String)] = []
+    // yuyu: The picker passes only re-encoded images. Keep that type through packaging.
+    screenshots: [SanitizedImage] = []
   ) throws -> PhoneBundle {
     let manager = FileManager.default
     let folder = manager.temporaryDirectory.appending(
@@ -822,14 +837,15 @@ nonisolated struct PhoneBundle: Sendable {
         let diag = AppGroupFile.pushDiagnostics(in: container).read(),
         !diag.entries.isEmpty
       {
-        try Data(SignInSecrets.masked(diag.formattedText()).utf8)
+        try Data(DiagnosticRedaction.scrubLog(diag.formattedText()).utf8)
           .write(to: folder.appending(path: "push-diagnostics.txt"))
       }
     }
     for crash in review.files { try manager.copyItem(at: crash, to: folder.appending(path: crash.lastPathComponent)) }
     for report in metrics { try manager.copyItem(at: report, to: folder.appending(path: report.lastPathComponent)) }
     for (index, shot) in screenshots.enumerated() {
-      let fileName = screenshots.count == 1 ? "screenshot.\(shot.kind)" : "screenshot-\(index + 1).\(shot.kind)"
+      let ext = shot.fileExtension
+      let fileName = screenshots.count == 1 ? "screenshot.\(ext)" : "screenshot-\(index + 1).\(ext)"
       try shot.data.write(to: folder.appending(path: fileName))
     }
     let names = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
@@ -869,7 +885,7 @@ enum PhoneLog {
     let entries = try store.getEntries(matching: NSPredicate(format: "subsystem == %@", subsystem))
     let lines = entries.compactMap { $0 as? OSLogEntryLog }
       .map { "\($0.date.ISO8601Format()) \(level($0.level)) \($0.category): \($0.composedMessage)" }
-    return SignInSecrets.masked(lines.joined(separator: "\n"))
+    return DiagnosticRedaction.scrubLog(lines.joined(separator: "\n"))
   }
 
   private nonisolated static func level(_ level: OSLogEntryLog.Level) -> String {

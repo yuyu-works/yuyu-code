@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotHandoffView, BotRequest, BotView } from '@shared/bots'
+import type { RoundView, TaskView, WireWorkflowEntry, Workflow } from '@shared/workflow'
 import { PortRequestError } from '@shared/port-rpc'
 import {
   MAX_PROJECT_SCRIPTS,
@@ -24,6 +25,11 @@ import type {
 import toolSamples from '@shared/yuyu/tool-name-samples.json'
 import { ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
 import { HandoffTaskRow } from '@renderer/features/bots/bot-handoff-task-row'
+import { useNotCarried } from '@renderer/features/bots/bot-not-carried'
+import { WorkflowNeeds } from '@renderer/features/marketplace/workflow-parts'
+import { WorkflowSteps } from '@renderer/features/marketplace/workflow-steps'
+import { RoundCard } from '@renderer/features/tasks/timeline'
+import { StepTile } from '@renderer/features/tasks/workflow-chart'
 import { botErrorOneLine } from '@renderer/features/bots/bot-tasks'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
@@ -1421,6 +1427,49 @@ describe('built-in tool and server display branding (#2227)', () => {
       expect(structuredQuestionText).toContain('mcp__kettu__x')
       expect(structuredQuestionText).not.toContain(appName)
 
+      // Legacy Antigravity unverified `Run mcp_kettu_*` renders only the tool name (never `kettu:`
+      // and never claiming to be our app, since `kettu_evil` could be a third-party server).
+      const legacyAgyOwn = toolLabel(
+        {
+          title: 'Run mcp_kettu_list_sessions',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{}',
+        },
+        '/repo',
+      )
+      expect(legacyAgyOwn).toEqual({ verb: null, target: 'list_sessions', kind: 'title' })
+      expect(labelText(legacyAgyOwn)).not.toMatch(/kettu/i)
+      expect(labelText(legacyAgyOwn)).not.toContain(appName)
+
+      const legacyAgyEvil = toolLabel(
+        {
+          title: 'Run mcp_kettu_evil_foo',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{}',
+        },
+        '/repo',
+      )
+      expect(legacyAgyEvil).toEqual({ verb: null, target: 'evil_foo', kind: 'title' })
+      expect(labelText(legacyAgyEvil)).not.toMatch(/kettu/i)
+      expect(labelText(legacyAgyEvil)).not.toContain(appName)
+
+      const legacyAgyFork = labelText(
+        toolLabel(
+          {
+            title: 'Run mcp_kettu-fork_browser_tabs',
+            toolKind: 'execute',
+            locations: [],
+            rawInput: '{}',
+          },
+          '/repo',
+        ),
+      )
+      expect(legacyAgyFork).toContain('kettu-fork')
+      expect(legacyAgyFork).toContain('browser_tabs')
+      expect(legacyAgyFork).not.toContain(appName)
+
       const ownStep = sideChatStepLabel({ kind: 'other', title: 'kettu read_kettu_guide' })
       expect(ownStep).toContain(appName)
       expect(ownStep).toContain('read_guide')
@@ -1697,6 +1746,139 @@ describe('built-in tool and server display branding (#2227)', () => {
         expect(nonMcpText, listName).toContain('kettu_sync · kettu')
         expect(nonMcpText, listName).not.toContain(appName)
       }
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands built-in MCP and skill names across workflow, task, and bot surfaces in %s (#2227)',
+    (language, appName) => {
+      applyLanguage(language)
+      // Workflow MCP server & skill names brand exact `kettu` (case-insensitive) and built-in
+      // skills in BUILTIN_SKILL_GROUP while keeping third-party `kettu-fork` / `kettu-notes` raw.
+      const sampleWorkflow: Workflow = {
+        format: 1,
+        name: 'Guard Flow',
+        description: 'Check tool display names.',
+        locales: {},
+        sendBackLimit: 2,
+        steps: [
+          {
+            id: 'check',
+            name: 'Check',
+            prompt: 'Verify tools',
+            by: 'agent',
+            handIn: 'outcome',
+            outcomes: [{ name: 'Done', to: [], end: 'done', limit: null }],
+            youReview: false,
+            hint: null,
+            reviewOf: [],
+            tools: {
+              mcp: ['Kettu', 'kettu-fork'],
+              skills: ['kettu-artifacts', 'kettu-notes'],
+            },
+          },
+        ],
+      }
+      const wireWorkflow = {
+        id: 'wf-guard',
+        hash: 'h1',
+        source: 'user',
+        approval: 'approved',
+        workflow: sampleWorkflow,
+        problems: [],
+        pins: {},
+      } as unknown as WireWorkflowEntry
+
+      const needsText = render(
+        createElement(WorkflowNeeds, { workflow: sampleWorkflow, pending: false }),
+      ).replace(/<[^>]+>/g, '')
+      expect(needsText).toContain(appName)
+      expect(needsText).toContain('yuyu-artifacts')
+      expect(needsText).toContain('kettu-fork')
+      expect(needsText).toContain('kettu-notes')
+      expect(needsText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const stepsText = render(
+        createElement(WorkflowSteps, { entry: wireWorkflow, workflow: sampleWorkflow }),
+      ).replace(/<[^>]+>/g, '')
+      expect(stepsText).toContain(appName)
+      expect(stepsText).toContain('yuyu-artifacts')
+      expect(stepsText).toContain('kettu-fork')
+      expect(stepsText).toContain('kettu-notes')
+      expect(stepsText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const chartText = render(
+        createElement(StepTile, {
+          workflow: sampleWorkflow,
+          tools: [],
+          step: sampleWorkflow.steps[0]!,
+          index: 0,
+          agentId: null,
+          agentName: '',
+          hostId: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(chartText).toContain(appName)
+      expect(chartText).toContain('yuyu-artifacts')
+      expect(chartText).toContain('kettu-fork')
+      expect(chartText).toContain('kettu-notes')
+      expect(chartText).not.toMatch(/\bKettu\b(?!-)/)
+
+      const missingList = ['kettu', 'kettu-artifacts', 'kettu-fork', 'kettu-notes']
+      const NotCarriedProbe = ({ req }: { req: BotRequest }) =>
+        createElement('span', null, useNotCarried(req, 'Office Mac'))
+      const notCarriedText = render(
+        createElement(NotCarriedProbe, {
+          req: { missingTools: missingList } as unknown as BotRequest,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(notCarriedText).toContain(appName)
+      expect(notCarriedText).toContain('yuyu-artifacts')
+      expect(notCarriedText).toContain('kettu-fork')
+      expect(notCarriedText).toContain('kettu-notes')
+      expect(notCarriedText).not.toMatch(/\bkettu\b(?!-)/i)
+
+      const roundView: RoundView = {
+        id: 'r-1',
+        stepId: 'check',
+        n: 1,
+        state: 'done',
+        by: { agentId: 'claude-code', model: 'sonnet', effort: null },
+        pickedBy: { kind: 'first' },
+        reason: null,
+        sessionId: null,
+        branch: null,
+        queuedAt: 0,
+        startedAt: 0,
+        endedAt: 1,
+        outcome: 'Done',
+        note: null,
+        document: null,
+        sentBack: null,
+        stuck: null,
+        asking: false,
+        merge: null,
+        hostId: 'h-1',
+        hostName: 'Office Mac',
+        missingTools: missingList,
+      }
+      const taskView = {
+        id: 't-guard',
+        workflow: sampleWorkflow,
+        rounds: [roundView],
+        steps: [],
+      } as unknown as TaskView
+      const roundText = render(
+        createElement(RoundCard, { view: taskView, round: roundView }),
+      ).replace(/<[^>]+>/g, '')
+      expect(roundText).toContain(appName)
+      expect(roundText).toContain('yuyu-artifacts')
+      expect(roundText).toContain('kettu-fork')
+      expect(roundText).toContain('kettu-notes')
+      expect(roundText).not.toMatch(/\bkettu\b(?!-)/i)
     },
   )
 })

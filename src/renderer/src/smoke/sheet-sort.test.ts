@@ -41,7 +41,11 @@ function invokeGridSort(
   return calls[0]!
 }
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 describe('sheet sort column offset (#13498)', () => {
+=======
+describe('sheet sort column offset', () => {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   it('computes sort column offset relative to the selected range start column', () => {
     expect(sortColumnOffset({ startColumn: 0, endColumn: 2 }, { startColumn: 0 })).toBe(0)
     expect(sortColumnOffset({ startColumn: 1, endColumn: 3 }, { startColumn: 1 })).toBe(0)
@@ -54,7 +58,11 @@ describe('sheet sort column offset (#13498)', () => {
     expect(sortColumnOffset({ startColumn: 2, endColumn: 4 }, { startColumn: 5 })).toBe(0)
   })
 
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   it('sorts B2:D4 by the active B column (not C) and writes the expected order to synced CSV', () => {
+=======
+  it('sorts B2:D4 by the active B column and writes the expected order to synced CSV', () => {
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const sourceCsv = [
       'Ref0,Key,Value,Team',
       'Ref1,Zulu,20,Green',

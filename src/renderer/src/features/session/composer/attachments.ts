@@ -1458,6 +1458,21 @@ function readyKey(items: readonly DraftAttachment[]): string {
 }
 
 let keeping = false
+const written = new Map<string, string>()
+
+/** Move already restored tiles without releasing their records or writing either draft back. */
+export function migrateDraftAttachments(from: string, to: string): void {
+  const items = draftAttachments(from)
+  if (!items.length) {
+    hydrateDraftAttachments(to)
+    return
+  }
+  if (draftAttachments(to).length) return
+  written.delete(from)
+  written.set(to, readyKey(items))
+  setDraftAttachments(from, [])
+  setDraftAttachments(to, items)
+}
 
 /**
  * Puts the attachments each draft kept back in its composer, and from then on keeps a composer's
@@ -1468,7 +1483,6 @@ export async function restoreDraftAttachments(): Promise<void> {
   if (keeping) return
   keeping = true
   followStashedAttachments((hostId, ids) => void checkHeld(hostId, ids))
-  const written = new Map<string, string>()
   // The ids of each host's records, null being this computer's.
   const byHost = new Map<string | null, string[]>()
   for (const draft of draftIds()) {

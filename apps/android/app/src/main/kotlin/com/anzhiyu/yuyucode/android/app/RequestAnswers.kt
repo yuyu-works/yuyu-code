@@ -157,6 +157,7 @@ class RequestAnswerer(
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
     private val gone: (sessionId: String) -> Unit = {},
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
+    private val agentInbox: () -> AgentInboxStore? = { null },
     private val currentHost: () -> HostUiState? = { null },
 ) {
     constructor(
@@ -257,6 +258,26 @@ class RequestAnswerer(
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
+    /** Capture the submitted version before the card hides, even when another computer forwards the answer. */
+    private fun withNoteConfirmation(
+        sessionId: String,
+        request: ThreadRequest,
+        payload: Map<String, Any?>,
+        onAnswered: (Any?) -> Unit,
+    ): (Any?) -> Unit {
+        val note = (payload["note"] as? String)?.trim()
+        if (note.isNullOrEmpty() || !request.hasSharedNote) return onAnswered
+        val inbox = agentInbox() ?: return onAnswered
+        val hostId = currentHost()?.id ?: return onAnswered
+        val key = blockingRequestDraftKey(hostId, sessionId, request.answerKey)
+        val submitted = inbox.draft(hostId, key, blocking = true)
+        if (submitted.text.trim() != note) return onAnswered
+        return { result ->
+            inbox.consumeBlockingNote(hostId, key, submitted)
+            onAnswered(result)
+        }
+    }
+
     /**
      * Answers [request] in [sessionId] as its card's [decision] says. [onAnswered] runs once the
      * computer took the answer, with what the call returned, and [onFailed] with why it did not.
@@ -293,7 +314,7 @@ class RequestAnswerer(
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
-            onAnswered = onAnswered,
+            onAnswered = withNoteConfirmation(sessionId, request, payload, onAnswered),
             onAnsweredSuspend = onAnsweredSuspend,
         )
     }
@@ -343,7 +364,7 @@ class RequestAnswerer(
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,
-            onAnswered = onAnswered,
+            onAnswered = withNoteConfirmation(trackingSessionId, request, payload, onAnswered),
             onAnsweredSuspend = onAnsweredSuspend,
         )
     }

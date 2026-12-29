@@ -4,6 +4,7 @@
 
 import {
   ANTIGRAVITY_FULL_ACCESS,
+  FULL_ACCESS_MODES,
   harnessOf,
   isAgentId,
   isQoder,
@@ -276,6 +277,77 @@ export function permissionModeRank(harness: RankedHarness, mode: string): ModeRa
   return Object.hasOwn(MODE_RANKS[harness], mode) ? MODE_RANKS[harness][mode]! : null
 }
 
+// yuyu: The menu, a new child and a restored parent must use the same ceiling.
+export function starterRank(
+  harness: HarnessId,
+  mode: string | undefined,
+  planning: boolean,
+): ModeRank | null {
+  if (planning) return 1
+  if (harness === 'kimi' && isFullAccessMode(mode, harness)) return FULL_ACCESS_RANK
+  if (!isRankedHarness(harness)) return null
+  return mode === undefined ? 1 : (permissionModeRank(harness, mode) ?? 1)
+}
+
+// Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority
+// (preferring non-plan asking modes over plan when both are offered).
+const SAFE_UNRANKED_ASKING_MODES: readonly string[] = [
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+]
+const SAFE_UNRANKED_MODES: readonly string[] = [...SAFE_UNRANKED_ASKING_MODES, PLAN_MODE]
+
+const UNRANKED_FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
+  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
+  'full_access',
+  'fullaccess',
+  'full access',
+  'always-approve',
+  'always_approve',
+  'bypass',
+])
+
+/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
+export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
+  const trimmed = mode.trim()
+  const lower = trimmed.toLowerCase()
+  return isFullAccessMode(lower, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
+}
+
+/** Whether an unranked harness mode id is an explicit read-only or asking mode. */
+export function isSafeUnrankedMode(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
+}
+
+/**
+ * Whether an unranked harness mode id is allowed under `ceiling`:
+ * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
+ *   mode is allowed.
+ * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
+ *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
+ *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
+ */
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
+  if (ceiling >= FULL_ACCESS_RANK) return true
+  if (isUnrankedFullAccessMode(mode, agent)) return false
+  return isSafeUnrankedMode(mode)
+}
+
+/**
+ * Picks the safest offered mode from an unranked harness's choices when clamping a restricted
+ * sub-session (preferring non-plan asking modes such as `default`/`ask`/`read-only` over `plan`).
+ */
+export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
+  for (const preferred of SAFE_UNRANKED_MODES) {
+    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
+    if (matched !== undefined) return matched
+  }
+  return null
+}
+
 /** Whether a raw permission mode value represents an explicit read-only mode. */
 export function isReadOnlyModeValue(value: string | null | undefined): boolean {
   if (typeof value !== 'string') return false
@@ -290,6 +362,10 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
+=======
+  if (harnessOf(agentId) === 'kimi') return unrankedModeAllowed(mode, 3, agentId)
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   if (isFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
@@ -369,7 +445,9 @@ function targetModeOptionOf(
     return targetConfig.find((o) => o.id === knownId && o.type === 'select') ?? null
   }
   if (preferredId !== undefined) {
-    const exact = targetConfig.find((o) => o.id === preferredId && o.type === 'select')
+    const exact = targetConfig.find(
+      (o) => o.id === preferredId && o.type === 'select' && o.category === 'mode',
+    )
     if (exact) return exact
   }
   const modes = targetConfig.filter((o) => o.category === 'mode' && o.type === 'select')
@@ -478,6 +556,12 @@ export function resolveInheritedParentMode(input: {
 
   // Unranked target harness: only carry over when sharing the same harness.
   if (parentHarness !== targetHarness) return null
+  if (
+    !allowFullAccess &&
+    targetHarness === 'kimi' &&
+    isFullAccessMode(parentMode.value, targetAgentId)
+  )
+    return null
   if (!targetConfig) {
     return { optionId: parentMode.optionId, value: parentMode.value }
   }
@@ -758,6 +842,11 @@ export function explicitTaskPermission(input: {
   }
 }
 
+/** Unranked agents have no native equivalent for the Auto or Accept edits tiers. */
+export function unrankedStepCap(policy: TaskPermissionPolicy): ModeRank | null {
+  return policy.readOnly || policy.ceiling === 'ask' ? 1 : null
+}
+
 /**
  * Resolves a task-level permission policy into the concrete mode option (or Pi full-access gate
  * flag) for a workflow step running on `targetAgentId`. Never returns `'plan'` and never widens
@@ -824,12 +913,22 @@ export function resolveWorkflowStepPermission(input: {
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
     return { mode: null, fullAccess: false }
   }
+<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   // Unranked agents report no ranked Full access even when they offer a native mode.
   const disallowsFull =
     (targetHarness === 'kimi' && allowFullAccess === false) ||
     policy.readOnly === true ||
     (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
     (policy.level !== null && policy.level !== 'full-access')
+=======
+  // Use the same cap when resolving a native Kimi pick and when starting the step.
+  const disallowsFull =
+    targetHarness === 'kimi'
+      ? !allowFullAccess || unrankedStepCap(policy) !== null
+      : policy.readOnly === true ||
+        (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
+        (policy.level !== null && policy.level !== 'full-access')
+>>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   if (
     disallowsFull &&
     (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))
