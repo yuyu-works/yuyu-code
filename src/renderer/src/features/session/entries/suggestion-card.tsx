@@ -1465,9 +1465,11 @@ function PermissionPicker({
   const inheritedName = effective
     ? effective.planning
       ? t('workflow.permission.modes.ask.name')
-      : (kimiModeLabel(effective.value, sourceAgentId) ?? sourceConfig
+      : (kimiModeLabel(effective.value, sourceAgentId) ??
+        sourceConfig
           ?.find((o) => o.id === effective.optionId)
-          ?.choices?.find((c) => c.value === effective.value)?.name ?? effective.value)
+          ?.choices?.find((c) => c.value === effective.value)?.name ??
+        effective.value)
     : null
   const inheritedLook = effective
     ? modeLook(effective.planning ? 'default' : effective.value, sourceAgentId)

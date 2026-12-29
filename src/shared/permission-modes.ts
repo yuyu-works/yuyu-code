@@ -432,7 +432,12 @@ export function resolveInheritedParentMode(input: {
 
   // Unranked target harness: only carry over when sharing the same harness.
   if (parentHarness !== targetHarness) return null
-  if (!allowFullAccess && targetHarness === 'kimi' && isFullAccessMode(parentMode.value, targetAgentId)) return null
+  if (
+    !allowFullAccess &&
+    targetHarness === 'kimi' &&
+    isFullAccessMode(parentMode.value, targetAgentId)
+  )
+    return null
   if (!targetConfig) {
     return { optionId: parentMode.optionId, value: parentMode.value }
   }

@@ -150,7 +150,9 @@ export function resolveTargetAgentModes(input: {
     if (ceilingRank === null) return true
     if (!isRankedHarness(targetHarness)) {
       // yuyu: Keep other unranked agents' choices as offered.
-      return targetHarness !== 'kimi' || ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
+      return (
+        targetHarness !== 'kimi' || ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
+      )
     }
     if (isUnrestrictedSandboxMode(choice.id)) {
       return ceilingRank >= 4 || parentMode?.value === choice.id
@@ -181,7 +183,8 @@ export function resolveTargetAgentModes(input: {
   return {
     allModes: allFromOptions,
     // yuyu: A partial Kimi menu can contain only auto. Do not put it back above the ceiling.
-    allowedModes: allowedModes.length > 0 || targetHarness === 'kimi' ? allowedModes : allFromOptions,
+    allowedModes:
+      allowedModes.length > 0 || targetHarness === 'kimi' ? allowedModes : allFromOptions,
     inheritedMode: defaultChoice,
   }
 }

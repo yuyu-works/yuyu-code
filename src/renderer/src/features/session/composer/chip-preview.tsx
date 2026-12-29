@@ -162,7 +162,8 @@ function ModelChipPreview({
   const { t } = useTranslation('composer')
   const dot = useAgentDot(chip.model.agentId, hostId)
   const modeId = chip.model.mode ?? null
-  const modeLabel = kimiModeLabel(modeId ?? undefined, chip.model.agentId) ?? chip.model.modeLabel ?? modeId
+  const modeLabel =
+    kimiModeLabel(modeId ?? undefined, chip.model.agentId) ?? chip.model.modeLabel ?? modeId
   const look = modeId ? modeLook(modeId, chip.model.agentId) : null
   const modeIsFull = Boolean(
     modeId && (look === 'full' || isFullAccessMode(modeId, chip.model.agentId)),

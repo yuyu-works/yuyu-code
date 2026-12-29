@@ -643,14 +643,17 @@ function StepDetailBody({
     : modeLook(view.permission?.mode, view.permission?.agentId)
   const effectivePermissionFull =
     effectivePermissionLevel === 'full-access' ||
-    (effectivePermissionLevel === null && isFullAccessMode(view.permission?.mode, view.permission?.agentId))
+    (effectivePermissionLevel === null &&
+      isFullAccessMode(view.permission?.mode, view.permission?.agentId))
   const permissionText = stepPermissionOverride
     ? t('inspector.permissionStepOverride', {
         mode: t(`session:workflow.permission.modes.${stepPermissionOverride}.name`),
       })
     : taskPermissionLevel
       ? t(`session:workflow.permission.modes.${taskPermissionLevel}.name`)
-      : (kimiModeLabel(view.permission?.mode, view.permission?.agentId) ?? view.permission?.mode ?? t('inspector.permissionDefault'))
+      : (kimiModeLabel(view.permission?.mode, view.permission?.agentId) ??
+        view.permission?.mode ??
+        t('inspector.permissionDefault'))
   const variant =
     summary.state === 'done'
       ? 'success'

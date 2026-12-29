@@ -101,7 +101,8 @@ export function sameHarnessTakeoverFallback(
       }
     }
     if (prevModeVal !== undefined) {
-      const allowFull = !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId)
+      const allowFull =
+        !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId)
       const allowChannel =
         live.record.origin !== 'bot_main' ||
         live.record.bot?.sourceKind !== 'channel' ||
@@ -454,7 +455,8 @@ export function prepareTakeoverModeGuard(params: {
     }
   }
   if (wantedMode !== undefined) {
-    const fullBlocked = isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId)
+    const fullBlocked =
+      isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId)
     const supported = modeOpt !== undefined && isValueOf(modeOpt, wantedMode) && !fullBlocked
     if (!supported) {
       unsatisfied.push(wantedModeOptionForNotice(deps.options, agentId, modeOpt, wantedMode, own))
