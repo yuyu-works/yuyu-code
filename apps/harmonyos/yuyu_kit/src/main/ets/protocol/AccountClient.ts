@@ -1322,6 +1322,7 @@ export class AccountSession {
   relayVault?: RelayVault;
   private relayReadId: number = 0;
   private relayRetryAt: number | null = null;
+  private relayRepairAt: number | null = null;
   private relayNextAttempt: number = 0;
   private relayServerWait: number = 0;
   private relayBackoff: number = 60000;
@@ -2119,15 +2120,21 @@ export class AccountSession {
           validUntil: held.validUntil, receipt: this.relayReceipt ?? undefined,
         };
         this.relayVault.write(this.relayBinding(), JSON.stringify(record));
+        this.relayRepairAt = null;
         this.markInvalid(null);
         return;
       } catch {
         // Keep any unrelated credentials. A future read will filter the refused ones and retry the rewrite.
-        if (this.refusedCredentials.size > 0) this.markInvalid(Array.from(this.refusedCredentials.keys()).join(','));
+        this.relayRepairAt = this.receipt().uptime + 5000;
+        this.markRefusals();
         return;
       }
     }
-    this.removeKeptRelay();
+    if (held !== null) this.removeKeptRelay();
+  }
+
+  private markRefusals(): void {
+    if (this.refusedCredentials.size > 0) this.markInvalid(Array.from(this.refusedCredentials.keys()).join(','));
   }
 
   private readInvalidation(binding: string): string | null {
@@ -2147,7 +2154,8 @@ export class AccountSession {
     }
   }
 
-  private removeKeptRelay(): void {
+  private removeKeptRelay(explicit: boolean = true): void {
+    this.relayRepairAt = null;
     this.relayReadId++;
     this.relayRetryAt = null;
     try {
@@ -2156,7 +2164,9 @@ export class AccountSession {
       try {
         this.relayVault?.write(this.relayBinding(), '');
       } catch {
-        this.markInvalid('*');
+        if (!explicit && this.refusedCredentials.size > 0) this.markRefusals();
+        else this.markInvalid('*');
+        this.relayRetryAt = this.receipt().uptime + 5000;
         return;
       }
     }
@@ -2165,6 +2175,10 @@ export class AccountSession {
 
   /** A usable regional route can outlive the credential accepted by the main relay. */
   private availableRelay(margin: number = LEGACY_MARGIN_MS): AccountRelayToken | null {
+    if (this.relay !== null && this.relayRepairAt !== null && this.receipt().uptime >= this.relayRepairAt) {
+      this.relayRepairAt = null;
+      this.keepRelay();
+    }
     if (this.relay === null && this.relayRetryAt !== null && this.receipt().uptime >= this.relayRetryAt) {
       this.restoreRelay();
     }
@@ -2185,17 +2199,23 @@ export class AccountSession {
     return this.availableRelay(0) !== null;
   }
 
-  private forgetRelay(): void {
+  private forgetRelay(explicit: boolean = false): void {
     this.relay = null;
     this.relayReceipt = null;
-    this.removeKeptRelay();
+    if (!explicit && this.relayRepairAt !== null) {
+      // The current value was never saved. Its refusal does not invalidate the earlier record.
+      this.relayRepairAt = null;
+      this.markRefusals();
+      return;
+    }
+    this.removeKeptRelay(explicit);
   }
 
   discardRelayToken(): void {
     this.resetRelayRenewal();
     this.relayServerWait = 0;
     this.exchanging = null;
-    this.forgetRelay();
+    this.forgetRelay(true);
   }
 
   get usableRelayToken(): AccountRelayToken | null {
@@ -2241,6 +2261,8 @@ export class AccountSession {
       this.relay.token = '';
       if (this.availableRelay() !== null) this.keepRelay();
       this.onRelayTokenChanged?.();
+    } else if (token.startsWith('kr1.') && (this.relay === null || this.relayRepairAt !== null)) {
+      this.markRefusals();
     } else if (this.access?.accessToken === token) {
       this.rememberRefusal(token);
       this.access = null;
@@ -2263,7 +2285,10 @@ export class AccountSession {
   /** A refusal can arrive after a renewal replaced the token used for this dial. */
   dropNodeToken(id: string, sent: RelayNodeCredential): boolean {
     this.rememberRefusal(sent.token);
-    if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) return false;
+    if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) {
+      if (this.relay === null || this.relayRepairAt !== null) this.markRefusals();
+      return false;
+    }
     this.exchanging = null;
     this.relay.nodeTokens.delete(id);
     this.keepRelay();
@@ -2864,6 +2889,7 @@ export class AccountSession {
   private advanceGeneration(keepStoredRelay: boolean = false): number {
     this.relayReadId++;
     this.relayRetryAt = null;
+    this.relayRepairAt = null;
     if (!keepStoredRelay) this.removeKeptRelay();
     this.relay = null;
     this.relayReceipt = null;

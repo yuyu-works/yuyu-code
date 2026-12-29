@@ -1701,6 +1701,53 @@ test('a repeated exchange cannot race a pending restore past the ordinary invali
   }
 });
 
+test('a late refusal still invalidates the older on-disk value when the replacement write failed', async () => {
+  for (const main of [true, false]) {
+    const { f, saved, response } = await withRelay(true);
+    const previous = f.session.nodeCredential('east');
+    const write = saved.write;
+    saved.write = () => { throw new AccountError('storage'); };
+    const next = { ...response, token: 'kr1.replacement', nodeTokens: {
+      east: { ...response.nodeTokens.east, token: previous.token + '2' },
+    } };
+    f.respond = () => ({ status: 200, body: JSON.stringify(next) });
+    await f.session.renewRelayToken();
+    if (main) f.session.refuseRelayCredential(response.token);
+    else f.session.dropNodeToken('east', previous);
+    assert.equal(f.session.usableRelayToken?.token, next.token);
+    assert.equal(f.session.nodeToken('east'), next.nodeTokens.east.token);
+    saved.write = write;
+    const active = f.reopen();
+    assert.equal(active.usableRelayToken?.token, main ? undefined : response.token);
+    assert.equal(active.nodeToken('east'), main ? previous.token : null);
+  }
+});
+
+test('refusing a replacement which never reached disk leaves the earlier independent credential', async () => {
+  const { f, saved, response } = await withRelay(false);
+  const write = saved.write;
+  saved.write = () => { throw new AccountError('storage'); };
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.replacement' }) });
+  await f.session.renewRelayToken();
+  f.session.refuseRelayCredential('kr1.replacement');
+  saved.write = write;
+  assert.equal(f.reopen().usableRelayToken?.token, response.token);
+});
+
+test('refusing the last grant while locked also blocks that exact value from an early exchange', async () => {
+  const { f, saved, response } = await withRelay(false);
+  const pending = gate();
+  saved.write = saved.remove = () => { throw new AccountError('storage'); };
+  f.session.refuseRelayCredential(response.token);
+  saved.readAsync = () => pending.promise;
+  const again = f.reopen();
+  f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : response) });
+  assert.equal(await again.relayToken(), null);
+  pending.resolve(saved.value);
+  await tick();
+  assert.equal(again.usableRelayToken, null);
+});
+
 test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
   const { f, saved, response } = await withRelay(true);
   const read = saved.read;
