@@ -8,6 +8,13 @@ import type { TurnOrigin } from '../turn-origin'
 import { requestTimes } from './request-times'
 import type { BotMainTurnSlot } from './storage'
 import type { WebhookWaitingCall } from './webhook-sessions'
+import type { TrackedWorkPermission } from './work-permissions'
+
+export interface HeldWorkAnswer {
+  tracked: TrackedWorkPermission
+  answer: BotWorkPermissionAnswer
+  device?: FromDevice
+}
 
 /**
  * Coalesces concurrent/in-flight atomic ledger writes so N rapid mutations share at most one
@@ -221,8 +228,7 @@ export interface BotRequestReworkSnapshot extends ErrorTemplate {
   hadPendingReport: boolean
   hadSuppressedDelivery: boolean
   previousRework: BotRequestReworkBoundary | undefined
-  heldAnswer:
-    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | undefined
+  heldAnswer: Map<string, HeldWorkAnswer> | undefined
   rearmedUpdatedAt: number
   rearmedDelivery: BotRequest['delivery']
 }
