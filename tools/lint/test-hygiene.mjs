@@ -153,7 +153,6 @@ export const LEGACY_REAL_TIME_ASSERTIONS = new Map([
   ['src/agent-host/codex/thread-lifecycle.test.ts', 1],
   ['src/agent-host/dsh/connection.test.ts', 1],
   ['src/agent-host/git/events.test.ts', 1],
-  ['src/agent-host/host/startup.test.ts', 1],
   ['src/agent-host/mcp-router/transports.test.ts', 1],
   ['src/agent-host/media.test.ts', 1],
   ['src/agent-host/opencode/connection.test.ts', 1],
