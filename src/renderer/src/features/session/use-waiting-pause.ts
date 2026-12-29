@@ -161,7 +161,7 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
 
   const handlers = useMemo(() => {
     const onWaitingCard = (target: Element) => {
-      const id = entryIdAt(target)
+      const id = entryIdAt(target, sessionId)
       return id !== null && waitingEntries(sessionId).some((entry) => entry.id === id)
     }
     return pauseHandlers(onWaitingCard, clicks, keys)

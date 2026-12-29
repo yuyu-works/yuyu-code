@@ -3,16 +3,18 @@
 
 import { act, cleanup, createEvent, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { createRef } from 'react'
+import { createRef, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import type { PermissionOption, ThreadEntry } from '@shared/thread'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestCard } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { SessionView } from '@renderer/features/session/session-view'
+import { useWaitingPause } from '@renderer/features/session/use-waiting-pause'
 import { pressWaitingCard } from '@renderer/features/session/waiting-card'
 import { PaneContext } from '@renderer/features/split/pane-context'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -305,6 +307,37 @@ describe('The session', () => {
       }
     },
   )
+
+  it('keeps numbered choices in a nested side chat outside the parent pause', async () => {
+    const choose = vi.fn()
+    function Parent() {
+      const root = useRef<HTMLDivElement>(null)
+      const { handlers } = useWaitingPause(SESSION, root)
+      return (
+        <div ref={root} data-card-session={SESSION} {...handlers}>
+          <div data-entry-id="b">
+            <button data-answer-option="1" onClick={() => choose('main')} />
+          </div>
+          <div data-card-session="side">
+            <div data-entry-id="b">
+              <ProtectedSurface surface="permission" scope="thread" elevated>
+                <button data-answer-option="1" onClick={() => choose('side')} />
+              </ProtectedSurface>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    render(<Parent />)
+    await settle()
+    elsewhere('b')
+    act(() => {
+      const { replicas } = useThreadsStore.getState()
+      useThreadsStore.setState({ replicas: { ...replicas, side: replicas[SESSION]! } })
+    })
+    act(() => void pressWaitingCard('side', 1, false))
+    expect(choose.mock.calls).toEqual([['side']])
+  })
 
   it('drops keys and clicks right after the first card was handled elsewhere', async () => {
     await open()
