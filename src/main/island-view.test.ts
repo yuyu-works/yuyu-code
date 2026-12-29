@@ -836,6 +836,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
     vi.useFakeTimers()
     let clock = NOW
     const helper = new FakeIslandHelper()
+    const open = vi.fn()
     let remoteInitial: SessionSummary[] = [
       makeSession('remote-1', {
         status: 'running',
@@ -871,7 +872,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
         return []
       },
       openRemotes: () => ['mac-mini'],
-      open: () => {},
+      open,
       updateStatus: () => null,
       noticeAction: () => {},
       status: () => {},
@@ -1053,6 +1054,24 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
       type: 'pop',
       label: 'Replied',
       body: 'Replied, 2 background tasks still running \u00b7 Started the build.',
+    })
+
+    bridge.remoteAttention('mac-mini', {
+      kind: 'permission',
+      sessionId: 'remote-1',
+      sideSessionId: 'side',
+      title: 'Side chat',
+      body: 'Review',
+    })
+    const pop = helper.sent.at(-1)
+    if (pop?.type !== 'pop' || !pop.action) throw new Error('Missing side navigation')
+    expect(pop.row).toBeNull()
+    helper.emit({ type: 'notice', notice: pop.action })
+    expect(open).toHaveBeenCalledWith({
+      kind: 'session',
+      hostKey: 'mac-mini',
+      sessionId: 'remote-1',
+      sideSessionId: 'side',
     })
 
     remoteInitial = []
