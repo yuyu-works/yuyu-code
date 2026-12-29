@@ -50,7 +50,9 @@ export async function addFileAccessReopen(
   item: FileAccessReopenItem,
   requestedAt: number,
 ): Promise<void> {
-  if (!isFileAccessReopenItem(item)) return
+  // The host already saved all tools still waiting at shutdown. A tool missing from
+  // that list was answered or stopped while the user was confirming the restart.
+  if (!isFileAccessReopenItem(item) || item.source !== 'fallback') return
   let saved: FileAccessReopenFile | null = null
   try {
     const text = await readFile(fileAccessReopenPath(userDataPath), 'utf8')
