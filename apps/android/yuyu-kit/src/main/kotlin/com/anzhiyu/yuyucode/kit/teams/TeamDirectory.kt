@@ -471,7 +471,7 @@ class TeamDirectory internal constructor(
         val upkeep = upkeep(session, syncOf(session, isRestoring = false))
         readOn(session, project = null)
         if (upkeep.letIn.isEmpty()) return
-        readOn(session, project = null, depth = TeamSync.Depth.ALL)
+        readOn(session, project = null, depth = TeamSync.Depth.BEFORE_REVOKE)
         upkeep.finish()
     }
 

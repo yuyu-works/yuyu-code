@@ -159,6 +159,9 @@ internal class TeamSync(
         /** What became of this phone's request, and all of the team once it is in. */
         REQUEST,
         ALL,
+
+        /** Read everything before deciding whether this device can finish its handoffs and leave. */
+        BEFORE_REVOKE,
     }
 
     /** Reads the team. Projects in [skipped] stay as they are. */
@@ -212,7 +215,7 @@ internal class TeamSync(
         view = view.copy(projectCount = projects.size)
         onProgress()
         if (view.standing == TeamStanding.APPROVED) {
-            readContent(state, projects, skipped, roster, onProgress)
+            readContent(state, projects, skipped, roster, depth != Depth.BEFORE_REVOKE, onProgress)
         }
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
         return Outcome.Read
@@ -255,6 +258,7 @@ internal class TeamSync(
         listed: List<String>,
         skipped: Set<String>,
         roster: DeliveryRoster,
+        deliver: Boolean,
         onProgress: () -> Unit,
     ) {
         view = view.copy(access = takeKeys(null))
@@ -272,7 +276,7 @@ internal class TeamSync(
         onProgress()
         // Both handoffs come before opening any texts, including those activated by a project.
         readTasks()
-        if (login != null && former == null && !isRestoring && !saved.leavingTeam &&
+        if (deliver && login != null && former == null && !isRestoring && !saved.leavingTeam &&
             saved.clearingProject == null && api.isCurrent(login)
         ) {
             TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)

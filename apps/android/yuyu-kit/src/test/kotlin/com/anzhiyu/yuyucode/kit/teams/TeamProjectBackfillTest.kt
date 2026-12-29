@@ -204,6 +204,10 @@ class TeamProjectBackfillTest {
         team.revoke(spare)
         holder.app.refresh()
         assertTrue(team.handedOver.none { it.first == project.id })
+        if (approvedHere) {
+            assertEquals(TeamTrouble.STOPPED, holder.app.revoke(team.id, TeamIds.text(holder.gear.id)))
+            assertTrue(team.handedOver.none { it.first == project.id })
+        }
         holder.restart()
         project.remove(newcomer.person)
         holder.app.refresh()

@@ -35,7 +35,9 @@ internal class TeamUpkeep(
     /** On refresh only the projects checked in this pass can enter the handoff. */
     suspend fun handOverPending(projects: Collection<String> = session.projects.keys) {
         handOver(projects) { project, id, device ->
-            if (!isStopped(project) && !sync.leftAsItWas(project)) orLater { handOver(project, id, device) }
+            if (!isStopped(project) && !sync.leftAsItWas(project) && (project == null || !sync.writesPaused(project))) {
+                orLater { handOver(project, id, device) }
+            }
         }
     }
 
@@ -56,15 +58,14 @@ internal class TeamUpkeep(
         session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
 
     private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
-        // The approver and a peer must wait for the same grant review to finish.
-        if (project != null && sync.writesPaused(project)) return
         if (project != null && roster != null) {
             val view = session.saved.view
             if (view.rekeyingSinceMs != null || view.projects.any { it.id == project && it.rekeyingSinceMs != null }) return
         }
         val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
         if (sealed.isEmpty()) return
-        if (isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
+        // Explicit removal must wait when the device still owes keys for a paused project.
+        if (isStopped(project) || (project != null && sync.writesPaused(project))) throw TeamTroubleException(TeamTrouble.STOPPED)
         val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
         val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), roster)
         val ready = sealed.filterNot { delivery.deferred(id, it.epoch!!) }

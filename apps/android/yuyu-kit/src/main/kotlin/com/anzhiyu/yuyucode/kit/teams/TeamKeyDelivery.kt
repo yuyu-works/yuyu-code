@@ -63,9 +63,12 @@ internal class TeamKeyDelivery(
         if (!allowed(TeamIds.text(session.deviceId!!)) || batch.any { !allowed(it.deviceId) }) {
             throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
         }
-        if (!matches(null) || (place.project != null && !matches(place.project)) ||
-            api.keyTasks(session.id).any { it.project == null || it.project == place.project }
-        ) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
+        if (!matches(null) || (place.project != null && !matches(place.project))) {
+            throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
+        }
+        if (api.keyTasks(session.id).any { it.project == null || it.project == place.project }) {
+            throw TeamCallException.Refused(409, TeamCallException.REKEY_PENDING)
+        }
         api.beforeDelivery(login)
     }
 
