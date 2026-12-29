@@ -157,12 +157,12 @@ test('backfillExternalSession and planExternalTask preserve context cleanly', ()
   assert.equal(unifiedWaitingCount(-2, -1), 0);
 });
 
-test('external notification links only navigate to the session', () => {
+test('external notification actions identify the inbox item without authorizing a reply', () => {
   const base = 'com.anzhiyu.yuyucode.harmonyos://notification-action?hostId=mac-pro&sessionId=mac-pro%2Fsess-9';
   for (const action of ['allow', 'deny', 'reply', 'mute']) {
     const uri = `${base}&requestId=req-42&action=${action}&notifId=1007`;
     assert.deepEqual(parseExternalDeepLink(uri), {
-      kind: 'session', rawUri: uri, hostId: 'mac-pro', sessionId: 'mac-pro/sess-9',
+      kind: 'overview', inbox: true, hostId: 'mac-pro', itemId: 'req-42',
     });
   }
   const uri = buildNotificationDeepLinkUri({
@@ -200,7 +200,11 @@ test('buildNotificationDeepLinkUri and parseExternalDeepLink round-trip navigati
   const page = { kind: 'session', rawUri: sessUri, hostId: 'h1', sessionId: 'h1/s1', entryId: 'e-3' };
   assert.deepEqual(parseExternalDeepLink(sessUri, { kettuNotifAction: 'mute', kettuReplyText: 'yes' }), page);
   const earlier = sessUri.replace('://session', '://notification-action');
-  assert.deepEqual(parseExternalDeepLink(earlier), { ...page, rawUri: earlier });
+  assert.deepEqual(parseExternalDeepLink(earlier), { kind: 'overview', inbox: true, hostId: 'h1', itemId: 'e-3' });
+  assert.deepEqual(parseExternalDeepLink('yuyu://notification-action?hostId=h1&sessionId=s1&requestId=r'),
+    { kind: 'overview', inbox: true, hostId: 'h1', itemId: 'r' });
+  assert.deepEqual(parseExternalDeepLink('kettu://notification-action?sessionId=h1%2Fs1'),
+    { kind: 'overview', inbox: true, hostId: 'h1', itemId: 'h1/s1' });
   assert.equal(parseExternalDeepLink(earlier.split('?')[0])?.kind, 'overview');
 });
 

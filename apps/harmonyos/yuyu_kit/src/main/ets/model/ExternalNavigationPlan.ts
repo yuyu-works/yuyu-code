@@ -725,8 +725,14 @@ export function parseExternalDeepLink(
   const deliverableFlag = read('kettuDeliverable', 'deliverable');
   const sourceHostId = read('kettuSourceHostId', 'sourceHostId');
 
-  if (routeHost === 'notification-action') {
-    routeHost = sessionId !== undefined ? 'session' : 'overview';
+  // Legacy public notification URLs identify a destination, never an action.
+  if (routeHost === 'notification-action' || (routeHost === 'session' && requestId)) {
+    const link: ExternalDeepLink = { kind: 'overview', inbox: true };
+    const host = hostId || (sessionId?.includes('/') ? sessionId.split('/')[0] : '');
+    const key = requestId || entryId || sessionId;
+    if (host) link.hostId = host;
+    if (key) link.itemId = key;
+    return link;
   }
   if (routeHost === 'session' && sessionId !== undefined) {
     const link: ExternalDeepLink = { kind: 'session', sessionId };

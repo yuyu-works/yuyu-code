@@ -671,10 +671,8 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     if (parsed.kind === 'notification_action') {
-      const rawSessionId = (parsed.sessionId ?? '').trim();
-      parsed = rawSessionId.length > 0
-        ? { kind: 'session', hostId: parsed.hostId, sessionId: rawSessionId, entryId: parsed.entryId }
-        : { kind: 'overview' };
+      parsed = { kind: 'overview', inbox: true, hostId: parsed.hostId,
+        itemId: parsed.requestId || parsed.entryId || parsed.sessionId };
     }
     this.deepLinkSeq += 1;
     const envelope: PendingDeepLinkEnvelope = {
