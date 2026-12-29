@@ -687,6 +687,11 @@ public actor YuyuAccount {
         reading = try await service.me(token, language: language())
       }
       guard checking == generation, var kept = stored else { return status }
+      if service.instance.isOfficial, kept.account.profile.id != reading.account.profile.id {
+        // A profile refresh cannot transfer this sign-in or its relay grants to another account.
+        forget(.invalid)
+        return status
+      }
       if kept.account != reading.account {
         kept.account = reading.account
         stored = kept

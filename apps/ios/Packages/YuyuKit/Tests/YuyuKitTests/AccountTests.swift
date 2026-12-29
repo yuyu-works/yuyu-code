@@ -688,6 +688,29 @@ private final class LockedSecrets: SecretStore {
     #expect(await setup.account().status.account?.profile.name == nil)
   }
 
+  @Test func aDifferentProfileIDEndsTheSignInBeforePublishingTheChange() async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    var statuses = account.statuses().makeAsyncIterator()
+    try #require(await statuses.next()?.account?.profile.id == "account-a")
+    let now = Date()
+    let grant = RelayToken(token: "kr1.first", expiresAt: now + 3600)
+    let main = "https://relay.example"
+    owner.grants.accept(grant, main: main, now: now, revision: owner.grants.revision)
+    try #require(try setup.secrets.read(account: "kettu-account.relay-v1") != nil)
+
+    setup.service.state.withLock { $0.id = "account-b" }
+    let ended = AccountStatus.signedOut(reason: .invalid, failure: nil)
+    #expect(await account.check() == ended)
+    #expect(await statuses.next() == ended)
+    #expect(!owner.isCurrent)
+    #expect(owner.grants.current(main: main, now: now) == nil)
+    #expect(try setup.secrets.read(account: "kettu-account.relay-v1") == nil)
+    #expect(try setup.secrets.read(account: "kettu-account") == nil)
+    #expect(await setup.account().status == .signedOut)
+  }
+
   @Test(arguments: ["account_disabled", "invalid_token"])
   func checkBelongsToTheSignInThatStartedIt(_ code: String) async throws {
     let setup = AccountSetup()
