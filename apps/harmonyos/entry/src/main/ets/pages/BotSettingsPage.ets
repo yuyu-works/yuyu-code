@@ -459,34 +459,37 @@ export struct BotSettingsPage {
   }
 
   private syncIdentityDrafts(b: BotView): void {
-    this.nameDraft = b.name;
-    this.handleDraft = b.handle;
-    this.descDraft = b.description;
-    this.identityBaseName = b.name.trim();
-    this.identityBaseHandle = sanitizeBotHandleInput(b.handle);
-    this.identityBaseDesc = b.description.trim();
+    const name = b.name ?? '';
+    const handle = b.handle ?? '';
+    const desc = b.description ?? '';
+    this.nameDraft = name;
+    this.handleDraft = handle;
+    this.descDraft = desc;
+    this.identityBaseName = name.trim();
+    this.identityBaseHandle = sanitizeBotHandleInput(handle);
+    this.identityBaseDesc = desc.trim();
   }
 
   private buildIdentityChanges(b: BotView): BotChanges | undefined {
-    const trimmedName = this.nameDraft.trim();
+    const trimmedName = (this.nameDraft ?? '').trim();
     if (trimmedName.length === 0) return undefined;
     const changes: BotChanges = {};
     let changed = false;
-    const currentName = b.name.trim();
+    const currentName = (b.name ?? '').trim();
     const baseName = this.identityBaseName ?? currentName;
     if (trimmedName !== baseName && trimmedName !== currentName) {
       changes.name = trimmedName;
       changed = true;
     }
-    const cleanHandle = sanitizeBotHandleInput(this.handleDraft);
-    const currentHandle = sanitizeBotHandleInput(b.handle);
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    const currentHandle = sanitizeBotHandleInput(b.handle ?? '');
     const baseHandle = this.identityBaseHandle ?? currentHandle;
     if (cleanHandle.length > 0 && cleanHandle !== baseHandle && cleanHandle !== currentHandle) {
       changes.handle = cleanHandle;
       changed = true;
     }
-    const trimmedDesc = this.descDraft.trim();
-    const currentDesc = b.description.trim();
+    const trimmedDesc = (this.descDraft ?? '').trim();
+    const currentDesc = (b.description ?? '').trim();
     const baseDesc = this.identityBaseDesc ?? currentDesc;
     if (trimmedDesc !== baseDesc && trimmedDesc !== currentDesc) {
       changes.description = trimmedDesc;
