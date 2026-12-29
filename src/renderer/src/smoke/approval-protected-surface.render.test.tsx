@@ -117,7 +117,7 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     expect(acts?.textContent).toContain('Merge')
   })
 
-  it('marks a stopped PR inside the protected card without offering another PR', async () => {
+  it('keeps retry actions inside the protected card for a stopped PR', async () => {
     const { card, container } = await renderDelivery(
       'dev',
       [
@@ -132,7 +132,7 @@ describe('Protected surface isolation on delivery and workflow suggestion cards'
     expect(container.querySelector('.ks-botdl__acts')).toBeNull()
     expect(card.hasAttribute('data-attn')).toBe(true)
     const controls = within(card)
-    expect(controls.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(controls.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
     expect(controls.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(controls.getByRole('button', { name: /Discard/i })).toBeTruthy()
   })

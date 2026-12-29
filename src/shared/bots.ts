@@ -2704,8 +2704,12 @@ export function isHeldInLine(
  * Work paused waiting for a plan usage limit to reset gives up its slot until it continues.
  */
 export function holdsBotSlot(
-  request: Pick<BotRequest, 'status' | 'continuesAt' | 'errorCode' | 'escalatedEntryId'>,
+  request: Pick<
+    BotRequest,
+    'status' | 'continuesAt' | 'errorCode' | 'escalatedEntryId' | 'waitingForChildren'
+  >,
 ): boolean {
+  if (request.waitingForChildren) return false
   return (
     (request.status === 'running' && !isBotRequestWaitingLimit(request)) ||
     (request.status === 'waiting_user' && !isHeldInLine(request))
@@ -2939,6 +2943,8 @@ export interface BotRequest extends ErrorTemplate {
   cutAt?: number
   /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
   continuesAt?: number
+  /** Client view only: a routine waiting for child reports has given up its slot between turns. */
+  waitingForChildren?: true
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */

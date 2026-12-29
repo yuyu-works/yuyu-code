@@ -7,8 +7,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
-import type { BotRequest } from '@shared/bots'
+import type { HostEvent, SessionSummary } from '@shared/agent-host'
+import { holdsBotSlot, type BotRequest } from '@shared/bots'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { BotManager } from '../bots/manager'
@@ -127,6 +127,7 @@ async function createBotRoutineHarness(options?: {
   const deliveredReports: { sessionId: string; text: string }[] = []
   const routineDeliveries: { runId: string; text: string }[] = []
   const sessionStates = new Map<string, SessionSummary['status']>()
+  const pushedSlots = new Map<string, boolean>()
   const repliesBySession = new Map<string, string>()
   const cancelledSessions: string[] = []
   const views = new Map<string, RoutineView>()
@@ -259,7 +260,11 @@ async function createBotRoutineHarness(options?: {
     routineWaitingForChildren: (id: string) => routines.waitingForChildren(id),
     onRoutineSlotAvailable: () => routines.wakeReports(),
     onRoutineChildWorkSettled: (sessionId: string) => routines.settleWaitingRun(sessionId),
-    emit: () => {},
+    emit: (event: HostEvent) => {
+      if (event.type === 'bot.request') {
+        pushedSlots.set(event.request.id, holdsBotSlot(event.request))
+      }
+    },
     log: () => {},
     now: () => clock,
     reportDebounceMs: 5,
@@ -334,6 +339,7 @@ async function createBotRoutineHarness(options?: {
     deliveredReports,
     routineDeliveries,
     sessionStates,
+    pushedSlots,
     repliesBySession,
     cancelledSessions,
     finishChild,
@@ -490,8 +496,16 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     })
     expect(child.status).toBe('queued')
     expect(await h.bots.routineLimit(h.bot.id)).toBe('bot_slots')
+    const expectParentSlot = async (held: boolean) => {
+      const pushed = h.pushedSlots.get(child.parentRequestId!)
+      const parent = (await h.bots.list()).requests.find((r) => r.id === child.parentRequestId)!
+      expect(parent.status).toBe('running')
+      expect({ pushed, listed: holdsBotSlot(parent) }).toEqual({ pushed: held, listed: held })
+    }
+    await expectParentSlot(true)
     endTurn(h, sid)
     await vi.waitFor(async () => expect((await h.findWork(child.id)).status).toBe('running'))
+    await expectParentSlot(false)
     expect([...h.sessionStates.keys()].filter((id) => id.startsWith('child-'))).toHaveLength(1)
     expect(h.routines.hooks.isRunActive?.(sid)).toBe(true)
     const wake = vi.fn()
@@ -504,6 +518,7 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     h.sessionStates.set(sid, 'running')
     h.routines.hooks.turnStarted(sid)
     expect(await h.bots.routineLimit(h.bot.id)).toBe('bot_slots')
+    await expectParentSlot(true)
     endTurn(h, sid)
     await h.waitForRunSettled(run.id)
     expect(h.store.runs.get(run.id)?.status).toBe('succeeded')

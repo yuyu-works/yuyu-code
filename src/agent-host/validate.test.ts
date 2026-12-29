@@ -909,6 +909,45 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.answerPermission']({ requestId: '', allow: true }))
   })
 
+  it('preserves decision card versions and answer times when supplied by the client', () => {
+    const card = { sessionId: 's1', entryId: 'e1' }
+    const pick = { ...card, kind: 'pick', optionId: 'A' }
+    const answer = posix['decisions.answer']
+    const undo = posix['decisions.undo']
+    expect(answer(pick)).toStrictEqual(pick)
+    expect(undo(card)).toStrictEqual(card)
+    const current = { ...pick, version: 2 }
+    expect(answer(current)).toStrictEqual(current)
+    for (const shown of [
+      { version: 1 },
+      { answeredAt: 0 },
+      { version: 2, answeredAt: 1_800_000_000_000 },
+    ]) {
+      const params = { ...card, ...shown }
+      expect(undo(params)).toStrictEqual(params)
+    }
+  })
+
+  it('rejects invalid decision card versions and answer times', () => {
+    const card = { sessionId: 's1', entryId: 'e1' }
+    const invalid = [
+      null,
+      '1',
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]
+    for (const version of [0, ...invalid]) {
+      rejects(() => posix['decisions.answer']({ ...card, kind: 'none', version }))
+      rejects(() => posix['decisions.undo']({ ...card, version }))
+    }
+    for (const answeredAt of invalid) {
+      rejects(() => posix['decisions.undo']({ ...card, answeredAt }))
+    }
+  })
+
   it('validates optional shown part lists and drops unknown part names silently', () => {
     const source = { kind: 'kettu', id: 'abcdefgh23' }
     const pluginId = 'p0123456789ab'

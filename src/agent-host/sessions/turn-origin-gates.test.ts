@@ -1417,6 +1417,27 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
       entry.kind === 'user' ? entry.content.map((part) => (part as { text: string }).text) : [],
     )
 
+  it('keeps full access when reopening Bot work elevated to Kimi auto', async () => {
+    const { sessions } = await setup([
+      work('job', 'default', 'read', {
+        agentId: 'kimi',
+        botWorkScope: { level: 'read', web: true },
+      }),
+    ])
+    const switched = await sessions.switchAgentFromTool('job', { agentId: 'kimi', mode: AUTO })
+    expect(switched.mode?.id).toBe(AUTO)
+    expect(sessions.toolPermission('job')?.level).toBe('read')
+    expect(await sessions.lowerBotWork('job', 'full')).toBe(true)
+    expect(sessions.toolPermission('job')?.level).toBe('full')
+    sessions.shutdown()
+    await sessions.flush()
+
+    const reopened = await setup([])
+    await reopened.sessions.open('job')
+    expect(reopened.target('job')).toBeDefined()
+    expect(reopened.sessions.toolPermission('job')?.level).toBe('full')
+  })
+
   it('goes by what the work was given and the mode it is in, whichever is higher', async () => {
     const lowered = { optionId: 'mode', value: FULL, applied: 'default' }
     const records: [SessionRecord, BotGrantLevel][] = [
