@@ -352,6 +352,7 @@ test('every navigation callback has a caller and carries the exact computer, row
   routines.onOpenRoutine('h', 'r');
   routines.onOpenSession('h', 'h/s');
   routines.onRunSession('h', 'h/run');
+  routines.onRepair('h', '/work/app');
   const start = calls.length;
   routines.onOpenSession('z', 'h/s');
   search.onOpenSession('s', 'e');
@@ -374,7 +375,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openArtifact', art], ['openPage', { kind: 'artifacts', destination: 'trash', hostId: 'b', project: '/p' }], ['openPage', { kind: 'tasks' }],
     ['openTask', 'h', 't', true], ['openMarket', 'h', 'installed', item, true], ['newSession'],
     ['newRoutine', 'h', example], ['openRoutine', 'h', 'r'], ['openSession', 'h', 'h/s'],
-    ['openRoutineSession', 'h', 'h/run'],
+    ['openRoutineSession', 'h', 'h/run'], ['newSession', 'h', '/work/app'],
     ['openSession', 'worker', 'worker/session-2'], ['openArtifactLink', url, 'worker'],
     ['openTaskDocument', 'desk', 'task-7', 'report', 3, 'Release notes', 'round-4'],
     ['openWaitingDevice', 'team', 'req'], ['openTeamMembers', 'team'], ['openTask', 'h', 't'],
