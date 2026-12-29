@@ -1350,7 +1350,11 @@ describe('sendOnce in-flight deduplication', () => {
   it('reuses the in-flight promise and sends once when the same message is sent again before a reply', async () => {
     const { sendOnce } = await import('@renderer/lib/send-once')
     const reply = Promise.withResolvers<{ itemId: string | null }>()
-    const send = vi.fn(() => reply.promise)
+    const calls: { requestId: string; again: boolean }[] = []
+    const send = vi.fn((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return reply.promise
+    })
     const first = sendOnce({
       place: 'diff-ask',
       hostId: 'other',
@@ -1372,7 +1376,10 @@ describe('sendOnce in-flight deduplication', () => {
     await expect(second).resolves.toBe(answer)
 
     const next = Promise.withResolvers<{ itemId: string | null }>()
-    send.mockImplementationOnce(() => next.promise)
+    send.mockImplementationOnce((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return next.promise
+    })
     const again = sendOnce({
       place: 'diff-ask',
       hostId: 'other',
@@ -1381,8 +1388,8 @@ describe('sendOnce in-flight deduplication', () => {
       send,
     })
     expect(send).toHaveBeenCalledTimes(2)
-    expect(send.mock.calls[1]![0]).not.toBe(send.mock.calls[0]![0])
-    expect(send.mock.calls[1]![1]).toBe(false)
+    expect(calls[1]!.requestId).not.toBe(calls[0]!.requestId)
+    expect(calls[1]!.again).toBe(false)
     next.resolve({ itemId: null })
     await expect(again).resolves.toEqual({ itemId: null })
   })
