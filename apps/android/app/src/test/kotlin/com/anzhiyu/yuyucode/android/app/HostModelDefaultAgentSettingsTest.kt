@@ -56,6 +56,7 @@ class HostModelDefaultAgentSettingsTest {
         var afterList: () -> Unit = {}
         var readError: String? = null
         var pending: CompletableDeferred<Unit>? = null
+        var pendingWrite: CompletableDeferred<Unit>? = null
         var pendingAgents: CompletableDeferred<Unit>? = null
 
         suspend fun emitAgentStatus(status: AgentStatus) {
@@ -75,6 +76,7 @@ class HostModelDefaultAgentSettingsTest {
             "settings.update", "settings.removeAgent" -> {
                 writes += method to params
                 onWrite()
+                pendingWrite?.await()
                 if (method == "settings.removeAgent") JsonNull else YuyuJson.parseToJsonElement(settingsJson)
             }
             "sessions.prepare", "sessions.create" -> {
@@ -367,6 +369,29 @@ class HostModelDefaultAgentSettingsTest {
             assertEquals("settings.removeAgent", channel.writes.single().first)
         } finally {
             release.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun savingCompactThresholdKeepsNewerAccountSettings() = runBlocking {
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":"antigravity"}}""")
+        val host = HostModel(
+            knownHost = testKnownHost("Studio", 0x11), channel = channel,
+            deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        val gate = CompletableDeferred<Unit>()
+        try {
+            channel.pendingWrite = gate
+            val saving = async(Dispatchers.Unconfined) { host.saveAntigravityThreshold(null) }
+            assertEquals("settings.update", channel.writes.single().first)
+            channel.emitSettingsChanged("""{"general":{"defaultAgent":"codex"},"disabledAgents":["antigravity"]}""")
+            gate.complete(Unit)
+            saving.await()
+            assertEquals("codex", host.state.value.defaultAgentId)
+            assertEquals(setOf("antigravity"), host.state.value.disabledAgentIds)
+        } finally {
+            gate.complete(Unit)
             host.stop()
         }
     }

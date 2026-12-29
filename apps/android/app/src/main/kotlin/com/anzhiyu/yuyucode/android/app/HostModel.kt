@@ -5175,6 +5175,13 @@ class HostModel(
         }
     }
 
+    internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {
+        val revision = state.value.settingsRevision
+        val updated = client.updateHostSettings(HostSettingsPatch().autoCompactThreshold("antigravity", next))
+        applyHostSettings(updated, revision)
+        return updated
+    }
+
     internal suspend fun changeAccount(action: AccountAction, target: AgentStatus?, current: () -> Boolean) {
         check(accountChange.tryLock())
         try {
