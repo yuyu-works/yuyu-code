@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   applyBuiltinPreset,
@@ -92,5 +93,12 @@ describe('group and tool toggling', () => {
     expect(isYuyuBuiltinGroup('unknown')).toBe(false)
     expect(BUILTIN_GROUP_SKILL.artifacts).toBe('kettu-artifacts')
     expect(BUILTIN_SKILL_GROUP['kettu-artifacts']).toBe('artifacts')
+  })
+
+  it('keeps BUILTIN_SKILL_GROUP in sync with the shared tool-name-samples builtinSkills list', () => {
+    const samples = JSON.parse(
+      readFileSync(new URL('./yuyu/tool-name-samples.json', import.meta.url), 'utf8'),
+    ) as { builtinSkills: string[] }
+    expect(Object.keys(BUILTIN_SKILL_GROUP)).toEqual(samples.builtinSkills)
   })
 })

@@ -961,27 +961,35 @@ class ToolNameSamplesAppTest {
             assertEquals("github", missingServer.displayName)
             assertFalse(missingServer.ready)
 
-            val builtinSkill = workflowSkillUseState("kettu-artifacts", empty)
-            assertEquals("yuyu-artifacts", builtinSkill.displayName)
-            assertTrue(builtinSkill.ready)
+            for (known in listOf("kettu-artifacts", "yuyu-artifacts", "Kettu-Artifacts", "Yuyu-Artifacts")) {
+                val builtinSkill = workflowSkillUseState(known, empty)
+                assertEquals("yuyu-artifacts", builtinSkill.displayName)
+                assertTrue(builtinSkill.ready)
+            }
+
+            for (unknown in listOf("kettu-release-notes", "kettu-x", "yuyu-foo", "my-kettu-tool")) {
+                val missingSkill = workflowSkillUseState(unknown, empty)
+                assertEquals(unknown, missingSkill.displayName)
+                assertFalse(missingSkill.ready)
+            }
 
             val shadowedOff = MarketSettings(
-                skills = listOf(MarketSkill(id = "local:kettu-x", name = "kettu-x", source = "local", on = false)),
+                skills = listOf(
+                    MarketSkill(id = "local:kettu-artifacts", name = "kettu-artifacts", source = "local", on = false),
+                ),
             )
-            val shadowedOffRow = workflowSkillUseState("kettu-x", shadowedOff)
-            assertEquals("kettu-x", shadowedOffRow.displayName)
+            val shadowedOffRow = workflowSkillUseState("kettu-artifacts", shadowedOff)
+            assertEquals("kettu-artifacts", shadowedOffRow.displayName)
             assertFalse(shadowedOffRow.ready)
 
             val shadowedOn = MarketSettings(
-                skills = listOf(MarketSkill(id = "local:kettu-x", name = "kettu-x", source = "local", on = true)),
+                skills = listOf(
+                    MarketSkill(id = "local:kettu-artifacts", name = "kettu-artifacts", source = "local", on = true),
+                ),
             )
-            val shadowedOnRow = workflowSkillUseState("kettu-x", shadowedOn)
-            assertEquals("kettu-x", shadowedOnRow.displayName)
+            val shadowedOnRow = workflowSkillUseState("kettu-artifacts", shadowedOn)
+            assertEquals("kettu-artifacts", shadowedOnRow.displayName)
             assertTrue(shadowedOnRow.ready)
-
-            val externalSkill = workflowSkillUseState("my-kettu-tool", empty)
-            assertEquals("my-kettu-tool", externalSkill.displayName)
-            assertFalse(externalSkill.ready)
         }
     }
 }

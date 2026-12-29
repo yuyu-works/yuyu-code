@@ -251,15 +251,72 @@ export function isBuiltinYuyuContextServer(server: string): boolean {
 
 const BUILTIN_SKILL_PREFIX: string = 'kettu-';
 
+/**
+ * Canonical wire ids of the host's built-in skills, kept in sync with `BUILTIN_SKILL_GROUP`
+ * in `src/shared/yuyu-builtin.ts` and `tool-name-samples.json`.
+ */
+export const BUILTIN_SKILL_IDS: string[] = [
+  'kettu-artifacts',
+  'kettu-genui',
+  'kettu-sessions',
+  'kettu-workflows',
+  'kettu-browser',
+  'kettu-devices',
+  'kettu-terminals',
+  'kettu-computer-use',
+  'kettu-marketplace',
+  'kettu-settings',
+  'kettu-routines',
+  'kettu-mcp',
+  'kettu-bots',
+  'kettu-ssh',
+  'kettu-plugins',
+];
+
 export function displayYuyuServerName(server: string, chinese: boolean): string {
   return server === KETTU_SERVER ? yuyuShownName(chinese) : server;
 }
 
-/** Display-only name for built-in skills (`kettu-*` -> `yuyu-*`); other skill names stay verbatim. */
+/**
+ * Display-only name for skills already known to come from the host's built-in skill list
+ * (e.g. `MarketplaceAddSheets`). Rewrites any `kettu-` prefix to `yuyu-` so future upstream
+ * built-in skills are still branded automatically. For workflow references whose origin is
+ * unknown, use `displayWorkflowSkillName` instead.
+ */
 export function displayBuiltinSkillName(name: string): string {
   return name.startsWith(BUILTIN_SKILL_PREFIX)
     ? `yuyu-${name.substring(BUILTIN_SKILL_PREFIX.length)}`
     : name;
+}
+
+function lookupBuiltinSkillDisplayName(name: string): string | undefined {
+  const lower = name.toLowerCase();
+  for (let i = 0; i < BUILTIN_SKILL_IDS.length; i++) {
+    const id = BUILTIN_SKILL_IDS[i];
+    const branded = displayBuiltinSkillName(id);
+    if (lower === id || lower === branded) {
+      return branded;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * True when `name` matches one of the known built-in skills in `BUILTIN_SKILL_IDS`
+ * (case-insensitive, accepting both `kettu-*` and `yuyu-*` spellings).
+ */
+export function isBuiltinSkill(name: string): boolean {
+  return lookupBuiltinSkillDisplayName(name) !== undefined;
+}
+
+/**
+ * Display-only skill name for workflow tool lists where the skill may come from a third party.
+ * Rewrites only known built-in skills in `BUILTIN_SKILL_IDS` (case-insensitive, `kettu-*` or
+ * `yuyu-*`) to their canonical `yuyu-*` name and leaves all other names verbatim.
+ */
+export function displayWorkflowSkillName(name: string): string {
+  const branded = lookupBuiltinSkillDisplayName(name);
+  return branded !== undefined ? branded : name;
 }
 
 /** True when a workflow MCP server entry names the built-in server (case-insensitive exact `kettu`). */

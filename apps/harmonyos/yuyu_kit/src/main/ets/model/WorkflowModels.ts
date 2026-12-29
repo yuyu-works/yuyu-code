@@ -3,7 +3,7 @@
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
 import type { HostMessage } from '../yuyu/HostMessage';
-import { displayBuiltinSkillName, displayWorkflowServerName } from '../yuyu/YuyuBrand';
+import { displayWorkflowServerName, displayWorkflowSkillName } from '../yuyu/YuyuBrand';
 import type { PinScope } from './PinModels';
 import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
@@ -886,7 +886,7 @@ export function workflowUsedTools(workflow: WorkflowDefinition): WorkflowUsedToo
 export function displayWorkflowUsedTool(item: WorkflowUsedTool, chinese: boolean): string {
   return item.kind === 'mcp'
     ? displayWorkflowServerName(item.name, chinese)
-    : displayBuiltinSkillName(item.name);
+    : displayWorkflowSkillName(item.name);
 }
 
 /** List key for a workflow tool chip using its raw kind, raw identifier, and UI language. */

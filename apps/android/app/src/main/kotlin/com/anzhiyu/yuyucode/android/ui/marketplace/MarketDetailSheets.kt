@@ -762,7 +762,7 @@ private fun CommunityWorkflowPreviewCard(
                 val zh = YuyuStrings.isChinese()
                 val reqs = buildList {
                     neededMcp.forEach { add("MCP · ${YuyuBrand.workflowServerName(it, zh)}") }
-                    neededSkills.forEach { add("Skill · ${YuyuBrand.builtinSkillName(it)}") }
+                    neededSkills.forEach { add("Skill · ${YuyuBrand.workflowSkillName(it)}") }
                 }
                 Text(text = reqs.joinToString("  ·  "), style = YuyuType.tag, color = colors.ink3)
             }

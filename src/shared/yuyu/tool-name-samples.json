@@ -97,5 +97,22 @@
     { "name": "kettu_browser_click", "server": null, "shows": ["browser_click"] },
     { "name": "kettu_search", "server": "github", "keeps": ["kettu_search", "github"] },
     { "name": "browser_tabs", "server": "kettu-fork", "keeps": ["browser_tabs", "kettu-fork"] }
+  ],
+  "builtinSkills": [
+    "kettu-artifacts",
+    "kettu-genui",
+    "kettu-sessions",
+    "kettu-workflows",
+    "kettu-browser",
+    "kettu-devices",
+    "kettu-terminals",
+    "kettu-computer-use",
+    "kettu-marketplace",
+    "kettu-settings",
+    "kettu-routines",
+    "kettu-mcp",
+    "kettu-bots",
+    "kettu-ssh",
+    "kettu-plugins"
   ]
 }

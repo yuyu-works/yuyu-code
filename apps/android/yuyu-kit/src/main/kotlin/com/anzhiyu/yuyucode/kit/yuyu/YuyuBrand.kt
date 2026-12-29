@@ -148,12 +148,59 @@ object YuyuBrand {
     fun displayServerName(server: String, chinese: Boolean): String =
         if (server == MCP_SERVER) shownName(chinese) else server
 
-    /** Display-only name for built-in skills (`kettu-` prefix -> `yuyu-`); other names stay verbatim. */
+    /**
+     * Canonical wire ids of the host's built-in skills, kept in sync with `BUILTIN_SKILL_GROUP`
+     * in `src/shared/yuyu-builtin.ts` and `tool-name-samples.json`.
+     */
+    val BUILTIN_SKILL_IDS: List<String> = listOf(
+        "kettu-artifacts",
+        "kettu-genui",
+        "kettu-sessions",
+        "kettu-workflows",
+        "kettu-browser",
+        "kettu-devices",
+        "kettu-terminals",
+        "kettu-computer-use",
+        "kettu-marketplace",
+        "kettu-settings",
+        "kettu-routines",
+        "kettu-mcp",
+        "kettu-bots",
+        "kettu-ssh",
+        "kettu-plugins",
+    )
+
+    private val BUILTIN_SKILL_DISPLAY_BY_KEY: Map<String, String> = buildMap {
+        for (id in BUILTIN_SKILL_IDS) {
+            val branded = builtinSkillName(id)
+            put(id, branded)
+            put(branded, branded)
+        }
+    }
+
+    /**
+     * Display-only name for skills already known to come from the host's built-in skill list
+     * (e.g. `MarketBuiltinScreen`). Rewrites any `kettu-` prefix to `yuyu-` so future upstream
+     * built-in skills are still branded automatically. For workflow references whose origin is
+     * unknown, use [workflowSkillName] instead.
+     */
     fun builtinSkillName(name: String): String =
         if (name.startsWith("kettu-")) "yuyu-" + name.removePrefix("kettu-") else name
 
-    /** True when [name] is a built-in `kettu-` skill identifier. */
-    fun isBuiltinSkill(name: String): Boolean = name.startsWith("kettu-")
+    /**
+     * True when [name] matches one of the known built-in skills in [BUILTIN_SKILL_IDS]
+     * (case-insensitive, accepting both `kettu-*` and `yuyu-*` spellings).
+     */
+    fun isBuiltinSkill(name: String): Boolean =
+        BUILTIN_SKILL_DISPLAY_BY_KEY.containsKey(name.lowercase())
+
+    /**
+     * Display-only skill name for workflow tool lists where the skill may come from a third party.
+     * Rewrites only known built-in skills in [BUILTIN_SKILL_IDS] (case-insensitive, `kettu-*` or
+     * `yuyu-*`) to their canonical `yuyu-*` name and leaves all other names verbatim.
+     */
+    fun workflowSkillName(name: String): String =
+        BUILTIN_SKILL_DISPLAY_BY_KEY[name.lowercase()] ?: name
 
     /** True when a workflow MCP server entry names the built-in server (case-insensitive exact `kettu`). */
     fun isBuiltinWorkflowServer(name: String): Boolean = name.equals(MCP_SERVER, ignoreCase = true)
