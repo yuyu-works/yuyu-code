@@ -2010,6 +2010,28 @@ test('subscription expiry is gated, follows the host and rolls back on disconnec
   assert.match(textOn(await openPage(Page, mac, 'zh-CN')), /套餐限额提醒 订阅到期/);
 });
 
+test('subscription reminders need an advertised choice and a host that can send them', async () => {
+  const Page = load('pages/HostNotificationsSettingsPage.ets', { ...parts, SUBSCRIPTION_DATES: true })
+    .HostNotificationsSettingsPage;
+  for (const [version, choice, offered] of [
+    ['0.2.14', true, false], ['v0.2.17+2550', false, false], ['0.2.17', true, false],
+    ['0.2.18', undefined, false], ['0.2.18', false, true], ['0.3.0', true, true],
+    ['0.0.0', true, true], ['nightly', false, true], [undefined, true, true],
+  ]) {
+    const state = { ...NOTIF_STATE, choices: { ...NOTIF_STATE.choices, subscriptionExpiry: choice } };
+    const mac = paired({ 'notifications.get': state }, { subscriptionDates: true });
+    mac.store.hosts[0].version = version;
+    const page = await openPage(Page, mac);
+    assert.match(textOn(page), /Plan limits/);
+    assert.equal(textOn(page).includes('Subscription expiry'), offered, String(version));
+    if (!offered) {
+      await page.toggleKind('subscriptionExpiry', !choice);
+      await mac.store.updateHostNotifications('h1', { subscriptionExpiry: !choice });
+      assert.deepEqual(mac.asked, ['notifications.get']);
+    }
+  }
+});
+
 test('post-pairing retry reads back an uncertain save on the same connection before writing', async () => {
   const { HostAddedSetupSheet } = load('pages/HostsView.ets', { ...parts, showAppToast() {} });
   for (const applied of [true, false]) {

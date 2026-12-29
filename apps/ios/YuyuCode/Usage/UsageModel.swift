@@ -259,9 +259,10 @@ final class UsagePageModel {
     if switched { pause() }
     owner = account
     let live = hosts.filter { $0.state.isConnected }
-    let next = Dictionary(uniqueKeysWithValues: live.map {
-      ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
-    })
+    let next = Dictionary(
+      uniqueKeysWithValues: live.map {
+        ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+      })
     let joining = live.filter { connected[$0.id] != next[$0.id] }
     for id in connected.keys where connected[id] != next[id] {
       starts.stop(id)
@@ -315,20 +316,30 @@ final class UsagePageModel {
 
   private func saved(on host: HostModel) -> Saved? {
     guard let saved = host.savedUsage, saved.owner === owner, saved.owner?.isCurrent != false,
-      saved.access?.isCurrent != false else { return nil }
+      saved.access?.isCurrent != false
+    else { return nil }
     return saved
   }
 
   private func display(_ saved: Saved, on host: HostModel) {
-    guard ask.plain, ask.span == nil, matches(saved.reading) else { return }
-    readings[host.id] = saved.reading
+    guard ask.plain, ask.span == nil else { return }
+    if matches(saved.reading) {
+      readings[host.id] = saved.reading
+    } else {
+      let calendar = UsageCalendar()
+      guard !hosts.contains(where: \.state.isConnected),
+        let page = saved.reading.base.offlineSlice(for: range, today: calendar.day(of: Self.now), calendar: calendar)
+      else { return }
+      readings[host.id] = UsageReading(ask: ask, page: page, base: page)
+    }
     savedDates[host.id] = saved.readAt
     statuses[host.id] = statuses[host.id] ?? saved.status
   }
 
   private func restore(_ host: HostModel) async {
     guard let owner, let access = host.deviceCache?.usage(on: host.id, owner: owner), let figures = await access.load(),
-      !Task.isCancelled, shows(host), access.isCurrent, readings[host.id] == nil else { return }
+      !Task.isCancelled, shows(host), access.isCurrent, readings[host.id] == nil
+    else { return }
     let calendar = UsageCalendar()
     guard let page = figures.page(for: range, today: calendar.day(of: Self.now), calendar: calendar) else { return }
     if let newer = saved(on: host), newer.readAt >= figures.readAt {
@@ -717,7 +728,11 @@ final class UsagePageModel {
       }
       let fine = UsageBoard.fineStarts(ask, range, today: today, calendar)
       let dailyFirst = fine != nil && ask.plain && ask.span == nil && !summary.days.isEmpty
-      if dailyFirst { onDaily(page(summary)) }
+      if dailyFirst {
+        var daily = page(summary)
+        daily.readingHours = true
+        onDaily(daily)
+      }
       let modelBase = ask.model != nil && ask.project == nil && ask.scope == .computer
       let projectBase = ask.project != nil && ask.model == nil && ask.scope == .computer
       async let hours = more(fine, ask.model, ask.project, ask.scope)
@@ -782,7 +797,8 @@ final class UsagePageModel {
     guard reading.ask == ask else { return false }
     if let span = ask.span { return reading.page.range == span }
     let calendar = UsageCalendar()
-    return reading.page.range == calendar.range(range, today: calendar.day(of: Self.now), first: reading.page.range.from)
+    return reading.page.range
+      == calendar.range(range, today: calendar.day(of: Self.now), first: reading.page.range.from)
   }
 
   // MARK: Drawing
@@ -833,9 +849,10 @@ final class UsagePageModel {
     showingSaved = !current.isEmpty && fresh.isEmpty
     if showingSaved { readAt = current.keys.compactMap { savedDates[$0] }.max() }
     if current.isEmpty { readAt = nil }
-    let records = Dictionary(uniqueKeysWithValues: hosts.map {
-      ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
-    })
+    let records = Dictionary(
+      uniqueKeysWithValues: hosts.map {
+        ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+      })
     let sameRecords = boardRecords == records && owner?.isCurrent != false
     if !current.isEmpty, used != all.used { used = all.used }
     if current.isEmpty, !sameRecords, !used.isEmpty { used = [:] }
@@ -846,7 +863,8 @@ final class UsagePageModel {
       if UsagePageMerge.keepPrevious(
         changed: behind || board.ask != ask, reading: queries.values.contains(Query(ask: ask, today: today)),
         hasCurrent: !current.isEmpty,
-        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview, focused: focus != nil)
+        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview,
+        focused: focus != nil)
       {
         // Keep the display in place without letting export use the old answers.
         behind = true
