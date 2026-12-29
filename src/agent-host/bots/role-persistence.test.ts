@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as atomicWrite from '../../main/atomic-write'
 import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotChangeOutcome } from '@shared/bots'
@@ -348,6 +349,49 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     await writeFile(file, 'mine')
     await turn('ready')
     expect((await manager.get(id)).roleMarkdown).toBe('mine')
+  })
+
+  it('keeps a published Bot edit when finalizing the review backup runs out of space', async () => {
+    const { id } = await roleTurn()
+    const backup = path.join(dir, 'state', 'bot-settings-review', id + '.saved')
+    const replace = atomicWrite.replaceFile
+    let backups = 0
+    const writes = vi.spyOn(atomicWrite, 'replaceFile').mockImplementation(async (...args) => {
+      if (args[0] === backup && ++backups === 2) {
+        throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+      }
+      await replace(...args)
+    })
+    try {
+      const updated = await manager.update(id, { description: 'published' })
+      expect(updated.description).toBe('published')
+      expect((await manager.get(id)).description).toBe('published')
+      const text = await readFile(botJsonOf(id), 'utf8')
+      expect(JSON.parse(text).description).toBe('published')
+      await vi.waitFor(async () => {
+        expect(backups).toBeGreaterThan(2)
+        expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual({ text })
+      })
+    } finally {
+      writes.mockRestore()
+    }
+    await manager.dispose()
+    await startManager()
+    expect((await manager.get(id)).description).toBe('published')
+  })
+
+  it('still rejects a Bot edit if the main file could not be published', async () => {
+    const { id } = await roleTurn()
+    const before = await readFile(botJsonOf(id), 'utf8')
+    const original = (await manager.get(id)).description
+    const release = blockFileWrites(botJsonOf(id))
+    try {
+      await expect(manager.update(id, { description: 'unsaved' })).rejects.toThrow()
+    } finally {
+      release()
+    }
+    expect((await manager.get(id)).description).toBe(original)
+    expect(await readFile(botJsonOf(id), 'utf8')).toBe(before)
   })
 
   it('keeps settings and grants saved by the app during outside work', async () => {

@@ -139,8 +139,18 @@ export class BotSettingsFiles {
         0o600,
       )
       await writeFileAtomic(file, contents, undefined, commit)
-      held.saved = { text: contents }
-      await writeFileAtomic(this.backup(key), JSON.stringify(held.saved), 0o600)
+      const saved = { text: contents }
+      held.saved = saved
+      // The main file is committed and the pending snapshot already recognizes it as next.
+      // Retry cleanup behind other writes without replacing a newer review or reviving a closed one.
+      const finalize = () => writeFileAtomic(this.backup(key), JSON.stringify(saved), 0o600)
+      try {
+        await finalize()
+      } catch {
+        void this.queue(async () => {
+          if (this.held.get(key)?.saved === saved) await finalize()
+        }).catch(() => {})
+      }
     })
   }
 }
