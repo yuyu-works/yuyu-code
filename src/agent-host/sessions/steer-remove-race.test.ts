@@ -46,7 +46,11 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-async function createRaceHarness(options?: { deferSteer?: boolean; steering?: boolean }) {
+async function createRaceHarness(options?: {
+  deferSteer?: boolean
+  steering?: boolean
+  bot?: boolean
+}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-steer-remove-race-'))
   tempDirs.push(dir)
   const repoDir = path.join(dir, 'repo')
@@ -201,6 +205,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean; steering?: bo
     {
       agentId: 'pi',
       projectPath: repoDir,
+      bot: options?.bot ? { botId: 'bot-1', role: 'main' } : undefined,
       prompt: [{ type: 'text', text: 'Opening turn' }],
     },
     'win-1',
@@ -416,6 +421,31 @@ describe('moveQueued during dispatch', () => {
       remaining: ok ? [c, b] : [b, c],
     })
   })
+
+  // yuyu: A queue reorder can still be writing when the old turn ends.
+  it.each([true, false])(
+    'keeps Bot work pending while Send now waits for a queue move (write: %s)',
+    async (ok) => {
+      const h = await createRaceHarness({ deferSteer: true, bot: true })
+      const { sessions, sessionId, enqueue } = h
+      const b = await enqueue('B')
+      const a = await enqueue('A')
+      const c = await enqueue('C')
+      const sending = sessions.sendNow(sessionId, a)
+      await vi.waitFor(() => expect(h.steers).toHaveLength(1))
+      h.steers[0]!.done!.resolve('promptRequired')
+      await sending
+      const { move, write } = await h.holdMove(c, b)
+      await h.finishBeforeWrite('cancelled')
+      const pending = sessions.summary(sessionId).workPending
+      write.resolve(ok)
+      expect(await move).toEqual({ moved: ok })
+      expect(pending).toBe(true)
+      expect(await h.dispatched()).toEqual({ sent: 'A', remaining: ok ? [c, b] : [b, c] })
+      await h.drain(3)
+      expect(sessions.summary(sessionId).workPending).toBeUndefined()
+    },
+  )
 
   describe.each(['end_turn', 'cancelled'] as const)('withdraw Send now (%s)', (stopReason) => {
     it('waits for Resume without any reorder request', async () => {
