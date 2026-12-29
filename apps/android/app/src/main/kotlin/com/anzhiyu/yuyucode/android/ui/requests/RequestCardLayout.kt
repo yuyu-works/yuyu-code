@@ -264,7 +264,7 @@ internal fun buildPermissionRequestPresentation(
         }
     }
     val words = listOf(
-        tool.label?.let { McpCall.displayTitle(it) },
+        tool.label?.let { McpCall.displayTitle(it, toolKind = tool.toolKind, rawInput = tool.rawInput) },
         tool.description,
         permissionReason,
         // With nothing else to go by, the title helps, but it is not what would run.
