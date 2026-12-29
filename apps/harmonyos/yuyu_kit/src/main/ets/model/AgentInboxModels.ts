@@ -217,33 +217,8 @@ export interface HomeMessagePrimaryResolution {
 }
 
 // ---------------------------------------------------------------------------
-// Overview Stage 2 Shared Domain Contracts
+// Inbox calendar sections
 // ---------------------------------------------------------------------------
-
-export type OverviewReviewFilter = 'all' | 'team' | 'permission' | 'plan' | 'delivery' | 'failure';
-export type OverviewDecisionGroup = 'blocking' | 'delivery' | 'failure';
-
-export const OVERVIEW_DECISION_GROUPS: OverviewDecisionGroup[] = ['blocking', 'delivery', 'failure'];
-
-export interface OverviewDecisionSource {
-  source: 'blocking' | 'bot_delivery' | 'inbox' | 'failure';
-  kind?: AgentInboxKind;
-}
-
-export interface OverviewDecisionCounts {
-  /** Strictly counts only `'blocking'` items; never inflated by deliveries or failures. */
-  blocking: number;
-  delivery: number;
-  failure: number;
-  total: number;
-}
-
-export interface OverviewDecisionGroups<T> {
-  blocking: T[];
-  delivery: T[];
-  failure: T[];
-  counts: OverviewDecisionCounts;
-}
 
 export type OverviewDoneDayBucketKind = 'today' | 'yesterday' | 'day';
 
@@ -1488,45 +1463,6 @@ export function selectPendingBotWorktreeDeliveries(
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return out;
-}
-
-/** Classifies an Overview review item into one of the three decision tiers. */
-export function classifyOverviewDecisionGroup(source: OverviewDecisionSource): OverviewDecisionGroup {
-  if (source.source === 'blocking') return 'blocking';
-  if (source.source === 'bot_delivery') return 'delivery';
-  if (source.source === 'failure') return 'failure';
-  return source.kind === 'failed' ? 'failure' : 'delivery';
-}
-
-/**
- * Partitions Overview review items into the three decision tiers (`blocking`, `delivery`, `failure`)
- * while preserving relative order inside each tier.
- */
-export function groupOverviewDecisions<T>(
-  items: T[],
-  classify: (item: T) => OverviewDecisionGroup,
-): OverviewDecisionGroups<T> {
-  const blocking: T[] = [];
-  const delivery: T[] = [];
-  const failure: T[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const group = classify(item);
-    if (group === 'blocking') blocking.push(item);
-    else if (group === 'delivery') delivery.push(item);
-    else failure.push(item);
-  }
-  return {
-    blocking,
-    delivery,
-    failure,
-    counts: {
-      blocking: blocking.length,
-      delivery: delivery.length,
-      failure: failure.length,
-      total: blocking.length + delivery.length + failure.length,
-    },
-  };
 }
 
 /** Orders queue items: non-deferred newest first, deferred (`Later`) items appended earliest-deferred first. */

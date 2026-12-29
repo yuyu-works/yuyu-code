@@ -15,13 +15,11 @@ import {
   buildAgentInboxLaterParams,
   buildAgentInboxListParams,
   buildAgentInboxMarkReadParams,
-  classifyOverviewDecisionGroup,
   countArchivableAgentInboxReports,
   countUnreadOpenAgentInbox,
   createEmptyAgentInboxState,
   defaultAgentInboxAnswerLabel,
   defaultAgentInboxRenderKind,
-  groupOverviewDecisions,
   groupResolvedByDay,
   homeMessageViewModeOf,
   isArchivableInboxReport,
@@ -325,7 +323,7 @@ test('multi-host AgentInboxStore isolates hosts, orders deferred items at end, a
   assert.equal(store.getState().loadedHosts['host-2'], undefined);
 });
 
-test('three-tier decision grouping, pending Bot worktree delivery, calendar-day resolved grouping, and blocking-only badge', () => {
+test('pending Bot worktree delivery, calendar-day resolved grouping, and blocking-only badge', () => {
   // Orange badge strictly counts blocking only
   assert.deepEqual(resolveOverviewBadge(4, 10), { kind: 'waiting', count: 4, label: '4' });
   assert.deepEqual(resolveOverviewBadge(105, 0), { kind: 'waiting', count: 105, label: '99+' });
@@ -402,20 +400,6 @@ test('three-tier decision grouping, pending Bot worktree delivery, calendar-day 
   // Work on the Bot's own computer: the host sends null as its target.
   const own = selectPendingBotWorktreeDeliveries([{ ...awaitChoice, targetHostId: null }], awaitChoice.hostId);
   assert.deepEqual(own.map((r) => r.id), ['r-choice']);
-
-  // Three-tier grouping
-  const mixed = [
-    { id: 'b1', src: { source: 'blocking' } },
-    { id: 'd1', src: { source: 'bot_delivery' } },
-    { id: 'd2', src: { source: 'inbox', kind: 'hand_off' } },
-    { id: 'f1', src: { source: 'inbox', kind: 'failed' } },
-    { id: 'b2', src: { source: 'blocking' } },
-  ];
-  const grouped = groupOverviewDecisions(mixed, (x) => classifyOverviewDecisionGroup(x.src));
-  assert.deepEqual(grouped.blocking.map((x) => x.id), ['b1', 'b2']);
-  assert.deepEqual(grouped.delivery.map((x) => x.id), ['d1', 'd2']);
-  assert.deepEqual(grouped.failure.map((x) => x.id), ['f1']);
-  assert.deepEqual(grouped.counts, { blocking: 2, delivery: 2, failure: 1, total: 5 });
 
   // Local deferral ordering
   const ordered = orderOverviewQueueItems(

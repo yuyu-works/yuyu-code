@@ -6,7 +6,7 @@ import { load } from './ets-page.mjs';
 
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
-  AnswerNotShown, DrawnItem, REVIEW_FILTER_MIN_ITEMS, ReviewDesk, SECOND_TAP_MS, SecondTap, activeReviewFilter,
+  AnswerNotShown, DrawnItem, ReviewDesk, SECOND_TAP_MS, SecondTap,
   pagerIndex, requestTakes, sendAnswer,
 } from '../main/ets/index.ts';
 
@@ -112,7 +112,7 @@ test('an item stays while its own answer is being sent', () => {
   assert.equal(desk.view.gone, true);
 });
 
-test('another filter shows an item of that filter', () => {
+test('opening another queue invalidates the previous item', () => {
   const all = queue('p1', 'd1', 'd2');
   const desk = deskOn('p1', all);
   const deliveries = queue('d1', 'd2');
@@ -139,12 +139,6 @@ test('a session row becomes its first request once the requests are read', () =>
   shows(desk, read, 'h/s::r1');
   desk.refresh(queue('z', 'h/s::r2'));
   assert.equal(desk.view.gone, true);
-});
-
-test('a filter whose chip is gone no longer hides the rest', () => {
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS, 2), 'delivery');
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS, 0), 'all');
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS - 1, 2), 'all');
 });
 
 /** The page around the desk: what is drawn, and what reaches the computer. */
