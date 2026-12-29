@@ -149,7 +149,7 @@ private fun SubscriptionRow(
                             Text(card.title, style = YuyuType.rowTitle, color = colors.ink)
                             card.planTier?.let { PlanTier(it) }
                         }
-                        if (card.isProvider) card.subtitle?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
+                        card.listAccountLabel?.let { Text(it, style = YuyuType.facts, color = colors.ink2) }
                         Text(hosts, style = YuyuType.facts, color = colors.ink3)
                     }
                     if (words != null) DueLines(words, status.attention(today))

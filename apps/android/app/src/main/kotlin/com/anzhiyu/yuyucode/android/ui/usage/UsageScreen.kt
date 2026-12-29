@@ -221,6 +221,7 @@ internal data class PlanCardItem(
     val status: PlanStatus,
     val harness: String,
     val color: String? = null,
+    val listAccountLabel: String? = null,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
 }
@@ -241,6 +242,7 @@ internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
             agentId = source.agentId,
             title = source.title,
             subtitle = source.subtitle,
+            listAccountLabel = source.listAccountLabel,
             planTier = source.planTier,
             limits = source.limits,
             balances = source.balances,
