@@ -71,6 +71,26 @@ class InboxTargetTest {
     }
 
     @Test
+    fun aNotificationCanOpenItsWaitingSessionUntilTheExactApprovalLoads() {
+        val pending = InboxTarget(
+            "blocking:home/s1::pending", "home", "s1", null, null,
+            entryId = "home/s1::pending", placeholderId = "home/s1::pending",
+        )
+        val cold = listOf(two, otherSession, message, pending)
+        // The placeholder has Open session, but no actions that could answer another request.
+        assertEquals(pending.key, resolveInboxTarget(cold, "home", "request:permit", "s1"))
+        assertNull(resolveInboxTarget(listOf(pending), "other", "request:permit", "s1"))
+        assertNull(resolveInboxTarget(listOf(pending), "home", "request:permit", "s2"))
+        assertNull(resolveInboxTarget(listOf(pending), "home", "request:permit", null))
+        assertNull(resolveInboxTarget(listOf(pending), "", "request:permit", "s1"))
+
+        val another = one.copy(key = "another", requestIds = setOf("second"), placeholderId = pending.entryId)
+        val loaded = one.copy(placeholderId = pending.entryId)
+        assertEquals(loaded.key, resolveInboxTarget(listOf(another, loaded), "home", "request:permit", "s1"))
+        assertNull(resolveInboxTarget(listOf(another), "home", "request:permit", "s1"))
+    }
+
+    @Test
     fun aTaskLinkPrefersTheWorkflowReviewOverANewerStepRequest() {
         val step = one.copy(key = "step", sessionId = "step-session")
         val review = one.copy(key = "review", sessionId = null)

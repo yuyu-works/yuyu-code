@@ -163,8 +163,15 @@ internal fun resolveInboxTarget(
         }
     }
     if (matches.isEmpty()) {
-        return targets.singleOrNull {
+        val forwarded = targets.filter {
             it.forwardedWork?.matchesWorkLink(it.hostId, hostId, address, sessionId) == true
+        }
+        if (forwarded.isNotEmpty()) return forwarded.singleOrNull()?.key
+        // A reconnect can leave just the session row until its requests arrive. It offers
+        // Open session without choosing a different approval, and keeps the link pending.
+        if (!address.startsWith("request:") || hostId.isNullOrBlank() || sessionId.isNullOrBlank()) return null
+        return scoped.singleOrNull {
+            it.entryId != null && it.entryId == it.placeholderId && it.requestIds.isEmpty()
         }?.key
     }
     // A missing computer or session must not make two unrelated approvals interchangeable.
