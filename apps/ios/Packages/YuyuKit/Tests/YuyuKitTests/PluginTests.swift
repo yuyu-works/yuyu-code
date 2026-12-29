@@ -408,6 +408,45 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(legacy.contents.memoryBackend == nil)
     #expect(legacy.activeMemoryLayers == nil)
   }
+
+  @Test func countsOnlyInstalledUpdatesInUpdateAll() throws {
+    let before: InstalledYuyuPlugin = try installed().decode()
+
+    let heldAfter: InstalledYuyuPlugin = try installed(extra: [
+      "held": [
+        "version": "1.3.0", "revision": "1.3.0", "script": false,
+        "permissions": ["sessions.content"], "foundAt": 1,
+      ]
+    ]).decode()
+    let heldOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: heldAfter)
+    #expect(heldOutcome == .needsConfirmation)
+    #expect(MarketUpdateOutcome.updatedCount([heldOutcome]) == 0)
+
+    let failedAfter: InstalledYuyuPlugin = try installed(extra: ["updateError": "network timeout"]).decode()
+    let failedOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: failedAfter)
+    #expect(failedOutcome == .failed)
+    #expect(MarketUpdateOutcome.updatedCount([failedOutcome]) == 0)
+    #expect(MarketUpdateOutcome.updatedCount([.failed]) == 0)
+
+    let unchangedAfter: InstalledYuyuPlugin = try installed().decode()
+    let noUpdateOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: unchangedAfter)
+    #expect(noUpdateOutcome == .noUpdate)
+    #expect(MarketUpdateOutcome.updatedCount([noUpdateOutcome]) == 0)
+    #expect(MarketUpdateOutcome.forPluginUpdate(before: before, after: nil) == .noUpdate)
+    #expect(MarketUpdateOutcome.forSkillUpdate(beforeVersion: "1.0.0", afterVersion: "1.0.0") == .noUpdate)
+
+    var newerContents = contents.objectValue ?? [:]
+    newerContents["version"] = "1.3.0"
+    let updatedAfter: InstalledYuyuPlugin = try installed(extra: [
+      "revision": "1.3.0", "contents": .object(newerContents),
+    ]).decode()
+    let updatedOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: updatedAfter)
+    #expect(updatedOutcome == .updated)
+    #expect(MarketUpdateOutcome.updatedCount([updatedOutcome]) == 1)
+    #expect(MarketUpdateOutcome.forSkillUpdate(beforeVersion: "1.0.0", afterVersion: "1.1.0") == .updated)
+
+    #expect(MarketUpdateOutcome.updatedCount([updatedOutcome, heldOutcome]) == 1)
+  }
 }
 
 @Suite struct PluginThreadShapes {

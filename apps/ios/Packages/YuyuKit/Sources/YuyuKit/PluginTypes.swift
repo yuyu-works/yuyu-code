@@ -946,6 +946,48 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   }
 }
 
+/// Result of checking or applying a single Marketplace update.
+public enum MarketUpdateOutcome: Hashable, Sendable {
+  /// A newer version was installed.
+  case updated
+  /// An update is waiting for confirmation (such as new permissions or desktop review).
+  case needsConfirmation
+  /// Checking or installing the update failed.
+  case failed
+  /// No newer version was installed.
+  case noUpdate
+
+  /// Classifies a plugin update check by comparing the plugin before and after the check.
+  public static func forPluginUpdate(
+    before: InstalledYuyuPlugin,
+    after: InstalledYuyuPlugin?
+  ) -> MarketUpdateOutcome {
+    if after?.updateError != nil {
+      return .failed
+    }
+    if after?.held != nil {
+      return .needsConfirmation
+    }
+    if let after, after.revision != before.revision || after.contents.version != before.contents.version {
+      return .updated
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a community skill update by comparing the installed version before and after saving.
+  public static func forSkillUpdate(
+    beforeVersion: String?,
+    afterVersion: String?
+  ) -> MarketUpdateOutcome {
+    afterVersion != beforeVersion ? .updated : .noUpdate
+  }
+
+  /// Counts how many update outcomes actually installed a newer version.
+  public static func updatedCount(_ outcomes: [MarketUpdateOutcome]) -> Int {
+    outcomes.count { $0 == .updated }
+  }
+}
+
 /// An inspected package waiting for the user's answer; nothing of it is installed or has run.
 public struct PluginPlan: Hashable, Sendable, Codable {
   /// Names the held package for install or discard.

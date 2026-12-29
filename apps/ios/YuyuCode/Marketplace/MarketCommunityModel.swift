@@ -425,12 +425,16 @@ extension MarketplaceModel {
   }
 
   /// A skill from a listing at the listing's version, keeping its agents and switch.
-  func updateCommunitySkill(_ kept: MarketSkill) async {
-    guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else { return }
+  @discardableResult
+  func updateCommunitySkill(_ kept: MarketSkill) async -> MarketUpdateOutcome {
+    guard let listing = CommunityIds.listing(of: kept.id), !busy.contains("community:\(listing)") else {
+      return .noUpdate
+    }
     busy.insert("community:\(listing)")
     defer { busy.remove("community:\(listing)") }
     do {
       let skill = try await host.client.addSkill(.kettu(id: listing))
+      let result = MarketUpdateOutcome.forSkillUpdate(beforeVersion: kept.version, afterVersion: skill.version)
       try await editSkillsByID(
         put: { skills in
           guard let current = skills.first(where: { $0.id == kept.id }) else { return [] }
@@ -440,10 +444,16 @@ extension MarketplaceModel {
           return [updated]
         }, remove: skill.id == kept.id ? [] : [kept.id])
       await loadCommunityInstalled(refresh: true)
-      show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
+      if result == .updated {
+        show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
+      } else {
+        show(String(localized: "\(MarketText.title(skill.name)) is up to date."))
+      }
+      return result
     } catch {
       show(
         String(localized: "Couldn't update \(MarketText.title(kept.name)): \(error.localizedDescription)"), ok: false)
+      return .failed
     }
   }
 

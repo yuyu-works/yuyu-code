@@ -623,18 +623,16 @@ final class MarketplaceModel {
     busy.insert("update-all")
     defer { busy.remove("update-all") }
 
-    var updatedCount = 0
+    var outcomes: [MarketUpdateOutcome] = []
     for plugin in kettuPlugins.installed {
       guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
         communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
       else { continue }
-      await checkPluginUpdate(plugin)
-      updatedCount += 1
+      outcomes.append(await checkPluginUpdate(plugin))
     }
     for skill in kept?.skills ?? [] {
       if update(forKept: skill.id, version: skill.version) != nil {
-        await updateCommunitySkill(skill)
-        updatedCount += 1
+        outcomes.append(await updateCommunitySkill(skill))
       } else if skillUpdates[skill.id]?.hasUpdate == true {
         if let reloaded = try? await host.client.reloadSkill(skill.id) {
           do {
@@ -642,8 +640,10 @@ final class MarketplaceModel {
               guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
               return [reloaded]
             }
-            updatedCount += 1
-          } catch { continue }
+            outcomes.append(.updated)
+          } catch {
+            outcomes.append(.failed)
+          }
         }
       }
     }
@@ -652,7 +652,9 @@ final class MarketplaceModel {
         communityInstalled?.standings[listingId]?.update(from: version) != nil
       {
         if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
-          updatedCount += 1
+          outcomes.append(.updated)
+        } else {
+          outcomes.append(.failed)
         }
       }
     }
@@ -665,12 +667,15 @@ final class MarketplaceModel {
           listingId: market.listingId, on: host, update: true, use: wasActive),
           response.status == "installed"
         {
-          updatedCount += 1
+          outcomes.append(.updated)
+        } else {
+          outcomes.append(.failed)
         }
       }
     }
     await checkSkillUpdates()
     await loadCommunityInstalled(refresh: true)
+    let updatedCount = MarketUpdateOutcome.updatedCount(outcomes)
     if updatedCount > 0 {
       show(String(counted: "Updated ^[\(updatedCount) item](inflect: true)."))
     }
