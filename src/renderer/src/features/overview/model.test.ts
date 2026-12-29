@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { buildRunningNowTasks } from '@shared/home-inbox'
-import type { PendingPermission, ProjectMcpEntry, ToolEntry } from '@shared/thread'
+import type { PendingPermission, ProjectMcpEntry, ThreadEntry, ToolEntry } from '@shared/thread'
 import type { TaskStepSummary, TaskSummary } from '@shared/workflow'
 import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
 import {
@@ -1014,5 +1014,217 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
     )
     expect(mcpExecute?.title).not.toMatch(/kettu/i)
     expect(mcpExecute?.batchEligible).toBe(false)
+  })
+
+  it('keeps waiting detection for every card kind and narrows ssh_exec phases', () => {
+    const perm: PendingPermission = {
+      requestId: 'req-1',
+      options: [
+        { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    const pairs: [string, ThreadEntry, ThreadEntry][] = [
+      [
+        'tool',
+        { kind: 'tool', id: 'w', permission: perm } as ThreadEntry,
+        { kind: 'tool', id: 's', permission: null } as ThreadEntry,
+      ],
+      [
+        'bot_work_request',
+        { kind: 'bot_work_request', id: 'w', permission: perm } as ThreadEntry,
+        { kind: 'bot_work_request', id: 's', permission: null } as ThreadEntry,
+      ],
+      [
+        'browser_origin',
+        { kind: 'browser_origin', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'browser_origin', id: 's', decision: 'allow' } as ThreadEntry,
+      ],
+      [
+        'device_access',
+        { kind: 'device_access', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'device_access', id: 's', decision: 'session' } as ThreadEntry,
+      ],
+      [
+        'surface_access',
+        { kind: 'surface_access', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'surface_access', id: 's', decision: 'session' } as ThreadEntry,
+      ],
+      [
+        'computer_app',
+        { kind: 'computer_app', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'computer_app', id: 's', decision: 'session' } as ThreadEntry,
+      ],
+      [
+        'project_hooks',
+        { kind: 'project_hooks', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'project_hooks', id: 's', decision: 'allow' } as ThreadEntry,
+      ],
+      [
+        'project_mcp',
+        { kind: 'project_mcp', id: 'w', decision: null } as ThreadEntry,
+        { kind: 'project_mcp', id: 's', decision: null, notice: true } as ThreadEntry,
+      ],
+      [
+        'computer_setup',
+        { kind: 'computer_setup', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'computer_setup', id: 's', outcome: 'ready' } as ThreadEntry,
+      ],
+      [
+        'control_ask',
+        { kind: 'control_ask', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'control_ask', id: 's', outcome: 'done' } as ThreadEntry,
+      ],
+      [
+        'problem_report',
+        { kind: 'problem_report', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'problem_report', id: 's', outcome: 'sent' } as ThreadEntry,
+      ],
+      [
+        'market_publish',
+        { kind: 'market_publish', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'market_publish', id: 's', outcome: 'published' } as ThreadEntry,
+      ],
+      [
+        'settings_change',
+        { kind: 'settings_change', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'settings_change', id: 's', outcome: 'changed' } as ThreadEntry,
+      ],
+      [
+        'routine_change',
+        { kind: 'routine_change', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'routine_change', id: 's', outcome: 'changed' } as ThreadEntry,
+      ],
+      [
+        'mcp_change',
+        { kind: 'mcp_change', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'mcp_change', id: 's', outcome: 'changed' } as ThreadEntry,
+      ],
+      [
+        'extension_change',
+        { kind: 'extension_change', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'extension_change', id: 's', outcome: 'changed' } as ThreadEntry,
+      ],
+      [
+        'bot_change',
+        { kind: 'bot_change', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'bot_change', id: 's', outcome: 'changed' } as ThreadEntry,
+      ],
+      [
+        'bot_target_access',
+        { kind: 'bot_target_access', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'bot_target_access', id: 's', outcome: 'granted' } as ThreadEntry,
+      ],
+      [
+        'bot_ssh_access',
+        { kind: 'bot_ssh_access', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'bot_ssh_access', id: 's', outcome: 'granted' } as ThreadEntry,
+      ],
+      [
+        'ssh_access',
+        { kind: 'ssh_access', id: 'w', outcome: null } as ThreadEntry,
+        { kind: 'ssh_access', id: 's', outcome: 'granted' } as ThreadEntry,
+      ],
+      [
+        'memory',
+        { kind: 'memory', id: 'w', status: 'proposed' } as ThreadEntry,
+        { kind: 'memory', id: 's', status: 'written' } as ThreadEntry,
+      ],
+      [
+        'bot_channel_reply',
+        { kind: 'bot_channel_reply', id: 'w', state: 'waiting' } as ThreadEntry,
+        { kind: 'bot_channel_reply', id: 's', state: 'sent' } as ThreadEntry,
+      ],
+      [
+        'genui',
+        { kind: 'genui', id: 'w', status: 'waiting' } as ThreadEntry,
+        { kind: 'genui', id: 's', status: 'submitted' } as ThreadEntry,
+      ],
+      [
+        'decision',
+        { kind: 'decision', id: 'w', status: 'waiting' } as ThreadEntry,
+        { kind: 'decision', id: 's', status: 'answered' } as ThreadEntry,
+      ],
+      [
+        'file_access',
+        { kind: 'file_access', id: 'w', source: 'tool', outcome: null } as ThreadEntry,
+        { kind: 'file_access', id: 's', source: 'fallback', outcome: null } as ThreadEntry,
+      ],
+    ]
+
+    for (const [label, waitingEntry, settledEntry] of pairs) {
+      expect(isEntryWaiting(waitingEntry), `${label} waiting`).toBe(true)
+      expect(isEntryWaiting(settledEntry), `${label} not waiting`).toBe(false)
+    }
+
+    expect(
+      isEntryWaiting({
+        kind: 'file_access',
+        id: 'fa-done',
+        source: 'tool',
+        outcome: 'granted',
+      } as ThreadEntry),
+    ).toBe(false)
+    expect(
+      isEntryWaiting({ kind: 'project_mcp', id: 'pmcp-dec', decision: 'skip' } as ThreadEntry),
+    ).toBe(false)
+
+    // ssh_exec waits only in pending_exec and pending_rollout with a null outcome.
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e1',
+        phase: 'pending_exec',
+        outcome: null,
+      } as ThreadEntry),
+    ).toBe(true)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e2',
+        phase: 'pending_rollout',
+        outcome: null,
+      } as ThreadEntry),
+    ).toBe(true)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e3',
+        phase: 'canary_running',
+        outcome: null,
+      } as ThreadEntry),
+    ).toBe(false)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e4',
+        phase: 'rolling',
+        outcome: null,
+      } as ThreadEntry),
+    ).toBe(false)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e5',
+        phase: 'settled',
+        outcome: null,
+      } as ThreadEntry),
+    ).toBe(false)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e6',
+        phase: 'pending_exec',
+        outcome: { kind: 'denied' },
+      } as ThreadEntry),
+    ).toBe(false)
+    expect(
+      isEntryWaiting({
+        kind: 'ssh_exec',
+        id: 'e7',
+        phase: 'pending_rollout',
+        outcome: { kind: 'cancelled', nodes: [], durationMs: 10 },
+      } as ThreadEntry),
+    ).toBe(false)
   })
 })

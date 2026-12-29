@@ -3032,6 +3032,14 @@ export interface SshExecEntry {
   after: string | null
 }
 
+/** Whether a managed SSH execution card is waiting for user approval. */
+export function isSshExecWaiting(entry: Pick<SshExecEntry, 'outcome' | 'phase'>): boolean {
+  return (
+    entry.outcome === null &&
+    (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')
+  )
+}
+
 /** Card 4: Hard security refusal when a remote host key changed or is not yet verified. */
 export interface SshAlertEntry {
   kind: 'ssh_alert'

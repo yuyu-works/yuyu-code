@@ -14,6 +14,7 @@ import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/
 import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
+  isSshExecWaiting,
   ONE_LINE_CELLS,
   previewsCommand,
   type AgentId,
@@ -151,8 +152,9 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     case 'bot_target_access':
     case 'bot_ssh_access':
     case 'ssh_access':
-    case 'ssh_exec':
       return entry.outcome === null
+    case 'ssh_exec':
+      return isSshExecWaiting(entry)
     case 'memory':
       return entry.status === 'proposed'
     case 'bot_channel_reply':
