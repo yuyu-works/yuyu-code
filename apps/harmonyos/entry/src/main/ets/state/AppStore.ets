@@ -15485,7 +15485,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /**
    * Ends the terminals open in a folder and those of the sessions working in it, sub-sessions
-   * included, as the desktop does before it removes the folder.
+   * included, after the computer confirms removal of the whole worktree.
    */
   async endWorktreeTerminals(hostId: string, path: string, sessionIds: string[]): Promise<void> {
     if (path.length === 0 || this.hostById(hostId)?.terminalAllowed !== true) return;

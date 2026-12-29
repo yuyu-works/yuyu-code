@@ -7,9 +7,14 @@ import {
   hasLooseWorktreeCommits,
   looseWorktreeEntries,
   onBranchUnpushedCommits,
+  parseWorktreeInspection,
+  WORKTREE_SAVED_DAYS,
+  WORKTREE_SAVED_REFS,
+  WorktreeRemoval,
   worktreeCommitFate,
   worktreeRemoveChoice,
 } from '@yuyu/kit';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { buildGitSwitchBranchParams } from '../main/ets/state/GitFilesProtocol.ts';
 import {
@@ -23,6 +28,57 @@ import {
 } from '../main/ets/yuyu/YuyuWorktreeText.ts';
 
 const respond = (wire, req, result) => wire.receive({ type: 'response', id: req.id, result });
+
+for (const kind of ['session', 'task']) {
+  test(`${kind} terminals close only after the whole worktree has been removed`, async () => {
+    const { sessionWorktreeQuestion, taskWorktreeQuestion } = load('state/WorktreeQuestions.ets', {
+      ...load('theme/WorktreeStrings.ets', { WORKTREE_SAVED_DAYS, WORKTREE_SAVED_REFS }),
+      WorktreeRemoval, worktreeRemoveChoice,
+    });
+    const tree = { path: '/wt', branch: 'fix', base: 'main', lane: 'lane' };
+    const outcomes = kind === 'session' ? ['removed', 'gone', 'partial', 'noSummary'] : ['removed', 'partial'];
+    for (const outcome of outcomes) {
+      const events = [];
+      const inspect = async () => parseWorktreeInspection({
+        exists: true, branchExists: true, merged: outcome === 'gone', others: ['other'],
+      });
+      let changed = true;
+      const remove = async () => {
+        if (changed) throw Object.assign(new Error('Changed'), { code: 'conflict' });
+        events.push('answered');
+        if (outcome === 'noSummary') return null;
+        const partial = outcome === 'partial';
+        if (kind === 'task') {
+          const wire = new LiveSessions('h', 'Mac');
+          const request = wire.removeTaskWorktree('t', tree.lane, await inspect());
+          // Older computers omit kept when the whole tree was removed.
+          const result = { task: { id: 't', title: 'Fix', status: 'done', keptWorktrees: [] } };
+          if (partial) result.kept = [{ repo: '/p', path: '/wt/app', why: 'failed' }];
+          return respond(wire, request, result).taskWorktreeRemoved;
+        }
+        const kept = partial ? [{ repo: '/p', path: '/wt/app', reason: 'busy' }] : [];
+        return { worktree: { ...tree, state: partial ? 'ready' : outcome, kept } };
+      };
+      const store = {
+        inspectWorktree: inspect, inspectTaskWorktree: inspect, removeWorktree: remove, removeTaskWorktree: remove,
+        endWorktreeTerminals: async (...args) => events.push(args),
+      };
+      const { removal } = kind === 'session'
+        ? sessionWorktreeQuestion(store, 'h/s', { hostId: 'h', title: 'Fix', worktree: tree }, 'en')
+        : taskWorktreeQuestion(store, 'h', 't', tree, 'main', 'en');
+      await removal.read();
+      await removal.answer();
+      assert.equal(removal.changed, true);
+      assert.deepEqual(events, []);
+      changed = false;
+      await removal.answer();
+      if (outcome !== 'noSummary') assert.equal(removal.removed.kept.length, outcome === 'partial' ? 1 : 0);
+      const sessions = kind === 'session' ? ['h/other', 'h/s'] : [];
+      const complete = outcome === 'removed' || outcome === 'gone';
+      assert.deepEqual(events, complete ? ['answered', ['h', '/wt', sessions]] : ['answered']);
+    }
+  });
+}
 
 test('LiveSessions decodes single-repo loose commits and renders desktop English and Chinese copy', () => {
   const wire = new LiveSessions();
