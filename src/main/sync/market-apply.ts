@@ -24,6 +24,10 @@ export interface PendingSkillRefUpsert {
 
 export type MarketConflict = 'update' | 'remove' | 'name_conflict'
 
+function sameExceptProjects(a: MarketSkill | MarketServer, b: MarketSkill | MarketServer): boolean {
+  return isDeepStrictEqual({ ...a, projects: undefined }, { ...b, projects: undefined })
+}
+
 /** Replay only the entries sync changed over edits made while files were being written. */
 export function mergeMarketChanges<T extends MarketSkill | MarketServer>(
   before: readonly T[],
@@ -38,7 +42,8 @@ export function mergeMarketChanges<T extends MarketSkill | MarketServer>(
   const merged = latest.filter((item) => {
     const previous = original.get(item.id)
     if (!previous || pending.has(item.id)) return true
-    if (isDeepStrictEqual(previous, item)) return false
+    // Settings keeps the latest local project choice as part of the removal.
+    if (sameExceptProjects(previous, item)) return false
     defer(item, 'remove')
     return true
   })
@@ -49,11 +54,7 @@ export function mergeMarketChanges<T extends MarketSkill | MarketServer>(
     const kept = current.get(entry.id)
     let updated = entry
     if (!isDeepStrictEqual(previous, kept)) {
-      if (
-        !previous ||
-        !kept ||
-        !isDeepStrictEqual({ ...previous, projects: undefined }, { ...kept, projects: undefined })
-      ) {
+      if (!previous || !kept || !sameExceptProjects(previous, kept)) {
         defer(entry, 'update')
         continue
       }

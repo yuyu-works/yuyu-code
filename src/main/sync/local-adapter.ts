@@ -2233,6 +2233,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           customSkillDeleteIds.splice(index, 1)
         }
       }
+      if (mcpServersMutated || skillRefsMutated) await this.deps.settings.waitForMcpProjects()
       const before = current.marketplace
       const latest = this.deps.settings.get().marketplace
       const patch: NonNullable<SettingsPatch['marketplace']> = {}

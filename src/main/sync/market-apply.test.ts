@@ -147,3 +147,79 @@ it('restores the projects of a deleted custom skill without exporting the paths'
   )
   expect(settings.get().marketplace.skills).toEqual([{ ...entry, origin: join(dir, 'restored') }])
 })
+
+it('bounds deleted project choices and excludes them from snapshots', async () => {
+  const { dir, settings, adapter } = await device()
+  const folder = join(dir, 'private-project')
+  const projects = { mode: 'except' as const, paths: [folder] }
+  const skills = Array.from({ length: 201 }, (_, i) => ({
+    ...skill,
+    id: `github:owner/repo/skill-${i}`,
+    name: `skill-${i}`,
+  }))
+  settings.update({ marketplace: { skills: skills.map((item) => ({ ...item, projects })) } })
+  settings.update({ marketplace: { skills: [] } }, { synced: true })
+  await settings.flush()
+  const input = await adapter.readLocalInput()
+  for (const value of [settings.get(), exportPortableWorkspace(input), localOriginals(input)]) {
+    expect(JSON.stringify(value)).not.toContain(JSON.stringify(folder))
+  }
+  const reopened = await SettingsStore.load(dir)
+  const moved = join(dir, 'new-location')
+  reopened.followMoves(
+    [{ id: '1', from: folder, to: moved, at: 1 }],
+    process.platform as 'darwin' | 'win32' | 'linux',
+  )
+  // A later unrestricted removal must not displace another restriction.
+  reopened.update({ marketplace: { skills: [skill] } })
+  reopened.update({ marketplace: { skills: [] } }, { synced: true })
+  await reopened.flush()
+  const again = await SettingsStore.load(dir)
+  const restored = again.update({ marketplace: { skills } }, { synced: true }).marketplace.skills
+  expect(restored[0]?.projects).toBeUndefined()
+  expect(restored.slice(1).map((s) => s.projects)).toEqual(
+    Array.from({ length: 200 }, () => ({ mode: 'except', paths: [moved] })),
+  )
+  await again.flush()
+})
+
+it('prefers an explicit choice of all projects to an older local snapshot', async () => {
+  const { dir, settings, adapter } = await device()
+  const projects = { mode: 'only' as const, paths: [join(dir, 'first')] }
+  settings.update({ marketplace: { skills: [{ ...skill, projects }] } })
+  const previous = await adapter.readLocalInput()
+  const originals = localOriginals(previous)
+  const itemId = `ref:${skill.id}`
+  const value = exportPortableWorkspace(previous).skills[itemId]
+  settings.update({ marketplace: { skillsEdit: { put: [skill] } } })
+  await adapter.applyRemoteChanges({
+    settings: {},
+    upserts: [],
+    deletes: [{ domain: 'skills', itemId }],
+  })
+  await adapter.applyRemoteChanges(
+    { settings: {}, upserts: [{ domain: 'skills', itemId, value, replaces: true }], deletes: [] },
+    { originals },
+  )
+  expect((await SettingsStore.load(dir)).get().marketplace.skills).toEqual([skill])
+})
+
+it('keeps a local choice saved by another settings writer before the deletion lands', async () => {
+  const { dir, settings, adapter } = await device()
+  const projects = { mode: 'only' as const, paths: [join(dir, 'latest')] }
+  settings.update({ marketplace: { skills: [skill] } })
+  await settings.flush()
+  await SettingsStore.updateOnDisk(dir, {
+    marketplace: { skillsEdit: { put: [{ ...skill, projects }] } },
+  })
+  await adapter.applyRemoteChanges({
+    settings: {},
+    upserts: [],
+    deletes: [{ domain: 'skills', itemId: `ref:${skill.id}` }],
+  })
+  const reopened = await SettingsStore.load(dir)
+  expect(reopened.get().marketplace.skills).toEqual([])
+  reopened.update({ marketplace: { skills: [skill] } }, { synced: true })
+  expect(reopened.get().marketplace.skills[0]?.projects).toEqual(projects)
+  await reopened.flush()
+})

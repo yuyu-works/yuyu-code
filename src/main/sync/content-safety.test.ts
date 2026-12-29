@@ -4,9 +4,14 @@
 import { chmod, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { carriesTool } from '@shared/bot-tools'
+import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
+import { SyncBackupStore } from './merge'
+import { exportPortableWorkspace } from './provider'
 import { device, manager, pair, removeDevices, service } from './test-devices'
 
 afterEach(removeDevices)
@@ -15,6 +20,16 @@ const TOO_LARGE = 'x'.repeat(128 * 1024 + 1)
 const FROM_A = 'manual:11111111-1111-4111-8111-111111111111'
 const FROM_B = 'manual:22222222-2222-4222-8222-222222222222'
 const DAY = 24 * 60 * 60 * 1000
+const skill: MarketSkill = {
+  id: 'kettu:abcdefgh23',
+  name: 'notes',
+  description: 'Notes',
+  source: 'kettu',
+  origin: '@kettu/notes',
+  version: '1.0.0',
+  agents: 'all',
+  on: true,
+}
 
 describe('content that cannot be read', () => {
   it('keeps a command that grew too large on both sides, and syncs it once it shrinks', async () => {
@@ -380,16 +395,6 @@ describe('content that differs', () => {
     const domains = { enabledDomains: ['skills'] as const }
     const syncA = manager(a, gateway, 'dev-a', domains)
     const syncB = manager(b, gateway, 'dev-b', domains)
-    const skill = {
-      id: 'kettu:abcdefgh23',
-      name: 'notes',
-      description: 'Notes',
-      source: 'kettu',
-      origin: '@kettu/notes',
-      version: '1.0.0',
-      agents: 'all',
-      on: true,
-    }
     a.settings.update({ marketplace: { skills: [skill] } })
     await syncA.sync()
     await syncB.sync()
@@ -473,6 +478,99 @@ describe('content that differs', () => {
 })
 
 describe('deletions', () => {
+  it.each(['before deletion', 'during backup'])(
+    'keeps local project choices when another computer deletes and restores a skill and HTTP MCP server (%s)',
+    async (when) => {
+      const gateway = new FakeSyncGateway()
+      const { a, b } = await pair(gateway)
+      const options = { enabledDomains: ['skills', 'mcp'] as const, requireExecutableGate: true }
+      const syncA = manager(a, gateway, 'dev-a', options)
+      const syncB = manager(b, gateway, 'dev-b', options)
+      const server: MarketServer = {
+        id: FROM_A,
+        name: 'docs',
+        title: 'Docs',
+        source: 'manual',
+        version: null,
+        spec: {
+          type: 'http',
+          transport: 'streamable-http',
+          url: 'https://docs.example.com/mcp',
+          headers: [],
+        },
+        agents: 'all',
+        on: true,
+      }
+      // Both paths have the same portable MCP target. Only the local choice changes.
+      const paths = { p: join(b.dir, 'p', 'repo'), q: join(b.dir, 'q', 'repo') }
+      const only = (key: 'p' | 'q') => ({ mode: 'only' as const, paths: [paths[key]] })
+      const choose = async (key: 'p' | 'q') => {
+        const projects = only(key)
+        b.settings.update({ marketplace: { skillsEdit: { put: [{ ...skill, projects }] } } })
+        const installed = b.settings.get().marketplace.mcp[0]!
+        await b.settings.saveMcpProjects(
+          { marketplace: { mcpProjects: mcpProjectsEdit(installed, projects) } },
+          (apply) => apply(),
+        )
+      }
+      const changeDuringBackup = async () => {
+        const { createBackup } = SyncBackupStore.prototype
+        const backup = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+        backup.mockImplementationOnce(async function (this: SyncBackupStore, params) {
+          const snapshot = await createBackup.call(this, params)
+          await choose('q')
+          return snapshot
+        })
+        try {
+          const result = await syncB.sync()
+          expect(backup).toHaveBeenCalledOnce()
+          expect(result.backupCreated).toMatchObject({ hasDeletions: true })
+          return result
+        } finally {
+          backup.mockRestore()
+        }
+      }
+      const round = async (scope: 'all' | 'p' | 'q' | 'removed') => {
+        expect(await syncA.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+        const change = scope === 'removed' && when === 'during backup'
+        const result = change ? await changeDuringBackup() : await syncB.sync()
+        expect(result).toMatchObject({ status: 'ok', conflicts: [] })
+        await b.settings.flush()
+        const { skills, mcp } = (await SettingsStore.load(b.dir)).get().marketplace
+        const portable = JSON.stringify(exportPortableWorkspace(await b.adapter.readLocalInput()))
+        for (const path of Object.values(paths)) {
+          expect(portable).not.toContain(JSON.stringify(path))
+        }
+        if (scope === 'removed') {
+          expect(skills).toEqual([])
+          expect(mcp).toEqual([])
+          return
+        }
+        expect(skills.map((item) => item.id)).toEqual([skill.id])
+        expect(mcp.map((item) => item.id)).toEqual([server.id])
+        const expected = scope === 'all' ? undefined : only(scope)
+        expect([skills[0]!.projects, mcp[0]!.projects]).toEqual([expected, expected])
+        for (const [key, project] of Object.entries(paths)) {
+          const allowed = scope === 'all' || scope === key
+          expect(carriesTool('skill', skills[0]!, null, 'codex', project)).toBe(allowed)
+          expect(carriesTool('mcp', mcp[0]!, null, 'codex', project)).toBe(allowed)
+        }
+      }
+
+      a.settings.update({ marketplace: { skills: [skill], mcp: [server] } })
+      await round('all')
+      await choose('p')
+      await round('p')
+      await round('p')
+      a.settings.update({ marketplace: { skills: [], mcp: [] } })
+      await round('removed')
+      a.settings.update({ marketplace: { skills: [skill], mcp: [server] } })
+      const latest = when === 'during backup' ? 'q' : 'p'
+      await round(latest)
+      await round(latest)
+    },
+  )
+
   it('follows a deletion of 100 days ago, and asks when the item was edited', async () => {
     const gateway = new FakeSyncGateway()
     const { a, b, syncA, syncB } = await pair(gateway)

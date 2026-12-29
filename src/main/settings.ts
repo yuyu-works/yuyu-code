@@ -25,9 +25,17 @@ import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/
 import { isRetiredHarness } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { movePath } from '../agent-host/project-move/rule'
 import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
 import { withFileLock } from './atomic-write'
+import {
+  mergeRemovedProjects,
+  readRemovedProjects,
+  updateRemovedProjects,
+  withRemovedProjects,
+  type RemovedProjects,
+} from './removed-market-projects'
 import {
   JsonFileWriter,
   quarantineFile,
@@ -509,6 +517,8 @@ export class SettingsStore {
   private saveRevision = 0
   private diskFingerprint: SettingsDiskFingerprint
   private diskSnapshot: SettingsFile
+  private removedProjects: RemovedProjects = new Map()
+  private diskRemovedProjects = this.removedProjects
   private mergedWrite?: { savedAt: number; choices: Record<string, unknown> }
 
   /**
@@ -807,6 +817,8 @@ export class SettingsStore {
       loaded.problems.length > 0 ? MISSING_DISK_FINGERPRINT : read.fingerprint,
       preMigrationSnapshot,
     )
+    store.removedProjects = readRemovedProjects(raw)
+    store.diskRemovedProjects = store.removedProjects
     store.remoteDesktopNotice = remoteDesktopNotice
     if (
       loaded.problems.length > 0 ||
@@ -1039,6 +1051,8 @@ export class SettingsStore {
         this.unset = read.unset
         this.diskFingerprint = read.diskFingerprint
         this.diskSnapshot = read.diskSnapshot
+        this.removedProjects = read.removedProjects
+        this.diskRemovedProjects = read.diskRemovedProjects
         this.writer = read.writer ? this.createWriter(this.locked) : null
         this.listenWriter = read.listenWriter
         this.savedListen = read.savedListen
@@ -1103,9 +1117,27 @@ export class SettingsStore {
     // Choosing the default is a choice too, though nothing changes by it.
     const chosen = [...this.unset].filter((key) => valueAt(checked, key) !== undefined)
     for (const key of chosen) this.unset.delete(key)
+    if (checked.marketplace) {
+      this.removedProjects = updateRemovedProjects(
+        this.removedProjects,
+        before.marketplace,
+        merged.marketplace,
+        options.synced === true,
+      )
+    }
     const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
+  }
+
+  /** Scope changes publish after their disk write. Let an in-flight choice reach the live list. */
+  async waitForMcpProjects(): Promise<void> {
+    for (;;) {
+      const pending = this.projectWrites
+      await pending
+      if (pending === this.projectWrites) break
+    }
+    if (this.cannotSaveReason) throw new SettingsError(this.cannotSaveReason)
   }
 
   /** Serialize scope edits only. Other settings still take effect immediately. */
@@ -1271,6 +1303,16 @@ export class SettingsStore {
     const followed = this.current.projectMoves ?? []
     const fresh = newMoves(moves, followed)
     if (fresh.length === 0) return
+    const removed = new Map(this.removedProjects)
+    for (const [key, scope] of removed) {
+      if (!scope) continue
+      let paths = scope.paths
+      for (const move of fresh) {
+        paths = paths.map((path) => movePath(path, { ...move, platform }) ?? path)
+      }
+      removed.set(key, { ...scope, paths: [...new Set(paths)] })
+    }
+    this.removedProjects = removed
     const next: SettingsFile = {
       ...this.current,
       projectMoves: [...followed, ...fresh.map(({ id }) => id)],
@@ -1334,6 +1376,8 @@ export class SettingsStore {
       const previous = this.current
       this.diskFingerprint = read.kind === 'ok' ? read.fingerprint : MISSING_DISK_FINGERPRINT
       this.diskSnapshot = structuredClone(external)
+      this.removedProjects = readRemovedProjects(read.kind === 'ok' ? read.value : null)
+      this.diskRemovedProjects = this.removedProjects
       this.unset = unsetIn(read.kind === 'ok' && isRecord(read.value) ? read.value : {}, external)
       this.current = external
       this.saveListen()
@@ -1347,11 +1391,13 @@ export class SettingsStore {
   private async writeSettingsFile(filePath: string, serializedLocal: string): Promise<void> {
     const rawLocal = JSON.parse(serializedLocal) as Record<string, unknown>
     const local = parseSettingsFile(rawLocal).settings
+    const localRemoved = readRemovedProjects(rawLocal)
     const read = await readSettingsDiskState(filePath)
     const writeLocal = async (): Promise<void> => {
       await writeFileAtomic(filePath, serializedLocal, 0o600)
       this.diskFingerprint = await recordSettingsWrite(filePath, serializedLocal)
       this.diskSnapshot = local
+      this.diskRemovedProjects = localRemoved
     }
     if (this.readOnlyFile) throw nonRetryableSettingsError(this.cannotSaveReason!)
     if (read.kind === 'missing' || isDiskUnchanged(read, this.diskFingerprint)) return writeLocal()
@@ -1386,11 +1432,20 @@ export class SettingsStore {
         else unset.delete(key)
       }
     }
-    const file = stamped(filePath, without(merged, unset))
+    const removed = mergeRemovedProjects(
+      this.diskRemovedProjects,
+      localRemoved,
+      readRemovedProjects(rawDisk),
+      this.diskSnapshot.marketplace,
+      external.marketplace,
+      merged.marketplace,
+    )
+    const file = stamped(filePath, withRemovedProjects(without(merged, unset), removed))
     const payload = JSON.stringify(file, null, 2) + '\n'
     await writeFileAtomic(filePath, payload, 0o600)
     this.diskFingerprint = await recordSettingsWrite(filePath, payload)
     this.diskSnapshot = merged
+    this.diskRemovedProjects = removed
     this.mergedWrite = { savedAt: stampOf(file), choices: this.syncChoices(merged, unset) }
 
     const previous = this.current
@@ -1399,6 +1454,14 @@ export class SettingsStore {
       if (!isDeepStrictEqual(valueAt(merged, key), valueAt(combined, key))) unset.delete(key)
     }
     this.unset = unset
+    this.removedProjects = mergeRemovedProjects(
+      localRemoved,
+      this.removedProjects,
+      removed,
+      local.marketplace,
+      merged.marketplace,
+      combined.marketplace,
+    )
     this.current = combined
     this.saveListen()
     if (!isDeepStrictEqual(combined, merged)) this.save()
@@ -1441,7 +1504,8 @@ export class SettingsStore {
 
   private save(snapshot = this.current): void {
     this.saveRevision++
-    const file = stamped(this.path, without(snapshot, this.unset))
+    const raw = withRemovedProjects(without(snapshot, this.unset), this.removedProjects)
+    const file = stamped(this.path, raw)
     const choices = this.syncChoices()
     const recovering = this.recovery !== undefined
     this.writer?.schedule(file, () => {
