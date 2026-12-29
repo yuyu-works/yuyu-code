@@ -166,6 +166,24 @@ test('opening statistics for one agent starts on its dashboard without changing 
   assert.equal(store.selectedHostId, 'unchanged');
 });
 
+test('DevEco token and credit cards show the login label and open the exact local agent', async () => {
+  const usage = await reading([a]);
+  for (const credits of [false, true]) {
+    const data = input([a], usage, 'ready');
+    data.limitHosts = [{ id: a.id, name: a.name, connected: true, agents: [{
+      id: 'deveco~work', name: 'DevEco Code', account: { kind: 'external', label: 'HUAWEI ID' },
+      limits: credits ? [] : [plan], balances: credits ? [{ label: 'Balance', amount: 80, currency: 'credits' }] : [],
+    }] }];
+    data.limits = limits.usageLimitsCards(data.limitHosts);
+    const opened = [];
+    const page = open(usagePage(), { store: storeFor([a], usage), input: data, initialHostId: a.id,
+      palette: {}, onOpenCard: card => opened.push([card.hostId, card.agentId, card.plan, card.tier]) });
+    assert.match(textOn(page), /HUAWEI ID/);
+    press(page, 'HUAWEI ID');
+    assert.deepEqual(opened, [['a', 'deveco~work', null, null]]);
+  }
+});
+
 test('only confirmed empty quota opens agents on the filtered online computer', async () => {
   const data = input([a, b], await reading([b]));
   data.limitHosts = [a, b].map(h => ({ ...h, connected: true, agents: [] }));
