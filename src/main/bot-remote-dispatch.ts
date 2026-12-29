@@ -1597,7 +1597,6 @@ export async function handleBotRemoteCall(params: {
       const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
     }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     if (call.kind === 'list_remote_bots') {
       const listed = await listRemoteHostBots({
         hosts,
@@ -1608,25 +1607,21 @@ export async function handleBotRemoteCall(params: {
         ensureHostOnline,
       })
       return { ok: true, data: listed }
-=======
+    }
     if (
       call.kind === 'has_bot' &&
       call.moveId !== undefined &&
       isUnpairedHost(params.knownHosts, call.hostId)
     ) {
       return { ok: true, data: { unpaired: true } }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
       const mayWake =
         call.kind !== 'session_state' &&
         call.kind !== 'find_request_session' &&
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         call.kind !== 'read_remote_handoff' &&
-=======
         !(call.kind === 'stop_session' && call.guard === 'checked') &&
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
       let woke = false
       if (mayWake && known && !known.removed && ensureHostOnline && canWaitForHostPort(known)) {
