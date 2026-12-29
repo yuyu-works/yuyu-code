@@ -680,7 +680,7 @@ describe('ACP v2 connection end-to-end', () => {
 
   it.each([
     ['auto', true, 0],
-    ['yolo', true, 1],
+    ['yolo', true, 0],
     ['auto', false, 1],
   ] as const)('checks Kimi %s with owner-direct %s', async (mode, direct, requests) => {
     const createAgent = await loadFakeV2Agent()

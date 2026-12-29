@@ -284,7 +284,7 @@ describe('model-mentions', () => {
     expect(authoritative.allowedModes).toEqual([readOnly])
     expect(authoritative.inheritedMode).toEqual(readOnly)
 
-    // Kimi Code: filter out Kimi's Full access `auto` below rank 4 while keeping `yolo`.
+    // Kimi Code: show the same native choices the host can start.
     const kimiConfig: ConfigOption[] = [
       {
         id: 'mode',
@@ -306,7 +306,25 @@ describe('model-mentions', () => {
       parentAgentId: 'claude-code',
       parentConfig,
     })
-    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo'])
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan'])
+
+    for (const [parentAgentId, value] of [
+      ['claude-code', 'auto'],
+      ['kimi', 'plan'],
+      ['kimi', 'default'],
+    ] as const) {
+      const parent = parentAgentId === 'kimi' ? kimiConfig : parentConfig
+      const choices = resolveTargetAgentModes({
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+        parentAgentId,
+        parentConfig: [{ ...parent[0]!, value }],
+      })
+      expect(
+        choices.allowedModes.map((mode) => mode.id),
+        value,
+      ).toEqual(['default', 'plan'])
+    }
 
     const onlyFull = resolveTargetAgentModes({
       targetAgentId: 'kimi~work',

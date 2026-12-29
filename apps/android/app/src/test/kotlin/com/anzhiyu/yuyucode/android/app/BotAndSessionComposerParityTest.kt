@@ -172,11 +172,11 @@ class BotAndSessionComposerParityTest {
         val options = listOf(AgentOptions(agentId = bot.agentId, config = listOf(mode)))
         assertEquals(mode, resolveBotModeOption(bot, null, emptyList(), options))
         assertNull(buildBotChatStart(bot, bot.agentId, emptyMap(), options).start)
-        for ((value, level) in listOf("auto" to BotGrantLevel.FULL, "yolo" to BotGrantLevel.COMMANDS)) {
+        for (value in listOf("auto", "yolo")) {
             val live = mode.copy(value = ConfigValue.Text(value))
-            assertEquals(level, resolveBotWorkExecutionLevel(bot.agentId, null, listOf(live)))
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, null, listOf(live)))
             val request = BotRequest(id = "r", botId = bot.id, agentId = bot.agentId, level = BotGrantLevel.FULL)
-            assertEquals(level, resolveBotWorkExecutionLevel(bot.agentId, request, listOf(live)))
+            assertEquals(BotGrantLevel.FULL, resolveBotWorkExecutionLevel(bot.agentId, request, listOf(live)))
             assertEquals(
                 BotGrantLevel.WRITE,
                 resolveBotWorkExecutionLevel(bot.agentId, request.copy(level = BotGrantLevel.WRITE), listOf(live)),

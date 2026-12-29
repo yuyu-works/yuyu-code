@@ -60,16 +60,16 @@ function kimiModes() {
   return option;
 }
 
-test('Kimi reserves Full access for auto in the menu and the composer chip', () => {
-  const { grantLevelShort } = load('theme/BotV2Strings.ets', kit);
-  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, grantLevelShort, scaledFont: n => n });
+test('Kimi keeps host names and marks both auto and yolo as Full access', () => {
+  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
   const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work', palette: {} });
-  assert.deepEqual(menu.full().map(choice => choice.value), ['auto']);
-  assert.match(textOn(menu), /Auto.*Full access/);
+  assert.deepEqual(menu.full().map(choice => choice.value), ['auto', 'yolo']);
+  menu.option.choices[1].name = 'Native Auto';
+  assert.match(textOn(menu), /Native Auto.*YOLO/);
   assert.equal(modeIconOf('auto', 'Auto', 'kimi'), 'alert');
-  assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'shield-check');
-  assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Auto', 'kimi'), 'Bypass');
-  assert.equal(kit.shortPermissionModeLabel('yolo', 'YOLO', 'zh-CN', 'YOLO', 'kimi~work'), '自动');
+  assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'alert');
+  assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Native Auto', 'kimi'), 'Native Auto');
+  assert.equal(kit.shortPermissionModeLabel('yolo', 'YOLO', 'zh-CN', 'YOLO', 'kimi~work'), '完全权限');
   menu.botAgentId = 'zcode';
   assert.deepEqual(menu.full().map(choice => choice.value), ['yolo']);
 });
@@ -78,13 +78,21 @@ test('Kimi Bot ceilings and work badges use the agent that owns the mode', () =>
   const mode = kimiModes();
   for (const value of ['auto', 'yolo']) {
     mode.value = value;
-    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'commands'), value === 'yolo');
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'commands'), false);
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'full'), true);
     assert.equal(kit.isBotPermissionModeAllowed('zcode', value, 'commands'), value === 'auto');
-    const expected = value === 'auto' ? 'full' : 'commands';
-    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', undefined, [mode]), expected);
-    assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), expected);
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', undefined, [mode]), 'full');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), 'full');
     assert.equal(kit.resolveBotWorkExecutionLevel('kimi', { level: 'write' }, [mode]), 'write');
   }
+});
+
+test('Kimi keeps the host default for every Bot ceiling', () => {
+  const { choices } = kimiModes();
+  for (const level of ['read', 'write', 'commands', 'full']) {
+    assert.equal(kit.BotPermissionMode.defaultMode(choices, level, 'kimi~work'), undefined);
+  }
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'claude-code'), 'auto');
 });
 
 test('a capped Kimi Bot draft keeps auto until the user picks another mode', async () => {
@@ -99,7 +107,7 @@ test('a capped Kimi Bot draft keeps auto until the user picks another mode', asy
   assert.equal(page.pickedMode, 'auto');
 });
 
-test('only a change to Kimi auto prompts for Full access and each mode keeps its wire value', async () => {
+test('changes to Kimi auto and yolo prompt for Full access and keep their wire values', async () => {
   const lock = gate();
   const { store, calls } = openApp(new Map(), { securityLock: lock });
   const id = 'h1/s';
@@ -113,10 +121,12 @@ test('only a change to Kimi auto prompts for Full access and each mode keeps its
   assert.equal(lock.prompts, 1);
   assert.equal(calls.length, 0);
   await store.setConfig(id, 'mode', 'yolo');
-  assert.equal(lock.prompts, 1);
-  lock.verified = true;
-  await store.setConfig(id, 'mode', 'auto');
   assert.equal(lock.prompts, 2);
+  assert.equal(calls.length, 0);
+  lock.verified = true;
+  await store.setConfig(id, 'mode', 'yolo');
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 4);
   assert.deepEqual(calls.map(call => call.params.value), ['yolo', 'auto']);
   assert.equal(kit.picksFullAccess(kimiModes(), 'auto', 'auto', 'kimi'), false);
 });

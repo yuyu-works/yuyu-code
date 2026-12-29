@@ -1270,9 +1270,9 @@ it('strips forged read-only step approvals', () => {
   ).toEqual([{ id: 'once' }])
 })
 
-it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers', () => {
+it('keeps Kimi auto and yolo at Full access across helpers', () => {
   expect(isFullAccessMode('auto', 'kimi')).toBe(true)
-  expect(isFullAccessMode('yolo', 'kimi')).toBe(false)
+  expect(isFullAccessMode('yolo', 'kimi')).toBe(true)
   expect(isFullAccessMode('auto', 'claude-code')).toBe(false)
   expect(isFullAccessMode('yolo', 'zcode')).toBe(true)
   expect(isFullAccessMode('yolo')).toBe(true)
@@ -1283,8 +1283,8 @@ it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers
   expect(botModeAllowedByCeiling('kimi', 'auto', 'full')).toBe(true)
 
   expect(botModeAllowedByCeiling('kimi', 'yolo', 'read')).toBe(false)
-  expect(botModeAllowedByCeiling('kimi', 'yolo', 'write')).toBe(true)
-  expect(botModeAllowedByCeiling('kimi', 'yolo', 'commands')).toBe(true)
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'write')).toBe(false)
+  expect(botModeAllowedByCeiling('kimi', 'yolo', 'commands')).toBe(false)
   expect(botModeAllowedByCeiling('kimi', 'yolo', 'full')).toBe(true)
 
   const kimiPendingAuto: ConfigOption = {
@@ -1296,7 +1296,7 @@ it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers
     pending: { value: 'yolo', wait: 'turn' },
   }
   expect(effectiveModeOf('kimi', [kimiPendingAuto])?.value).toBe('auto')
-  expect(effectiveModeOf('kimi', [kimiPendingYolo])?.value).toBe('default')
+  expect(effectiveModeOf('kimi', [kimiPendingYolo])?.value).toBe('yolo')
 
   const kimiConfig = [modeSelect('default', ['default', 'plan', 'yolo', 'auto'])]
   const inherited = {
@@ -1343,5 +1343,5 @@ it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers
       targetAgentId: 'kimi',
       targetConfig: kimiConfig,
     }),
-  ).toEqual({ mode: { optionId: 'mode', value: 'yolo' }, fullAccess: false })
+  ).toEqual({ mode: null, fullAccess: false })
 })
