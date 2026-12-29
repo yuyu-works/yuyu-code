@@ -179,7 +179,7 @@ export class Sends {
     })
   }
 
-  receipt(scope: string, id: string): Readonly<SentRecord> | undefined {
+  storedReceipt(scope: string, id: string): Readonly<SentRecord> | undefined {
     this.prune()
     return this.sent.get(keyOf(scope, id))
   }

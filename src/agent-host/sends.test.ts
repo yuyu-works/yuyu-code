@@ -69,11 +69,11 @@ describe('Sends', () => {
     await before.once('s1', 'r1', async () => 'item', pending)
     await before.flush()
     const after = await open()
-    expect(after.receipt('s1', 'r1')?.pendingBatch).toEqual(pending)
+    expect(after.storedReceipt('s1', 'r1')?.pendingBatch).toEqual(pending)
     after.batchRecorded('s1', 'r1')
     await after.flush()
     const recorded = await open()
-    expect(recorded.receipt('s1', 'r1')?.pendingBatch).toBeUndefined()
+    expect(recorded.storedReceipt('s1', 'r1')?.pendingBatch).toBeUndefined()
     expect(await recorded.once('s1', 'r1', async () => 'other')).toBe('item')
   })
 
