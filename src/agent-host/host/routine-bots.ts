@@ -9,6 +9,7 @@ export function routineBots(bots: () => BotManager): RoutineBotBridge {
     resolveAgent: (botId, routine) => bots().resolveRoutineAgent(botId, routine),
     limitOf: (botId) => bots().routineLimit(botId),
     slotReleased: () => bots().concurrencyLimitChanged(),
+    hasSlot: (botId) => bots().hasRoutineSlot(botId),
     prepareRun: (botId, routine) => bots().prepareRoutineRun(botId, routine),
     recordRun: (params) => bots().recordRoutineRun(params),
     notifyRunEnded: (botId, routine, run) => bots().notifyRoutineRunEnded(botId, routine, run),

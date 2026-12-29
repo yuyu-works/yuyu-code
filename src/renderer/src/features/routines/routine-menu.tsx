@@ -40,7 +40,7 @@ export function RoutineMenuItems({
   const hasRunningView = !!(routine.activeRun?.sessionId && onViewRun)
   const hasRunningStop = !!(routine.activeRun && onStopRun)
   const hasLastRunView = !!(!routine.activeRun && routine.lastRun?.sessionId && onViewLastRun)
-  const hasRunNow = !!(!routine.activeRun && onRunNow)
+  const hasRunNow = !!((!routine.activeRun || routine.activeRun.waitingForChildren) && onRunNow)
   const actions = !!(
     onOpen ||
     hasMarkRead ||

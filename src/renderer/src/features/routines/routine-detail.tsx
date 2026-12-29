@@ -337,6 +337,7 @@ function Acts({
           <RoutineMenuItems
             routine={routine}
             onViewRun={actions.viewActive}
+            onRunNow={active?.waitingForChildren ? actions.runNow : undefined}
             onViewLastRun={routine.lastRun?.sessionId ? actions.viewLast : undefined}
             onRename={() => {
               renaming.current = true

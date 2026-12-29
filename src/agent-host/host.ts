@@ -5471,6 +5471,7 @@ export class AgentHost {
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
       routineWaitingForChildren: (id) => this.routines.waitingForChildren(id),
+      onRoutineSlotAvailable: () => this.routines.wakeReports(),
       onRoutineChildWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       notify: ({
         botId,

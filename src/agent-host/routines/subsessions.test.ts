@@ -257,6 +257,7 @@ async function createBotRoutineHarness(options?: {
     sessions: bridge,
     routineReportPolicy: (routineId: string) => routines.reportPolicyOf(routineId),
     routineWaitingForChildren: (id: string) => routines.waitingForChildren(id),
+    onRoutineSlotAvailable: () => routines.wakeReports(),
     onRoutineChildWorkSettled: (sessionId: string) => routines.settleWaitingRun(sessionId),
     emit: () => {},
     log: () => {},
@@ -492,7 +493,11 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     await vi.waitFor(async () => expect((await h.findWork(child.id)).status).toBe('running'))
     expect([...h.sessionStates.keys()].filter((id) => id.startsWith('child-'))).toHaveLength(1)
     expect(h.routines.hooks.isRunActive?.(sid)).toBe(true)
+    const wake = vi.fn()
+    expect(h.routines.hooks.canResume?.(sid, wake)).toBe(false)
     await h.finishChild(await h.findWork(child.id), 'Reviewed')
+    expect(wake).toHaveBeenCalledOnce()
+    expect(h.routines.hooks.canResume?.(sid, wake)).toBe(true)
     expect(h.deliveredReports).toHaveLength(1)
     expect(await h.bots.routineLimit(h.bot.id)).toBeNull()
     h.sessionStates.set(sid, 'running')
@@ -501,6 +506,68 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     endTurn(h, sid)
     await h.waitForRunSettled(run.id)
     expect(h.store.runs.get(run.id)?.status).toBe('succeeded')
+  })
+
+  it('runs later periods and routes a late report to its original run', async () => {
+    const h = await createBotRoutineHarness()
+    const routine = await createReview(h)
+    h.routines.start()
+    const first = await h.routines.runNow(routine.id)
+    const sid = await h.waitForRunReady(first.id)
+    h.routines.hooks.turnStarted(sid)
+    endTurn(h, sid, true)
+    await vi.waitFor(() =>
+      expect(h.views.get(routine.id)?.activeRun?.waitingForChildren).toBe(true),
+    )
+    for (const minute of [5, 10]) {
+      h.advanceClock(5 * 60_000)
+      h.routines.power('resume')
+      await vi.waitFor(() => expect(h.store.runs.size).toBe(1 + minute / 5))
+      const next = [...h.store.runs.values()].at(-1)!
+      expect(next.reason).toBeNull()
+      const nextSid = await h.waitForRunReady(next.id)
+      h.routines.hooks.turnStarted(nextSid)
+      await expect(h.routines.runNow(routine.id)).rejects.toMatchObject({ code: 'busy' })
+      endTurn(h, nextSid)
+      await h.waitForRunSettled(next.id)
+    }
+    const manual = await h.routines.runNow(routine.id)
+    const other = await h.waitForRunReady(manual.id)
+    h.routines.hooks.turnStarted(other)
+    const wake = vi.fn()
+    expect(h.routines.hooks.canResume?.(sid, wake)).toBe(false)
+    endTurn(h, other)
+    await h.waitForRunSettled(manual.id)
+    expect(wake).toHaveBeenCalledOnce()
+    expect(h.routines.hooks.canResume?.(sid, wake)).toBe(true)
+    h.sessionStates.set(sid, 'running')
+    h.routines.hooks.turnStarted(sid)
+    endTurn(h, sid)
+    await h.waitForRunSettled(first.id)
+    expect(h.store.runs.get(first.id)?.status).toBe('succeeded')
+    expect(h.store.runs.get(manual.id)?.status).toBe('succeeded')
+  })
+
+  it('starts queued routines when a parent yields and counts only executing turns', async () => {
+    const h = await createBotRoutineHarness()
+    const start = async (name: string) => h.routines.runNow((await createReview(h, name)).id)
+    const first = await h.waitForRunReady((await start('First')).id)
+    const second = await h.waitForRunReady((await start('Second')).id)
+    h.routines.hooks.turnStarted(first)
+    h.routines.hooks.turnStarted(second)
+    const queued = await start('Queued')
+    expect(queued.status).toBe('queued')
+    endTurn(h, first, true)
+    await vi.waitFor(() => expect(h.store.runs.get(queued.id)?.status).not.toBe('queued'))
+    const third = await h.waitForRunReady(queued.id)
+    h.routines.hooks.turnStarted(third)
+    const wake = vi.fn()
+    expect(h.routines.hooks.canResume?.(first, wake)).toBe(false)
+    endTurn(h, second, true)
+    expect(wake).toHaveBeenCalledOnce()
+    const fourth = await start('Fourth')
+    expect(fourth.status).toBe('starting')
+    await h.waitForRunReady(fourth.id)
   })
 
   it('keeps routine run and parent BotRequest open across Turn 1 while report:true children run, wakes via reportToFolderWork, and finishes on final summary turn', async () => {

@@ -45278,6 +45278,12 @@ export class SessionManager {
     this.refreshRelease(live)
   }
 
+  private canResumeRoutine(live: Live): boolean {
+    if (live.record.origin !== 'routine') return true
+    const wake = () => this.scheduleInterSessionDelivery(live, true)
+    return this.deps.routine?.current?.canResume?.(live.id, wake) !== false
+  }
+
   /**
    * Starts a new turn from the next pending inter-session batch when the session is idle,
    * independent of `queuePaused` or user-queued prompts. Returns true if a turn was started.
@@ -45307,6 +45313,7 @@ export class SessionManager {
     }
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0 || this.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
+    if (!this.canResumeRoutine(live)) return false
     if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
       this.startAutoCompact(live, { chosenInterSession: true })
       return true
@@ -45359,7 +45366,10 @@ export class SessionManager {
         log: (message) => this.deps.diagnostics.log('warn', message),
         current: () => !this.stopped && this.live.get(live.id) === live,
         changing: () => this.changing(live) !== null,
-        busy: () => this.hasActiveTransition(live) || this.isTeardownPending(live.id),
+        busy: () =>
+          this.hasActiveTransition(live) ||
+          this.isTeardownPending(live.id) ||
+          !this.canResumeRoutine(live),
         restore: () => void this.outsideTurns.restoreBotMode(live),
         retry: () => this.retryBotTurn(live, item),
         resume: () => this.maybeResumeInterSessionDelivery(live),

@@ -413,7 +413,8 @@ export interface RoutineView extends Routine {
   } | null
   /** The use of a plan limit, in percent, that pauses its routines; older hosts send none. */
   pausePercent?: number
-  activeRun: RoutineRun | null
+  /** A parent waiting between turns can still receive reports while another invocation starts. */
+  activeRun: (RoutineRun & { waitingForChildren?: boolean }) | null
   lastRun: RoutineRun | null
   unseen: { failed: number; ended: number } // runs not seen since they ended
   runs: number // every run on record, for the runs' count
