@@ -346,7 +346,12 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     await h.engine.delete(task.id)
     created.resolve({
       ok: true,
-      data: { id: 'remote-late', status: 'running', turnStartedAt: 123, projectPath: '/remote/repo' },
+      data: {
+        id: 'remote-late',
+        status: 'running',
+        turnStartedAt: 123,
+        projectPath: '/remote/repo',
+      },
     })
     await h.settle()
     expect(h.store.has(task.id)).toBe(false)

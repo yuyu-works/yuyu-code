@@ -486,7 +486,11 @@ export class RemoteWorkReconciler {
     if (excluded?.has(rawSessionId) || excluded?.has(rawSessionId.trim())) {
       return { kind: 'not_found' }
     }
-    if (this.hasStops && !('guard' in request) && await this.lateSession(request.targetHostId, request.botId, request.id, rawSessionId.trim())) {
+    if (
+      this.hasStops &&
+      !('guard' in request) &&
+      (await this.lateSession(request.targetHostId, request.botId, request.id, rawSessionId.trim()))
+    ) {
       return { kind: 'not_found' }
     }
     const match = parseRemoteRequestMatch(res.data, excluded)
@@ -513,7 +517,11 @@ export class RemoteWorkReconciler {
     for (const stop of saved.stops) {
       const request = this.host.requests.get(stop.id)
       if (request?.botId === stop.botId && request.targetHostId === stop.targetHostId) {
-        if (request.sessionId === stop.sessionId && stop.sessionId && request.status !== 'cancelled') {
+        if (
+          request.sessionId === stop.sessionId &&
+          stop.sessionId &&
+          request.status !== 'cancelled'
+        ) {
           continue
         }
         if (request.sessionId === stop.sessionId && request.status === 'cancelled') {
@@ -591,14 +599,21 @@ export class RemoteWorkReconciler {
   /** Invalidate an in-flight inspection even when the original work has already been removed. */
   async retireStops(hostId: string, sessionId: string, resumedAt?: number): Promise<void> {
     for (const stop of this.stops) {
-      if (stop.targetHostId === hostId && stop.sessionId === sessionId && (resumedAt === undefined || resumedAt > stop.guard.resumedAt)) {
+      if (
+        stop.targetHostId === hostId &&
+        stop.sessionId === sessionId &&
+        (resumedAt === undefined || resumedAt > stop.guard.resumedAt)
+      ) {
         await this.finishStop(stop, false)
       }
     }
   }
 
   private excludeReplacement(stop: BotStop, sessionId: string): void {
-    stop.ignoredRemoteSessionIds = appendIgnoredRemoteSessionId(stop.ignoredRemoteSessionIds, sessionId)
+    stop.ignoredRemoteSessionIds = appendIgnoredRemoteSessionId(
+      stop.ignoredRemoteSessionIds,
+      sessionId,
+    )
     delete stop.awaitingReplacement
   }
 
@@ -627,11 +642,21 @@ export class RemoteWorkReconciler {
   }
 
   /** A dispatch can report its session after cancellation, even after deletion or retry. */
-  async lateSession(hostId: string, botId: string, id: string, sessionId: string): Promise<boolean> {
+  async lateSession(
+    hostId: string,
+    botId: string,
+    id: string,
+    sessionId: string,
+  ): Promise<boolean> {
     for (const stop of this.stops) {
       if (stop.id !== id || stop.botId !== botId || stop.targetHostId !== hostId) continue
       if (stop.sessionId === sessionId) return true
-      if (stop.sessionId || stop.awaitingReplacement || stop.ignoredRemoteSessionIds?.includes(sessionId)) continue
+      if (
+        stop.sessionId ||
+        stop.awaitingReplacement ||
+        stop.ignoredRemoteSessionIds?.includes(sessionId)
+      )
+        continue
       await this.bind(stop, sessionId)
       await this.sendStop(stop, 0)
       return true
@@ -677,7 +702,13 @@ export class RemoteWorkReconciler {
     clearTimeout(this.stopTimers.get(record))
     this.stopTimers.delete(record)
     const current = () => {
-      if (this.host.disposed() || !this.stops.has(record) || record.awaitingReplacement || record.sessionId !== sessionId) return false
+      if (
+        this.host.disposed() ||
+        !this.stops.has(record) ||
+        record.awaitingReplacement ||
+        record.sessionId !== sessionId
+      )
+        return false
       const request = this.attached(record)
       return !request || (request.remoteResumedAt ?? 0) === entry.resumedAt
     }
@@ -714,11 +745,18 @@ export class RemoteWorkReconciler {
       }
       const withinGrace = () => {
         const attached = this.attached(record)
-        return attached ? this.isWithinMissingGrace(attached) : this.host.now() - record.since < REMOTE_MISSING_GRACE_MS
+        return attached
+          ? this.isWithinMissingGrace(attached)
+          : this.host.now() - record.since < REMOTE_MISSING_GRACE_MS
       }
       const owner = { botId: record.botId, requestId: record.id }
       if (retry !== undefined) {
-        const answer = await this.host.callRemote({ kind: 'session_state', hostId, sessionId, owner })
+        const answer = await this.host.callRemote({
+          kind: 'session_state',
+          hostId,
+          sessionId,
+          owner,
+        })
         if (!current()) return
         if (!answer.ok && answer.unpaired) return await settle(false)
         if (answer.ok && answer.data === null) return await settle(false)

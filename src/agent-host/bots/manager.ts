@@ -18367,7 +18367,11 @@ export class BotManager {
       let request = this.findLatestRequestForSession(hostId, sessionId)
       let adopted = false
       if (!request && botRequestId) {
-        if (botId && await this.remoteReconciler.lateSession(hostId, botId, botRequestId, sessionId)) return
+        if (
+          botId &&
+          (await this.remoteReconciler.lateSession(hostId, botId, botRequestId, sessionId))
+        )
+          return
         const candidate = this.requests.get(botRequestId)
         if (
           candidate &&

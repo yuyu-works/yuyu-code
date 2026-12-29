@@ -71,7 +71,11 @@ export function stopOf(request: BotRequest, since: number): BotStop | undefined 
     guard: request.pendingRemoteStop,
     since,
     ...(!request.sessionId
-      ? { ignoredRemoteSessionIds: normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds) }
+      ? {
+          ignoredRemoteSessionIds: normalizeIgnoredRemoteSessionIds(
+            request.ignoredRemoteSessionIds,
+          ),
+        }
       : {}),
   }
 }

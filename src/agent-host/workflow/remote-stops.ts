@@ -353,8 +353,9 @@ export class RemoteStopManager {
     const timer = setTimeout(() => {
       this.retryTimers.delete(key)
       if (this.deps.isClosed()) return
-      const current = this.owner(taskId)
-        ?.pendingRemoteStops?.find((s) => sameTarget(s, entry.hostId, entry.sessionId))
+      const current = this.owner(taskId)?.pendingRemoteStops?.find((s) =>
+        sameTarget(s, entry.hostId, entry.sessionId),
+      )
       if (!current) return
       void this.sendPrepared(taskId, { ...current })
     }, delayMs)
@@ -675,8 +676,9 @@ export class RemoteStopManager {
     } finally {
       this.inFlight.delete(key)
       if (this.retryAfterFlight.delete(key)) {
-        const current = this.owner(taskId)
-          ?.pendingRemoteStops?.find((s) => sameTarget(s, entry.hostId, entry.sessionId))
+        const current = this.owner(taskId)?.pendingRemoteStops?.find((s) =>
+          sameTarget(s, entry.hostId, entry.sessionId),
+        )
         if (current) void this.sendPrepared(taskId, current)
       }
     }
