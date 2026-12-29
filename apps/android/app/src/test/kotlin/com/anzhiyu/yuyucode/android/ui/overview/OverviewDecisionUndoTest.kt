@@ -187,6 +187,37 @@ class OverviewDecisionUndoTest {
     }
 
     @Test
+    fun `a tap during a refresh waits for that card and rejects a replacement`() = runTest {
+        val original = ThreadRequest.Permission(
+            ToolEntry(id = "tool", title = "Read", toolKind = ToolEntry.Kind.READ, rawInput = "one"),
+            PendingPermission("p", options = listOf(PendingPermission.Option("once", "Allow", PermissionKind.ALLOW_ONCE))),
+        )
+        for (same in listOf(true, false)) {
+            val refresh = CompletableDeferred<Boolean>()
+            val channel = FixtureChannel().respondOk("permissions.respond")
+            var current = original
+            val answerer = RequestAnswerer(
+                client = HostClient(channel), scope = this, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> current },
+            )
+            fun tap() = answerer.answer(
+                sessionId = "s", request = original, decision = "allow_once",
+                awaitCurrent = { refresh.await() },
+                beforeSend = { refresh.isCompleted && matchesInboxRequest(original, listOf(current)) },
+            )
+            assertTrue(tap())
+            testScheduler.runCurrent()
+            assertFalse(tap())
+            assertTrue(channel.recorded.isEmpty())
+            if (!same) current = original.copy(tool = original.tool.copy(rawInput = "two"))
+            refresh.complete(true)
+            advanceUntilIdle()
+            assertEquals(if (same) 1 else 0, channel.recorded.count { it.method == "permissions.respond" })
+            assertEquals(same, answerer.of("s").hides(original))
+        }
+    }
+
+    @Test
     fun `a changed request cannot be answered on a second computer during a legacy retry`() = runTest {
         val original = ThreadRequest.Permission(
             ToolEntry(id = "tool", title = "Read file", toolKind = ToolEntry.Kind.READ),

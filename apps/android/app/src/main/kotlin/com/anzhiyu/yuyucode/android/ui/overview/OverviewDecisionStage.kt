@@ -185,12 +185,23 @@ internal fun matchesInboxRequest(reviewed: ThreadRequest, current: List<ThreadRe
     return (reviewed.approvalSubject() ?: reviewed) == (live.approvalSubject() ?: live)
 }
 
-private fun OverviewReviewItem.Blocking.stillWaiting(app: AppModel): Boolean {
+private suspend fun OverviewReviewItem.Blocking.awaitCurrent(app: AppModel): Boolean {
+    val sid = entry.sessionId ?: return false
+    val epoch = hostState.connectionEpoch
+    if (app.requests.waitUntilCurrent(host, sid, epoch)) return true
+    if (!app.lock.locked.value && app.hostById(host.id) === host && host.state.value.onlineEpoch == epoch) {
+        app.requests.rereadSession(host, sid)
+    }
+    return false
+}
+
+private fun OverviewReviewItem.Blocking.stillWaiting(app: AppModel, viaOfflineWork: Boolean = false): Boolean {
     val sid = entry.sessionId ?: return false
     val request = entry.request ?: return false
     val current = host.state.value
     if (app.lock.locked.value || app.state.value.hosts.none { it === host } ||
-        !app.requests.isCurrent(host, sid, hostState.connectionEpoch)
+        current.connectionEpoch != hostState.connectionEpoch ||
+        ((!viaOfflineWork || host.isOnline) && !app.requests.isCurrent(host, sid, hostState.connectionEpoch))
     ) return false
     // A legacy fallback runs after the original optimistic hide. Consult the raw requests.
     return matchesInboxRequest(
@@ -594,6 +605,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                awaitCurrent = { item.awaitCurrent(app) },
                                 beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = fullPayload,
@@ -674,6 +686,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                awaitCurrent = { item.awaitCurrent(app) },
                                 beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = payload,
@@ -732,6 +745,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                awaitCurrent = { item.awaitCurrent(app) },
                                 beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = payload,
@@ -1401,20 +1415,24 @@ private fun BlockingStageBody(
                             onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
                             onAnswer = { decision, payload ->
                                 if (!targetConnected) return@RequestInteractiveContent
+                                val workRoute = botWorkReplyRoute(
+                                    item.host, sid, botHomeHost, req,
+                                    sessionSummary?.bot, matchingWorkReq, directRoute,
+                                )
+                                // The online Bot chat re-reads and matches its forwarded card before sending.
+                                val viaOfflineWork = workRoute != null && targetHost !== item.host && !item.host.isOnline
                                 item.host.answers.answerWithFallback(
                                     trackingSessionId = sid,
                                     targetSessionId = directRoute.targetSessionId,
-                                    beforeSend = { item.stillWaiting(app) },
+                                    awaitCurrent = { viaOfflineWork || item.awaitCurrent(app) },
+                                    beforeSend = { item.stillWaiting(app, viaOfflineWork) },
                                     targetClient = targetHost.client,
                                     request = req,
                                     decision = decision,
                                     payload = payload,
                                     fallbackClient = fallbackHost?.client,
                                     fallbackSessionId = directRoute.fallbackSessionId,
-                                    botWork = botWorkReplyRoute(
-                                        item.host, sid, botHomeHost, req,
-                                        sessionSummary?.bot, matchingWorkReq, directRoute,
-                                    ),
+                                    botWork = workRoute,
                                     onRestrictedFailure = { directRestricted = true },
                                     onAnswered = {
                                         app.requests.invalidateSession(item.host.id, sid)
@@ -1432,6 +1450,7 @@ private fun BlockingStageBody(
                             },
                         )
                     }
+                    sessionAnswers.failure(req)?.let { HostBanner(text = it) }
                 }
                 needItem.kind is NeedItem.Kind.Task -> {
                     val kind = needItem.kind

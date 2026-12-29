@@ -301,6 +301,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -313,6 +314,7 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
+            awaitCurrent = awaitCurrent,
             beforeSend = beforeSend,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
@@ -347,6 +349,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -379,6 +382,7 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
+            awaitCurrent = awaitCurrent,
             beforeSend = beforeSend,
             onAccepted = onAccepted,
             onFailed = onFailed,
@@ -455,6 +459,7 @@ class RequestAnswerer(
         onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        awaitCurrent: (suspend () -> Boolean)? = null,
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
@@ -519,7 +524,8 @@ class RequestAnswerer(
                 if (link != null && request != null && of(sessionId).hides(request)) return@launch
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
-                val changed = changedWhileWaiting()
+                // Keep the send reserved while an inbox refresh finishes, then compare the live card.
+                val changed = awaitCurrent?.invoke() == false || changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
                     if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
