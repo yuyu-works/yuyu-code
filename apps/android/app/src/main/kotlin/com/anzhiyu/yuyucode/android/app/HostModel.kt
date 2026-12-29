@@ -2539,7 +2539,8 @@ class HostModel(
                     marketplaceState.markInstalledDirty()
                 }
                 if (parsed is HostEventMessage.AgentInboxChanged) {
-                    app?.takeIf { it.hostById(id) === this@HostModel && !isDeviceForgotten }?.agentInbox?.receive(id, parsed.payload)
+                    app?.takeIf { it.hostById(id) === this@HostModel && !isDeviceForgotten }
+                        ?.agentInbox?.receive(id, parsed.payload, raw.order)
                 }
                 val previousBotForAvatar = (parsed as? HostEventMessage.BotChanged)?.let {
                     hostCache.bots[it.bot.id]

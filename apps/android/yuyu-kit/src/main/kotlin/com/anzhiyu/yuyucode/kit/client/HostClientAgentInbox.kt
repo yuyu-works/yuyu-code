@@ -2,9 +2,11 @@ package com.anzhiyu.yuyucode.kit.client
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.int
@@ -128,10 +130,24 @@ suspend fun HostClient.agentInboxMarkRead(
  * Gracefully degrades to `0` on older hosts.
  */
 suspend fun HostClient.agentInboxMarkAllRead(): Int = try {
-    val result = channel.request("agentInbox.markAllRead", JsonObject(emptyMap())) as? JsonObject
-    result?.int("count") ?: 0
+    agentInboxMarkAllReadPlaced().count
 } catch (e: HostRpcException) {
     if (e.isMethodUnavailable) 0 else throw e
+}
+
+data class AgentInboxReadReceipt(val count: Int, val place: Long?)
+
+/** The local event position distinguishes a delayed allRead broadcast from a later mark on another device. */
+suspend fun HostClient.agentInboxMarkAllReadPlaced(): AgentInboxReadReceipt {
+    val answer = channel.requestPlaced("agentInbox.markAllRead")
+    val value = (answer.result as? JsonObject)?.get("count") as? JsonPrimitive
+    val count = value?.takeUnless { it.isString }?.intOrNull?.takeIf { it >= 0 }
+        ?: throw HostRpcException(
+            "internal",
+            "Malformed response for agentInbox.markAllRead",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
+    return AgentInboxReadReceipt(count, answer.place)
 }
 
 /** Defers an open Agent inbox item until [untilMs] (or host default 1h when null) (`agentInbox.later`). */
