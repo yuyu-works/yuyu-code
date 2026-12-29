@@ -1077,7 +1077,7 @@ public actor RemoteChannel: HostChannel {
     host.relayRoutePreference = preference
     // An old picker can still offer a withdrawn relay. Persist the choice but leave
     // existing paths and handshakes alone when the effective preference hasn't changed.
-    let changed = previous != usableRoutePreference
+    let changed = routeChanged(from: previous)
     if changed {
       cancelStandbyJoin()
       lastMoveAt = .now - timing.failbackCooldown
@@ -2282,6 +2282,25 @@ public actor RemoteChannel: HostChannel {
   private func onKettuRelay(_ reach: HostReach?) -> Bool {
     guard case .relay(_, _, _, let own)? = reach else { return false }
     return !own
+  }
+
+  /// An obsolete choice falls back to the host's order. Compare only the slots the company allows.
+  private func routeChanged(from previous: RelayRoutePreference) -> Bool {
+    let next = usableRoutePreference
+    guard previous != next else { return false }
+    guard next != host.relayRoutePreference, let relay, relay.recheckOwnRelay != nil else { return true }
+    guard let advertised = host.relay else { return false }
+    if relay.canUseOfficial && advertised.mayUseOfficial(main: relay.main) { return true }
+    let allowed = advertised.ownEndpoints(main: relay.main).filter { !relay.barsOwnRelay(at: $0.url) }
+    guard allowed.count > 1 else { return false }
+    let slots = Set(allowed.map { "own:\($0.url)" })
+    func policy(_ choice: RelayRoutePreference) -> RelayPolicy {
+      let resolved = Self.fallbackEffectivePolicy(
+        hostRelay: advertised, ownEndpoints: allowed, routePreference: choice, main: relay.main)
+      return RelayPolicy(
+        mode: resolved.mode, order: resolved.mode == .auto ? [] : resolved.order.filter(slots.contains))
+    }
+    return policy(previous) != policy(next)
   }
 
   /// Keep the stored choice, but a withdrawn address has no say in routing or standby rotation.

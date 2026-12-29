@@ -129,13 +129,22 @@ import Testing
 
   @Test(arguments: [false, true])
   func updatingTheListKeepsTheDirectDial(selectWithdrawn: Bool) async throws {
+    try await checkDirectDial(from: .follow, selectWithdrawn: selectWithdrawn)
+  }
+
+  @Test func switchingFromFastestToAWithdrawnRelayKeepsTheDirectDial() async throws {
+    try await checkDirectDial(from: .auto, selectWithdrawn: true)
+  }
+
+  private func checkDirectDial(from preference: RelayRoutePreference, selectWithdrawn: Bool) async throws {
     let path = Route(origin)
     let address = try #require(await path.host.addresses.first)
     let (_, access, _) = await path.prepare(reply: 0)
     path.gate.shut()
     defer { path.gate.open() }
     let channel = RemoteChannel(
-      host: KnownHost(name: "Studio", publicKey: path.host.key.publicKey, addresses: [address]),
+      host: KnownHost(
+        name: "Studio", publicKey: path.host.key.publicKey, addresses: [address], relayRoutePreference: preference),
       client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { path.key },
       relay: access, account: { "owner" }, timing: fastTiming,
       connect: { _ in

@@ -56,7 +56,8 @@ import Testing
 
   private func connect(
     dataVia origin: String, revokeBeforeJoin: Bool = false, compare: Bool = false, standby: Bool = false,
-    alternate: String? = nil, signedOut: Bool = false, handshake: Latch? = nil
+    alternate: String? = nil, signedOut: Bool = false, handshake: Latch? = nil,
+    preference: RelayRoutePreference = .follow
   ) async throws -> Connection {
     var company = ServerInstance(
       id: "company", instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
@@ -101,7 +102,8 @@ import Testing
     let address = try #require(await host.addresses.first)
     let direct = Mutex(true)
     let channel = RemoteChannel(
-      host: KnownHost(name: "Studio", publicKey: host.key.publicKey, addresses: [address]),
+      host: KnownHost(
+        name: "Studio", publicKey: host.key.publicKey, addresses: [address], relayRoutePreference: preference),
       client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { key },
       relay: access, account: { owner.id }, timing: fastTiming,
       connect: { _ in
@@ -194,10 +196,20 @@ import Testing
   }
 
   @Test func withdrawnManualChoiceKeepsAnApprovedStandbyHandshake() async throws {
+    try await checkWithdrawnChoice(from: .follow)
+  }
+
+  @Test(arguments: [true, false])
+  func aWithdrawnChoiceKeepsTheOnlyUsableRoute(manual: Bool) async throws {
+    try await checkWithdrawnChoice(from: manual ? .preferOwn(origin: first) : .auto)
+  }
+
+  private func checkWithdrawnChoice(from preference: RelayRoutePreference) async throws {
     let handshake = Latch()
     handshake.shut()
     defer { handshake.open() }
-    let session = try await connect(dataVia: first, standby: true, alternate: second, handshake: handshake)
+    let session = try await connect(
+      dataVia: first, standby: true, alternate: second, handshake: handshake, preference: preference)
     try await waitFor { handshake.held == 1 }
     let kept = try #require(session.relays.sockets.first)
     session.revokeSecond()
@@ -206,6 +218,19 @@ import Testing
     try await waitFor { await session.channel.hasStandby }
     #expect(!kept.isClosed)
     #expect(session.relays.connects.map(\.origin) == [first])
+    #expect(try await session.channel.request("echo", "direct") == "direct")
+    await session.channel.stop()
+  }
+
+  @Test func choosingAnotherAllowedRelayStillReplacesTheStandby() async throws {
+    let session = try await connect(
+      dataVia: first, standby: true, alternate: second, preference: .preferOwn(origin: first))
+    try await waitFor { await session.channel.hasStandby }
+    let previous = try #require(session.relays.sockets.first)
+    await session.channel.setRelayRoutePreference(.preferOwn(origin: second))
+    try await waitFor { await session.channel.hasStandby }
+    #expect(previous.isClosed)
+    #expect(session.relays.connects.last?.origin == second)
     #expect(try await session.channel.request("echo", "direct") == "direct")
     await session.channel.stop()
   }
