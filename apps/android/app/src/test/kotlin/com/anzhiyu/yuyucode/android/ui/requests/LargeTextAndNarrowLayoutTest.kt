@@ -103,6 +103,8 @@ class LargeTextAndNarrowLayoutTest {
             fun exact(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)
             window.measure(exact(widthPx), exact(heightPx))
             window.layout(0, 0, widthPx, heightPx)
+            // The decor can keep its size while a subcomposition or a scroll still needs placement.
+            window.descendants.filterIsInstance<RootForTest>().single().measureAndLayoutForTest()
         }
 
         fun textNodes(): Map<SemanticsNode, TextLayoutResult> {
@@ -156,7 +158,9 @@ class LargeTextAndNarrowLayoutTest {
             if (range.value() < range.maxValue()) {
                 assertTrue(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 10_000f))
             }
-            settle { !hasText(YuyuStrings.t("Scroll down")) }
+            settle {
+                range.value() >= range.maxValue() && !hasText(YuyuStrings.t("Scroll down"))
+            }
         }
 
         fun findTextNode(expected: String): Pair<SemanticsNode, TextLayoutResult> =
