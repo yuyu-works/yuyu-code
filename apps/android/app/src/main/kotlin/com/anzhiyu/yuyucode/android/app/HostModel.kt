@@ -36,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
+import com.anzhiyu.yuyucode.android.system.LiveUpdateReducer
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
@@ -1354,9 +1355,15 @@ class HostModel(
     private var hasLiveTasks = false
     @Volatile
     private var hasLiveAgents = false
+    /** Keep the original grace deadline across reconnects until a new Bot list arrives. */
+    internal var botListStaleSinceMs: Long? = null
+        private set
     @Volatile
     var hasSyncedBotList: Boolean = false
-        private set
+        private set(value) {
+            if (value) botListStaleSinceMs = null
+            field = value
+        }
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -1672,6 +1679,13 @@ class HostModel(
     val hasLiveListsSnapshot: Boolean
         get() = hasLiveLists
 
+    /** Whether this host's Bot list may still contribute to its background work count. */
+    internal fun botListEligibleForKeepAlive(nowMs: Long): Boolean {
+        if (hasSyncedBotList) return true
+        val since = botListStaleSinceMs ?: return false
+        return nowMs - since < LiveUpdateReducer.OFFLINE_GRACE_MS
+    }
+
     /** Whether this computer is still being connected to, and so neither online nor known to be offline. */
     val isConnecting: Boolean
         get() = when (_state.value.effectiveLinkVisual(nowMs())) {
@@ -1955,6 +1969,10 @@ class HostModel(
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
                 hasLiveSessions = false
+                if (hasSyncedBotList) {
+                    botListStaleSinceMs = _state.value.disconnectedAtMs ?: nowMs()
+                    hasSyncedBotList = false
+                }
                 readAhead?.connected()
                 sessionWatches.reconnected()
             } else {
@@ -2030,6 +2048,7 @@ class HostModel(
                         sessionViewers = emptyMap(),
                         appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
+                        hasSyncedBots = false,
                         hostSettingsLoaded = false,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
@@ -2329,6 +2348,7 @@ class HostModel(
                     hasLiveTasks = false
                     hasLiveAgents = false
                     hasSyncedBotList = false
+                    botListStaleSinceMs = null
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -3218,6 +3238,8 @@ class HostModel(
                 botsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                if (!allowFallbackMerge && it !is CancellationException) failedRetryDomains.add(ListDomain.BOTS)
             }
             fetched.botGroups?.onSuccess {
                 hostCache.loadBotGroups(it)
@@ -3274,9 +3296,11 @@ class HostModel(
         pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
-        // The other lists are live even if the first sessions read failed. Keep the session
-        // baseline pending, including read-ahead and Bot catch-up, until its own read succeeds.
-        if (refreshCycleHasSuccess && pendingConflictDomains.size == 1 && ListDomain.SESSIONS in pendingConflictDomains) {
+        // Session and Bot lists each track their own baseline. A failed read of either
+        // must not prevent the other live lists from keeping the connection open.
+        if (refreshCycleHasSuccess && pendingConflictDomains.isNotEmpty() &&
+            pendingConflictDomains.all { it == ListDomain.SESSIONS || it == ListDomain.BOTS }
+        ) {
             hasLiveLists = true
         }
         val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
@@ -3325,9 +3349,11 @@ class HostModel(
         }
 
         if (retryDomains.isNotEmpty()) {
-            // A failed sessions read uses the bounded backoff. An explicit refresh can still
-            // take its place immediately, without racing a second read in this same refresh.
-            val immediate = retryDomains - ListDomain.SESSIONS
+            // Failed session and Bot reads use the bounded backoff. An explicit refresh
+            // can still take their place without racing another read in this refresh.
+            val immediate = retryDomains.filterTo(EnumSet.noneOf(ListDomain::class.java)) {
+                it != ListDomain.SESSIONS && (it != ListDomain.BOTS || it !in failedRetryDomains)
+            }
             if (allowImmediateRetry && immediate.isNotEmpty()) {
                 refreshDomainsLocked(
                     domains = immediate,
@@ -4756,7 +4782,7 @@ class HostModel(
      * host, which tells the other devices. A host that is away takes it once it is back.
      */
     fun setBotOrder(ids: List<String>) {
-        if (hasSyncedBotList && hostCache.botOrder == null) return
+        if ((hasSyncedBotList || botListStaleSinceMs != null) && hostCache.botOrder == null) return
         botOrderUnsent = true
         sendBotOrder(ids)
     }
@@ -5932,9 +5958,11 @@ class HostModel(
 
     /** Refreshes the full Bot list, requests, and installed channel plugins (`bots.list`). */
     suspend fun refreshBots(): Result<BotList> = runCatching {
+        val resetGen = refreshResetGeneration.get()
         val previousBots = hostCache.bots.toMap()
         val askedAt = hostCache.botChatsTaken
         val list = client.bots()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         hostCache.loadBots(list, askedAt)
         if (isOnline) {
             for (botId in botScreens.shownBotIds) {
@@ -5955,6 +5983,7 @@ class HostModel(
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
         settleBotOrder()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
         list
     }
 
