@@ -54,11 +54,56 @@ it('requests Remote Desktop grants only when supported and keeps them in the nod
 
 describe('AccountApi relay tokens', () => {
   const serverNow = rdVector.now
+  const minute = 60_000
   const hour = 3_600_000
   const skewedLocalNow = serverNow + 2 * hour
   const grant = { token: 'kr1.a.b', expiresAt: serverNow + hour }
 
-  it('prefers expiresIn over Date on a fast clock and preserves signed node expiries', async () => {
+  function issuedGrant(minutes: number) {
+    const expiresAt = serverNow + minutes * minute
+    const claims = { k: 'k1', a: 'account', f: 'login', i: serverNow, e: expiresAt }
+    const payload = encodeRelayBytes(new TextEncoder().encode(JSON.stringify(claims)))
+    return { token: `kr1.${payload}.sig`, expiresAt }
+  }
+
+  describe.each([
+    { skew: 10, unhinted: 50 },
+    { skew: -10, unhinted: 60 },
+    { skew: 1440, unhinted: -1380 },
+    { skew: -1440, unhinted: 60 },
+  ])('with a local clock offset of $skew minutes', ({ skew, unhinted }) => {
+    it.each([
+      { hint: 'both hints', expiresIn: 3600, date: serverNow },
+      { hint: 'expiresIn only', expiresIn: 3600, date: null },
+      { hint: 'Date only', expiresIn: undefined, date: serverNow },
+      { hint: 'neither hint', expiresIn: undefined, date: null },
+      { hint: 'a stale Date', expiresIn: undefined, date: serverNow - 20 * minute },
+    ])('bounds the remaining lifetime with $hint', async ({ expiresIn, date }) => {
+      const localNow = serverNow + skew * minute
+      const headers = new Headers()
+      if (date !== null) headers.set('date', new Date(date).toUTCString())
+      const fetchMock = vi.fn<AccountFetch>(async () =>
+        Response.json({ ...issuedGrant(60), expiresIn }, { headers }),
+      )
+      const api = new AccountApi('https://accounts.example.test', fetchMock, () => localNow)
+      const remaining = date === null && expiresIn === undefined ? unhinted : 60
+      expect((await api.relayToken('access')).expiresAt).toBe(localNow + remaining * minute)
+    })
+  })
+
+  it.each([
+    { kind: 'short', issued: issuedGrant(15), remaining: 15 },
+    { kind: 'long', issued: issuedGrant(90), remaining: 90 },
+    { kind: 'unreadable', issued: grant, remaining: 60 },
+  ])('caps a stale Date by the lifetime of a $kind token', async ({ issued, remaining }) => {
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      Response.json(issued, { headers: { date: new Date(serverNow - 20 * minute).toUTCString() } }),
+    )
+    const api = new AccountApi('https://accounts.example.test', fetchMock, () => skewedLocalNow)
+    expect((await api.relayToken('access')).expiresAt).toBe(skewedLocalNow + remaining * minute)
+  })
+
+  it('uses the shorter Date lifetime and preserves signed node expiries', async () => {
     const { regionId, token } = rdVector
     const nodeTokens = { [regionId]: { token, expiresAt: serverNow + hour } }
     const fetchMock = vi.fn<AccountFetch>(async () =>
@@ -71,13 +116,37 @@ describe('AccountApi relay tokens', () => {
     // yuyu: Remote Desktop checks each node's original expiry against its signed claim.
     expect(await api.relayToken('access', true)).toEqual({
       token: grant.token,
-      expiresAt: skewedLocalNow + hour,
-      nodeTokens,
+      expiresAt: skewedLocalNow + 59 * minute,
+      nodeTokens: {
+        [regionId]: {
+          token,
+          expiresAt: serverNow + hour,
+          localExpiresAt: skewedLocalNow + 59 * minute,
+        },
+      },
       relayGroups: ['community'],
     })
   })
 
-  it('uses Date without expiresIn and keeps the original expiry without either hint', async () => {
+  it('uses expiresIn when it gives a shorter lifetime than Date', async () => {
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      Response.json(
+        { ...issuedGrant(60), expiresIn: 1800 },
+        { headers: { date: new Date(serverNow).toUTCString() } },
+      ),
+    )
+    const api = new AccountApi('https://accounts.example.test', fetchMock, () => skewedLocalNow)
+    expect((await api.relayToken('access')).expiresAt).toBe(skewedLocalNow + 30 * minute)
+  })
+
+  it('caps an unreadable token at one hour on a slow clock without either hint', async () => {
+    const localNow = serverNow - 24 * hour
+    const fetchMock = vi.fn<AccountFetch>(async () => json(grant))
+    const api = new AccountApi('https://accounts.example.test', fetchMock, () => localNow)
+    expect((await api.relayToken('access')).expiresAt).toBe(localNow + hour)
+  })
+
+  it('uses Date alone and preserves an expired value without either hint', async () => {
     const fetchMock = vi
       .fn<AccountFetch>()
       .mockResolvedValueOnce(
@@ -102,6 +171,20 @@ describe('AccountApi relay tokens', () => {
       await expect(request).rejects.toBeInstanceOf(AccountServiceError)
       await expect(request).rejects.toMatchObject({ status: 429, retryAfter })
     }
+  })
+
+  it.each([
+    { body: 120, header: '1800' },
+    { body: 1800, header: '120' },
+  ])('honors the longer 429 wait for body $body and header $header', async ({ body, header }) => {
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      Response.json(
+        { error: 'rate_limited', retryAfter: body },
+        { status: 429, headers: { 'retry-after': header } },
+      ),
+    )
+    const api = new AccountApi('https://accounts.example.test', fetchMock)
+    await expect(api.relayToken('access')).rejects.toMatchObject({ status: 429, retryAfter: 1800 })
   })
 })
 
