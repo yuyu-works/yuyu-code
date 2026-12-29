@@ -187,7 +187,7 @@
   "codex.approval.readInProject": {"en":"Read {{path}} in the project folder","zh":"读取项目文件夹里的 {{path}}"},
   "codex.approval.readProject": {"en":"Read the project folder","zh":"读取项目文件夹"},
   "codex.approval.readSystem": {"en":"Read the system files programs need","zh":"读取程序运行要用的系统文件"},
-  "codex.approval.unlisted": {"en":"Part of this request can’t be listed. Ask the agent what it needs before you allow it.","zh":"还有一部分没能列出来，先问清它要什么再允许。"},
+  "codex.approval.unlisted": {"en":"Some permissions aren’t listed. Ask the agent what it needs before allowing this request.","zh":"有些权限没能列出来。先问清智能体要哪些权限，再决定是否允许。"},
   "codex.approval.write": {"en":"Write {{path}}","zh":"写入 {{path}}"},
   "codex.approval.writeAll": {"en":"Write any file on the computer","zh":"写入电脑上的任何文件"},
   "codex.approval.writeInProject": {"en":"Write {{path}} in the project folder","zh":"写入项目文件夹里的 {{path}}"},

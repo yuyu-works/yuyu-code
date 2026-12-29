@@ -14,6 +14,8 @@ import com.anzhiyu.yuyucode.kit.model.routineListPlan
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RoutineCardListTest {
@@ -100,5 +102,15 @@ class RoutineCardListTest {
         ).toRoutineListItem("host", null, emptyList())
         val plan = routineListPlan(0L, ZoneOffset.UTC, listOf(RoutineListHost("host", true)), listOf(item))
         assertEquals(3, plan.sections.single().rows.single().fresh)
+    }
+
+    @Test
+    fun computerPickerStaysReachableWhenFilteredToAnEmptyComputer() {
+        assertFalse(showRoutineComputerPicker(showHost = false, fixed = false, computers = 2, computersWithRoutines = 2, hasSelection = true))
+        assertFalse(showRoutineComputerPicker(showHost = true, fixed = true, computers = 2, computersWithRoutines = 2, hasSelection = true))
+        assertFalse(showRoutineComputerPicker(showHost = true, fixed = false, computers = 2, computersWithRoutines = 1, hasSelection = false))
+        assertFalse(showRoutineComputerPicker(showHost = true, fixed = false, computers = 1, computersWithRoutines = 0, hasSelection = true))
+        assertTrue(showRoutineComputerPicker(showHost = true, fixed = false, computers = 2, computersWithRoutines = 2, hasSelection = false))
+        assertTrue(showRoutineComputerPicker(showHost = true, fixed = false, computers = 2, computersWithRoutines = 1, hasSelection = true))
     }
 }

@@ -430,7 +430,7 @@ const ZH_WORKFLOW: WorkflowCopy = {
   statusFailed: '失败',
   statusPending: '等待执行',
   statusSkipped: '已跳过',
-  statusPicking: '正在选派 Agent…',
+  statusPicking: '正在选派智能体…',
   reviewApprove: '批准继续',
   reviewSendBack: '打回修改',
   reviewNotePlaceholder: '可选：补充评审意见或修改要求…',
@@ -471,20 +471,20 @@ const ZH_WORKFLOW: WorkflowCopy = {
   writtenByAgent: '由 {agent} 编写',
   youPrefix: '你',
   sentBackLabel: '已打回',
-  pickStepTitle: '选择执行 Agent',
+  pickStepTitle: '选择执行智能体',
   pickAuto: '自动分配',
-  pickAutoDetail: '由鱼鱼 Code 为该步骤自动选择最合适的 Agent 与模型。',
+  pickAutoDetail: '由鱼鱼 Code 为该步骤自动选择最合适的智能体与模型。',
   pickEffort: '思考强度',
   pickDefault: '默认',
   pickPinEveryTask: '应用到所有任务',
   pickPinEveryTaskHint: '将该选择保存为该工作流步骤的默认指派。',
-  pickConflictReviewer: '与被评审步骤使用同一 Agent',
+  pickConflictReviewer: '与被评审步骤使用同一智能体',
   pickQuotaWarn: '套餐额度接近上限',
   pickClearPin: '恢复自动',
   workflowsTitle: '工作流',
   workflowsSearchPlaceholder: '搜索工作流',
   workflowsEmptyTitle: '该电脑暂无工作流',
-  workflowsEmptyDetail: '通过 GitHub 链接或 YAML 文件添加工作流，编排多步骤 Agent 任务。',
+  workflowsEmptyDetail: '通过 GitHub 链接或 YAML 文件添加工作流，编排多步骤智能体任务。',
   workflowsAdd: '添加工作流',
   workflowsAddTitle: '添加工作流',
   workflowsAddUrlTab: 'GitHub 链接',
@@ -538,7 +538,7 @@ const ZH_WORKFLOW: WorkflowCopy = {
   worktreeChipNew: '新工作树',
   workflowPickerTitle: '启动方式',
   workflowPickerChat: '普通对话',
-  workflowPickerChatDetail: '与单个 Agent 进行单线对话。',
+  workflowPickerChatDetail: '与单个智能体进行单线对话。',
   workflowPickerLibrary: '管理工作流',
   workflowPaceTitle: '执行节奏',
   paceQuick: '快速',
@@ -546,14 +546,14 @@ const ZH_WORKFLOW: WorkflowCopy = {
   paceThorough: '深入',
   taskStepsHeading: '各步骤执行者',
   taskStepsAuto: '自动',
-  agentGuideTitle: '在这台电脑上安装 Agent',
-  agentGuideDetail: '安装任一受支持的 Agent CLI 后，即可在此电脑发起会话。',
+  agentGuideTitle: '在这台电脑上安装智能体',
+  agentGuideDetail: '安装任一受支持的智能体 CLI 后，即可在此电脑发起会话。',
   agentGuideInstall: '安装',
   agentGuideInstalling: '正在安装…',
   agentGuideInstalled: '已安装',
   agentGuideRedetect: '重新检测',
   agentGuideRedetecting: '正在检测…',
-  agentGuideNoneFound: '暂未检测到可用 Agent',
+  agentGuideNoneFound: '暂未检测到可用智能体',
   overviewTitle: '总览',
   overviewEmpty: '当前一切平静，没有进行中或待处理项。',
   overviewSectionNeeds: '需要你',
@@ -627,24 +627,24 @@ export function taskStatusLabel(status: string, lang: AppLanguage): string {
 export function blockedReasonText(reason: BlockedReason, lang: AppLanguage): string {
   if (reason.kind === 'no_agent') {
     return lang === 'zh-CN'
-      ? '当前没有可用于该步骤的 Agent。'
+      ? '当前没有可用于该步骤的智能体。'
       : 'No available agent for this step.';
   }
   if (reason.kind === 'limit') {
     return lang === 'zh-CN'
-      ? `Agent 额度已达上限${reason.agentId !== undefined ? `（${reason.agentId}）` : ''}，等待重置或切换 Agent。`
+      ? `智能体额度已达上限${reason.agentId !== undefined ? `（${reason.agentId}）` : ''}，等待重置或切换智能体。`
       : `Agent plan limit reached${reason.agentId !== undefined ? ` (${reason.agentId})` : ''}. Wait for reset or pick another agent.`;
   }
   if (reason.kind === 'unusable') {
     return reason.why !== undefined && reason.why.length > 0
       ? reason.why
-      : (lang === 'zh-CN' ? '选定的 Agent 当前不可用。' : 'Selected agent is currently unavailable.');
+      : (lang === 'zh-CN' ? '选定的智能体当前不可用。' : 'Selected agent is currently unavailable.');
   }
   if (reason.kind === 'no_picker') {
-    return lang === 'zh-CN' ? '当前没有可用于分配步骤的 Agent。' : 'No agent available to pick a runner for this step.';
+    return lang === 'zh-CN' ? '当前没有可用于分配步骤的智能体。' : 'No agent available to pick a runner for this step.';
   }
   if (reason.kind === 'picking') {
-    return lang === 'zh-CN' ? '正在为该步骤选择 Agent…' : 'Picking an agent for this step…';
+    return lang === 'zh-CN' ? '正在为该步骤选择智能体…' : 'Picking an agent for this step…';
   }
   return reason.why !== undefined && reason.why.length > 0
     ? reason.why

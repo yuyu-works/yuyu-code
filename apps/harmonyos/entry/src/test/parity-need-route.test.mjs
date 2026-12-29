@@ -1979,3 +1979,19 @@ for (const fallback of [false, true]) {
     assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['current']);
   });
 }
+
+test('a queued routine job without a session opens the routine detail instead of dropping the tap', t => {
+  const opened = [];
+  const routine = {
+    id: 'daily', hostId: 'a', name: 'Daily', agentId: 'codex', state: 'on', enabled: true, updatedAt: 100,
+    trigger: { schedule: kit.standardRoutineSchedule() }, unseen: { ended: 0, failed: 0 },
+    activeRun: { id: 'run-1', routineId: 'daily', status: 'queued', startedAt: 100, workingMs: 0 },
+  };
+  const { page } = mount(t, {
+    hosts: [host('a')], routines: [routine], agentDisplayName: () => 'Codex',
+  }, {
+    onOpenRoutine: (...args) => opened.push(args),
+  });
+  page.open('job', 'a', 'routine:a/daily:run-1');
+  assert.deepEqual(opened, [['a', 'daily']]);
+});

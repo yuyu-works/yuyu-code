@@ -226,6 +226,7 @@ import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import type { ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
+import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
 import type { RemoteOffers } from './remote-offer'
@@ -386,7 +387,7 @@ export interface IpcDeps {
   onRetryRelay?: () => void
 }
 
-interface Caller {
+export interface Caller {
   deferred: boolean
   window: BrowserWindow | null
   event: IpcMainInvokeEvent | IpcMainEvent
@@ -525,6 +526,8 @@ export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string
   if (isScreenContents(event.sender) || page === 'screen') return SCREEN_CHANNELS.has(channel)
   return !fromPanel(event) || PANEL_CHANNELS.has(channel)
 }
+
+export type IpcHandle = typeof handle
 
 function handle<C extends IpcInvokeChannel>(
   channel: C,
@@ -1715,18 +1718,8 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
-  const profileOwner = ({ event, window, deferred }: Caller) => {
-    const active = () =>
-      !deferred &&
-      !!window &&
-      !window.isDestroyed() &&
-      window.isFocused() &&
-      !hasPendingFrame(event.sender) &&
-      isTrusted(event) &&
-      canReloadWindow(event)
-    if (!active()) throw new Error('Profiles unavailable')
-    return active
-  }
+  const localOwner = createLocalOwnerGuard(isTrusted, canReloadWindow)
+  const profileOwner = (caller: Caller) => localOwner(caller, 'Profiles unavailable')
   handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
     if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')
     profileOwner(caller)
@@ -2653,6 +2646,7 @@ export function registerIpcHandlers({
   if (configSync) registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
+  registerDeviceKeyIpc(handle, localOwner, { remoteHost, settings, account })
   handle('session-pages:list', 1, (_, hostId) => sessionPages.list(pageHostId(hostId)))
   handle('session-pages:read', 2, (_, hostId, sessionId) =>
     sessionPages.read(pageHostId(hostId), pageSessionId(sessionId)),

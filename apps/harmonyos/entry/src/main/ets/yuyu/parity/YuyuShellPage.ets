@@ -1,3 +1,4 @@
+import BuildProfile from 'BuildProfile';
 import { GlassButton } from '../../components/GlassParts';
 import { ArtifactsTabView } from '../../pages/ArtifactsTabView';
 import { RecentlyDeletedArtifactsPage } from '../../pages/RecentlyDeletedArtifactsPage';
@@ -7,6 +8,8 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { YuyuBotChatsRoute } from './YuyuBotChatsRoute';
 import { YuyuBotAboutRoute } from './YuyuBotAboutRoute';
+import { YuyuBotRoutinesPage } from './YuyuBotRoutinesPage';
+import { routineCardsEnabled } from './YuyuRoutineCards';
 import type { ComputersDestination } from './YuyuComputersModel';
 import { YuyuComputersRoute } from './YuyuComputersRoute';
 import { YuyuLibraryRoute } from './YuyuLibraryRoute';
@@ -185,6 +188,7 @@ export struct YuyuShellPage {
         onOpenDocument: this.nav.openTaskDocument, onOpenArtifactLink: this.nav.openArtifactLink,
         onOpenTeam: this.nav.openWaitingDevice, onOpenTeamMembers: this.nav.openTeamMembers,
         onOpenSession: id => this.session(id), onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot,
+        onOpenRoutine: this.nav.openRoutine,
         onOpenDetail: (key, host) => this.nav.openOverviewDetail(host, key), onOpenLegacy: this.nav.openOverviewTools,
       });
     } else if (this.route.kind === 'botChats' && this.route.hostId && this.route.botId) {
@@ -203,9 +207,26 @@ export struct YuyuShellPage {
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         hostId: this.route.hostId, botId: this.route.botId, topInset: this.topInset, bottomInset: this.bottomInset,
         onLeave: this.nav.back, onOpenChat: this.nav.openBotChat, onDispatch: this.nav.dispatchBot,
-        onOpenPanel: this.nav.openBotPanel, onOpenSettings: this.nav.openBotSettings,
+        onOpenPanel: this.nav.openBotPanel,
+        onOpenSettings: (hostId, botId, tab, row) => {
+          if (row === 'routines' &&
+            routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
+            this.nav.openPage({ kind: 'botRoutines', hostId, botId });
+          } else {
+            this.nav.openBotSettings(hostId, botId, tab, row);
+          }
+        },
         onOpenHub: (hostId, botId) => this.nav.openPage({ kind: 'botChats', hostId, botId, chatTab: 'chats' }),
         onOpenPausedCalls: this.nav.openPausedCalls,
+      });
+    } else if (this.route.kind === 'botRoutines' && this.route.hostId && this.route.botId) {
+      YuyuBotRoutinesPage({
+        store: this.store, hostId: this.route.hostId, botId: this.route.botId,
+        palette: this.palette, language: this.strings.language, isDark: this.isDark,
+        textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
+        topInset: this.topInset, bottomInset: this.bottomInset, onLeave: this.nav.back,
+        onOpenRoutine: this.nav.openRoutine,
+        onAllRoutines: () => this.nav.openPage({ kind: 'routines', hostId: this.route.hostId }),
       });
     }
   }
