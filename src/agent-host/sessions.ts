@@ -35493,6 +35493,16 @@ export class SessionManager {
 
   private readonly nonLimitFailedTurns = new Set<string>()
 
+  private recordFailedTurn(live: Live, turn: LastTurn, allowLimit: boolean) {
+    live.record.lastTurn = turn
+    if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
+    // yuyu: remember which account hit the quota, even if the user schedules a retry later.
+    if (turn.reason === 'failed' && turn.failureReason === 'usage_limit') {
+      markPause(live.record, this.deps.limitAccount?.(), turn.endedAt)
+    }
+    return this.atLimit.planContinue(live.record, { notify: true })
+  }
+
   /**
    * Carries a session on once the window that stopped its last turn has reset. A window that still
    * holds the model, such as the weekly one behind the 5-hour one, is waited for instead.
@@ -36700,19 +36710,12 @@ export class SessionManager {
       }
     }
     if (processExited) this.convergeSubagentsOnProcessExit(live)
-    live.record.lastTurn = nextLastTurn
-    if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
-    const atLimitOutcome = this.atLimit.planContinue(live.record, { notify: true })
-    // A structured quota code can schedule a retry without a window in the error text.
-    if (nextLastTurn.reason === 'failed' && isProvisionalLimitWait(nextLastTurn)) {
-      markPause(live.record, this.deps.limitAccount?.(), nextLastTurn.endedAt)
-    }
+    const atLimitOutcome = this.recordFailedTurn(live, nextLastTurn, allowLimit)
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
       existingNoticeId !== null && live.thread.byId[existingNoticeId]?.kind === 'notice'
-    const currentLimit =
-      live.record.lastTurn.reason === 'limit' ? (live.record.lastTurn.limit ?? null) : null
+    const currentLimit = nextLastTurn.reason === 'limit' ? (nextLastTurn.limit ?? null) : null
     const previousLimitWindow = turn.priorLimit ?? live.record.cancelledLimit ?? null
     // 后台任务唤醒回合（byAgent）因同一未重置限额窗口再次失败，且线程末尾紧邻上一条可见条目已是同报错的失败卡时，
     // 就地复用原失败卡，确保「重试 / 报告问题」按钮与「自动继续 / 不会自动继续」状态行完整留在同一张卡片上。
@@ -37225,9 +37228,7 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: turn.interSession } : {}),
     })
-    live.record.lastTurn = nextConnectLastTurn
-    if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
-    this.atLimit.planContinue(live.record, { notify: true })
+    this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
     this.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
