@@ -174,7 +174,7 @@ export struct RecentlyDeletedArtifactsPage {
             .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
             .accessibilityGroup(true)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilityText(stringsFor(this.lang).back)
+            .accessibilityText(stringsFor(this.language).back)
             .onClick((): void => this.onBack());
           Column({ space: 2 }) {
             Text(this.copy().recentlyDeleted)

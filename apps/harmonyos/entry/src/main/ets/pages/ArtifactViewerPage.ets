@@ -1071,7 +1071,7 @@ export struct ArtifactViewerPage {
             .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
             .accessibilityGroup(true)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilityText(sessionStrings(this.lang).closeLabel)
+            .accessibilityText(sessionStrings(this.language).closeLabel)
             .onClick((): void => this.onClose());
 
           Column({ space: 2 }) {
@@ -1126,7 +1126,7 @@ export struct ArtifactViewerPage {
             .justifyContent(FlexAlign.Center)
             .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .accessibilityText(sessionStrings(this.lang).more)
+            .accessibilityText(sessionStrings(this.language).more)
             .bindMenu(this.MoreMenu);
         }
         .width('100%')
@@ -1185,7 +1185,7 @@ export struct ArtifactViewerPage {
           .width(32).height(32)
           .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
           .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .accessibilityText(sessionStrings(this.lang).closeLabel)
+          .accessibilityText(sessionStrings(this.language).closeLabel)
           .onClick((): void => { this.blockedUrl = ''; });
         }
         .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 }).backgroundColor(this.palette.subtle);

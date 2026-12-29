@@ -1,5 +1,4 @@
 import type { ThemePalette } from '../theme/Palette';
-import { stringsFor } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
@@ -406,7 +405,7 @@ export struct UsageDashboard {
           .backgroundColor(this.palette.card)
           .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
           .accessibilityRole(AccessibilityRoleType.BUTTON)
-          .accessibilityText(stringsFor(this.language).nsClose)
+          .accessibilityText(this.text('Close', '关闭'))
           .onClick((): void => { this.selected = -1; });
         }
         .alignItems(VerticalAlign.Top)
