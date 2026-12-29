@@ -206,8 +206,10 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
       const open = () => {
         if (pending.isMine()) openTeamTasks(teamId, { projectId, taskId })
       }
-      if (pending.stayed && pending.unchanged) {
-        keepTaskDraft(draftId, null)
+      // A reopened form shares the sent draft, but the new visit owns its navigation.
+      const unchanged = pending.unchanged
+      if (unchanged) keepTaskDraft(draftId, null)
+      if (unchanged && pending.stayed) {
         open()
       } else {
         toast(t(editing ? 'make.updated' : 'make.created'), {
