@@ -2379,12 +2379,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const { sshVault } = this.deps
     const sshSecretIssue = (id: string, itemId: string): SyncApplyItemOutcome | undefined => {
       if (!sshSecrets) return undefined
-      if (!sshVault) {
-        return { ...asSecret(itemId), status: 'failed', reason: 'ssh_vault_unavailable' }
-      }
-      const source = sshVault.credentialAuthType(id)
-      if (source && !isPortableSshAuthType(source)) {
-        return { ...asSecret(itemId), status: 'deferred', reason: 'ssh_credential_source_conflict' }
+      const item = asSecret(itemId)
+      const unavailable = { ...item, status: 'failed' as const, reason: 'ssh_vault_unavailable' }
+      if (!sshVault) return unavailable
+      try {
+        const source = sshVault.credentialAuthType(id)
+        if (source && !isPortableSshAuthType(source)) {
+          return { ...item, status: 'deferred', reason: 'ssh_credential_source_conflict' }
+        }
+      } catch {
+        // yuyu: Retry this secret separately if the vault could not be read.
+        return unavailable
       }
       return undefined
     }

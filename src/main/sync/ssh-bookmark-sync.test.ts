@@ -452,6 +452,28 @@ describe('a synced SSH bookmark and its named credential', () => {
     },
   )
 
+  it('holds secret changes for retry while the credential source cannot be read', async () => {
+    const b = await createDevice('b')
+    const add = { domain: 'secrets' as const, itemId: 'ssh-secret:incoming' }
+    const remove = { domain: 'secrets' as const, itemId: 'ssh-secret:existing' }
+    const secret = { password: 'synthetic' }
+    await b.secrets.set('existing', secret)
+    const source = vi.spyOn(b.ssh, 'credentialAuthType').mockImplementation(() => {
+      throw new Error('Cannot read the SSH vault')
+    })
+    const result = await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [{ ...add, value: { kind: 'ssh_secret', credentialId: 'incoming', secret } }],
+      deletes: [remove],
+    })
+    source.mockRestore()
+    const failed = { status: 'failed', reason: 'ssh_vault_unavailable' }
+    expect(result.upserts).toContainEqual({ ...add, ...failed })
+    expect(result.deletes).toContainEqual({ ...remove, ...failed })
+    expect(b.secrets.has('incoming')).toBe(false)
+    expect(b.secrets.has('existing')).toBe(true)
+  })
+
   it('preserves a local choice when the bookmark names no managed credential', async () => {
     const { b, local } = await withLocalBinding('ssh_agent')
     await b.adapter.applyRemoteChanges({ settings: {}, upserts: [bookmark()], deletes: [] })
