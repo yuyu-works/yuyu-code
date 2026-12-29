@@ -336,7 +336,8 @@ export class UsageFeed {
       this.calendarStamp = this.stamp();
       for (const host of this.hosts) if (host.online) this.start(host.id);
     } else {
-      for (const host of this.hosts) this.stop(host.id);
+      // The filter list can also have totals in flight for unselected computers.
+      for (const host of this.availableHosts) this.stop(host.id);
     }
     this.show();
   }
@@ -345,6 +346,7 @@ export class UsageFeed {
     this.cancelChange(id);
     clearTimeout(this.readers.get(id)?.waiting);
     this.readers.delete(id);
+    if (this.totalReaders.delete(id)) this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1);
     this.lastRead.delete(id);
     this.late.delete(id);
   }
@@ -353,7 +355,7 @@ export class UsageFeed {
     this.active = false;
     clearInterval(this.clock);
     this.clock = undefined;
-    for (const host of this.hosts) this.stop(host.id);
+    for (const host of this.availableHosts) this.stop(host.id);
   }
 
   updateHosts(hosts: UsageHost[], availableHosts: UsageHost[] = hosts): void {
@@ -448,12 +450,10 @@ export class UsageFeed {
 
   forget(hostId: string): void {
     this.stop(hostId);
-    this.epochs.set(hostId, (this.epochs.get(hostId) ?? 0) + 1);
     this.saved.delete(hostId);
     this.statuses.delete(hostId);
     this.statusVersions.set(hostId, (this.statusVersions.get(hostId) ?? 0) + 1);
     this.totals.delete(hostId);
-    this.totalReaders.delete(hostId);
     this.first.delete(hostId + '/computer');
     this.first.delete(hostId + '/kettu');
     this.failures.delete(hostId);
@@ -675,9 +675,7 @@ export class UsageFeed {
     await this.call(hostId, 'usage.clearRecord', null);
     this.stop(hostId);
     this.saved.delete(hostId);
-    this.epochs.set(hostId, (this.epochs.get(hostId) ?? 0) + 1);
     this.totals.delete(hostId);
-    this.totalReaders.delete(hostId);
     const cleared = file?.clear();
     this.show();
     await cleared;

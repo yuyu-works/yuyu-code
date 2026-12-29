@@ -1,3 +1,4 @@
+import { i18n } from '@kit.LocalizationKit';
 import { currentCryptoPrimitives, encodeHex, utf8Encode } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
@@ -12,7 +13,7 @@ import { UsageSubscriptionRow } from '../../components/UsageSubscriptionRow';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { effectiveUsageRange } from '../../state/UsageFeed';
-import { usageLimitsFullestLine, usageLimitsReadAt, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
+import { usageLimitsFullestLine, usageLimitsWindowName } from '../../state/UsageLimitsFormat';
 import { usageLimitsHeading, usageLimitsSpendable } from '../../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import type { UsageHost, UsageMetric, UsageRange, UsageScope, UsageState } from '../../state/UsageTypes';
@@ -28,7 +29,7 @@ import { partsWords } from '../YuyuParityText';
 import { emptyUsageBoard, focusFor, moveQuota, orderedQuota, planWindows, usageAgentLinks, usageBoard } from './YuyuUsageModel';
 import type { UsageAgentLink } from './YuyuUsageModel';
 import type { QuotaSort, UsageBoard, UsageFocus, UsageInput, UsageIssue, UsageRecordActions, UsageRecordRow } from './YuyuUsageModel';
-import { usageWords } from './YuyuUsageText';
+import { usageLastRead, usageWords } from './YuyuUsageText';
 import type { UsageWords } from './YuyuUsageText';
 
 const SORT_KEY = 'usage.quota.sort';
@@ -88,6 +89,7 @@ export struct YuyuUsagePage {
 
   aboutToAppear(): void {
     this.hostId = this.initialHostId;
+    this.stats = this.focus !== null;
     this.update();
     this.clock = setInterval((): void => { this.update(); }, 30000);
   }
@@ -323,6 +325,12 @@ export struct YuyuUsagePage {
       (this.board.unreported.length ? this.words().unreported : this.words().noPlan));
   }
 
+  private quotaRead(card: UsageLimitsCard): string {
+    // A shared account's latest reading may come from outside the selected computer.
+    const host = this.board.hosts.find(item => item.id === (card.readOn ?? card.hostId));
+    return usageLastRead(card.readAt!, this.now, this.language, i18n.System.is24HourClock(), host?.online === false);
+  }
+
   @Builder
   private Tile(stats: boolean) {
     Column({ space: 8 }) {
@@ -338,7 +346,7 @@ export struct YuyuUsagePage {
           UsageFormat.figure(this.board.windowTotal ?? this.board.month, this.language))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       } else if (!stats && this.board.fullest?.card.readAt) {
-        Text(this.words().cached + ' ' + usageLimitsReadAt(this.board.fullest!.card.readAt!, this.now, this.language))
+        Text(this.quotaRead(this.board.fullest!.card))
           .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
       }
     }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
@@ -484,8 +492,10 @@ export struct YuyuUsagePage {
     const state = issue.phase === 'offline' ? usageFilterStrings(this.language).offline :
       issue.phase === 'unsupported' ? this.words().unsupported :
       issue.phase === 'failed' ? this.words().failed : projectStrings(this.language).readingDots;
-    return issue.name + ' · ' + state + (issue.readAt === null ? '' :
-      ' · ' + this.words().cached + ' ' + usageLimitsReadAt(issue.readAt, this.now, this.language));
+    const prefix = issue.name + ' · ';
+    if (issue.readAt === null) return prefix + state;
+    const label = usageLastRead(issue.readAt, this.now, this.language, i18n.System.is24HourClock(), issue.phase === 'offline');
+    return prefix + (issue.phase === 'offline' ? '' : state + ' · ') + label;
   }
 
   @Builder

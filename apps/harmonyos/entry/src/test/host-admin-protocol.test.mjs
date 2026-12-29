@@ -1034,6 +1034,26 @@ test('the computer switch restores expiry separately and never writes hidden or 
   assert.equal(kit.notificationPatchMatches(hosts.mac, { subscriptionExpiry: false }), false);
 });
 
+test('the master switch leaves the dormant expiry choice alone until that computer upgrades', async () => {
+  const computers = {
+    old: { permission: true, subscriptionExpiry: true },
+    current: { permission: false, subscriptionExpiry: true },
+  };
+  const { store, read, sent } = notifications(new Map(), computers, 'a', true);
+  store.hostById('old').version = '0.2.17';
+  store.hostById('current').version = '0.2.18';
+  await read();
+  await store.setHostNotificationsEnabled('old', false);
+  assert.deepEqual(sent, [{ hostId: 'old', params: { choices: { permission: false } } }]);
+  assert.equal(store.hostNotificationsEnabled('old'), false);
+  assert.equal(store.hostNotificationsEnabled('current'), true);
+  store.hostById('old').version = '0.2.18';
+  await read();
+  assert.equal(store.hostNotificationsEnabled('old'), true);
+  await store.setHostNotificationsEnabled('old', false);
+  assert.deepEqual(sent[1].params.choices, { permission: false, subscriptionExpiry: false });
+});
+
 test('a failed flush, unread or offline host never issues a notification write', async () => {
   const disk = new Map();
   disk.fail = true;
