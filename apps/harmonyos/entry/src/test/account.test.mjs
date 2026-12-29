@@ -1648,6 +1648,19 @@ test('a cold offline start restores ordinary grants up to their individual deadl
   assert.equal(saved.value, null);
 });
 
+test('a late refusal belongs to the credential actually sent, not its replacement', async () => {
+  const { f, response } = await withRelay(true);
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.next' }) });
+  await f.session.renewRelayToken();
+  f.session.refuseRelayCredential(response.token);
+  assert.equal(f.session.isRelayCredentialRefused(response.token), true);
+  assert.equal(f.session.isRelayCredentialRefused('kr1.next'), false);
+  assert.equal(f.session.usableRelayToken?.token, 'kr1.next');
+  f.respond = () => ({ status: 200, body: JSON.stringify(response) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, 'kr1.next');
+});
+
 test('a main or node refusal supersedes a pending relay renewal and survives reopening', async () => {
   for (const node of [true, false]) {
     const { f, saved, response } = await withRelay(true);

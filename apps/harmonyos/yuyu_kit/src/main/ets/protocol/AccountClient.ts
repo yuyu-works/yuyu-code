@@ -2105,10 +2105,16 @@ export class AccountSession {
       this.access.expiresAt > this.now() && !this.refusedCredentials.has(refusalKey(token));
   }
 
+  isRelayCredentialRefused(token: string): boolean {
+    return this.refusedCredentials.has(refusalKey(token));
+  }
+
   /** A refusal applies to every dial, including those sharing an exchange already in flight. */
   refuseRelayCredential(token: string, expiresAt?: number): void {
     if (!token) return;
-    if (expiresAt !== undefined) this.refusedCredentials.set(refusalKey(token), expiresAt);
+    if (expiresAt !== undefined || token.startsWith('kr1.')) {
+      this.refusedCredentials.set(refusalKey(token), expiresAt ?? this.now() + MAX_RELAY_LIFETIME_MS);
+    }
     if (this.relay !== null && this.relay.token === token) {
       this.refusedCredentials.set(refusalKey(token), mainDeadline(this.relay, 0));
       // An opaque legacy credential has no local record or node grants. It can share
