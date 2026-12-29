@@ -1139,6 +1139,54 @@ describe('the values of a server that is not here yet', () => {
     expect(argsOf(b)).toEqual(['replacement'])
   })
 
+  it.each(['switch', 'command', 'reject'])(
+    'withholds an automatic upload while approval is pending (%s)',
+    async (edit) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      a.sync.setRequireExecutableGate(true)
+      put(a, command(['initial']))
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['remote']))
+      await settle(a.sync, sync)
+      const [pending] = await sync.listPendingApprovals()
+      expect(pending?.args).toEqual(['remote'])
+      if (edit === 'reject') await sync.rejectExecutables([pending!.id])
+      if (edit === 'switch') put(b, serverOf(b).spec, { on: false })
+      else put(b, command(['local']))
+      gateway.requests.length = 0
+      expect((await sync.sync({ automatic: true })).status).toBe('ok')
+      const writes = gateway.writes('acc', 'mcp')
+      const reader = await host(gateway, 'dev-c', a, ALL)
+      await settle(reader.sync)
+      if (edit === 'reject') {
+        expect(writes).toHaveLength(1)
+        expect(argsOf(reader)).toEqual(['local'])
+        return
+      }
+      expect(writes).toHaveLength(0)
+      expect(argsOf(reader)).toEqual(['remote'])
+      expect((await a.sync.sync()).pendingApprovals).toEqual([])
+      await approve()
+      if (edit === 'switch') {
+        await settle(reader.sync, a.sync)
+        expect(serverOf(reader)).toMatchObject({ on: false, spec: { args: ['remote'] } })
+        // A also requires approval of commands received from another computer.
+        const waiting = await a.sync.listPendingApprovals()
+        expect(waiting).toMatchObject([{ args: ['remote'] }])
+        await a.sync.approveExecutables([waiting[0]!.id])
+        for (const on of [a, b]) {
+          expect(serverOf(on)).toMatchObject({ on: false, spec: { args: ['remote'] } })
+        }
+      } else {
+        expect(await sync.listConflicts()).toMatchObject([{ domain: 'mcp' }])
+        expect(argsOf(b)).toEqual(['local'])
+        expect(gateway.writes('acc', 'mcp')).toHaveLength(0)
+      }
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

@@ -6136,6 +6136,7 @@ export class ConfigSyncManager {
   private isDue(state: PersistedSyncState, local: LocalRead, entry: PersistedItemState): boolean {
     const { domain, itemId, value } = entry.record
     if (!entry.pendingUpload || entry.conflictHold || domain === 'settings') return false
+    if (entry.gated && domain === 'mcp' && state.stagedExecutables[`mcp:${itemId}`]) return false
     if (entry.pendingApply || this.hasUnresolvedConflict(domain, itemId, state)) return false
     return this.isItemEnabled(domain, itemId, value) && !local.gaps.has(domain, itemId)
   }
