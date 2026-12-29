@@ -208,23 +208,9 @@
   text-overflow: ellipsis;
   color: var(--text-secondary);
 }
-.ksw-board-toggle__live {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.ksw-board-toggle__live,
+.ksw-lanes-toggle__status {
   color: var(--text-tertiary);
-}
-.ksw-board-toggle__pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--control-on);
-  animation: ksw-board-pulse 1400ms ease-in-out infinite;
-}
-@keyframes ksw-board-pulse {
-  50% {
-    opacity: 0.35;
-  }
 }
 /* Compact leading collapse trigger inside the expanded AgentLanes header bar. */
 .ksw-lanes-collapse {
@@ -259,17 +245,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ksw-lanes-toggle__status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-tertiary);
-}
 
 @media (prefers-reduced-motion: reduce) {
   .ksw-board-toggle,
   .ksw-board-toggle__chev,
-  .ksw-board-toggle__pulse,
   .ksw-lanes-collapse {
     animation: none;
     transition: none;
@@ -277,7 +256,6 @@
 }
 :root[data-reduce-motion='always'] .ksw-board-toggle,
 :root[data-reduce-motion='always'] .ksw-board-toggle__chev,
-:root[data-reduce-motion='always'] .ksw-board-toggle__pulse,
 :root[data-reduce-motion='always'] .ksw-lanes-collapse {
   animation: none;
   transition: none;

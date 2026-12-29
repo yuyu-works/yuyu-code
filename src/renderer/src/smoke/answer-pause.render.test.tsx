@@ -9,6 +9,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { SessionView } from '@renderer/features/session/session-view'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -270,6 +271,24 @@ describe('The session', () => {
     await settle()
     expect(allow('a')).toBeTruthy()
   }
+
+  it('marks replacement approval buttons for the duration of the session pause', async () => {
+    waitFor('a')
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      elsewhere('b')
+      const button = allow('b')
+      expect(button.getRootNode()).toBeInstanceOf(ShadowRoot)
+      expect(card('b').closest('[data-answer-pause]')).not.toBeNull()
+      expect(button.closest('[data-answer-pause]')).not.toBeNull()
+
+      act(() => void vi.advanceTimersByTime(ANSWER_PAUSE_MS))
+      expect(button.closest('[data-answer-pause]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('drops keys and clicks right after the first card was handled elsewhere', async () => {
     await open()

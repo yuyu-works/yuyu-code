@@ -287,6 +287,7 @@ export function RemoteDesktopViewer({
   const closedReason = session?.closedReason ?? null
   const viewerError = session?.viewerError ?? null
   const consent = session?.relayConsent
+  const cancelRelay = useRef<HTMLButtonElement>(null)
   const viewerId = session?.viewerId ?? null
   const privacy = session?.privacy
   const privacyLive = phase === 'live' && viewerId !== null
@@ -1240,7 +1241,7 @@ export function RemoteDesktopViewer({
 
         {consent && (
           <AlertDialog open onOpenChange={(open) => !open && consent.answer(false)}>
-            <AlertDialogContent>
+            <AlertDialogContent initialFocus={cancelRelay}>
               <AlertDialogHeader>
                 <AlertDialogTitle>
                   {t('viewer.relay.ask', { node: consent.nodeName })}
@@ -1248,7 +1249,7 @@ export function RemoteDesktopViewer({
                 <AlertDialogDescription>{t('viewer.relay.privacy')}</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>{common('actions.cancel')}</AlertDialogCancel>
+                <AlertDialogCancel ref={cancelRelay}>{common('actions.cancel')}</AlertDialogCancel>
                 <AlertDialogAction onClick={() => consent.answer(true)}>
                   {t('viewer.relay.allow')}
                 </AlertDialogAction>
