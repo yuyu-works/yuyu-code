@@ -2237,6 +2237,53 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it.each(['cached', 'missing', 'changed', 'writer'])(
+    'handles a temporary role lock for remote read-only work (%s)',
+    async (scenario) => {
+      remoteTargets[0]!.online = true
+      const level = scenario === 'writer' ? 'commands' : 'read'
+      const bot = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'codex',
+        roleMarkdown: '## Work Rules\nCheck the API.',
+        grants: [{ kind: 'computer', hostId: 'host-linux', level }],
+      })
+      const roles = manager['roles']
+      if (scenario === 'missing') roles.delete(bot.id)
+      else roles.set(bot.id, { ...roles.get(bot.id)!, mtimeMs: 0 })
+      const storage = manager['storage']
+      const locked = Object.assign(new Error('Role locked'), { code: 'EACCES' })
+      if (scenario === 'changed') {
+        await writeFile(storage.roleFilePath(bot.id), '## Work Rules\nNew rule.')
+        vi.spyOn(storage, 'readRole').mockRejectedValueOnce(locked)
+      } else {
+        vi.spyOn(storage, 'statRole').mockRejectedValueOnce(locked)
+      }
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Inspect the API',
+        prompt: 'Inspect the API',
+        source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+      })
+      const sent = remoteCalls.filter((c) => c.kind === 'dispatch_session')
+      if (scenario !== 'cached') {
+        expect(work.status).toBe('failed')
+        expect(sent).toHaveLength(0)
+        return
+      }
+      expect(work.status).toBe('running')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({
+        scope: { level: 'read' },
+        worktree: false,
+        context: expect.stringContaining('Check the API.'),
+      })
+    },
+  )
+
   it('tells work on another computer how to deliver, reads its delivery and sends the answer back', async () => {
     remoteTargets[0]!.online = true
     const bot = await manager.create({

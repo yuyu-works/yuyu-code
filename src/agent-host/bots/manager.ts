@@ -2366,10 +2366,11 @@ export class BotManager {
    */
   private async refreshRole(
     botId: string,
-    options?: { forceRead?: boolean },
+    options?: { forceRead?: boolean; readOnlyLog?: BotManagerDeps['log'] },
   ): Promise<BotRoleSnapshot> {
     const cached = this.roles.get(botId)
-    const fresh = await freshRole(this.storage, botId, options?.forceRead ? undefined : cached)
+    const prior = options?.forceRead ? undefined : cached
+    const fresh = await freshRole(this.storage, botId, prior, options?.readOnlyLog)
     if (fresh === cached) return cached
     // Losing the entire Bot folder is different from deliberately removing just ROLE.md.
     // Keep the live role until sync can put the missing Bot back.
@@ -14460,7 +14461,8 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
-        const role = (await this.refreshRole(bot.id)).markdown.trim()
+        const readOnlyLog = level === 'read' ? this.deps.log : undefined
+        const role = (await this.refreshRole(bot.id, { readOnlyLog })).markdown.trim()
         const dispatchContext =
           useWorktree && !currentBranch
             ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
