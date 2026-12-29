@@ -9557,7 +9557,7 @@ private fun HostSettingsHostContent(
                                                     optimistic = { cur -> cur.copy(general = cur.general.copy(lightModel = pinned)) },
                                                     onCommitted = { updated ->
                                                         val saved = (updated.general.lightModel as? HostSettings.LightModel.Pinned) ?: pinned
-                                                        pinnedLightModel = pinnedLightModel.withSaved(saved.agentId, saved.model)
+                                                        pinnedLightModel = pinnedLightModel.committed(saved.agentId, saved.model)
                                                     },
                                                 )
                                             } else {
@@ -9631,7 +9631,7 @@ private fun HostSettingsHostContent(
                                                 onPendingChange = { savingPinnedModel = it },
                                                 onCommitted = { updated ->
                                                     val saved = (updated.general.lightModel as? HostSettings.LightModel.Pinned) ?: pinned
-                                                    pinnedLightModel = pinnedLightModel.withSaved(saved.agentId, saved.model)
+                                                    pinnedLightModel = pinnedLightModel.committed(saved.agentId, saved.model)
                                                 },
                                             )
                                         },

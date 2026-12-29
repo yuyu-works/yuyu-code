@@ -200,6 +200,10 @@ internal data class PinnedLightModelDraft(
 
     fun withDraft(nextDraft: String): PinnedLightModelDraft = copy(modelDraft = nextDraft)
 
+    /** Records a confirmed save without clobbering any newer chip selection or draft edits. */
+    fun committed(agentId: String, model: String): PinnedLightModelDraft =
+        copy(savedAgentId = agentId, savedModel = model)
+
     companion object {
         internal fun draftForSavedModel(model: String): String =
             if (AgentProviderRouting.decodeProviderModelChoice(model.trim()) != null) "" else model
