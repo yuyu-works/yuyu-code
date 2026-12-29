@@ -412,6 +412,33 @@ struct TeamInvitingTests {
 
   // MARK: - When it is over
 
+  @Test(arguments: [TeamWorld.Answer.refusal(403, "forbidden"), .refusal(404, "not_found")])
+  func anApprovedOpenInviteWaitsForTheMissingTeamAfterRestart(answer: TeamWorld.Answer) async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let sync = try await setting.joined(world.invite().web)
+    try await setting.compare(sync)
+    // The request says yes before the account's list or the record includes this member.
+    world.change { $0.requests[0].status = "approved" }
+    let request = try setting.request.id
+    #expect(try await phone.look(sync).joining?.request?.id == request)
+    let kept = try #require(try phone.request)
+
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change { ($0.asked, $0.instead[chain]) = ([], answer) }
+    let next = phone.start()
+    #expect(try await phone.look(next).joining?.request?.id == request)
+    #expect(setting.asked(chain) > 0 && !setting.askedForKeys)
+    #expect(try phone.request == kept)
+
+    world.change { $0.instead[chain] = nil }
+    try setting.approve(method: 4)
+    guard case .reviewing? = try await phone.look(next).joining?.step else { throw TeamObstacle.gone }
+    try await next.confirm(true, request: request, in: world.id)
+    let device: TeamVault.Device? = try phone.vault.read(.device, of: phone.place)
+    #expect(device == kept.device && world.now.requests.count == 1)
+  }
+
   @Test func anOpenInviteThatRunsOutTakesTheRequestWithIt() async throws {
     let setting = try Setting()
     let (world, phone) = (setting.world, setting.phone)

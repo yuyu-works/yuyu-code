@@ -618,6 +618,8 @@ public actor TeamSync {
   /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
   /// nobody who came after that.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
+    // Both the list and the record may lag behind an approval. Keep this request and its device keys.
+    guard held.request?.approval == nil else { return show(held, .unreached, look) }
     let id = held.saved.detail.id
     // Whoever took an open invite is in no list before somebody says yes to them.
     let isGuest =
