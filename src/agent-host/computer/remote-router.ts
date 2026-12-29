@@ -131,7 +131,8 @@ export class ComputerToolsRouter {
   >()
   /** Per-session sequence bumped on each control action to drop stale out-of-order replies. */
   private readonly controlSeq = new Map<string, number>()
-  /** Per-session sequence bumped on turn end so late replies never resurrect a finished turn. */
+  /** Never reuse a token if the same session is unloaded and later resumed. */
+  private nextTurnSeq = 1
   private readonly turnSeq = new Map<string, number>()
   /** Latest confirmed remote control action per session for reconciling overlapping calls. */
   private readonly appliedControl = new Map<string, AppliedRemoteControl>()
@@ -162,14 +163,8 @@ export class ComputerToolsRouter {
     if (!this.enabled()) {
       return failure(
         'unavailable',
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         `Computer use is disabled in ${PRODUCT_NAME} settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.`,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.',
-=======
-        'Computer use is disabled in Kettu settings. Turn on “Allow agents to use this computer” in Settings › Permissions › Computer use first.',
         'host_disabled',
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       )
     }
 
@@ -190,6 +185,7 @@ export class ComputerToolsRouter {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) return failure('unavailable', refusal, 'session_state')
 
+    const callTurnSeq = this.currentTurn(sessionId)
     let target: HostBridgeRef
     try {
       target = await this.deps.resolveHost(hostRef)
@@ -198,6 +194,7 @@ export class ComputerToolsRouter {
       return failure('unavailable', message, 'host_offline')
     }
 
+    if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError(target.name)
     if (target.self || target.hostId === null) {
       if (isComputerScreenToolName(name)) {
         return this.callLocalScreen(sessionId, name, rest)
@@ -205,14 +202,8 @@ export class ComputerToolsRouter {
       if (!this.deps.local) {
         return failure(
           'unavailable',
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
           `Computer use is not available on this host: it runs in the ${PRODUCT_NAME} desktop app.`,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-          'Computer use is not available on this host: it runs in the Kettu desktop app.',
-=======
-          'Computer use is not available on this host: it runs in the Kettu desktop app.',
           'host_disabled',
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         )
       }
       return this.deps.local.call(sessionId, name, rest)
@@ -230,6 +221,7 @@ export class ComputerToolsRouter {
     // Ensure any prior turn's release for this host completes (or retries if previously offline)
     // before the new turn's call reaches the target host.
     await this.flushPendingRemoteRelease(sessionId, target.hostId, target.name)
+    if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError(target.name)
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {
       return stoppedError(target.name)
     }
@@ -248,7 +240,6 @@ export class ComputerToolsRouter {
     }
 
     const caller = this.callerOf(sessionId)
-    const callTurnSeq = this.turnSeq.get(sessionId) ?? 0
     const callControlSeq = this.controlSeq.get(sessionId) ?? 0
     this.trackPendingRemote(sessionId, target.hostId, target.name)
 
@@ -265,7 +256,9 @@ export class ComputerToolsRouter {
       const message = error instanceof Error ? error.message : String(error)
       return failure('failed', `Remote computer use failed on “${target.name}”: ${message}`)
     } finally {
-      this.releasePendingRemote(sessionId, target.hostId)
+      if (this.turnSeq.get(sessionId) === callTurnSeq) {
+        this.releasePendingRemote(sessionId, target.hostId)
+      }
     }
 
     if (!answer.ok) {
@@ -429,7 +422,7 @@ export class ComputerToolsRouter {
 
   /** Releases any remote or local screen hold (including stopped ones) when the turn ends. */
   turnEnded(sessionId: string): void {
-    this.turnSeq.set(sessionId, (this.turnSeq.get(sessionId) ?? 0) + 1)
+    this.turnSeq.delete(sessionId)
     this.bumpControlSeq(sessionId)
     this.appliedControl.delete(sessionId)
     const pending = this.pendingRemote.get(sessionId)
@@ -466,7 +459,6 @@ export class ComputerToolsRouter {
     this.turnEnded(sessionId)
     this.pendingReleaseRemote.delete(sessionId)
     this.pendingReleaseLocalScreen.delete(sessionId)
-    this.turnSeq.delete(sessionId)
     this.controlSeq.delete(sessionId)
   }
 
@@ -512,9 +504,15 @@ export class ComputerToolsRouter {
     ])
   }
 
+  private currentTurn(sessionId: string): number {
+    const seq = this.turnSeq.get(sessionId) ?? this.nextTurnSeq++
+    this.turnSeq.set(sessionId, seq)
+    return seq
+  }
+
   private callerOf(sessionId: string): RemoteComputerCaller {
     const agent = this.deps.agent(sessionId)
-    const turnSeq = this.turnSeq.get(sessionId) ?? 0
+    const turnSeq = this.currentTurn(sessionId)
     return {
       sourceHostName: this.deps.localHostName() || 'Paired computer',
       sourceSessionId: sessionId,
@@ -533,7 +531,9 @@ export class ComputerToolsRouter {
     const refusal = this.deps.turnRefusal(sessionId)
     if (refusal) return failure('unavailable', refusal, 'session_state')
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
+    const callTurnSeq = this.currentTurn(sessionId)
     await this.flushPendingLocalScreenRelease(sessionId)
+    if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError()
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
     // The bridge switches the live surface to the whole screen, invalidating the window.
     const paused = this.deps.local?.windowPause(sessionId)
@@ -561,6 +561,9 @@ export class ComputerToolsRouter {
       return failure(code, answer.message)
     }
 
+    if (this.turnSeq.get(sessionId) !== callTurnSeq || this.stoppedLocalScreen.has(sessionId)) {
+      return stoppedError()
+    }
     const result = answer.data as RemoteComputerCallResult
     const errorCode =
       result.isError &&

@@ -201,6 +201,14 @@ interface RemoteHoldMeta {
   turnId?: string
 }
 
+interface RemoteTurn {
+  id: string
+  instance: string
+  sequence: number
+  retired: Set<string>
+  stopped: boolean
+}
+
 interface Waiting {
   sessionId: string
   app: ComputerApp
@@ -342,8 +350,8 @@ export class ComputerUse {
   private readonly appCrashes = new Map<string, Map<string, number>>()
   /** Sessions whose turn the user stopped from using the computer. */
   private readonly stopped = new Set<string>()
-  /** Remote turnId recorded when a remote session was stopped, so a new turn resets stale stops. */
-  private readonly stoppedTurn = new Map<string, string | null>()
+  /** Keep the latest turn until disconnect, including after a delayed release. */
+  private readonly remoteTurns = new Map<string, RemoteTurn>()
   /** In-flight driver calls, aborted immediately when their target app becomes blocked. */
   private readonly inFlight = new Set<InFlightCall>()
   /** Which process and window each snapshot read, for the element tokens it gave. */
@@ -508,6 +516,24 @@ export class ComputerUse {
     }
   }
 
+  /** A router numbers its turns. Once it restarts, its old calls cannot take control again. */
+  private acceptRemoteTurn(key: string, id: string): boolean {
+    const prior = this.remoteTurns.get(key)
+    if (prior?.id === id) return !prior.stopped
+    const match = /^(.+):(\d+)$/.exec(id)
+    const instance = match?.[1] ?? id
+    const sequence = Number(match?.[2] ?? 0)
+    const retired = prior?.retired ?? new Set<string>()
+    if (retired.has(instance)) return false
+    if (prior?.instance === instance) {
+      if (sequence <= prior.sequence) return false
+    } else if (prior) {
+      retired.add(prior.instance)
+    }
+    this.remoteTurns.set(key, { id, instance, sequence, retired, stopped: false })
+    return true
+  }
+
   /**
    * Serves a cross-host `computer_*` tool call sent over HostBridge by a paired computer's local
    * Agent. Enforces the independent local-only `allowRemoteAgentAutomation` gate plus every local
@@ -530,10 +556,14 @@ export class ComputerUse {
       sessionTitle: caller.sessionTitle.trim() || 'Remote session',
       ...(turnId ? { turnId } : {}),
     }
+    const hostLabel = this.deps.hostName?.().trim() || 'this computer'
     if (turnId) {
-      if (this.stopped.has(remoteKey) && this.stoppedTurn.get(remoteKey) !== turnId) {
+      if (!this.acceptRemoteTurn(remoteKey, turnId)) {
+        const stopped = stoppedError(hostLabel)
+        return toRemoteResult(failure('stopped', stopped.message, stopped.reason), null)
+      }
+      if (this.stopped.has(remoteKey)) {
         this.stopped.delete(remoteKey)
-        this.stoppedTurn.delete(remoteKey)
         this.denied.delete(remoteKey)
         this.appCrashes.delete(remoteKey)
       }
@@ -547,7 +577,6 @@ export class ComputerUse {
         this.release(remoteKey)
       }
     }
-    const hostLabel = this.deps.hostName?.().trim() || 'this computer'
     try {
       const result = await this.runRemote(
         remoteKey,
@@ -618,7 +647,9 @@ export class ComputerUse {
     const remoteKey = remoteComputerSessionKey(deviceId, sourceSessionId)
     if (action === 'release') {
       this.stopped.delete(remoteKey)
-      this.stoppedTurn.delete(remoteKey)
+      // Invalidate pending permission checks without forgetting the stopped turn.
+      const turn = this.remoteTurns.get(remoteKey)
+      if (turn) this.remoteTurns.set(remoteKey, { ...turn })
       this.denied.delete(remoteKey)
       this.appCrashes.delete(remoteKey)
       this.granted.delete(remoteKey)
@@ -635,13 +666,13 @@ export class ComputerUse {
     const keys = new Set<string>()
     if (this.hold?.remote?.deviceId === deviceId) keys.add(this.hold.sessionId)
     for (const key of this.stopped) if (key.startsWith(prefix)) keys.add(key)
-    for (const key of this.stoppedTurn.keys()) if (key.startsWith(prefix)) keys.add(key)
+    for (const key of this.remoteTurns.keys()) if (key.startsWith(prefix)) keys.add(key)
     for (const key of this.denied.keys()) if (key.startsWith(prefix)) keys.add(key)
     for (const key of this.appCrashes.keys()) if (key.startsWith(prefix)) keys.add(key)
     for (const key of this.granted.keys()) if (key.startsWith(prefix)) keys.add(key)
     for (const key of keys) {
       this.stopped.delete(key)
-      this.stoppedTurn.delete(key)
+      this.remoteTurns.delete(key)
       this.denied.delete(key)
       this.appCrashes.delete(key)
       this.granted.delete(key)
@@ -680,10 +711,12 @@ export class ComputerUse {
 
   /** The user pressed Stop using: the driver ends, and the turn may not use the computer again. */
   stop(sessionId: string): void {
+    // A remote call may still be checking OS permissions before it takes the first hold.
+    const turn = this.remoteTurns.get(sessionId)
+    if (turn) turn.stopped = true
     if (this.hold?.sessionId !== sessionId) return
     const isRemote = Boolean(this.hold.remote)
     this.stopped.add(sessionId)
-    if (this.hold.remote) this.stoppedTurn.set(sessionId, this.hold.remote.turnId ?? null)
     this.settleSession(sessionId)
     this.release(sessionId)
     void this.deps.driver?.stop().catch(() => {})
@@ -695,7 +728,7 @@ export class ComputerUse {
     const setup = this.setups.get(sessionId)
     if (setup) this.settleSetup(setup, 'timeout')
     this.stopped.delete(sessionId)
-    this.stoppedTurn.delete(sessionId)
+    this.remoteTurns.delete(sessionId)
     this.denied.delete(sessionId)
     this.appCrashes.delete(sessionId)
     this.notSetUp.delete(sessionId)
@@ -872,20 +905,6 @@ export class ComputerUse {
   handBack(sessionId: string): void {
     const hold = this.hold
     if (hold?.sessionId !== sessionId) return
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    this.quietSince = Math.max(this.quietSince, Date.now())
-    this.releaseLive(sessionId)
-    hold.liveOwner = undefined
-    if (hold.liveInput) {
-      hold.liveInput = 'hand-back'
-      this.notifyLive(sessionId, 'refresh')
-    } else this.controls.handBack(sessionId)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (this.hold?.sessionId !== sessionId) return
-    // Reset the settle window so focus returning after hand-back does not immediately re-pause.
-    this.quietSince = Math.max(this.quietSince, Date.now())
-    this.controls.handBack(sessionId)
-=======
     // Reset the settle window and clear any prior background observation so clicking Hand back
     // (including pointer-up right after click) or focus returning does not immediately re-pause.
     this.quietSince = Math.max(this.quietSince, Date.now() + HAND_BACK_INPUT_GRACE_MS)
@@ -893,13 +912,19 @@ export class ComputerUse {
       this.watch.front = null
       this.watch.lastNotFrontAt = null
     }
+    this.releaseLive(sessionId)
+    hold.liveOwner = undefined
+    if (hold.liveInput) {
+      hold.liveInput = 'hand-back'
+      this.notifyLive(sessionId, 'refresh')
+      return
+    }
     const changed = this.controls.handBack(sessionId)
     if (!changed && hold.control !== 'agent' && this.controls.state(sessionId).kind === 'agent') {
       hold.control = 'agent'
       this.arm(hold)
       this.emit(hold)
     }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 
   /** What the floating label and the stop shortcut ask for the session holding the computer. */
@@ -1125,14 +1150,8 @@ export class ComputerUse {
     if (!driver) {
       throw new ComputerToolError(
         'unavailable',
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         `Computer use is not available on “${hostLabel}”: it runs only in the ${PRODUCT_NAME} desktop app.`,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        `Computer use is not available on “${hostLabel}”: it runs only in the Kettu desktop app.`,
-=======
-        `Computer use is not available on “${hostLabel}”: it runs only in the Kettu desktop app.`,
         'host_disabled',
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       )
     }
     const settings = this.deps.settings()
@@ -1150,16 +1169,12 @@ export class ComputerUse {
         'host_disabled',
       )
     }
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    if (this.stopped.has(remoteKey)) throw stoppedError()
-    const missingPermissions = (await this.missing()).steps.filter((step) => step !== 'enable')
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (this.stopped.has(remoteKey)) throw stoppedError()
-    const missingPermissions = (await this.missing()).filter((step) => step !== 'enable')
-=======
     if (this.stopped.has(remoteKey)) throw stoppedError(hostLabel)
-    const missingPermissions = (await this.missing()).filter((step) => step !== 'enable')
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    const turn = this.remoteTurns.get(remoteKey)
+    const missingPermissions = (await this.missing()).steps.filter((step) => step !== 'enable')
+    if (this.stopped.has(remoteKey) || turn?.stopped || this.remoteTurns.get(remoteKey) !== turn) {
+      throw stoppedError(hostLabel)
+    }
     if (missingPermissions.length > 0) {
       const names = missingPermissions
         .map((step) => (step === 'accessibility' ? macControlPermission('en') : 'Screen Recording'))
@@ -1174,7 +1189,7 @@ export class ComputerUse {
     if (call.pid === null) return this.listApps(driver)
     const { app, path } = await this.appOf(driver, call.pid)
     this.assertNotBlocked(app, call.pid)
-    if (hold !== this.hold) throw stoppedError()
+    if (hold !== this.hold) throw stoppedError(hostLabel)
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
       throw new ComputerToolError(
         'blocked',
@@ -1198,7 +1213,6 @@ export class ComputerUse {
     if (call.acts && this.appCrashCount(remoteKey, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const checkStrict = (): void => {
       if (
         this.deps.strictPermissions?.() &&
@@ -1206,29 +1220,10 @@ export class ComputerUse {
       ) {
         throw new ComputerToolError(
           'not_allowed',
-          `Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
+          `Pairing permission limit: Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
+          'pairing_permission',
         )
       }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (
-      this.deps.strictPermissions?.() &&
-      !settings.allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
-    ) {
-      throw new ComputerToolError(
-        'not_allowed',
-        `Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
-      )
-=======
-    if (
-      this.deps.strictPermissions?.() &&
-      !settings.allowedApps.some((allowed) => matchesComputerAppGrant(allowed, app))
-    ) {
-      throw new ComputerToolError(
-        'not_allowed',
-        `Pairing permission limit: Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
-        'pairing_permission',
-      )
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     }
     checkStrict()
     this.assertNotBlocked(app, call.pid)
@@ -1246,14 +1241,8 @@ export class ComputerUse {
     }
     try {
       this.assertNotBlocked(app, call.pid)
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      if (this.stopped.has(remoteKey) || hold !== this.hold) throw stoppedError()
+      if (this.stopped.has(remoteKey) || hold !== this.hold) throw stoppedError(hostLabel)
       checkStrict()
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      if (this.stopped.has(remoteKey)) throw stoppedError()
-=======
-      if (this.stopped.has(remoteKey)) throw stoppedError(hostLabel)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       if (!this.deps.settings().enabled) {
         throw new ComputerToolError(
           'unavailable',
