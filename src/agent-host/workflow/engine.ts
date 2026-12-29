@@ -5857,6 +5857,13 @@ export class TaskEngine implements TaskSessionHooks {
     const found = this.roundOf(taskId, roundId)
     if (!found) return
     const { task, round } = found
+    // Each inspection checks the runtime identity again under the lock. Retire
+    // its snapshot on input, even if the queue drains before file or document
+    // checks finish. A new turn can signal completion immediately.
+    const current = this.remoteRuntime.get(roundId)
+    if (current?.inspecting) {
+      this.remoteRuntime.set(roundId, { ...current, inspecting: false })
+    }
     if (round.remoteMessages?.length || this.permissions.ceiling(task, round)) {
       this.remoteMessages.enqueue(task, round, text, !!options?.onlyOnNotFound)
       return

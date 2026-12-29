@@ -11930,6 +11930,7 @@ steps:
       start?: WorkflowPermissionMode
       cap?: string
       fixed?: boolean
+      checkPaths?: () => Promise<void>
       storePut?: NonNullable<Parameters<typeof harness>[0]>['storePut']
     } = {},
   ) {
@@ -11943,7 +11944,9 @@ steps:
     prompt: Inspect the changes.
     options:
       host: mac-mini
-      project: repo${options.cap ? `\n      permission: ${options.cap}` : ''}
+      project: repo${options.cap ? `\n      permission: ${options.cap}` : ''}${
+        options.checkPaths ? '\n      allowed_paths:\n        - README.md' : ''
+      }
     next: done
 `
     const calls: HostBridgeCall[] = []
@@ -11997,6 +12000,11 @@ steps:
       ...bridge,
       call: async (call) => {
         if (call.kind === 'create_session') await peer.beforeCreate()
+        if (call.kind === 'check_step_paths' && options.checkPaths) {
+          calls.push(call)
+          await options.checkPaths()
+          return { ok: true, data: { recorded: true, files: [], more: 0, error: null } }
+        }
         if (call.kind === 'step_receipt') {
           calls.push(call)
           return {
@@ -12324,6 +12332,51 @@ steps:
   })
 
   describe('remote step ceilings', () => {
+    it.each(['pending', 'sent'])(
+      'discards a report checked while a new note was %s',
+      async (delivery) => {
+        const files = Promise.withResolvers<void>()
+        const inspect = Promise.withResolvers<void>()
+        const h = await remoteReview({ checkPaths: () => files.promise })
+        try {
+          h.peer.supportsCeiling = delivery === 'sent'
+          await h.update('ask')
+          h.idle()
+          await settle()
+          expect(h.calls.at(-1)?.kind).toBe('check_step_paths')
+
+          // Hold just the legacy peer's inspection. The other peer takes the note
+          // and starts working before the old report finishes its file check.
+          if (delivery === 'pending') h.peer.beforeInspect = () => inspect.promise
+          h.peer.beforeSend = () => {
+            h.peer.running = true
+          }
+          await h.note('Cover the rollback path')
+          await settle()
+          expect(h.sentModes).toEqual(delivery === 'pending' ? [] : ['read-only'])
+          files.resolve()
+          await settle()
+          expect(h.view().rounds[0]!.state).toBe('working')
+
+          inspect.resolve()
+          await settle()
+          if (delivery === 'pending') {
+            const launches = h.calls.filter((call) => call.kind === 'create_session')
+            expect(launches).toHaveLength(1)
+            expect(JSON.stringify(launches[0]!.params.prompt)).toContain('Cover the rollback path')
+            expect(h.sentModes).toEqual([])
+          } else {
+            expect(h.calls.filter((call) => call.kind === 'send_session')).toHaveLength(1)
+            await h.finish()
+          }
+        } finally {
+          files.resolve()
+          inspect.resolve()
+          h.close()
+        }
+      },
+    )
+
     it('guards the send after a stale inspection during launch persistence', async () => {
       const gate = Promise.withResolvers<void>()
       let waiting = false
