@@ -174,7 +174,7 @@ export struct YuyuOverviewView {
     if (this.editing) {
       this.pick(item);
     } else if (item.handOff && !item.task && !item.session && !item.routine) {
-      this.onOpenInbox(item.hostId, item.handOff.latest.id);
+      this.onOpenInbox(item.hostId, item.handOff.id);
     } else {
       this.initialStep = step;
       this.detailId = item.id;

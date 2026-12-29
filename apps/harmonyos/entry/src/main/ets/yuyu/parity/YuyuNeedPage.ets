@@ -80,7 +80,7 @@ export struct YuyuNeedPage {
   }
 
   private message(thread: InboxSenderThread): NeedReview {
-    const latest = thread.latest;
+    const latest = thread.waitingHandOff ?? thread.latest;
     const w = needWords(this.language);
     const unread = thread.allItems.some(m => m.unread);
     const sender = latest.taskTitle || latest.agentName || latest.agentId || '';

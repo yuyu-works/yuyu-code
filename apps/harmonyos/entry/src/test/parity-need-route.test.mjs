@@ -209,6 +209,19 @@ test('ambiguous legacy request and session links return to the list even after a
   }
 });
 
+test('a waiting sender opens the unanswered hand-off ahead of a later report', t => {
+  const handOff = { ...report('Decide'), kind: 'hand_off', id: 'ask', createdAt: 1 };
+  const newer = { ...report('Status'), id: 'info', createdAt: 2 };
+  const opened = [];
+  const { child } = mount(t, {
+    hosts: [host('a')], agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [handOff, newer]),
+  }, { onSelectTarget: (...args) => opened.push(args) });
+  const [row] = child.view.messages;
+  assert.equal(row.title, 'Decide');
+  child.onOpen(row);
+  assert.deepEqual(opened, [['a', 'msg:a/ask']]);
+});
+
 test('sender read follows foreground and explicit unread until a newer message arrives', async t => {
   const writes = [];
   const { page, store } = mount(t, {

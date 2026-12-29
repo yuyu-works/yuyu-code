@@ -461,7 +461,9 @@ export struct YuyuNeedRoute {
     this.openedAt = Date.now();
     if (row.thread) {
       const thread = this.store.inboxThreads().find(item => item.id === row.thread?.id);
-      if (!thread || thread.latest.id !== row.messageId) return this.store.showToast(needWords(this.language).gone);
+      if (!thread || (thread.waitingHandOff ?? thread.latest).id !== row.messageId) {
+        return this.store.showToast(needWords(this.language).gone);
+      }
       if (thread.sender.kind === 'bot' && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
         void this.store.markInboxThread(thread, false);
         this.onOpenBot(row.hostId, thread.sender.id);

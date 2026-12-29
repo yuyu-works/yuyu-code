@@ -60,7 +60,7 @@ export function overviewRevision(item: OverviewWorkItem): string {
     item.unread, s?.createdAt, s?.startedAt, s?.pinned, s?.pinnedAt, s?.pinScope, s?.interrupted, s?.bot, t?.createdAt,
     t?.status, t?.pinnedAt, t?.pinScope, item.routine?.createdAt, item.routine?.activeRun?.id, item.request?.id,
     item.botHostId, item.botId, item.botCreatedAt, item.dispatch?.id, item.dispatch?.status, item.canStop, item.canArchive,
-    item.handOff?.latest.id, item.children.map(child => [child.id, child.createdAt, child.updatedAt])]);
+    item.handOff?.id, item.children.map(child => [child.id, child.createdAt, child.updatedAt])]);
 }
 
 // Capture the row and the connection before displaying a confirmation. A later run of the

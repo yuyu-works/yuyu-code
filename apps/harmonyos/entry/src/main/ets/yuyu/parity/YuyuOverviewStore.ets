@@ -4,7 +4,7 @@ import {
   OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, uniqueOverviewWaitingKeys,
 } from '@yuyu/kit';
 import type {
-  BotRequest, BotView, FollowTaskWaitingRow, HomeNode, HostSummary, InboxSenderThread, OverviewKind,
+  AgentInboxItem, BotRequest, BotView, FollowTaskWaitingRow, HomeNode, HostSummary, InboxSenderThread, OverviewKind,
   OverviewWorkOrder, Routine, SessionSummary, TaskStepSummary, TaskSummary,
 } from '@yuyu/kit';
 import { buildUnifiedReviewItems } from '../../components/OverviewReviewTypes';
@@ -30,7 +30,7 @@ export interface OverviewWorkItem extends OverviewWorkOrder {
   task?: TaskSummary;
   session?: SessionSummary;
   routine?: Routine;
-  handOff?: InboxSenderThread;
+  handOff?: AgentInboxItem;
   request?: NeedItem;
   children: SessionSummary[];
   botName?: string;
@@ -263,7 +263,7 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       view.summaries.push(thread);
     }
     if (!thread.hasWaitingHandOff) continue;
-    const key = inboxWaitingKey(thread.hostId, latest);
+    const key = inboxWaitingKey(thread.hostId, thread.waitingHandOff ?? latest);
     if (!handOffs.has(key)) handOffs.set(key, thread);
   }
   view.waitingIds = uniqueOverviewWaitingKeys(waiting, Array.from(handOffs.keys()));
@@ -279,13 +279,14 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     item.online = store.isHostConnected(item.hostId);
     item.projectName = item.projectPath ? store.projectNameFor(item.hostId, item.projectPath) || item.projectName : w.noProject;
     item.request = needs.get(item.id);
-    item.handOff = handOffs.get(item.id);
+    const thread = handOffs.get(item.id);
+    item.handOff = thread?.waitingHandOff ?? thread?.latest;
     if (item.handOff || item.request) {
       item.bucket = OverviewBucket.waiting;
       if (item.kind === 'bot') item.canStop = false;
       item.canArchive = false;
       item.canResume = false;
-      item.activity = item.request?.title || item.handOff?.latest.title || item.activity;
+      item.activity = item.request?.title || item.handOff?.title || item.activity;
     }
     if (item.bucket === OverviewBucket.idle) view.idle.push(item);
     else {
@@ -407,7 +408,7 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     });
   }
   handOffs.forEach((thread: InboxSenderThread, id: string): void => {
-    const msg = thread.latest;
+    const msg = thread.waitingHandOff ?? thread.latest;
     const sender = thread.sender.kind;
     append({
       id, hostId: thread.hostId, hostName: '', online: false, projectPath: msg.projectPath ?? '', projectName: '',

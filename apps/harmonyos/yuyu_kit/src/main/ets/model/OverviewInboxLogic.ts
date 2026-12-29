@@ -54,6 +54,7 @@ export interface InboxSenderThread {
   isMuted: boolean;
   supportsSenderActions: boolean;
   hasWaitingHandOff: boolean;
+  waitingHandOff?: AgentInboxItem;
   hasUnread: boolean;
   isUnreadFailure: boolean;
   sortTimestamp: number;
@@ -95,11 +96,11 @@ export function inboxSenderThreads(
     const latest = allItems[0];
     const muted = mutedByHost?.get(group.hostId);
     const isMuted = muted?.some((s: AgentInboxSender): boolean => s.kind === group.sender.kind && s.id === group.sender.id) === true;
-    const waiting = !isMuted && allItems.some((it: AgentInboxItem): boolean => it.kind === 'hand_off' && it.status === 'open');
+    const waiting = isMuted ? undefined : allItems.find((it: AgentInboxItem): boolean => it.kind === 'hand_off' && it.status === 'open');
     threads.push({
       id, hostId: group.hostId, sender: group.sender, allItems, latest, earlier: allItems.slice(1), isMuted,
       supportsSenderActions: muted !== undefined,
-      hasWaitingHandOff: waiting,
+      hasWaitingHandOff: !!waiting, waitingHandOff: waiting,
       hasUnread: !waiting && !isMuted && allItems.some((it: AgentInboxItem): boolean => it.unread),
       isUnreadFailure: !isMuted && latest.kind === 'failed' && latest.unread,
       sortTimestamp: Math.max(latest.createdAt, latest.done?.at ?? 0),

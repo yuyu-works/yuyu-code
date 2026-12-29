@@ -421,6 +421,25 @@ test('Select all in quiet sessions excludes completed workflows in the same proj
   assert.deepEqual(work.targets('archive').map(row => row.item.session?.id), ['a/idle']);
 });
 
+test('Review opens the waiting hand-off even after the same sender has posted a report', () => {
+  const { store, page } = fixture();
+  store.sessions = [session('a', 'job')];
+  const handOff = {
+    id: 'question', sessionId: 'job', kind: 'hand_off', status: 'open', unread: false,
+    title: 'Pick a release', createdAt: 100, updatedAt: 100,
+  };
+  const report = { ...handOff, id: 'report', kind: 'report', title: 'Build report', createdAt: 200, updatedAt: 200 };
+  store.threads = kit.inboxSenderThreads([handOff, report].map(item => ({ hostId: 'a', item })));
+  const opened = [];
+  const work = page({ onOpenInbox: (host, id) => opened.push([host, id]) });
+  controls(work).find(c => c.label.includes('Work job')).press();
+  const review = controls(work).find(c => c.label.startsWith('Review · '));
+  assert.equal(review.label, 'Review · Pick a release');
+  review.press();
+  assert.deepEqual(opened, [['a', 'question']]);
+  assert.equal(store.threads[0].latest.id, 'report', 'the inbox still presents the newest message first');
+});
+
 test('an empty session list does not hide a pending or failed work list on a slow connection', () => {
   for (const list of ['tasks', 'bots', 'routines']) {
     const { store, page } = fixture();
