@@ -497,7 +497,16 @@ class AgentInboxStore(
         replaceIfCurrent(host, prev, optimistic, beginWrite = true)
         return try {
             val updated = host.client.agentInboxArchive(itemId)
+            if (updated.id != itemId) {
+                replaceIfCurrent(host, optimistic, prev)
+                return changedReview()
+            }
             replaceIfCurrent(host, optimistic, updated)
+            // Older hosts return the existing decision when someone answered first.
+            // Keep that update, but never offer to reopen it as our own archive.
+            if (updated.status != AgentInboxStatus.DONE || (updated.done != null && !updated.isArchivedInInbox) ||
+                _state.value.itemFor(host.id, itemId)?.matchesInboxReview(updated) != true
+            ) return changedReview()
             Result.success(updated)
         } catch (t: Throwable) {
             replaceIfCurrent(host, optimistic, prev)

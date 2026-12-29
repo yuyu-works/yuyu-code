@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
+import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
@@ -40,6 +41,28 @@ class AgentInboxStoreListTest {
     private fun response(vararg items: AgentInboxItem) = buildJsonObject {
         put("items", JsonArray(items.map { YuyuJson.encodeToJsonElement(it) }))
         put("muted", JsonArray(emptyList()))
+    }
+
+    @Test
+    fun archivingAnAlreadyAnsweredMessageDoesNotOfferUndoForSomeoneElsesDecision() = runTest {
+        val question = message("question")
+        val answered = question.copy(
+            status = AgentInboxStatus.DONE, unread = false,
+            done = AgentInboxDone(AgentInboxAnswer.Decline, 2_000.0, "Declined"),
+        )
+        val channel = FixtureChannel().handle("agentInbox.archive") {
+            buildJsonObject { put("item", YuyuJson.encodeToJsonElement(answered)) }
+        }
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = question))
+            val receipt = store.archive(host, question.id, reviewed = question)
+            assertEquals(answered, store.state.value.itemFor(host.id, question.id))
+            assertTrue(receipt.isFailure)
+        } finally {
+            host.stop()
+        }
     }
 
     @Test
