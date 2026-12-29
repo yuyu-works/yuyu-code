@@ -284,9 +284,7 @@ export function mcpLabel(
   if (calls.length > 1 || call!.server !== KETTU_SERVER || !allowKettuLookup) {
     if (calls.length === 1 && call!.direct) {
       const labelName =
-        call!.server === KETTU_SERVER && !allowKettuLookup
-          ? i18n.t('session:tool.mcp', { server: call!.server, tool: call!.tool })
-          : nameOf(call!, names)
+        call!.server === KETTU_SERVER && !allowKettuLookup ? call!.tool : nameOf(call!, names)
       const summary = mcpToolSummaryOf(entry.rawInput, [call!.tool, labelName])
       if (summary) return { verb: labelName, target: summary, kind: 'tool' }
       return { verb: null, target: labelName, kind: 'title' }

@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { WireWorkflowEntry } from '@shared/workflow'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage } from '@renderer/lib/host'
@@ -86,7 +87,7 @@ function ApprovalForm({
   onDone: () => void
   onRemove?: () => void
 }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
   const { read, error, retry } = useWorkflowFile(entry.id, entry.hash)
   const [notice, setNotice] = useState<string | null>(null)
@@ -185,7 +186,14 @@ function ApprovalForm({
         <p>
           {description}
           {missing.length > 0 && (
-            <> {t('workflow.approval.missingTools', { tools: missing.join(', ') })}</>
+            <>
+              {' '}
+              {t('workflow.approval.missingTools', {
+                tools: missing
+                  .map((tool) => displayWorkflowToolName(tool, i18n.language))
+                  .join(', '),
+              })}
+            </>
           )}
         </p>
         <DialogPart
