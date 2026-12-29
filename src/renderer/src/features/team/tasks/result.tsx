@@ -14,7 +14,7 @@ import {
   type TeamTaskResult,
 } from '@shared/teams'
 import { Notice, Toggle } from '@renderer/features/routines/kit'
-import { openTeamTasks } from '@renderer/stores/view'
+import { openTeamTasks, placeOf, useViewStore } from '@renderer/stores/view'
 import {
   Button,
   Head,
@@ -260,20 +260,38 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
                 : null
 
   const back = () => openTeamTasks(teamId, { projectId, taskId })
+  const deliver = async (): Promise<TeamTaskResult<TeamTaskDetail>> => {
+    let current = task
+    if (!allowed.includes('deliver')) {
+      const finished = await command(current, 'finishManual', { attemptId })
+      if (!finished.ok) return finished
+      current = finished.data.task
+    }
+    return command(current, 'deliver', { attemptId, draft: toSend })
+  }
   const submit = async () => {
-    const result = await send('deliver', async (): Promise<TeamTaskResult<TeamTaskDetail>> => {
-      let current = task
-      if (!allowed.includes('deliver')) {
-        const finished = await command(current, 'finishManual', { attemptId })
-        if (!finished.ok) return finished
-        current = finished.data.task
-      }
-      return command(current, 'deliver', { attemptId, draft: toSend })
+    // History can restore the same page object. Remember leaving even if the member comes back.
+    const page = placeOf(useViewStore.getState())
+    let stayed =
+      page.kind === 'team-tasks' &&
+      page.teamId === teamId &&
+      page.projectId === projectId &&
+      page.taskId === taskId &&
+      page.page === 'result'
+    const stop = useViewStore.subscribe((state) => {
+      if (placeOf(state) !== page) stayed = false
     })
-    if (result.ok) {
-      keepResultDraft(attemptId, null)
-      back()
-    } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
+    try {
+      const result = await send('deliver', deliver)
+      if (result.ok) {
+        // Each edit replaces the stored draft. Suggestions shown above are not part of its identity.
+        if (useTaskStore.getState().resultDrafts[attemptId] !== drafts[attemptId]) return
+        keepResultDraft(attemptId, null)
+        if (stayed) back()
+      } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
+    } finally {
+      stop()
+    }
   }
 
   // The checker returns offsets in the combined summary. Mark each part in its own editor.

@@ -43,8 +43,10 @@ vi.mock(import('react'), async (original) => {
   return { ...react, useEffect: (run: () => unknown) => void run() }
 })
 
+import * as controls from '@renderer/components/affect/button'
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
 import { useTeamsStore } from '@renderer/stores/teams'
+import * as view from '@renderer/stores/view'
 import { TaskBoard } from './board'
 import { ConfirmCard } from './confirm-card'
 import { codeNow, commandText, type ResultCode } from './model'
@@ -566,6 +568,78 @@ describe('the commit that a new task starts from', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(sees(true)).toContain('aaaaaaa')
   })
+})
+
+describe('a late delivery receipt', () => {
+  it.each(['unchanged', 'edited', 'another task', 'another account', 'reopened'])(
+    'applies only to the submitted draft and page: %s',
+    async (change) => {
+      const page = { kind: 'team-tasks', ...ids, taskId: 'task', page: 'result' } as const
+      const previous = view.useViewStore.getState().main
+      const back = vi.spyOn(view, 'openTeamTasks').mockImplementation(() => {})
+      const button = vi.spyOn(controls, 'Button')
+      try {
+        showsTeam({ myAccountId: 'me' })
+        view.useViewStore.setState({ main: page })
+        const attempt = {
+          ...{ attemptId: 'a1', attemptNo: 1, by: me },
+          mode: 'manual',
+          place: 'this_computer',
+          status: 'pending_publish',
+          ...{ startedAt: 1, endedAt: 2, stopReason: null },
+        } as const
+        tasks.task = detailOf({
+          task: { status: 'pending_publish', assignee: me, attempt },
+          allowed: ['deliver'],
+        })
+        await readTask(page)
+        const draft: ResultDraft = {
+          ...{ summary: 'Sent', tests: '', unfinished: '', pullRequest: '' },
+          ...{ branch: '', commit: '', typed: {}, on: {} },
+        }
+        keepResultDraft('a1', draft)
+        const edited = { ...draft, summary: 'Still typing' }
+        const deliver = vi.fn(async () => ({ ok: true as const, data: tasks.task }))
+        tasks.api.deliver = deliver
+        draw(
+          createElement(TaskPage, {
+            scope: { team, project, lead: true, names },
+            taskId: page.taskId,
+            page: page.page,
+          }),
+        )
+        // Invoke the real submit handler. The static render cannot wait for the draft checker.
+        const send = button.mock.calls.find(([p]) => p.children === 'teamTasks.deliver.send')
+        const submit = send?.[0].onClick as () => void
+        submit()
+        expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ attemptId: 'a1' }))
+        if (change === 'edited') keepResultDraft('a1', edited)
+        if (change === 'another task' || change === 'reopened') {
+          view.useViewStore.setState({ main: { ...page, taskId: 'elsewhere' } })
+          // Going back through history can restore the very same page object.
+          if (change === 'reopened') view.useViewStore.setState({ main: page })
+          else keepResultDraft('a2', edited)
+        }
+        if (change === 'another account') {
+          showsTeam({ myAccountId: 'other' })
+          keepResultDraft('a2', edited)
+        }
+        // The resolved API promise and all continuations run before the next event loop turn.
+        await new Promise<void>((done) => setImmediate(done))
+        const drafts = useTaskStore.getState().resultDrafts
+        expect(drafts.a1).toEqual(change === 'edited' ? edited : undefined)
+        if (change.startsWith('another')) expect(drafts.a2).toEqual(edited)
+        if (change === 'unchanged') {
+          expect(back).toHaveBeenCalledWith('team', { projectId: 'project', taskId: 'task' })
+        } else expect(back).not.toHaveBeenCalled()
+      } finally {
+        button.mockRestore()
+        back.mockRestore()
+        view.useViewStore.setState({ main: previous })
+        showsTeam({ myAccountId: 'me' })
+      }
+    },
+  )
 })
 
 describe('the code that is sent with a result', () => {
