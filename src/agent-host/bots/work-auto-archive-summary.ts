@@ -137,9 +137,9 @@ export function buildBotWorkAutoArchiveSummary(request: BotRequest): AutoArchive
   for (const url of urls) {
     const host = linkHost(url)
     if (!link) {
-      link = { label: host, url }
+      link = { label: clamp(host, AGENT_INBOX_LIMITS.maxLinkLabelChars), url }
     } else if (facts.length < AGENT_INBOX_LIMITS.maxFacts) {
-      facts.push({ label: host, value: '', url })
+      facts.push({ label: clamp(host, AGENT_INBOX_LIMITS.maxFactLabelChars), value: '', url })
     }
   }
 

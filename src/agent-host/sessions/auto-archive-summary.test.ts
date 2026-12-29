@@ -25,6 +25,7 @@ import type { SessionToolsDeps } from '../session-tools/types'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
 import { returnedFile, sessionsFile } from '../storage'
+import { createValidators } from '../validate'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -934,6 +935,18 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(payload.context).toContain('补充了退款回调参数')
     expect(payload.notDone).toBe('英文版文档尚未更新。')
     expect(payload.facts?.[0]?.value).toBe('+42 -5')
+
+    const link = (n: number) => `https://${'a'.repeat(n)}.${'b'.repeat(n)}.example.test/docs`
+    const archive = createValidators('linux')['sessions.toolArchive']
+    const summary = buildBotWorkAutoArchiveSummary({
+      ...request,
+      delivery: undefined,
+      summary: [link(54), link(34), link(33)].join('\n'),
+    })
+    const validated = archive({ sessionId: created.id, summary })
+    expect(validated.summary?.link?.url).toBe(link(54))
+    expect(validated.summary?.facts?.map((fact) => fact.url)).toEqual([link(34), link(33)])
+    expect(validated.summary?.facts?.[1]?.label).toBe(new URL(link(33)).host)
 
     // Bold markdown title line and colon-inside-bold "**没做的：** ..." strip delimiters cleanly.
     const boldTitlePayload = buildBotWorkAutoArchiveSummary({
