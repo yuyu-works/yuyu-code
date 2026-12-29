@@ -138,13 +138,16 @@ describe('restoring a suspended team member', () => {
     { myRole: 'member', role: 'member', status: 'suspended' },
     { myRole: 'admin', role: 'admin', status: 'suspended' },
     { myRole: 'admin', role: 'owner', status: 'suspended' },
-  ] as const)('prevents a $myRole from restoring a $status $role', async ({ myRole, ...target }) => {
-    const { teams, instances, fetcher, detail } = setup()
-    detail.summary.myRole = myRole
-    Object.assign(detail.members[0]!, target)
-    expect((await restoreMember(teams, instances, input)).ok).toBe(false)
-    expect(fetcher).not.toHaveBeenCalled()
-  })
+  ] as const)(
+    'prevents a $myRole from restoring a $status $role',
+    async ({ myRole, ...target }) => {
+      const { teams, instances, fetcher, detail } = setup()
+      detail.summary.myRole = myRole
+      Object.assign(detail.members[0]!, target)
+      expect((await restoreMember(teams, instances, input)).ok).toBe(false)
+      expect(fetcher).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([{ myAccountId: accountId }, { instanceId: 'official' }])(
     'rejects another membership scope %j',
