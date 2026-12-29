@@ -18,7 +18,7 @@
 //   - If this computer does NOT own the bare ID, cleans up the obsolete bare keys and rewrites a
 //     matching bare `lastSessionId` to its host-scoped key, then writes `session-keys-migrated:v1`.
 
-import { isPendingSend } from '@shared/pending-send'
+import { fingerprint, isPendingSend } from '@shared/pending-send'
 import { isSavedAttachment } from '@shared/prompt-stash'
 import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { hostOfPath } from './host-paths'
@@ -35,6 +35,7 @@ const HOSTS_INDEX_KEY = 'hosts.sessions.hosts'
 const HOSTS_PREFIX = 'hosts.sessions:'
 const UNASSIGNED_SEND_PREFIX = 'session-keys-unassigned-send:v1:'
 const MIGRATED_SEND_PREFIX = 'session-keys-migrated-send:v1:'
+const DRAFT_COPIES_KEY = 'session-draft-copies:v1'
 const DRAFT_PREFIX = 'draft:'
 const DRAFT_SUB_PREFIX = 'draft:new:sub:'
 const SIDE_DRAFT_PREFIX = 'side-draft:'
@@ -447,7 +448,13 @@ export function isUnassignedSessionSend(sessionId: string, requestId: string): b
     }
     const held =
       unsavedGuards.get(storage)?.get(bareId) ?? storage.getItem(UNASSIGNED_SEND_PREFIX + bareId)
-    if (held !== null) return held === requestId
+    // A crash after removing the original but before releasing its guard can
+    // leave the already scoped request waiting on its own guard.
+    if (held !== null) {
+      if (held !== requestId) return false
+      if (hostId === null || storage.getItem(DRAFT_PREFIX + bareId) !== null) return true
+      return hasOtherSessionOwner(bareId, hostId)
+    }
     // An archived remote can disappear from the cache and reappear in a list
     // or summary before the first check, a manual retry, or a late receipt.
     if (!hasOtherSessionOwner(bareId, hostId)) return false
@@ -458,71 +465,138 @@ export function isUnassignedSessionSend(sessionId: string, requestId: string): b
   }
 }
 
+// Snapshot only the old keys that still need a copy. Once verified or edited, a key
+// leaves this list permanently: an absent destination can also mean a user cleared it.
+type DraftCopies = Record<string, string>
+const draftCopies = new WeakMap<Storage, DraftCopies>()
+const draftPrefixes = [DRAFT_SUB_PREFIX, DRAFT_PREFIX, SIDE_DRAFT_PREFIX]
+
+function draftSource(key: string) {
+  const prefix = draftPrefixes.find((p) => key.startsWith(p))
+  if (!prefix) return null
+  const id = key.slice(prefix.length)
+  if (!isPlainSessionKey(id)) return null
+  return { prefix, id }
+}
+
+function saveCopies(storage: Storage, copies: DraftCopies): void {
+  draftCopies.set(storage, copies)
+  const raw = JSON.stringify(copies)
+  if (storage.getItem(DRAFT_COPIES_KEY) === raw) return
+  storage.setItem(DRAFT_COPIES_KEY, raw)
+  if (storage.getItem(DRAFT_COPIES_KEY) !== raw) throw new Error('Draft list not saved')
+}
+
+function readCopies(storage: Storage, index?: OwnershipIndex): DraftCopies {
+  const raw = storage.getItem(DRAFT_COPIES_KEY)
+  if (raw !== null) {
+    const parsed = JSON.parse(raw) as DraftCopies
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid draft list')
+    }
+    draftCopies.set(storage, parsed)
+    return parsed
+  }
+  const copies: DraftCopies = {}
+  const existing = new Set<string>()
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (!key) continue
+    const source = draftSource(key)
+    if (!source) continue
+    if (hostOfSessionKey(source.id) !== null) {
+      existing.add(source.prefix + rawSessionId(source.id))
+      continue
+    }
+    const value = storage.getItem(key)
+    if (value === null) continue
+    if (source.prefix === DRAFT_PREFIX && index?.remoteByBareId.has(source.id)) {
+      if (!guardDraftSend(storage, source.id, value)) continue
+    }
+    copies[key] = fingerprint(value)
+  }
+  for (const key of existing) delete copies[key]
+  saveCopies(storage, copies)
+  return copies
+}
+
+/** Even a new edit still inside the debounce interval supersedes a missing copy. */
+export function cancelDraftCopy(id: string): void {
+  const storage = defaultLocalStorage()
+  const source = draftSource(DRAFT_PREFIX + id)
+  if (!storage || !source) return
+  const key = source.prefix + rawSessionId(source.id)
+  if (!draftCopies.get(storage)?.[key]) return
+  try {
+    const copies = readCopies(storage)
+    delete copies[key]
+    saveCopies(storage, copies)
+  } catch {
+    // Edits must still work if the storage is full.
+  }
+}
+
+function guardDraftSend(storage: Storage, id: string, value: string): boolean {
+  const send = (parseJson(value) as { pendingSend?: unknown } | null)?.pendingSend
+  if (!isPendingSend(send) || send.scope !== id) return true
+  if ('localRequestId' in send && send.localRequestId === send.requestId) return false
+  guardBareSend(storage, id, send.requestId)
+  return true
+}
+
+function savePending(storage: Storage, inferred: Record<string, string>): void {
+  const raw = JSON.stringify({ inferred } satisfies PendingSessionKeyMigration)
+  storage.setItem(SESSION_STORAGE_MIGRATION_PENDING_KEY, raw)
+  if (storage.getItem(SESSION_STORAGE_MIGRATION_PENDING_KEY) !== raw) {
+    throw new Error('Pending session keys not saved')
+  }
+}
+
 function copyPrefixedKeysPhase1(
   storage: Storage,
   index: OwnershipIndex,
   pending: Record<string, string>,
+  copies: DraftCopies,
 ): void {
-  const keys: string[] = []
-  try {
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)
-      if (key !== null) keys.push(key)
+  const targets = new Map<string, string>()
+  for (const [key, stamp] of Object.entries(copies)) {
+    const source = draftSource(key)
+    if (!source) continue
+    const { prefix, id } = source
+    const value = storage.getItem(key)
+    if (value === null || fingerprint(value) !== stamp || index.seenLocal.has(id)) {
+      delete copies[key]
+      continue
     }
-  } catch {
-    return
+    if (
+      prefix === DRAFT_PREFIX &&
+      index.remoteByBareId.has(id) &&
+      !guardDraftSend(storage, id, value)
+    ) {
+      delete copies[key]
+      continue
+    }
+    const host = inferredRemoteHost(index, id)
+    if (!host) continue
+    pending[id] = host
+    targets.set(key, prefix + sessionKey(host, id))
   }
 
-  const copy = (oldKey: string, newKey: string): void => {
-    if (oldKey === newKey) return
+  // A pane can be the only record of ownership. Journal that before rewriting it.
+  if (targets.size > 0) savePending(storage, pending)
+  for (const [key, target] of targets) {
     try {
-      if (storage.getItem(newKey) !== null) return
-      const value = storage.getItem(oldKey)
-      if (value === null) return
-      storage.setItem(newKey, value)
+      const value = storage.getItem(key)
+      if (value !== null) {
+        if (storage.getItem(target) === null) storage.setItem(target, value)
+        if (storage.getItem(target) !== value) continue
+      }
+      delete copies[key]
     } catch {
-      // Preserve old key if writing the migrated copy fails (e.g. quota exceeded).
+      // An unverified copy stays eligible for a retry.
     }
   }
-
-  for (const key of keys) {
-    if (key.startsWith(DRAFT_SUB_PREFIX)) {
-      const bareParent = key.slice(DRAFT_SUB_PREFIX.length)
-      const hostId = inferredRemoteHost(index, bareParent)
-      if (hostId !== null) {
-        pending[bareParent] = hostId
-        copy(key, `${DRAFT_SUB_PREFIX}${sessionKey(hostId, bareParent)}`)
-      }
-      continue
-    }
-    if (key.startsWith(DRAFT_PREFIX)) {
-      const bareId = key.slice(DRAFT_PREFIX.length)
-      if (!isPlainSessionKey(bareId)) continue
-      if (index.remoteByBareId.has(bareId)) {
-        const draft = parseJson(storage.getItem(key)) as { pendingSend?: unknown } | null
-        const send = draft?.pendingSend
-        if (isPendingSend(send) && send.scope === bareId) {
-          if ('localRequestId' in send && send.localRequestId === send.requestId) continue
-          guardBareSend(storage, bareId, send.requestId)
-        }
-      }
-      const hostId = inferredRemoteHost(index, bareId)
-      if (hostId !== null) {
-        pending[bareId] = hostId
-        copy(key, `${DRAFT_PREFIX}${sessionKey(hostId, bareId)}`)
-      }
-      continue
-    }
-    if (key.startsWith(SIDE_DRAFT_PREFIX)) {
-      const bareId = key.slice(SIDE_DRAFT_PREFIX.length)
-      if (!isPlainSessionKey(bareId)) continue
-      const hostId = inferredRemoteHost(index, bareId)
-      if (hostId !== null) {
-        pending[bareId] = hostId
-        copy(key, `${SIDE_DRAFT_PREFIX}${sessionKey(hostId, bareId)}`)
-      }
-    }
-  }
+  saveCopies(storage, copies)
 }
 
 function copyBrowserPagesPhase1(
@@ -598,16 +672,12 @@ function copyPromptStashPhase1(
  * Idempotent on crash/restart and writes nothing on single-host setups.
  */
 export function migrateSessionStorage(storage: Storage): boolean {
-  try {
-    if (storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1') return false
-  } catch {
-    return false
-  }
-
   const priorPending = readPending(storage)
   let viewRaw: string | null
   let hasHostCache: boolean
+  let completed: boolean
   try {
+    completed = storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1'
     viewRaw = storage.getItem(VIEW_KEY)
     hasHostCache =
       storage.getItem(HOSTS_INDEX_KEY) !== null || storage.getItem(LEGACY_HOSTS_KEY) !== null
@@ -616,7 +686,7 @@ export function migrateSessionStorage(storage: Storage): boolean {
   }
 
   const hasRemoteInView = Boolean(viewRaw && viewRaw.includes('kettu-host:'))
-  if (!hasHostCache && !hasRemoteInView && !priorPending) return false
+  if (!hasHostCache && !hasRemoteInView && !priorPending && !completed) return false
 
   const parsedView = parseJson(viewRaw)
   const viewObj =
@@ -624,23 +694,38 @@ export function migrateSessionStorage(storage: Storage): boolean {
       ? (parsedView as Record<string, unknown>)
       : null
 
-  const index = buildOwnershipIndex(storage, viewObj, priorPending)
+  const index = buildOwnershipIndex(storage, viewObj, priorPending, true)
   const pending: Record<string, string> = priorPending ? { ...priorPending.inferred } : {}
   // Drop any ID proven local in the layout.
   for (const localId of index.seenLocal) delete pending[localId]
 
+  try {
+    const copies = readCopies(storage, index)
+    if (completed) {
+      // An earlier migration may have marked a failed draft copy complete. Probe
+      // local ownership before repairing it, without replaying layout or stash changes.
+      for (const key of Object.keys(copies)) {
+        const source = draftSource(key)
+        if (!source) continue
+        const host = inferredRemoteHost(index, source.id)
+        if (host) pending[source.id] = host
+      }
+      if (Object.keys(pending).length === 0) return false
+      savePending(storage, pending)
+      return true
+    }
+    copyPrefixedKeysPhase1(storage, index, pending, copies)
+  } catch {
+    return false
+  }
   if (viewObj) migrateViewStoragePhase1(storage, viewObj, index, pending)
-  copyPrefixedKeysPhase1(storage, index, pending)
   copyBrowserPagesPhase1(storage, index, pending)
   copyPromptStashPhase1(storage, (id) => inferredRemoteHost(index, id), pending)
   if (unsavedGuards.has(storage)) return false
 
   try {
     if (Object.keys(pending).length > 0) {
-      storage.setItem(
-        SESSION_STORAGE_MIGRATION_PENDING_KEY,
-        JSON.stringify({ inferred: pending } satisfies PendingSessionKeyMigration),
-      )
+      savePending(storage, pending)
     } else {
       storage.removeItem(SESSION_STORAGE_MIGRATION_PENDING_KEY)
       storage.setItem(SESSION_STORAGE_MIGRATION_KEY, '1')
@@ -656,7 +741,6 @@ export function hasPendingSessionStorageMigration(storage?: Storage): boolean {
   const target = storage ?? defaultLocalStorage()
   if (!target) return false
   try {
-    if (target.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1') return false
     return target.getItem(SESSION_STORAGE_MIGRATION_PENDING_KEY) !== null
   } catch {
     return false
@@ -700,30 +784,56 @@ function scopePendingSend(
 function cleanupPrefixedKeysPhase2(
   storage: Storage,
   remoteOnly: ReadonlyMap<string, string>,
+  deferred: Record<string, string>,
 ): void {
+  const copies = readCopies(storage)
   for (const [bareId, hostId] of remoteOnly) {
     const scopedId = sessionKey(hostId, bareId)
-    for (const prefix of [DRAFT_PREFIX, DRAFT_SUB_PREFIX, SIDE_DRAFT_PREFIX]) {
+    for (const prefix of draftPrefixes) {
       const bareKey = prefix + bareId
       const scopedKey = prefix + scopedId
       try {
-        // Either draft can be edited between copying it and resolving local ownership.
         const original = storage.getItem(bareKey)
-        if (original === null || storage.getItem(scopedKey) !== original) continue
+        const stored = storage.getItem(scopedKey)
+        const stamp = copies[bareKey]
+        if (original === null || (stamp && fingerprint(original) !== stamp)) {
+          delete copies[bareKey]
+          continue
+        }
+        if (stored === null && !stamp) continue
+        if (stamp && prefix === DRAFT_PREFIX && !guardDraftSend(storage, bareId, original)) {
+          delete copies[bareKey]
+          continue
+        }
+        // A restart can find the pending send already scoped but not yet cleaned up.
+        if (
+          stored !== null &&
+          stored !== original &&
+          !storage.getItem(MIGRATED_SEND_PREFIX + scopedId)
+        ) {
+          if (stamp) deferred[bareId] = hostId
+          continue
+        }
         const copy =
           prefix === DRAFT_PREFIX ? scopePendingSend(storage, original, bareId, hostId) : original
-        if (copy === null) continue
-        if (copy !== original) {
-          storage.setItem(scopedKey, copy)
-          if (storage.getItem(scopedKey) !== copy || storage.getItem(bareKey) !== original) continue
+        if (copy === null || (stored !== null && stored !== original && stored !== copy)) {
+          delete copies[bareKey]
+          continue
         }
+        if (stored !== copy) storage.setItem(scopedKey, copy)
+        if (storage.getItem(scopedKey) !== copy || storage.getItem(bareKey) !== original) {
+          deferred[bareId] = hostId
+          continue
+        }
+        delete copies[bareKey]
         storage.removeItem(bareKey)
         if (copy !== original) storage.removeItem(UNASSIGNED_SEND_PREFIX + bareId)
       } catch {
-        // Keep the original if the scoped write fails.
+        deferred[bareId] = hostId
       }
     }
   }
+  saveCopies(storage, copies)
 }
 
 function cleanupBrowserPagesPhase2(
@@ -869,8 +979,9 @@ export async function finalizeSessionStorageMigration(
     changedPromptStash: false,
     migratedLastSessionId: null,
   }
+  let completed: boolean
   try {
-    if (storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1') return noop
+    completed = storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1'
   } catch {
     return noop
   }
@@ -919,13 +1030,26 @@ export async function finalizeSessionStorageMigration(
         hasOtherSessionOwner(bareId, hostId) ||
         (live?.byId[sessionKey(hostId, bareId)] && live.resolveSessionHost(bareId) !== hostId)
       ) {
+        if (
+          !owners.seenLocal.has(bareId) &&
+          !owners.remoteByBareId.has(bareId) &&
+          draftPrefixes.some((prefix) => draftCopies.get(storage)?.[prefix + bareId])
+        ) {
+          deferred[bareId] = hostId
+        }
         remoteOnly.delete(bareId)
       }
     }
-    cleanupPrefixedKeysPhase2(storage, remoteOnly)
-    cleanupBrowserPagesPhase2(storage, remoteOnly)
-    changedPromptStash = cleanupPromptStashPhase2(storage, deferred, remoteOnly)
-    migratedLastSessionId = cleanupViewStoragePhase2(storage, remoteOnly)
+    try {
+      cleanupPrefixedKeysPhase2(storage, remoteOnly, deferred)
+    } catch {
+      return noop
+    }
+    if (!completed) {
+      cleanupBrowserPagesPhase2(storage, remoteOnly)
+      changedPromptStash = cleanupPromptStashPhase2(storage, deferred, remoteOnly)
+      migratedLastSessionId = cleanupViewStoragePhase2(storage, remoteOnly)
+    }
   }
 
   const allResolved = Object.keys(deferred).length === 0
@@ -934,13 +1058,10 @@ export async function finalizeSessionStorageMigration(
       storage.removeItem(SESSION_STORAGE_MIGRATION_PENDING_KEY)
       storage.setItem(SESSION_STORAGE_MIGRATION_KEY, '1')
     } else {
-      storage.setItem(
-        SESSION_STORAGE_MIGRATION_PENDING_KEY,
-        JSON.stringify({ inferred: deferred } satisfies PendingSessionKeyMigration),
-      )
+      savePending(storage, deferred)
     }
   } catch {
-    // Ignore storage write errors.
+    return { finalized: false, changedPromptStash, migratedLastSessionId }
   }
   return { finalized: allResolved, changedPromptStash, migratedLastSessionId }
 }

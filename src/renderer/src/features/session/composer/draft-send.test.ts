@@ -327,6 +327,32 @@ describe('a timed-out send saved before remote session keys', () => {
     return { ...app, ...migration }
   }
 
+  it.each(['scoped write', 'original removal'])(
+    'finishes a migrated send after a restart just after the %s',
+    async (cut) => {
+      const app = await upgrade()
+      let snapshot: Map<string, string> | undefined
+      const capture = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+        stored.set(key, value)
+        if (cut === 'scoped write' && key === `draft:${draft}`) snapshot ??= new Map(stored)
+      })
+      const remove = vi.spyOn(localStorage, 'removeItem').mockImplementation((key) => {
+        stored.delete(key)
+        if (cut === 'original removal' && key === 'draft:same') snapshot ??= new Map(stored)
+      })
+      await app.finalizeSessionStorageMigration(localStorage, new Set())
+      capture.mockRestore()
+      remove.mockRestore()
+      stored = snapshot!
+      const reopened = await openApp()
+      const migration = await import('@renderer/lib/session-storage-migration')
+      migration.ensureSessionStorageMigrated()
+      await migration.finalizeSessionStorageMigration(localStorage, new Set())
+      expect(reopened.pendingForSend(draft)?.requestId).toBe(requestId)
+      expect(stored.has('draft:same')).toBe(false)
+    },
+  )
+
   it('checks the bare scope but only retries the same message on the confirmed host', async () => {
     const app = await upgrade()
     await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
@@ -610,6 +636,112 @@ describe('a timed-out send saved before remote session keys', () => {
     await app.finalizeSessionStorageMigration(localStorage, new Set())
     expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
     expect(stored.get(`draft:${draft}`)).toBe(edited)
+  })
+})
+
+describe('interrupted remote draft migration', () => {
+  const host = 'a'.repeat(32)
+  const scoped = `kettu-host:${host}:s1`
+  const text = 'x'.repeat(2048)
+  const original = JSON.stringify({ text, attachments: [] })
+
+  async function start() {
+    const app = await openApp()
+    const migration = await import('@renderer/lib/session-storage-migration')
+    migration.ensureSessionStorageMigrated()
+    const finish = () =>
+      migration.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    return { ...app, ...migration, finish }
+  }
+
+  function cacheSession() {
+    stored.set('hosts.sessions.hosts', JSON.stringify([host]))
+    stored.set(`hosts.sessions:${host}`, JSON.stringify({ sessions: [{ id: 's1' }] }))
+  }
+
+  function savePane(sessionId: string) {
+    const view = { kind: 'session', sessionId, projectPath: `kettu-host:${host}:/app` }
+    stored.set('view:v1', JSON.stringify({ layout: { root: { kind: 'pane', view } } }))
+  }
+
+  beforeEach(() => {
+    stored.set('draft:s1', original)
+  })
+
+  it.each(['quota', 'silent drop', 'short write'])(
+    'retries an unverified copy after a %s',
+    async (failure) => {
+      cacheSession()
+      const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+        if (value.length <= 1024) stored.set(key, value)
+        else if (failure === 'quota') throw new DOMException('Storage full', 'QuotaExceededError')
+        else if (failure === 'short write') stored.set(key, value.slice(0, 512))
+      })
+      const app = await start()
+      const result = await app.finish()
+      blocked.mockRestore()
+      expect(result.finalized).toBe(false)
+      expect(app.hasPendingSessionStorageMigration()).toBe(true)
+      expect(stored.has(app.SESSION_STORAGE_MIGRATION_KEY)).toBe(false)
+      expect(stored.get('draft:s1')).toBe(original)
+      if (failure === 'short write') stored.delete(`draft:${scoped}`)
+      else expect(stored.has(`draft:${scoped}`)).toBe(false)
+
+      const reopened = await start()
+      expect((await reopened.finish()).finalized).toBe(true)
+      expect(reopened.readDraft(scoped)).toBe(text)
+      expect(stored.has('draft:s1')).toBe(false)
+    },
+  )
+
+  it('retains the owner if the only pane closes while a copy is waiting for space', async () => {
+    savePane('s1')
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (value.length <= 1024) stored.set(key, value)
+    })
+    const app = await start()
+    stored.delete('view:v1')
+    expect((await app.finish()).finalized).toBe(false)
+    blocked.mockRestore()
+    const reopened = await start()
+    expect(reopened.readDraft(scoped)).toBe(text)
+  })
+
+  it('recovers when the only remote pane was rewritten just before exit', async () => {
+    savePane('s1')
+    let snapshot: Map<string, string> | undefined
+    const capture = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      stored.set(key, value)
+      if (key === 'view:v1') snapshot ??= new Map(stored)
+    })
+    await start()
+    capture.mockRestore()
+    expect(snapshot?.get('view:v1')).toContain(scoped)
+    stored = snapshot!
+    const reopened = await start()
+    await reopened.finish()
+    expect(reopened.readDraft(scoped)).toBe(text)
+    expect(stored.has('draft:s1')).toBe(false)
+  })
+
+  it('recovers a missed draft from a scoped pane even after the old completion marker', async () => {
+    savePane(scoped)
+    stored.set('session-keys-migrated:v1', '1')
+    const app = await start()
+    await app.finish()
+    expect(app.readDraft(scoped)).toBe(text)
+  })
+
+  it.each(['edit', 'clear'])('respects a user %s of the copy before restart', async (action) => {
+    cacheSession()
+    const app = await start()
+    expect(app.readDraft(scoped)).toBe(text)
+    if (action === 'clear') app.clearDraft(scoped)
+    else app.writeDraft(scoped, 'Later edit')
+    app.flushDraft(scoped)
+    const reopened = await start()
+    await reopened.finish()
+    expect(reopened.readDraft(scoped)).toBe(action === 'clear' ? '' : 'Later edit')
   })
 })
 
