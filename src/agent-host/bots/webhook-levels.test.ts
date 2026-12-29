@@ -1205,7 +1205,13 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       h.far.transport = (call) =>
         handleBotRemoteCall({
           call,
-          hosts: [{ id: 'far', version } as HostStatus],
+          hosts: [
+            {
+              id: 'far',
+              version,
+              connection: disconnected ? { state: 'offline' } : { state: 'online', peer: true },
+            } as HostStatus,
+          ],
           openHostIds: new Set(disconnected ? [] : ['far']),
           getAccountContext: async () => {
             throw new Error('Unexpected account request')
