@@ -983,7 +983,7 @@ function subscriptionPage(status, extra = {}) {
   const store = paired(status);
   const calls = [];
   Object.assign(store, {
-    hostById: () => ({ name: 'Studio Mac' }), usageLimitHosts: [],
+    hostById: () => ({ name: 'Studio Mac' }), usageLimitHosts: [], usageLimits: { cards: [] },
     ensureOverviewUsageLimits() {},
     refreshUsageLimit: async (...args) => calls.push(args),
     offersCodexDeviceSignInFor: () => status.id === 'codex',
@@ -1010,19 +1010,19 @@ test('agent dates precede settings, follow live stops and recovery, and never re
   assert.equal(all(noProgram, 'TextInput').length, all(page, 'TextInput').length - 1);
   const stopped = { ...status, subscription: { renews: true, stopped: { at: 1234 }, routines: 2 } };
   store.report(stopped);
-  assert.match(textOn(page), /Plan stopped.*payment failed.*Already stopped.*Scheduled tasks: 2.*Open website/);
-  assert.doesNotMatch(textOn(page), /Bots affected: 0/);
+  assert.match(textOn(page), /Stopped .*payment failed.*Check again.*Open website.*Already stopped.*2 routines/);
+  assert.doesNotMatch(textOn(page), /0 Bots/);
   await press(page, 'Check again');
   assert.deepEqual(calls, [['mac', 'claude-code']]);
-  await press(page, 'Choose another account');
+  controls(page).find(c => c.label.endsWith('Choose another account chevron-right')).press();
   assert.match(textOn(page), /Studio Mac/);
   assert.deepEqual(store.asked, []);
   store.report({ ...status, subscription: { renews: false, date: { day: '2030-10-20', source: 'user' } } });
   assert.match(textOn(page), /Oct 20.*Entered by you/);
-  assert.doesNotMatch(textOn(page), /Plan stopped|Already stopped|Choose another account/);
+  assert.doesNotMatch(textOn(page), /Stopped |Already stopped|Choose another account/);
   store.report({ ...status, subscription: undefined });
   assert.doesNotMatch(textOn(page), /Set date|Renews automatically/);
-  assert.doesNotMatch(textOn(show(HostAgentDetailPage, paired(stopped))), /Plan stopped|Open website/);
+  assert.doesNotMatch(textOn(show(HostAgentDetailPage, paired(stopped))), /Stopped |Open website/);
 });
 
 test('only a supported device sign-in offers a phone login after expiry', async () => {
@@ -1048,7 +1048,7 @@ test('changing accounts is an explicit choice and excludes the stopped account a
   store.hostRichAgentsByHost.mac.push(...[available, { ...available, id: 'claude-code~same', name: 'Same',
     account: status.account }, { ...status, id: 'claude-code~off', name: 'Off' }].map(parseRichAgentStatus));
   assert.doesNotMatch(textOn(page), /View Other/);
-  await press(page, 'Choose another account');
+  controls(page).find(c => c.label.endsWith('Choose another account chevron-right')).press();
   assert.deepEqual(picked, []);
   assert.doesNotMatch(textOn(page), /View Same|View Off/);
   await press(page, 'View Other');
@@ -1061,7 +1061,7 @@ test('the limits link passes only the original computer and agent', async () => 
   const { page } = subscriptionPage({ id: 'claude-code~team', name: 'Studio', state: 'ready',
     account: { email: 'example@example.invalid' }, subscription: { renews: true } },
     { onOpenLimits: (...ids) => calls.push(ids) });
-  await press(page, 'View limits for this account');
+  await press(page, 'View limits for this account chevron-right');
   assert.deepEqual(calls, [['mac', 'claude-code~team']]);
 });
 

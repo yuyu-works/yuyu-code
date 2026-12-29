@@ -22,7 +22,7 @@ function pages(extra = {}) {
     scaledFont: size => size, usageLimitsColor: () => '', ...extra };
   Object.assign(parts, load('components/UsageSubscriptionRow.ets', parts));
   Object.assign(parts, load('components/UsageSubscriptionPanel.ets', parts));
-  return { ...load('components/UsageLimitsSection.ets', parts), ...load('components/UsageLimitsAccountPage.ets', parts) };
+  return { ...parts, ...load('components/UsageLimitsSection.ets', parts), ...load('components/UsageLimitsAccountPage.ets', parts) };
 }
 
 test('a first read and its retry never claim there are no accounts', () => {
@@ -58,7 +58,8 @@ test('same-key date, login, stop and recovery redraw the row, click target and a
     list.cards = [card(extra)];
     detail.card = list.cards[0];
     assert.match(textOn(list), words);
-    assert.match(textOn(detail), words);
+    assert.match(textOn(detail), extra.loginRequired && extra.subscription ? /12月25日停了/ :
+      extra.loginRequired || extra.subscription ? words : /12月25日到期/);
     controls(list).find(c => c.label.includes('Studio')).press();
     assert.deepEqual(selected, detail.card);
   }
@@ -82,24 +83,25 @@ test('across midnight the same account updates expiry and the past-date warning 
   tab.build = tab.Account;
   tab.accountKey = 'a';
   const detail = mountedComponent(tab, parts.UsageLimitsAccountPage);
-  assert.match(textOn(tab), /明天到期/);
+  assert.match(textOn(tab), /12月27日到期.*还有 1 天/);
   const previous = store.usage;
   t.mock.timers.tick(120000);
   assert.notEqual(store.usage, previous);
-  assert.match(textOn(tab), /今天到期/);
+  assert.match(textOn(tab), /12月27日到期.*今天到期/);
   await tab.refreshAccount();
   assert.equal(mountedComponent(tab, parts.UsageLimitsAccountPage), detail);
   controls(tab).find(c => c.label.includes('改日期')).press();
   picker.onAccept(new Date(2026, 11, 26));
   const words = textOn(tab);
   assert.deepEqual([words.includes('今天到期'), words.includes('已经过了')], [true, true]);
-  assert.doesNotMatch(words, /明天到期/);
+  assert.doesNotMatch(words, /12月27日到期.*还有 1 天/);
   t.mock.timers.setTime(new Date(2026, 11, 28, 9).getTime());
   feed.tick();
-  assert.match(textOn(tab), /12月27日过了.*选了 2026-12-26.*已经过了/);
+  assert.match(textOn(tab), /12月27日过了.*选了 12月26日.*已经过了/);
 });
 
-test('risk summary counts each account once and orders today, seven days, spent, eight days and past correctly', () => {
+test('risk summary replaces the fullest window above the sorted groups', t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
   const rows = [
     { name: 'Eight', subscription: plan('2027-01-02') },
     { name: 'Past', subscription: plan('2026-12-24') },
@@ -113,7 +115,13 @@ test('risk summary counts each account once and orders today, seven days, spent,
   ];
   const list = open(pages().UsageLimitsSection, { ...props, cards: rows.map(r => card({ ...r, id: r.name, key: r.name })) });
   const words = textOn(list);
-  assert.match(words, /4 个账号要你处理.*已停 1.*要登录 1.*快到期 2/);
+  assert.doesNotMatch(words, /个账号要你处理/);
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...pages(), SUBSCRIPTION_DATES: true,
+    loadUsageFilterSelection: () => ({}) });
+  const tab = Object.assign(new UsageTabView.struct(), { store: { usageLimits: { cards: list.cards } },
+    strings: { language: 'zh-CN' }, palette: {}, font: size => size });
+  tab.build = tab.Headline;
+  assert.match(textOn(tab), /4 个账号要你处理.*已停 1.*要登录 1.*快到期 2/);
   assert.match(words, /Stop.*Login.*Week.*7 天后到期.*Today.*今天到期.*其余.*Spent.*100%.*Eight/);
   assert.match(words, /12月24日过了.*还没核对/);
   assert.match(words, /约12月25日/);
@@ -126,20 +134,20 @@ test('the calendar preserves the chosen local day and warns before saving a past
   const detail = open(UsageLimitsAccountPage, { ...props, card: card({ subscription: { renews: false } }),
     onSaveSubscription: async (key, patch) => { writes.push([key, patch]); return []; } });
   const press = label => controls(detail).find(c => c.label.includes(label)).press();
-  assert.match(textOn(detail), /填日期/);
-  press('填日期');
+  assert.match(textOn(detail), /填到期日/);
+  press('填到期日');
   picker.onAccept(new Date(2024, 1, 29));
   assert.match(textOn(detail), /已经过了/);
   assert.deepEqual(writes, []);
   await press('保存');
   assert.deepEqual(writes, [['a', { day: '2024-02-29' }]]);
   detail.card = card({ subscription: { ...plan('2024-02-29', 'user'), renewsSet: true } });
-  await press('清除手填日期');
+  await press('还用原来的日期');
   await press('恢复默认');
   await all(detail, 'Toggle')[0].onChange[0](true);
   assert.deepEqual(writes.slice(1), [['a', { day: null }], ['a', { renews: null }], ['a', { renews: true }]]);
   detail.card = card({ subscription: undefined });
-  assert.doesNotMatch(textOn(detail), /会自动续费|填日期|打开官网/);
+  assert.doesNotMatch(textOn(detail), /会自动续费|填到期日|打开官网/);
 });
 
 test('the usage tab keeps the selected account across resorting, then shows it as gone', () => {
@@ -164,7 +172,7 @@ test('stopped usage is identified as the last reading, and a balance is not an u
   const detail = open(UsageLimitsAccountPage, { ...props, card: card({
     subscription: { renews: true, stoppedAt: now }, readAt: now - 1000, state: 'ready',
     limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent: 42, observedAt: now - 1000 }] }) });
-  assert.match(textOn(detail), /停了以后读不到.*上次读取.*42%/);
+  assert.match(textOn(detail), /停了以后读不到.*最后一次是.*5 小时用了 42%/);
   detail.card = card({ subscription: undefined, state: 'ready',
     balances: [{ label: 'Balance', amount: 100, currency: 'credits', expiresAt: now + 86400000 }] });
   assert.match(textOn(detail), /余额.*100/);
@@ -264,4 +272,144 @@ test('balances qualify only symbols shared across the page and reset when an acc
   assert.doesNotMatch(textOn(list), /CN¥/);
   feed.close();
   assert.equal(format.usageLimitsMoney(money('credits'), 'zh-CN'), '12.5 积分');
+});
+
+test('stopped rows and agents hide stale usage and expiry, only the account labels the last reading', t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const parts = pages();
+  const stopped = { ...host, hostId: 'two', agentId: 'claude-code~b' };
+  const item = card({ subscription: { ...plan('2026-12-20'), stoppedAt: now, routines: 1, bots: 0 },
+    readAt: now - 5000, stoppedPlaces: [stopped], places: [host, stopped],
+    limits: [{ window: 'weekly', label: '7d', usedPercent: 34, state: 'ok', observedAt: now - 5000 }] });
+  const list = open(parts.UsageLimitsSection, { ...props, cards: [item] });
+  const visits = [];
+  const detail = open(parts.UsageLimitsAccountPage, { ...props, card: item, onOpenAgent: (...args) => visits.push(args) });
+  const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', { ...parts, SUBSCRIPTION_DATES: true,
+    hostAdminStrings: () => ({}), agentLoginNote: () => '' });
+  const agent = Object.assign(new HostAgentDetailPage.struct(), { agent: () => item, plan: () => item,
+    online: () => true, hostName: () => 'Laptop', palette: {}, store: {}, strings: { language: 'zh-CN' },
+    shouldShowAccountSection: () => true, offersCodexDeviceSignIn: () => false });
+  agent.build = agent.Account;
+  for (const view of [list, detail, agent]) {
+    assert.doesNotMatch(textOn(view), /12月20日|会自动续费|改日期|尚未读取|0 个 Bot|达到 100%/);
+    if (view !== detail) assert.doesNotMatch(textOn(view), /%/);
+  }
+  assert.match(textOn(detail), /已经停下来的.*1 个定时任务，续好以后自己接着跑.*最后一次是.*7 天用了 34%/);
+  controls(detail).find(c => c.label.includes('换个账号')).press();
+  assert.deepEqual(visits, [['two', stopped.agentId]]);
+  item.subscription.routines = 0;
+  assert.doesNotMatch(textOn(detail), /已经停下来的|换个账号/);
+  assert.match(textOn(agent), /换个账号/);
+});
+
+test('billing is a separate press target and unavailable on unrelated providers', () => {
+  const visits = [];
+  const { UsageLimitsSection } = pages({ openGuardedExternalLink: (_, url) => visits.push(url) });
+  const list = open(UsageLimitsSection, { ...props, getUIContext: () => ({ getHostContext: () => ({}) }),
+    cards: [card({ agentId: 'codex~work' })], onOpenCard: () => visits.push('account') });
+  assert.ok(!controls(list).some(c => c.label.includes('Studio') && c.label.includes('打开官网')));
+  controls(list).find(c => c.label.includes('打开官网')).press();
+  assert.deepEqual(visits, ['https://chatgpt.com/#settings/Billing']);
+  list.cards = [card({ agentId: 'gemini' })];
+  assert.doesNotMatch(textOn(list), /打开官网/);
+});
+
+test('login without editable targets, offline plans and past dates have distinct controls', () => {
+  const { UsageLimitsAccountPage } = pages();
+  const view = open(UsageLimitsAccountPage, { ...props, card: card({ loginRequired: true, targets: [], loginHosts: ['Laptop'] }) });
+  assert.match(textOn(view), /要重新登录.*Laptop.*管理订阅/);
+  assert.doesNotMatch(textOn(view), /尚未读取|会自动续费|改日期/);
+  view.card = card({ targets: [], places: [{ ...host, connected: false }], subscription: plan('2026-12-24') });
+  assert.match(textOn(view), /还没核对到新日期。.*重新检查.*会自动续费.*改日期.*管理订阅.*在线电脑/);
+  assert.ok(!controls(view).some(c => /改日期|重新检查/.test(c.label)));
+  view.card = card({ subscription: { ...plan('2026-12-28', 'user'), routines: 0, bots: 0 } });
+  assert.match(textOn(view), /12月28日到期.*还有 3 天。到期后开不了新会话。.*改日期.*打开官网.*会自动续费/);
+  assert.doesNotMatch(textOn(view), /会停下来的|换个账号|管理订阅/);
+});
+
+test('window groups keep model names and separate percentages', () => {
+  const list = open(pages().UsageLimitsSection, { ...props, cards: [card({ subscription: undefined, state: 'ready',
+    limits: ['seven_day', 'five_hour', 'seven_day_fable'].map((window, index) => ({
+      window, label: window, usedPercent: [70, 90, 41][index], state: 'ok', observedAt: now })) })] });
+  assert.match(textOn(list), /7天.*70%.*5小时.*90%.*Fable.*7天.*41%/);
+  assert.doesNotMatch(textOn(list), /填到期日/);
+});
+
+test('a chosen date stays next to the action and a failed write can be retried', async () => {
+  let calendar;
+  const writes = [];
+  const { UsageLimitsAccountPage } = pages({ CalendarPickerDialog: { show: options => { calendar = options; } } });
+  const view = open(UsageLimitsAccountPage, { ...props, card: card(), onSaveSubscription: async (...args) => {
+    writes.push(args);
+    return writes.length === 1 ? [host] : [];
+  } });
+  const press = label => controls(view).find(c => c.label.includes(label)).press();
+  press('改日期');
+  calendar.onAccept(new Date(2027, 0, 9));
+  assert.match(textOn(view), /改日期.*打开官网.*选了 1月9日，只记在 Laptop 上。.*保存.*取消.*会自动续费/);
+  await press('保存');
+  assert.match(textOn(view), /未能在 Laptop 上保存。.*重试/);
+  await press('重试');
+  await new Promise(setImmediate);
+  assert.deepEqual(writes[1], ['a', { day: '2027-01-09' }, [host]]);
+  assert.doesNotMatch(textOn(view), /重试|选了/);
+});
+
+test('disabled subscription dates keep the original quota and account controls', () => {
+  const item = card({ subscription: { renews: false, stoppedAt: now }, state: 'ready',
+    limits: [{ window: 'weekly', label: '7d', usedPercent: 34, state: 'ok', observedAt: now }] });
+  const view = open(pages().UsageLimitsAccountPage, { ...props, card: item, subscriptionDates: false });
+  assert.match(textOn(view), /34%.*用量窗口.*达到 100%/);
+  assert.doesNotMatch(textOn(view), /停了|管理订阅|重新检查|改日期/);
+});
+
+function drawRings(item, detail, subscriptionDates = true, displayMode = 'used') {
+  const strokes = [];
+  const rings = load('components/UsageLimitsRings.ets', {
+    RenderingContextSettings: class {},
+    CanvasRenderingContext2D: class {
+      resetTransform() {}
+      clearRect() { strokes.length = 0; }
+      beginPath() {}
+      arc(x, y, radius, start, end) { this.share = (end - start) / (2 * Math.PI); }
+      stroke() { strokes.push({ track: this.strokeStyle === 'track', percent: Math.round(100 * this.share) }); }
+    },
+  });
+  const parts = pages(rings);
+  const view = open(detail ? parts.UsageLimitsAccountPage : parts.UsageLimitsSection, {
+    ...props, subscriptionDates, displayMode, cards: [item], card: item, palette: { ringTrack: 'track' },
+    getUIContext: () => ({ vp2px: value => value }),
+  });
+  all(view, 'Canvas')[0].onReady[0]();
+  return { tracks: strokes.filter(s => s.track).length, values: strokes.filter(s => !s.track).map(s => s.percent) };
+}
+
+function ringCard(windows) {
+  return card({ state: 'ready', limits: windows.map(([window, usedPercent]) => ({
+    window, label: window, usedPercent, state: 'ok', observedAt: now })) });
+}
+
+test('subscription list rings follow the first group in account details, including model-only plans', () => {
+  for (const item of [
+    ringCard([['seven_day', 61], ['seven_day_fable', 41], ['five_hour', 29]]),
+    ringCard([['seven_day_gemini', 61], ['five_hour_gemini', 29], ['seven_day_claude', 12], ['five_hour_claude', 4]]),
+  ]) {
+    assert.deepEqual(drawRings(item, true), { tracks: 2, values: [61, 29] });
+    assert.deepEqual(drawRings(item, false), drawRings(item, true));
+    assert.deepEqual(drawRings(item, false, true, 'left'), { tracks: 2, values: [39, 71] });
+  }
+});
+
+test('stopped and signed-out rows draw two empty tracks even in remaining mode', () => {
+  const item = ringCard([['seven_day', 34], ['five_hour', 0]]);
+  for (const extra of [{ subscription: { stoppedAt: now } }, { loginRequired: true, loginHosts: ['Laptop'] }]) {
+    for (const mode of ['used', 'left']) {
+      assert.deepEqual(drawRings({ ...item, ...extra }, false, true, mode), { tracks: 2, values: [] });
+    }
+  }
+});
+
+test('the original account ring still includes all model windows when subscription dates are off', () => {
+  const item = ringCard([['seven_day', 61], ['seven_day_fable', 41], ['five_hour', 29]]);
+  assert.deepEqual(drawRings(item, true, false), { tracks: 3, values: [61, 41, 29] });
 });
