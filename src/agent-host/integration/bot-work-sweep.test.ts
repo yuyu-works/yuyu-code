@@ -235,7 +235,10 @@ async function startHost(
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
       exec: async (file, args, options) => {
-        if (args[0] === 'merge-tree' && seen.failMergeTree) {
+        if (
+          (args[0] === 'merge-tree' && seen.failMergeTree) ||
+          (args[0] === 'remote' && seen.failRemoteAt > 0 && --seen.failRemoteAt === 0)
+        ) {
           return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
         }
         return exec(file, args, options)
@@ -372,6 +375,7 @@ async function startHost(
     hold: null as string | null,
     terminal: false,
     failMergeTree: false,
+    failRemoteAt: 0,
     /** Whether something else here waits on it, as an open inbox card does. */
     waited: false,
     state: {} as Partial<BotWorkSessionState>,
@@ -1015,6 +1019,20 @@ describe('work merged into another branch than the project sits on', () => {
     const inspect = vi.spyOn(h.worktrees, 'inspect')
     expect(await clean()).toEqual({ result: 'kept' })
     expect(inspect).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks the delivery branch after a transient remote lookup failure', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    project.mergeInto('dev', work.branch, 'merge')
+    // The shared refs were read successfully. Fail the remote lookup during inspection.
+    h.seen.failRemoteAt = 2
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(h.seen.failRemoteAt).toBe(0)
+    expect(await clean()).toEqual({ result: 'removed' })
   })
 
   it('retries an inconclusive squash merge check on the next question', async () => {

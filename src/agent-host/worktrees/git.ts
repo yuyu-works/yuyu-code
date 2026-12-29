@@ -2130,8 +2130,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     repoPath: string,
     into: string,
     own: readonly (string | null | undefined)[],
-  ): Promise<{ ref: string; oid: string } | null> {
-    const remote = await primaryRemote(repoPath)
+  ): Promise<{ ref: string; oid: string } | null | undefined> {
+    // An unreadable remote list tells us nothing about a merge into a named delivery branch.
+    const remote = await primaryRemote(repoPath, true).catch(() => undefined)
+    if (remote === undefined) return undefined
     const name = remote === null ? null : normalizeWorktreeBaseBranch(into, remote)
     if (name === null || branchFormatProblem(name) !== null) return null
     if (own.some((branch) => branch && fold(branch) === fold(name))) return null
@@ -2270,13 +2272,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       deliveredInto === undefined
         ? null
         : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
-    let uncertainDelivery = false
+    let uncertainDelivery = delivered === undefined
     // At the work's own commit the branch only shows that it was pushed there, unmerged. A change
     // pushed straight into the branch thus counts once that has a commit after it.
     if (delivered && !tips.includes(delivered.oid) && !targets.includes(delivered.oid)) {
       const work = { path: worktreePath, branch, baseOid }
       // Missing history and a pushed alias both mean we cannot rely on this comparison.
-      uncertainDelivery = await mayBePushedWork(repoPath, delivered.ref, work, [baseOid, ...targets])
+      uncertainDelivery = await mayBePushedWork(repoPath, delivered.ref, work, [
+        baseOid,
+        ...targets,
+      ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
     // Commits the base already has locally are not lost with the branch either.

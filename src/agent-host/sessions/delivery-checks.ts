@@ -28,6 +28,21 @@ type Check = {
   expected?: WorktreeInspection
 }
 
+// A project out of reach, as on a drive that is not connected, may still have the change.
+export async function deliveryReachable(project: string, tree: WorktreeRecord): Promise<boolean> {
+  const repos = (tree.repositories ?? []).map((entry) => entry.repo)
+  const there = await Promise.all([project, ...repos].map((item) => isFolder(item)))
+  return there.every(Boolean)
+}
+
+export function deliveryGone(state: WorktreeInspection, why: 'merged' | 'discarded'): boolean {
+  return (
+    !state.exists &&
+    !state.branchExists &&
+    !(why === 'merged' && (state.unlisted || state.outOfReach || state.unsavedHead))
+  )
+}
+
 export class DeliveryChecks {
   private readonly repos = new Map<string, Repository>()
   private readonly kept = new Map<string, { stamp: string; checked: number }>()
@@ -114,7 +129,7 @@ export class DeliveryChecks {
   }
 
   private async inputs(projectPath: string, tree: WorktreeRecord, into?: string) {
-    if (!(await isFolder(projectPath))) return null
+    if (!(await deliveryReachable(projectPath, tree))) return null
     const parts = tree.repositories?.length ? tree.repositories : [{ ...tree, repo: projectPath }]
     const result = []
     for (const part of parts) {

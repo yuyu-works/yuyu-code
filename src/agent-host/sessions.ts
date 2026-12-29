@@ -1326,7 +1326,7 @@ import { ProviderEfforts } from './sessions/provider-efforts'
 import { ProviderReconnects } from './sessions/provider-reconnects'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
-import { DeliveryChecks } from './sessions/delivery-checks'
+import { DeliveryChecks, deliveryGone, deliveryReachable } from './sessions/delivery-checks'
 import { RequestCards, type BotToolLine } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
@@ -8533,17 +8533,10 @@ export class SessionManager {
       throw error
     }
     if (state.unreachable) return keep('unknown')
-    if (why === 'merged') {
-      // A project out of reach, as on a drive that is not connected, may still have the change.
-      const repos = (worktree.repositories ?? []).map((entry) => entry.repo)
-      const there = await Promise.all([record.projectPath, ...repos].map((item) => isFolder(item)))
-      if (there.includes(false)) return keep('unknown')
+    if (why === 'merged' && !(await deliveryReachable(record.projectPath, worktree))) {
+      return keep('unknown')
     }
-    const isGone = (seen: WorktreeInspection): boolean =>
-      !seen.exists &&
-      !seen.branchExists &&
-      !(why === 'merged' && (seen.unlisted || seen.outOfReach || seen.unsavedHead))
-    if (isGone(state)) {
+    if (deliveryGone(state, why)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
@@ -8606,7 +8599,7 @@ export class SessionManager {
         // Something in it changed after it was looked at.
         const now = await this.worktrees.inspectWorktree(sessionId, into).catch(() => null)
         if (!now) return keep('unknown')
-        if (isGone(now)) return 'gone'
+        if (deliveryGone(now, why)) return 'gone'
         const reason = worktreeUnsettled(now)
         return reason === null ? 'kept' : keep(reason)
       }

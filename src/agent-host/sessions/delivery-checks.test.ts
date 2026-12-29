@@ -4,7 +4,7 @@ import { DeliveryChecks } from './delivery-checks'
 
 function setup() {
   let now = 1
-  const fetch = vi.fn(async (_repo: string) => {})
+  const fetch = vi.fn<(repo: string) => Promise<void>>(async () => {})
   const checks = new DeliveryChecks({
     now: () => now,
     platform: 'linux',
@@ -34,6 +34,7 @@ describe('delivery fetches', () => {
     await ask(50)
     await ask(51, '/another')
     expect(fetch).toHaveBeenCalledTimes(3)
+    expect(fetch.mock.calls).toEqual([['/repo'], ['/repo'], ['/another']])
   })
 
   it('joins even a long fetch, but a caller waiting for an explanation asks afresh', async () => {
