@@ -22,6 +22,32 @@ function component(file, names, deps = {}) {
   return new Function(...Object.keys(deps), code + '\nreturn new Page();')(...Object.values(deps));
 }
 
+test('the swarm lane keeps the requested second approval open until it goes away', () => {
+  const panel = component('pages/SwarmPanelPage',
+    ['derivedLanes', 'swarmKey', 'resolveRequestedApprovalTaskId', 'effectiveOpenedTaskId'], kit);
+  const snapshot = {
+    swarmId: 's', posts: [], createdAt: '2026-12-26T00:00:00.000Z',
+    members: [{ name: 'worker', role: 'worker', state: 'waiting', sessionId: 'b', model: null }],
+  };
+  const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };
+  panel.store = { pendingSwarmApprovalOpen: target, swarmMemberTurnStartedAtFor: () => ({}) };
+  panel.clockMs = Date.now();
+  panel.openedTaskId = null;
+  const first = { ...target, entryId: 'one', title: 'First', memberName: 'worker', requestedAt: 1 };
+  const second = { ...first, entryId: 'two', title: 'Second', requestedAt: 2 };
+  const opened = pending => {
+    const lanes = panel.derivedLanes(snapshot, pending);
+    const id = panel.effectiveOpenedTaskId(snapshot, lanes);
+    return lanes.tasks.find(task => task.id === id);
+  };
+  const selected = opened([first, second]);
+  assert.equal(selected?.approval.entryId, 'two');
+  panel.openedTaskId = selected.id;
+  panel.store.pendingSwarmApprovalOpen = null;
+  assert.equal(opened([first, second])?.approval.entryId, 'two');
+  assert.equal(opened([first]), undefined);
+});
+
 test('swarm approval targets use both session and entry, including session-only notices', () => {
   const panel = component('pages/SwarmPanelPage', ['resolveRequestedApprovalTaskId']);
   const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };

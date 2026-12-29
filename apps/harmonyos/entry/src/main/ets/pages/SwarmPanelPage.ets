@@ -160,7 +160,11 @@ export struct SwarmPanelPage {
 
   private derivedLanes(snap: SwarmSnapshot, pending: SwarmPendingApproval[]): SwarmLanesResult {
     const turnStartedAt = this.store.swarmMemberTurnStartedAtFor(this.sessionId);
-    const base = deriveSwarmLanes(snap, pending, this.clockMs, { memberTurnStartedAt: turnStartedAt });
+    const target = this.store.pendingSwarmApprovalOpen;
+    const preferredApprovalId = target && (!target.swarmId || target.swarmId === this.swarmKey(snap)) &&
+      target.entryId && target.entryId !== 'pending'
+      ? `ask-${target.sessionId}-${target.entryId}` : this.openedTaskId ?? undefined;
+    const base = deriveSwarmLanes(snap, pending, this.clockMs, { memberTurnStartedAt: turnStartedAt, preferredApprovalId });
     const hasOpenBlock = base.workingCount > 0 || base.needsYouCount > 0 ||
       base.tasks.some((t: SwarmLaneTask): boolean => t.end === undefined);
     if (hasOpenBlock) return base;

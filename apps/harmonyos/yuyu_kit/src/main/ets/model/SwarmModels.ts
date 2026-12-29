@@ -213,8 +213,9 @@ export interface SwarmActivityCounts {
   needsYouCount: number;
 }
 
-/** Optional per-member timing hints for `deriveSwarmLanes`. */
+/** Timing and selection hints for the member lanes. */
 export interface SwarmLanesOptions {
+  preferredApprovalId?: string;
   memberTurnStartedAt?: Record<string, number>;
 }
 
@@ -1438,9 +1439,8 @@ export function deriveSwarmLanes(
     }
 
     const memberApprovals = approvalsByMember.get(memberKey);
-    const activeApproval = memberApprovals !== undefined && memberApprovals.length > 0
-      ? memberApprovals[0]
-      : undefined;
+    const activeApproval = memberApprovals?.find((approval: SwarmPendingApproval): boolean =>
+      `ask-${approval.sessionId}-${approval.entryId}` === options?.preferredApprovalId) ?? memberApprovals?.[0];
 
     if (activeApproval !== undefined) {
       const requestedAt = Number.isFinite(activeApproval.requestedAt)
