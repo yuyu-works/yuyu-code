@@ -29,7 +29,6 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowDialog
-import org.robolectric.shadows.ShadowResources
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -40,7 +39,7 @@ import org.robolectric.shadows.ShadowResources
 class FileEditorReloadTest {
     // This manifest-free test only needs the Material dialog's accessibility pane title.
     @Implements(Resources::class)
-    class DialogResources : ShadowResources() {
+    class DialogResources {
         @RealObject lateinit var resources: Resources
 
         @Implementation
