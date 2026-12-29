@@ -90,12 +90,7 @@ import {
 } from './thread-watch'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
-import {
-  echoOf,
-  isIdleStatus,
-  hasSuggestionAfter,
-  type SendPoint,
-} from './thread-content'
+import { echoOf, isIdleStatus, hasSuggestionAfter, type SendPoint } from './thread-content'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -908,16 +903,20 @@ function flush(mode: ThreadFlushMode = 'all'): void {
           refetch.add(batch.sessionId)
         }
         const echoes = hadSending ? new Set<string>() : undefined
-        if (hadSending) {
-          const changed = batch.patches.some(
-            (patch) =>
-              patch.op === 'thread.truncate' ||
-              (patch.op === 'entry.add' && patch.entry.kind === 'user'),
-          )
-          state = changed
-            ? settleSending(batch.sessionId, state, undefined, echoes)
-            : withSending(batch.sessionId, state)
-          if (echoes?.size && state.session.suggestion != null) {
+        if (echoes) {
+          const added = new Map<string, UserEntry>()
+          let truncated = false
+          for (const patch of batch.patches) {
+            if (patch.op === 'thread.truncate') truncated = true
+            if (patch.op === 'entry.add' && patch.entry.kind === 'user') {
+              added.set(patch.entry.id, patch.entry)
+            }
+          }
+          state =
+            added.size || truncated
+              ? settleSending(batch.sessionId, state, undefined, { added, echoes })
+              : withSending(batch.sessionId, state)
+          if (echoes.size && state.session.suggestion != null) {
             const last = batch.patches.findLastIndex(
               (patch) => patch.op === 'entry.add' && echoes.has(patch.entry.id),
             )
@@ -2300,14 +2299,15 @@ function settleSending(
   sessionId: string,
   state: ThreadState,
   covered?: readonly Sending[],
-  echoes = new Set<string>(),
+  batch?: { added: ReadonlyMap<string, UserEntry>; echoes: Set<string> },
 ): ThreadState {
   const list = sending.get(sessionId)
   if (!list) return state
+  const echoes = batch?.echoes ?? new Set<string>()
   // A reply can settle a different send than the one provisionally hidden by an early echo.
   const kept = list.filter((item) => {
     if (!item.accepted) return true
-    const echo = echoOf(state, item, item.entry.content, echoes)
+    const echo = echoOf(state, item, item.entry.content, echoes, batch?.added)
     if (echo === null && !covered?.includes(item)) {
       item.hidden = false
       return true

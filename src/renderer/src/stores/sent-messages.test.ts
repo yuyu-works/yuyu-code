@@ -324,6 +324,36 @@ describe('messages over a connection that loses answers', () => {
       expect(session.ids()).toEqual(['u1', 'ours', 'later'])
     })
 
+    it('retires an accepted row when a plugin rewrites its add in the same batch', async () => {
+      const session = await open()
+      const message = session.send(text('one'))
+      await message.answer()
+      expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
+      session.patch(2, [
+        { op: 'entry.add', entry: sentEntry('ours', 'one', NOW) },
+        { op: 'entry.update', id: 'ours', changes: { content: text('one two') } },
+      ])
+      expect(session.ids()).toEqual(['u1', 'ours'])
+      const { useThreadsStore } = await import('./threads')
+      expect(useThreadsStore.getState().replicas[SESSION]?.state?.byId.ours).toMatchObject({
+        content: text('one two'),
+      })
+    })
+
+    it('retires an accepted row when a plugin truncates its add in the same batch', async () => {
+      const session = await open()
+      const message = session.send(text('one'))
+      await message.answer()
+      expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
+      session.patch(2, [
+        { op: 'entry.add', entry: sentEntry('ours', 'one', NOW) },
+        { op: 'thread.truncate', id: 'ours' },
+      ])
+      expect(session.ids()).toEqual(['u1'])
+      session.patch(3, [{ op: 'session.update', changes: { status: 'ready' } }])
+      expect(session.ids()).toEqual(['u1'])
+    })
+
     it('keeps the accepted row when an earlier open finishes before the real patch', async () => {
       const session = await open()
       await keepPage()

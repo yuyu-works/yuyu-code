@@ -97,11 +97,20 @@ export function echoOf(
   point: SendPoint,
   content: readonly UserContent[],
   taken: ReadonlySet<string>,
+  added?: ReadonlyMap<string, Extract<ThreadEntry, { kind: 'user' }>>,
 ): string | null {
+  // A plugin can rewrite or truncate the entry in the very frame that adds it. Match its
+  // original content once and leave the host's final version (or removal) on screen.
+  if (added) {
+    for (const [id, entry] of added) {
+      if (!id || isOptimisticSendingId(id) || taken.has(id)) continue
+      if (matchesSend(point, content, entry)) return id
+    }
+  }
   for (let i = state.order.length - 1; i >= 0; i--) {
     const id = state.order[i]!
     if (id === point.after) break
-    if (taken.has(id)) continue
+    if (taken.has(id) || added?.has(id)) continue
     const entry = state.byId[id]
     if (entry?.kind !== 'user' || isOptimisticSendingId(id)) continue
     if (matchesSend(point, content, entry)) return id
