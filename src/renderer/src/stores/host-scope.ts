@@ -274,6 +274,7 @@ function readThemes({ installed, failed, failedPlugins }: HostThemes): HostTheme
 interface OtherScope {
   scope: HostScope
   connection: number
+  sharingLink?: 'resuming' | 'opening'
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
   remoteSync: { rev: number }
@@ -319,6 +320,7 @@ function ensureScope(hostId: string): OtherScope {
   if (!other) {
     other = createScope(hostId)
     scopes.set(hostId, other)
+    watchSharingLink(hostId, other)
     void load(other)
   }
   return other
@@ -654,10 +656,32 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
   }
 }
 
+// A short drop keeps the session port. Only watch peers that have sent a policy.
+function watchSharingLink(hostId: string, other: OtherScope): void {
+  const off = other.scope.sharing.useSharingStore.subscribe(({ checksPolicy }) => {
+    if (!checksPolicy) return
+    off()
+    useHostsStore.subscribe(({ status }, previous) => {
+      if (status === previous.status || other.sharingLink === 'opening') return
+      const now = status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      const was = previous.status?.hosts?.find((h) => h.id === hostId)?.connection.state
+      if (!now || now === was) return
+      if (was === 'online') {
+        other.sharingLink = 'resuming'
+        other.scope.sharing.invalidateStatus()
+      } else if (now === 'online' && other.sharingLink === 'resuming') {
+        other.sharingLink = undefined
+        void other.scope.sharing.loadStatus().catch(() => {})
+      }
+    })
+  })
+}
+
 /** The artifact list can arrive before host.info. Retire the old permission immediately. */
 export function invalidateHostSharing(hostId: string): void {
   const other = scopes.get(hostId)
   if (!other?.scope.sharing.useSharingStore.getState().checksPolicy) return
+  other.sharingLink = 'opening'
   other.connection++
   other.scope.sharing.invalidateStatus()
 }
@@ -666,6 +690,7 @@ export function invalidateHostSharing(hostId: string): void {
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
   if (other) {
+    other.sharingLink = undefined
     other.scope.useMarketplaceStore.getState().resetCommunity()
     marketPublishedChanged(hostId, true)
     void load(other)
