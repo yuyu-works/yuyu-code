@@ -12,6 +12,7 @@ import {
   stat,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -33,6 +34,7 @@ import {
   isDirectoryRenameIntoItself,
   parsePreservableMacosXattrs,
   preserveFileMode,
+  versionOf,
   writeAll,
   type FilesLimits,
   type InPlaceHandle,
@@ -240,6 +242,60 @@ describe('FilesService file operations', () => {
     await rejectsWith(files.delete(root, ['..'], true), 'invalid_params')
     await rejectsWith(files.delete(root, ['link/../..'], true), 'invalid_params')
     expect(await exists(path.join(root, '.git'))).toBe(true)
+  })
+})
+
+describe('FilesService export checks', () => {
+  const bytes = Buffer.from('ours')
+  const time = new Date(1_700_000_000_000)
+  const expected = { mtime: time.getTime(), size: bytes.length, hash: versionOf(bytes) }
+
+  it('checks content before replacing a file even when its stamp stayed the same', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'plan.md')
+    const save = () => files.save(root, 'plan.md', Buffer.from('next'), true, expected)
+    await writeFile(file, 'mine')
+    await utimes(file, time, time)
+    await rejectsWith(save(), 'conflict')
+    expect(await readFile(file, 'utf8')).toBe('mine')
+
+    await writeFile(file, bytes)
+    const touched = new Date(time.getTime() + 10_000)
+    await utimes(file, touched, touched)
+    expect(await save()).toEqual(await files.fileStamp(root, 'plan.md'))
+    expect(await readFile(file, 'utf8')).toBe('next')
+  })
+
+  it('removes only the unchanged file when rolling back a picture', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'chart.png')
+    await writeFile(file, 'mine')
+    await utimes(file, time, time)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readFile(file, 'utf8')).toBe('mine')
+
+    await writeFile(file, bytes)
+    await utimes(file, time, time)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await exists(file)).toBe(false)
+  })
+
+  it('leaves a link or folder in place of an exported picture alone', async () => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'chart.png')
+    const target = path.join(root, 'other.png')
+    await writeFile(target, bytes)
+    await utimes(target, time, time)
+    await symlink(target, file)
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readlink(file)).toBe(target)
+    expect(await readFile(target)).toEqual(bytes)
+
+    await unlink(file)
+    await mkdir(file)
+    await writeFile(path.join(file, 'keep'), 'mine')
+    await files.removeIfUnchanged(root, 'chart.png', expected)
+    expect(await readFile(path.join(file, 'keep'), 'utf8')).toBe('mine')
   })
 })
 

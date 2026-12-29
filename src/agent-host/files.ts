@@ -19,6 +19,7 @@ import {
   rmdir,
   stat,
   symlink,
+  unlink,
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -525,7 +526,7 @@ const isTaken = (error: unknown): boolean =>
 export type UploadSource = { bytes: ArrayBuffer } | { path: string }
 
 /** Makes a new entry at a path where nothing may be, and leaves nothing there when it fails. */
-type MakeAt = (at: string) => Promise<void>
+type MakeAt<T = void> = (at: string) => Promise<T>
 
 type PreparedScanFile =
   | { kind: 'skip' }
@@ -1779,7 +1780,8 @@ export class FilesService {
     const name = nameOf(relative)
     if ('bytes' in source) {
       const bytes = new Uint8Array(source.bytes)
-      return this.putFile(parent, name, relative, replace, (at) => writeNew(at, bytes))
+      await this.putFile(parent, name, relative, replace, (at) => writeNew(at, bytes))
+      return
     }
     const from = source.path
     const info = await stat(from).catch((error: unknown) => {
@@ -1830,17 +1832,17 @@ export class FilesService {
   /**
    * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
    * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
-   * When `expectedStamp` is given, replacement proceeds only if the existing file still matches
-   * that modified time and size immediately before renaming over it; otherwise it throws
-   * `conflict` and leaves the existing file untouched.
+   * When `expectedStamp` is given, replacement proceeds only if the file still matches the hash
+   * or, without one, the modified time and size immediately before renaming over it. Otherwise
+   * it throws `conflict` and leaves the existing file untouched. Returns the stamp written.
    */
   async save(
     root: string,
     relativePath: string,
     bytes: Uint8Array,
     replace: boolean,
-    expectedStamp?: { mtime: number; size: number },
-  ): Promise<void> {
+    expectedStamp?: { mtime: number; size: number; hash?: string },
+  ): Promise<{ mtime: number; size: number }> {
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
     return this.putFile(
@@ -1848,9 +1850,24 @@ export class FilesService {
       nameOf(relative),
       relative,
       replace,
-      (at) => writeNew(at, bytes),
+      (at) => writeNew(at, bytes, { verifyBeforeUnlink: true }),
       expectedStamp
         ? async () => {
+            // yuyu: A cloud drive may change the timestamp without changing the contents.
+            const { hash, size } = expectedStamp
+            if (hash !== undefined) {
+              try {
+                const real = await this.resolveInside(root, relative)
+                const target = this.paths.join(parent, nameOf(relative))
+                if (this.lockKey(real) !== this.lockKey(target)) return false
+                const info = await this.entryStat(target, relative)
+                if (!info.isFile() || info.size !== size) return false
+                return await this.matchesVersion(real, relative, hash, size)
+              } catch (error) {
+                if (error instanceof HostError && error.code === 'not_found') return false
+                throw error
+              }
+            }
             const current = await this.fileStamp(root, relative)
             return (
               current !== null &&
@@ -1862,19 +1879,47 @@ export class FilesService {
     )
   }
 
+  /** yuyu: Roll back a new picture only while it is still the same regular file. */
+  async removeIfUnchanged(
+    root: string,
+    relativePath: string,
+    expected: { mtime: number; size: number; hash: string },
+  ): Promise<void> {
+    const relative = this.editable(relativePath)
+    const target = await this.entry(root, relative)
+    const before = await this.entryStat(target, relative)
+    if (!before.isFile() || before.mtimeMs !== expected.mtime || before.size !== expected.size) {
+      return
+    }
+    const real = await this.resolveInside(root, relative)
+    if (this.lockKey(real) !== this.lockKey(target)) return
+    if (!(await this.matchesVersion(real, relative, expected.hash, expected.size))) return
+    const now = await this.entryStat(target, relative)
+    if (
+      now.isFile() &&
+      now.dev === before.dev &&
+      now.ino === before.ino &&
+      now.ctimeMs === before.ctimeMs &&
+      now.mtimeMs === expected.mtime &&
+      now.size === expected.size
+    ) {
+      await unlink(target)
+    }
+  }
+
   /**
    * Makes the file `name` in `parent`, a real folder of the project, with `make`. A replacement is
    * made beside it under a name of its own and renamed over what is there, so a link there is
    * replaced itself.
    */
-  private async putFile(
+  private async putFile<T>(
     parent: string,
     name: string,
     relative: string,
     replace: boolean,
-    make: MakeAt,
+    make: MakeAt<T>,
     checkExpected?: () => Promise<boolean>,
-  ): Promise<void> {
+  ): Promise<T> {
     const target = this.paths.join(parent, name)
     if (!checkExpected) {
       try {
@@ -1895,7 +1940,7 @@ export class FilesService {
       )
     }
     const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
-    await make(temp)
+    const result = await make(temp)
     try {
       if (checkExpected && !(await checkExpected())) {
         throw new HostError(
@@ -1908,6 +1953,7 @@ export class FilesService {
       await rm(temp, { force: true }).catch(() => {})
       throw error
     }
+    return result
   }
 
   /**

@@ -2861,10 +2861,8 @@ export class AgentHost {
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
       office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
-      write: (project, relative, bytes, replace, expectedStamp) =>
-        this.filesCall(project, (root) =>
-          this.files.save(root, relative, bytes, replace, expectedStamp),
-        ),
+      write: (project, file, bytes, replace, stamp) =>
+        this.filesCall(project, (root) => this.files.save(root, file, bytes, replace, stamp)),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
@@ -2874,6 +2872,8 @@ export class AgentHost {
       },
       bytes: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+      remove: (project, file, stamp) =>
+        this.filesCall(project, (root) => this.files.removeIfUnchanged(root, file, stamp)),
       lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
