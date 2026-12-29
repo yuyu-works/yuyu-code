@@ -657,7 +657,7 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
 /** The artifact list can arrive before host.info. Retire the old permission immediately. */
 export function invalidateHostSharing(hostId: string): void {
   const other = scopes.get(hostId)
-  if (!other) return
+  if (!other?.scope.sharing.useSharingStore.getState().checksPolicy) return
   other.connection++
   other.scope.sharing.invalidateStatus()
 }
@@ -704,7 +704,9 @@ async function load(other: OtherScope): Promise<void> {
   const { scope, connection } = other
   const admin = adminCall(scope.hostId!)
   // A known sharing host can be checked even if its new host.info is slow or unavailable.
-  const checkSharing = other.info.getState().info?.sharing === true
+  const checkSharing =
+    scope.sharing.useSharingStore.getState().checksPolicy &&
+    other.info.getState().info?.sharing === true
   const reads: Promise<unknown>[] = [
     admin('settings.get').then(
       (part) => other.part.setState({ part }),

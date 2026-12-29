@@ -1,4 +1,4 @@
-import { CLOUD_SHARING } from '@shared/yuyu/features'
+import { CLOUD_SHARING, TEAM_INSTANCES } from '@shared/yuyu/features'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { allowsPagePublishing } from '@shared/instances'
 import type { YuyuApi } from '@shared/ipc'
@@ -17,6 +17,8 @@ import { useInstancesStore, usePagePublishing } from './instances'
 export interface SharingStore {
   /** What main has: the accounts and every published page; null until the first read. */
   status: SharingStatus | null
+  /** Some paired hosts signal a policy only while they block publishing. */
+  checksPolicy: boolean
   /** A previous connection's pages can still be stopped, but cannot authorize a publish. */
   statusRead: 'waiting' | 'failed' | 'retrying' | 'ready'
   /** Older hosts update existing pages even when asked for a different target. */
@@ -64,7 +66,8 @@ function failure(error: unknown): SharingResult {
 export function createSharing(api: () => YuyuApi['sharing'], paired = false): Sharing {
   const useSharingStore = create<SharingStore>()(() => ({
     status: null,
-    statusRead: paired ? 'waiting' : 'ready',
+    checksPolicy: false,
+    statusRead: 'ready',
     hostedIds: new Set<string>(),
   }))
   let sequence = 0
@@ -85,6 +88,11 @@ export function createSharing(api: () => YuyuApi['sharing'], paired = false): Sh
     delete rest.unanswered
     delete rest.unlinked
     useSharingStore.setState({
+      // Keep this per host, across an unblock. A missing field alone says nothing about support.
+      checksPolicy:
+        paired &&
+        TEAM_INSTANCES &&
+        (status.publishingBlocked === true || useSharingStore.getState().checksPolicy),
       statusRead: 'ready',
       hostedIds: new Set(
         status.published
