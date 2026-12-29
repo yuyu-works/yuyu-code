@@ -896,7 +896,6 @@ export default function ComputerPane({ panel }: { panel: string }) {
             {app && <span>{app}</span>}
             {rdSession?.phase === 'live' && rdSession.hasFirstFrame && (
               <span className="kp-cph__live" data-paused={paused || undefined}>
-                <i />
                 {paused ? t('computerPane.paused') : t('computerPane.live')}
               </span>
             )}
@@ -912,7 +911,6 @@ export default function ComputerPane({ panel }: { panel: string }) {
             {view.window?.title && view.window.title !== app && <span>{view.window.title}</span>}
             {view.window && capture.state === 'live' && (
               <span className="kp-cph__live" data-paused={paused || undefined}>
-                <i />
                 {paused ? t('computerPane.paused') : t('computerPane.live')}
               </span>
             )}
