@@ -542,6 +542,69 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       'Upgrade B',
     )
     expect(only.remoteHandoffs).toHaveLength(0)
+
+    const renamed = makeToolsHarness({
+      localBots: [local],
+      remoteHosts: [{ ...old, hostName: 'Host A' }],
+    })
+    const collision = await renamed.tools.call(renamed.caller, HANDOFF_TO_BOT, {
+      ...args,
+      host: 'Host A',
+    })
+    expect(collision.isError).toBe(true)
+    expect(renamed.localHandoffs).toHaveLength(0)
+    expect(renamed.remoteHandoffs).toHaveLength(0)
+  })
+
+  it('looks for capable peers only for a local handle without narrowing later lists', async () => {
+    const callRemote = vi.fn(async () => ({ ok: true, data: [] }))
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const h = makeToolsHarness({
+      localBots: [makeBotView()],
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+    })
+    await h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: '@helper-bot', text: 'Check' })
+    expect(h.localHandoffs).toHaveLength(1)
+    expect(callRemote).toHaveBeenCalledWith({ kind: 'list_remote_bots', handoffOnly: true })
+    await remote.listRemoteBots({ allowCached: true })
+    expect(callRemote).toHaveBeenLastCalledWith({ kind: 'list_remote_bots' })
+  })
+
+  it('resolves a reused computer name afresh and requires an id while names overlap', async () => {
+    const current: RemoteHostBots = {
+      hostId: 'host-c',
+      hostName: 'Studio',
+      platform: 'darwin',
+      online: true,
+      bots: [makeBotView({ id: 'bot-c' })],
+    }
+    const old = { ...current, hostId: 'host-b', handoffUnavailable: 'Upgrade B' }
+    let hosts = [current]
+    const callRemote = async (call: BotRemoteCall) => {
+      const id = call.kind === 'list_remote_bots' ? call.hostId : undefined
+      return { ok: true, data: hosts.filter((item) => !id || item.hostId === id) }
+    }
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const h = makeToolsHarness({ listRemoteBots: (options) => remote.listRemoteBots(options) })
+    const send = (host: string) =>
+      h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: '@helper-bot', host, text: 'Check' })
+    await remote.listRemoteBots()
+    hosts = [current, old]
+    expect((await send('Studio')).isError).toBe(true)
+    expect((await h.tools.call(h.caller, LIST_BOTS, { host: 'Studio' })).isError).toBe(true)
+    hosts = [{ ...current, hostName: 'Office' }, old]
+    expect(resultText(await send('Studio'))).toContain('Upgrade B')
+    expect(h.remoteHandoffs).toHaveLength(0)
+    expect((await send('host-c')).isError).toBeUndefined()
+    expect(h.remoteHandoffs).toMatchObject([{ target: { hostId: 'host-c' } }])
   })
 
   it('uses an active local handle when its only remote namesake is paused', async () => {

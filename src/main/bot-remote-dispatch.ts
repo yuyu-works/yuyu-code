@@ -1624,7 +1624,9 @@ export async function handleBotRemoteCall(params: {
     }
     if (call.kind === 'list_remote_bots') {
       const listed = await listRemoteHostBots({
-        hosts,
+        hosts: call.handoffOnly
+          ? hosts.filter((host) => hostIsSince(host.version, SINCE_KETTU_0_2_0))
+          : hosts,
         openHostIds,
         callHost,
         hostId: call.hostId,

@@ -3951,6 +3951,27 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     expect(params.callHost).toHaveBeenCalledWith(remote.id, 'bots.list', undefined)
   })
 
+  it('skips old hosts before listing possible conflicts with a local Bot', async () => {
+    const hosts = ['0.2.14', '0.2.15', '0.2.16', '0.2.17', SINCE_KETTU_0_2_0].map((version) => ({
+      ...makeHost(),
+      id: version,
+      version,
+    }))
+    const callHost = vi.fn(async () => ({ bots: [{ id: 'bot' }] }))
+    const params = {
+      hosts,
+      openHostIds: new Set(hosts.map((host) => host.id)),
+      getAccountContext: accountContext,
+      callHost,
+    }
+    await handleBotRemoteCall({ ...params, call: { kind: 'list_remote_bots', handoffOnly: true } })
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(callHost).toHaveBeenCalledWith(SINCE_KETTU_0_2_0, 'bots.list', undefined)
+    callHost.mockClear()
+    await handleBotRemoteCall({ ...params, call: { kind: 'list_remote_bots' } })
+    expect(callHost).toHaveBeenCalledTimes(hosts.length)
+  })
+
   it('wakes for dispatch but only rechecks worktrees on open connections', async () => {
     const params = {
       hosts: [{ ...standbyHost, version: '0.2.18' }],

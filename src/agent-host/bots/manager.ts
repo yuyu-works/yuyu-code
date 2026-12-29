@@ -1638,6 +1638,7 @@ export class BotManager {
   /** 启动恢复主入口：先统一探测并限流恢复中断任务，再按序放行各 Bot 排队中的普通任务。 */
   private async runStartupRecovery(): Promise<void> {
     if (this.disposed) return
+    this.remoteHandoffs.resumeResultReads()
     await this.moves.finishCutMoves()
     if (this.disposed) return
     await this.settleCutWork(undefined, { startup: true })
@@ -11542,9 +11543,9 @@ export class BotManager {
     return this.remoteHandoffs.acceptInbound(input)
   }
 
-  async readRemoteAgentHandoffResult(handoffId: string): Promise<RemoteAgentHandoffResult> {
+  async readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult> {
     await this.load()
-    return this.remoteHandoffs.readInboundResult(handoffId)
+    return this.remoteHandoffs.readInboundResult(id, botId)
   }
 
   async followUpRemoteAgentHandoff(
@@ -14370,6 +14371,7 @@ export class BotManager {
     if (request.supersededBy) return request
     const previousSession = request.sessionId
     if (!options?.fromDispatch) {
+      this.moves.dispatchBot(bot.id, request.source)
       this.resetRequestForRestart(request)
     }
     const fromOutside = this.isRequestFromOutside(request)
@@ -14461,7 +14463,7 @@ export class BotManager {
             : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
         const cancelled = () => request.status === 'cancelled' && request.endedAt !== null
         if (cancelled() || request.supersededBy || this.disposed) return request
-        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
+        this.moves.dispatchBot(bot.id, request.source)
         // Keep the final permission check and the send in the same turn.
         if (
           level === 'full' &&
@@ -14914,9 +14916,7 @@ export class BotManager {
     request: BotRequest,
     options: { keepWaiting: boolean },
   ): Promise<BotRequest> {
-    if (bot.paused) {
-      throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
-    }
+    this.moves.dispatchBot(bot.id, request.source)
     // 用户手动重启终态任务时，若此前绑定的前置依赖已结束，先清掉过期依赖再重新排队或执行。
     if (request.waitsFor && BOT_TERMINAL_STATUSES.has(request.status)) {
       const wait = this.awaitedState(request)
@@ -14965,10 +14965,8 @@ export class BotManager {
       temporary,
     )
     if (request.status === 'cancelled' && request.endedAt !== endedAt) return request
-    if (options.keepWaiting) {
-      this.moves.assertCanStart(bot.id)
-      if (this.requests.get(request.id) !== request) return request
-    }
+    this.moves.dispatchBot(bot.id, request.source)
+    if (options.keepWaiting && this.requests.get(request.id) !== request) return request
     if (!verdict.ok) {
       const transientRemoteUnavailable =
         options.keepWaiting &&
@@ -20180,24 +20178,15 @@ export class BotManager {
       return
     }
     // A probe can be the first news of a whole turn after a pause, with no running event.
-    if (
-      request.status === 'paused' &&
-      request.targetHostId !== null &&
-      update.resumedAt !== undefined &&
-      update.resumedAt > (request.remoteResumedAt ?? 0)
-    ) {
-      const rearming = this.noteRemoteResume(request, update)
-      const current = this.workTurnGuard(request)
-      await rearming
-      if (!current()) return
-    }
-    if (
-      request.status === 'running' &&
-      request.targetHostId !== null &&
-      update.resumedAt !== undefined &&
-      update.resumedAt > (request.remoteResumedAt ?? 0)
-    ) {
-      request.remoteResumedAt = update.resumedAt
+    const { resumedAt } = update
+    const priorResume = request.remoteResumedAt ?? 0
+    if (request.targetHostId !== null && resumedAt !== undefined && resumedAt > priorResume) {
+      if (request.status === 'paused') {
+        const rearming = this.noteRemoteResume(request, update)
+        const current = this.workTurnGuard(request)
+        await rearming
+        if (!current()) return
+      } else if (request.status === 'running') request.remoteResumedAt = resumedAt
     }
     const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt
@@ -20213,9 +20202,11 @@ export class BotManager {
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
     const newlyArchived = prevArchivedAt === null && request.archivedAt !== null
-    // The first summary of a finished retry can already carry its archive time.
-    // Keep that time while recording the outcome once, without reopening an archived request.
-    const finishingRetry = newlyArchived && retryResult
+    // A retry or a resumed turn may already be archived when its result first arrives.
+    const pending = newlyArchived && resumedAt !== undefined && this.pendingRework.get(request.id)
+    const resumed =
+      pending && pending.resumedAt === resumedAt && completedAfterBoundary(pending, update)
+    const finishingRetry = newlyArchived && (retryResult || (resumed && hasRetryResult(update)))
     const checkArchive = newlyArchived || (request.status === 'paused' && update.archivedAt != null)
     let clearedStaleEscalation = false
     // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；

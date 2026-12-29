@@ -35,25 +35,34 @@ export function parseOptionalHostArg(value: unknown): string | undefined {
   return value.trim()
 }
 
-function matchesLocalHost(
+/** Null selects this computer. Display names can change or belong to more than one host. */
+async function resolveExplicitHost(
+  deps: CrossHostBotToolsLookup,
   hostQuery: string,
-  localRef: { hostId: string; hostName: string } | undefined,
-): boolean {
+): Promise<RemoteHostBots | null> {
+  const localRef = deps.localHostRef?.()
   const lower = hostQuery.toLowerCase()
-  if (LOCAL_HOST_ALIASES.has(lower)) return true
-  if (!localRef) return false
-  if (localRef.hostId && localRef.hostId === hostQuery) return true
-  return localRef.hostName.trim() !== '' && localRef.hostName.trim().toLowerCase() === lower
-}
-
-function matchRemoteHost(
-  remoteHosts: readonly RemoteHostBots[],
-  hostQuery: string,
-): RemoteHostBots | undefined {
-  const exactId = remoteHosts.find((host) => host.hostId === hostQuery)
-  if (exactId) return exactId
-  const lower = hostQuery.toLowerCase()
-  return remoteHosts.find((host) => host.hostName.trim().toLowerCase() === lower)
+  if (LOCAL_HOST_ALIASES.has(lower) || localRef?.hostId === hostQuery) return null
+  const local = localRef?.hostName.trim().toLowerCase() === lower
+  const hosts = (await deps.listRemoteBots?.(local ? undefined : { host: hostQuery })) ?? []
+  let matched = hosts.find((host) => host.hostId === hostQuery)
+  if (!matched) {
+    const named = hosts.filter((host) => host.hostName.trim().toLowerCase() === lower)
+    if (named.length > 1 || (local && named.length)) {
+      throw new Error(`Multiple computers are named "${hostQuery}". Pass a host id or "local".`)
+    }
+    if (local) return null
+    matched = named[0]
+  }
+  if (!matched) {
+    throw new Error(
+      `Host "${hostQuery}" not found. Call list_bots or list_targets to see paired hosts.`,
+    )
+  }
+  if (!matched.online) {
+    throw new Error(`Host "${matched.hostName}" (${matched.hostId}) is currently offline.`)
+  }
+  return matched
 }
 
 function formatBotLine(bot: BotView, remoteHost?: { hostId: string; hostName: string }): string {
@@ -97,7 +106,6 @@ export async function listBotsAcrossHosts(
   okResult: (text: string, data?: Record<string, unknown>) => CallToolResult,
 ): Promise<CallToolResult> {
   const hostQuery = parseOptionalHostArg(rawHost)
-  const localRef = deps.localHostRef?.()
   const localVisible = async (): Promise<BotView[]> => {
     const all = (await deps.list()).bots
     return deps.canSeeBot ? all.filter((b) => deps.canSeeBot!(sessionId, b.id)) : all
@@ -106,18 +114,11 @@ export async function listBotsAcrossHosts(
     deps.canSeeRemoteBot ? bots.filter((b) => deps.canSeeRemoteBot!(sessionId, b)) : [...bots]
 
   if (hostQuery !== undefined) {
-    if (matchesLocalHost(hostQuery, localRef)) {
+    const matched = await resolveExplicitHost(deps, hostQuery)
+    if (!matched) {
       const bots = await localVisible()
       if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
       return okResult(bots.map((b) => formatBotLine(b)).join('\n'), { bots: listedBots(bots) })
-    }
-    const remoteHosts = deps.listRemoteBots ? await deps.listRemoteBots({ host: hostQuery }) : []
-    const matched = matchRemoteHost(remoteHosts, hostQuery)
-    if (!matched) {
-      throw new Error(`Host "${hostQuery}" not found. Call list_targets to see paired hosts.`)
-    }
-    if (!matched.online) {
-      throw new Error(`Host "${matched.hostName}" (${matched.hostId}) is currently offline.`)
     }
     const bots = filterRemote(matched.bots)
     if (bots.length === 0) {
@@ -170,7 +171,6 @@ export async function resolveHandoffTarget(
   if (typeof ref !== 'string' || !ref.trim()) throw new Error('Missing bot id or @handle.')
   const clean = ref.trim().replace(/^@/, '')
   const hostQuery = parseOptionalHostArg(rawHost)
-  const localRef = deps.localHostRef?.()
   const visibleMatch = (bot: BotView): boolean =>
     matchesBotRef(bot, clean) && (!deps.canSeeRemoteBot || deps.canSeeRemoteBot(sessionId, bot))
 
@@ -183,22 +183,11 @@ export async function resolveHandoffTarget(
   }
 
   if (hostQuery !== undefined) {
-    if (matchesLocalHost(hostQuery, localRef)) {
+    const matchedHost = await resolveExplicitHost(deps, hostQuery)
+    if (!matchedHost) {
       const local = await findLocal()
       if (!local) throw new Error(`Bot ${clean} not found on this host`)
       return { kind: 'local', bot: local }
-    }
-    const remoteHosts = deps.listRemoteBots ? await deps.listRemoteBots({ host: hostQuery }) : []
-    const matchedHost = matchRemoteHost(remoteHosts, hostQuery)
-    if (!matchedHost) {
-      throw new Error(
-        `Host "${hostQuery}" not found. Call list_bots or list_targets to see paired hosts.`,
-      )
-    }
-    if (!matchedHost.online) {
-      throw new Error(
-        `Host "${matchedHost.hostName}" (${matchedHost.hostId}) is currently offline.`,
-      )
     }
     const found = matchedHost.bots.find(visibleMatch)
     if (!found) {
@@ -218,7 +207,11 @@ export async function resolveHandoffTarget(
 
   const local = await findLocal()
   const byLocalId = local?.id === clean && !ref.trim().startsWith('@')
-  const lookup = byLocalId ? { background: true, staleConflict: visibleMatch } : undefined
+  const lookup = byLocalId
+    ? { background: true, staleConflict: visibleMatch }
+    : local
+      ? { handoffOnly: true }
+      : undefined
   const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
   const matches: ResolvedHandoffTarget[] = []
   let unavailable: string | undefined
@@ -254,6 +247,7 @@ export async function resolveHandoffTarget(
     return { kind: 'local', bot: local }
   }
 
+  const localRef = deps.localHostRef?.()
   const options = matches
     .map((m) =>
       m.kind === 'local'
