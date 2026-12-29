@@ -41,6 +41,8 @@ async function start(
   request: typeof fetch = fetch,
   firstListMs = 4000,
 ): Promise<AgentGateways> {
+  // A notification from the previous test may arrive after that test ends.
+  const heard = told
   const gateways = new AgentGateways({
     file: agentGatewaysFile(folder, () => {}),
     fetch: request,
@@ -48,7 +50,7 @@ async function start(
     agents: () => [AGENT],
     inUse: () => inUse,
     changed: () => {},
-    menuChanged: (agentId) => told.push(agentId),
+    menuChanged: (agentId) => heard.push(agentId),
     now: () => NOW,
     tellMs: 0,
     firstListMs,
