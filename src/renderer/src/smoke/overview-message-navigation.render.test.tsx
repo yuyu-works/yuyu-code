@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
+import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import {
   inboxUndoQueue,
@@ -17,6 +18,7 @@ import * as narrow from '@renderer/features/shell/narrow'
 import * as bridge from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { setHostWindowHidden } from '@renderer/lib/page-visibility'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -31,7 +33,7 @@ import {
 } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
-function summary(id: string, createdAt: number): AgentInboxItem {
+function summary(id: string, createdAt: number, archived = true): AgentInboxItem {
   return {
     id,
     sessionId: `session-${id}`,
@@ -43,8 +45,7 @@ function summary(id: string, createdAt: number): AgentInboxItem {
     updatedAt: createdAt,
     unread: false,
     status: 'open',
-    autoArchiveSummary: true,
-    sessionArchived: true,
+    ...(archived ? { autoArchiveSummary: true as const, sessionArchived: true } : {}),
   }
 }
 
@@ -81,6 +82,88 @@ afterEach(() => {
   useOverviewUiStore.setState(useOverviewUiStore.getInitialState())
   useInboxUiStore.setState(useInboxUiStore.getInitialState())
   useAgentInboxStore.setState(useAgentInboxStore.getInitialState())
+})
+
+it.each([540, 760, 1440])(
+  'keeps one Overview title and the icon-only archive action named at %i px',
+  async (width) => {
+    openOverview()
+    useOverviewUiStore.getState().setTab('overview')
+    const page = await renderOverview(width)
+    const top = page.querySelector('.k-ov-top')!
+    expect(top.querySelector('.k-ov-seg')?.textContent).toContain('Overview')
+    expect(top.textContent?.match(/Overview/g)).toHaveLength(1)
+    const archive = top.querySelector('[aria-label="Archive notices"]')
+    expect(archive?.getAttribute('title')).toBe('Archive notices')
+    expect(archive?.textContent).toBe('')
+  },
+)
+
+it.each([false, true])(
+  'keeps failed notices available and retries just their host (partial=%s)',
+  async (partial) => {
+    const remote = summary('remote', 3, false)
+    const local = summary('local', 4, false)
+    useAgentInboxStore.setState({
+      byId: partial ? { remote, local } : { remote },
+      hosts: { remote: 'studio', local: null },
+    })
+    const reload = vi
+      .spyOn(useAgentInboxStore.getState(), 'load')
+      .mockResolvedValue({ ok: false, error: 'Offline' })
+    const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    const calls: (string | null)[] = []
+    let failing = true
+    const original = bridge.hostAt
+    vi.spyOn(bridge, 'hostAt').mockImplementation((...args) => {
+      const [host, method] = args
+      if (method !== 'agentInbox.archiveReports') return original(...args)
+      calls.push(host)
+      if (host && failing) return Promise.reject(new Error('Remote timeout'))
+      return Promise.resolve({ count: 1 } as never)
+    })
+    openOverview()
+    useOverviewUiStore.getState().setTab('overview')
+    await renderOverview(760)
+    const archive = () => screen.queryByRole('button', { name: 'Archive notices' })
+    fireEvent.click(archive()!)
+    await settle()
+    expect(calls).toEqual(partial ? ['studio', null] : ['studio'])
+    expect(reload).toHaveBeenCalledWith('studio')
+    expect(useAgentInboxStore.getState().byId.remote?.status).toBe('open')
+    if (partial) expect(useAgentInboxStore.getState().byId.local?.status).toBe('done')
+    expect(archive()?.hasAttribute('disabled')).toBe(false)
+    const [title, action, options] = notify.mock.calls.at(-1)!
+    expect(title).toContain('Studio')
+    expect(options?.description).toContain('Remote timeout')
+    expect(action?.label).toBe('Retry')
+    failing = false
+    calls.length = 0
+    await act(async () => action!.onClick(document.createElement('button')))
+    await settle()
+    expect(calls).toEqual(['studio'])
+    expect(archive()).toBeNull()
+  },
+)
+
+it('reports partial refresh in the visible host scope and retries only failed computers', async () => {
+  openOverview()
+  useOverviewUiStore.getState().setTab('overview')
+  const inbox = vi.spyOn(useAgentInboxStore.getState(), 'load').mockResolvedValue({ ok: true })
+  vi.spyOn(useRoutinesStore.getState(), 'load').mockResolvedValue({ ok: true })
+  vi.spyOn(useBotsStore.getState(), 'load').mockImplementation(async (id) =>
+    id === 'studio' ? { ok: false, error: 'Offline' } : { ok: true },
+  )
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  await renderOverview(760)
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh overview' }))
+  await settle()
+  const [title, action] = notify.mock.calls.at(-1)!
+  expect(title).toContain('Studio')
+  expect(title).toContain('Partially')
+  inbox.mockClear()
+  await act(async () => action!.onClick(document.createElement('button')))
+  expect(inbox.mock.calls).toEqual([['studio']])
 })
 
 it('opens a summary from another page directly in narrow Inbox, once per click', async () => {

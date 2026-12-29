@@ -16,6 +16,7 @@ import type { AgentId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { inboxReplyText } from '@renderer/features/inbox/message-actions'
 import {
   isInboxItemSessionArchived,
   useInboxSenders,
@@ -416,10 +417,10 @@ export function useOverviewInboxModel(
       const replyBucket = sentReplies[sender.key]
       const lastLocalReply =
         replyBucket && replyBucket.itemId === (sender.latest?.id ?? sender.key)
-          ? replyBucket.entries[replyBucket.entries.length - 1]?.text
+          ? replyBucket.entries.at(-1)
           : null
       const subtitle = lastLocalReply
-        ? t('inbox.list.youPrefix', { text: lastLocalReply })
+        ? t('inbox.list.youPrefix', { text: inboxReplyText(lastLocalReply) })
         : sender.sender.kind === 'routine'
           ? formatSubtitle([sender.name, t('inbox.meta.routine')], sender.name)
           : isArchivedSession

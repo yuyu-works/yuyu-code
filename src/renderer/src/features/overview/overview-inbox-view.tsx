@@ -47,7 +47,7 @@ import {
   type InboxWaitingPager,
 } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
-import { replySource } from '@renderer/features/inbox/message-actions'
+import { replySource, useInboxUndoBanner } from '@renderer/features/inbox/message-actions'
 import { EntryRequestBody } from '@renderer/features/inbox/request-card'
 import {
   undoRequest,
@@ -169,7 +169,7 @@ export function OverviewInboxView({
   const narrowOpened = useInboxUiStore((s) => s.narrowOpened)
   const heldUnreadSenderKey = useInboxUiStore((s) => s.heldUnreadSenderKey)
   const seenCollapsed = useInboxUiStore((s) => s.seenCollapsed)
-  const undoBanner = useInboxUiStore((s) => s.undoBanner)
+  const undoBanner = useInboxUndoBanner()
   const selectInboxItem = useInboxUiStore((s) => s.selectInboxItem)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const toggleSeenCollapsed = useInboxUiStore((s) => s.toggleSeenCollapsed)

@@ -2,13 +2,14 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotGrantAsk } from '@shared/bots'
-import type { ToolEntry } from '@shared/thread'
+import type { BotDeliveryEntry as Delivery, ToolEntry } from '@shared/thread'
 import type { CircuitBreakerKind, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { clearCardDraft, readCardDraft } from '@renderer/features/session/composer/drafts'
+import { BotDeliveryEntry } from '@renderer/features/session/entries/bot-delivery-entry'
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
 import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
@@ -65,6 +66,77 @@ afterEach(() => {
 })
 
 describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
+  function mountEntry(entry: ToolEntry | Delivery) {
+    const session = useSessionsStore.getState().byId[SESSION]!
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          status: 'ready',
+          state: { order: [entry.id], byId: { [entry.id]: entry }, session },
+        },
+      } as never,
+    })
+    return session
+  }
+
+  function renderInline(entry: ToolEntry) {
+    const item = entryToInboxItem(entry, mountEntry(entry), Date.now())!
+    return render(
+      <TooltipProvider>
+        <RequestCardBody
+          item={item}
+          ts={i18n.getFixedT('en', 'session')}
+          onAnswered={() => {}}
+          onEnlargeDecision={() => {}}
+          onClose={() => {}}
+        />
+      </TooltipProvider>,
+    )
+  }
+
+  it('protects the Bot delivery summary and merge controls in the session', async () => {
+    const entry: Delivery = {
+      id: 'delivery-1',
+      kind: 'bot_delivery',
+      after: null,
+      botId: BOT_ID,
+      requestId: 'del-1',
+      title: 'Ship patch',
+      projectName: 'app',
+      projectPath: PROJECT,
+      targetHostId: null,
+      branch: 'feat/demo',
+      sessionId: 'work-session',
+      delivery: {
+        summary: 'Ready to merge patch',
+        base: 'main',
+        files: 2,
+        added: 10,
+        removed: 3,
+        checks: [],
+        checksMs: null,
+        steps: [],
+        rule: null,
+        reportedAt: 2,
+      },
+    }
+    mountEntry(entry)
+    const { container } = render(
+      <TooltipProvider>
+        <BotDeliveryEntry sessionId={SESSION} entryId={entry.id} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.textContent).not.toContain(entry.delivery.summary)
+    expect(container.querySelector('.ks-botcard')).toBeNull()
+    expect(protectedText()).toContain(entry.delivery.summary)
+    expect(
+      queryInProtected('.ks-botcard[data-attn] button').some((el) =>
+        el.textContent?.includes('Merge'),
+      ),
+    ).toBe(true)
+  })
+
   it('keeps the inline permission details and grant inside ProtectedSurface', async () => {
     const entry: ToolEntry = {
       kind: 'tool',
@@ -85,27 +157,7 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       },
       permissionResult: null,
     } as ToolEntry
-    const summary = useSessionsStore.getState().byId[SESSION]!
-    const item = entryToInboxItem(entry, summary, Date.now())!
-    useThreadsStore.setState({
-      replicas: {
-        [SESSION]: {
-          status: 'ready',
-          state: { order: [entry.id], byId: { [entry.id]: entry }, session: summary },
-        },
-      } as never,
-    })
-    const { container } = render(
-      <TooltipProvider>
-        <RequestCardBody
-          item={item}
-          ts={i18n.getFixedT('en', 'session')}
-          onAnswered={() => {}}
-          onEnlargeDecision={() => {}}
-          onClose={() => {}}
-        />
-      </TooltipProvider>,
-    )
+    const { container } = renderInline(entry)
     await settle()
 
     expect(container.textContent).not.toContain('echo protected')
@@ -154,7 +206,7 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(protectedText()).toContain('a.ts')
   })
 
-  function renderPlan() {
+  function renderPlan(inOverview = false) {
     const entry: ToolEntry = {
       kind: 'tool',
       id: 'plan-prot',
@@ -174,6 +226,7 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       },
       permissionResult: null,
     } as ToolEntry
+    if (inOverview) return renderInline(entry)
     return render(
       <TooltipProvider>
         <PlanCard ref={createRef()} sessionId={SESSION} entry={entry} agentName="Agent" />
@@ -182,6 +235,13 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
   }
 
   it('protects the plan body and mode choices in the full session', async () => {
+    const inline = renderPlan(true)
+    await settle()
+    expect(inline.container.textContent).toContain('Open session')
+    expect(inline.container.textContent).not.toContain('Deploy safely')
+    expect(inline.container.textContent).not.toContain('Auto mode')
+    expect(protectedText()).not.toContain('Allow once')
+    inline.unmount()
     const { container } = renderPlan()
     await settle()
 

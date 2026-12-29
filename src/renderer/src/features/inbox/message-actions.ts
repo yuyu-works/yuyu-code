@@ -1,12 +1,36 @@
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemindersStore } from '@renderer/stores/reminders'
-import { useInboxUiStore, type ScheduleInboxCommitInput } from './inbox-store'
+import {
+  useInboxUiStore,
+  type OptimisticReplyEntry,
+  type ScheduleInboxCommitInput,
+} from './inbox-store'
 import type { InboxSenderRow } from './senders-model'
+
+export function inboxReplyText(entry: OptimisticReplyEntry): string {
+  return entry.autoRetry ? i18n.t('yuyu:turnFailure.inbox.retryTitle') : entry.text
+}
+
+/** The same pending reply is shown in the sidebar and in the Overview reading pane. */
+export function useInboxUndoBanner() {
+  const banner = useInboxUiStore((s) => s.undoBanner)
+  const { t } = useTranslation('overview')
+  return useMemo(() => {
+    if (!banner?.autoRetry || !banner.title) return banner
+    const text = i18n.t('yuyu:turnFailure.inbox.retryTitle')
+    return {
+      ...banner,
+      label: t('inbox.undo.replied', { name: banner.title, text }),
+      detail: t('inbox.undo.actionReplied', { text }),
+    }
+  }, [banner, t])
+}
 
 // Opening the message can mark it read while the user is answering.
 function messageContents(item: AgentInboxItem) {

@@ -99,6 +99,49 @@ export async function archivePickedWithUndo(
     if (failure) toast(failure)
     return failure === null
   }
+  const restore = async (sessionIds: readonly string[], taskIds: readonly string[]) => {
+    markReturning([...sessionIds, ...taskIds])
+    const [restoredSessions, restoredTasks] = await Promise.all([
+      settle(sessionIds, async (id) => {
+        await unarchiveSession(id)
+        const prevScope = sessionPins.get(id)
+        if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
+      }),
+      settle(taskIds, async (id) => {
+        await setTaskArchived(id, false)
+        const prevScope = taskPins.get(id)
+        if (prevScope) {
+          await updateTask(id, { pinned: true, pinScope: prevScope }).catch(() => {})
+        }
+      }),
+    ])
+    const errors = [...restoredSessions.errors, ...restoredTasks.errors]
+    if (!errors.length) {
+      if (sessionIds.length + taskIds.length < done)
+        toast(i18n.t('overview:overview.toast.restored'))
+      return
+    }
+    if (!selection) {
+      toast(errorMessage(errors[0]))
+      return
+    }
+    const pendingSessions = sessionIds.filter((id) => !restoredSessions.done.includes(id))
+    const pendingTasks = taskIds.filter((id) => !restoredTasks.done.includes(id))
+    const names = [
+      ...pendingSessions.map((id) => (byId[id] ? sessionTitle(byId[id]) : id)),
+      ...pendingTasks.map((id) => taskSummaries[id]?.title || id),
+    ]
+    toast(
+      names.length === done
+        ? i18n.t('overview:overview.toast.undoFailed')
+        : i18n.t('overview:overview.toast.undoPartial', { done: done - names.length, total: done }),
+      {
+        label: i18n.t('overview:inbox.requests.retryLoad'),
+        onClick: () => void restore(pendingSessions, pendingTasks),
+      },
+      { tone: 'warning', description: `${names.join(', ')} — ${errorMessage(errors[0])}` },
+    )
+  }
   toast(
     failure
       ? i18n.t('sidebar:activity.archivedSome', {
@@ -109,26 +152,7 @@ export async function archivePickedWithUndo(
       : i18n.t('sidebar:activity.archivedCompleted', { count: done }),
     {
       label: i18n.t('sidebar:row.undo'),
-      onClick: () => {
-        markReturning([...sessions, ...tasks.done])
-        void Promise.all([
-          settle(sessions, async (id) => {
-            await unarchiveSession(id)
-            const prevScope = sessionPins.get(id)
-            if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
-          }),
-          settle(tasks.done, async (id) => {
-            await setTaskArchived(id, false)
-            const prevScope = taskPins.get(id)
-            if (prevScope) {
-              await updateTask(id, { pinned: true, pinScope: prevScope }).catch(() => {})
-            }
-          }),
-        ]).then((results) => {
-          const failed = results.flatMap((result) => result.errors)
-          if (failed.length > 0) toast(errorMessage(failed[0]))
-        })
-      },
+      onClick: () => void restore(sessions, tasks.done),
     },
     { icon: Archive03Icon },
   )

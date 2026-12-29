@@ -43,6 +43,8 @@ export interface EnlargedDecisionTarget {
 export interface OptimisticReplyEntry {
   id: string
   text: string
+  /** Only a built-in retry with no typed note follows a language change. */
+  autoRetry?: true
   /** False when the answer settles silently without waking the session. */
   expectsWork?: boolean
   /** True when sending this reply restored an archived session. */
@@ -60,6 +62,7 @@ export interface InboxSubItemPick {
 export interface InboxUndoBanner {
   commitId: string
   senderKey: string
+  autoRetry?: true
   label: string
   /** Optional split title + action detail so main-area Undo pills style the action subtly. */
   title?: string
@@ -117,7 +120,7 @@ export interface ScheduleInboxCommitInput {
   savedDraft?: string
   savedPicks?: Record<string, InboxSubItemPick>
   /** Optional reply bubble shown immediately while settled (e.g. if user re-opens during undo). */
-  replyBubble?: { itemId: string; text: string; expectsWork?: boolean }
+  replyBubble?: { itemId: string; text: string; expectsWork?: boolean; autoRetry?: true }
   /** Executes the real host mutation after the 6s undo window (or on flush). */
   commit: () => Promise<void>
   /** Called on commit error (after optimistic state, draft, and picks are restored). */
@@ -209,7 +212,7 @@ interface InboxUiStore {
     senderKey: string,
     itemId: string,
     text: string,
-    options?: { expectsWork?: boolean; restored?: boolean },
+    options?: Pick<OptimisticReplyEntry, 'expectsWork' | 'restored' | 'autoRetry'>,
   ): string
   removeReply(senderKey: string, itemId: string, replyId: string): void
   clearReplies(senderKey: string): void
@@ -337,6 +340,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     const entry: OptimisticReplyEntry = {
       id,
       text,
+      ...(options?.autoRetry ? { autoRetry: true } : {}),
       ...(options?.expectsWork === false ? { expectsWork: false } : {}),
       ...(options?.restored === true ? { restored: true } : {}),
     }
@@ -455,6 +459,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     const replyId = replyBubble
       ? get().recordReply(senderKey, replyBubble.itemId, replyBubble.text, {
           expectsWork: replyBubble.expectsWork,
+          autoRetry: replyBubble.autoRetry,
         })
       : null
 
@@ -486,6 +491,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         commitId,
         senderKey,
         label: bannerLabel,
+        ...(replyBubble?.autoRetry ? { autoRetry: true } : {}),
         ...(bannerTitle ? { title: bannerTitle } : {}),
         ...(bannerDetail ? { detail: bannerDetail } : {}),
         kind: bannerKind,
