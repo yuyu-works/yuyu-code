@@ -45,4 +45,12 @@ struct AppActionBoundaryTests {
       #expect(handler.contains("app.isActiveNavigationWindow"))
     }
   }
+
+  @Test func browserControlDoesNotWaitForTheTabList() throws {
+    let actions = try source("Surfaces/BrowserLiveView", from: "private func takeOver(", to: "private func answerAsk(")
+    #expect(actions.contains("await host.client.browserTakeOver("))
+    #expect(actions.contains("await host.client.browserHandBack("))
+    #expect(!actions.contains("await host.refreshBrowserTabs"))
+    #expect(actions.components(separatedBy: "refreshControlState()").count == 4)
+  }
 }

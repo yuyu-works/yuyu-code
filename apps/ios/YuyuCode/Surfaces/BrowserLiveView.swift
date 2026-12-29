@@ -854,14 +854,21 @@ struct BrowserLiveView: View {
     }
   }
 
+  /// The control RPC settles the action. Tab events take precedence over this background read.
+  private func refreshControlState() {
+    Task {
+      _ = await host.refreshBrowserTabs(for: sessionId)
+      reconcileLocalControlOverrides()
+    }
+  }
+
   private func takeOver(_ tab: SessionBrowserTab) async {
     switching = true
     defer { switching = false }
     do {
       try await host.client.browserTakeOver(sessionId, tabId: tab.id)
       localControlOverride[tab.id] = LocalControlOverride(control: .you, observedServerControl: tab.control)
-      _ = await host.refreshBrowserTabs(for: sessionId)
-      reconcileLocalControlOverrides()
+      refreshControlState()
     } catch let error as HostRequestError where error.unknownMethod {
       localControlOverride.removeValue(forKey: tab.id)
       toast = MarketToast(
@@ -877,13 +884,13 @@ struct BrowserLiveView: View {
     do {
       try await host.client.browserHandBack(sessionId)
       localControlOverride.removeValue(forKey: tab.id)
-      _ = await host.refreshBrowserTabs(for: sessionId)
+      refreshControlState()
     } catch let error as HostRequestError where error.unknownMethod {
       localControlOverride.removeValue(forKey: tab.id)
     } catch {
       localControlOverride.removeValue(forKey: tab.id)
       toast = MarketToast(text: host.words(for: error) ?? error.localizedDescription, ok: false)
-      _ = await host.refreshBrowserTabs(for: sessionId)
+      refreshControlState()
     }
   }
 
