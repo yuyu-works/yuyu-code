@@ -111,4 +111,21 @@ struct AppActionBoundaryTests {
       #expect(!scope.contains("host.welcomeGeneration == connection"))
     }
   }
+
+  @Test @MainActor func stopAndUpdateSurvivesAStaleSession() async {
+    var attempts: [String] = []
+    let ready = await HarnessUpdateStops.finish(["ended", "running"], isWaiting: { true }) { id in
+      attempts.append(id)
+      if id == "ended" { throw HostRequestError(code: "not_found", message: "") }
+    }
+    #expect(ready)
+    #expect(attempts == ["ended", "running"])
+
+    attempts = []
+    let duplicate = await HarnessUpdateStops.finish(["first", "second"], isWaiting: { attempts.isEmpty }) { id in
+      attempts.append(id)
+    }
+    #expect(!duplicate)
+    #expect(attempts == ["first"])
+  }
 }
