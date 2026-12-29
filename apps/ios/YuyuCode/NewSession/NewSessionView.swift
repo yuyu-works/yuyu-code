@@ -58,7 +58,6 @@ struct NewSessionView: View {
   @State private var preparedFor: String?
   /// Keep provider and model changes in order. Creation carries any unsynced choices.
   @State private var optionSyncTail: Task<Void, Never>?
-  @State private var unsyncedOptions: Set<String> = []
   @State private var settingIds: [String: UUID] = [:]
   @State private var starting = false
   @State private var failure: String?
@@ -668,7 +667,6 @@ struct NewSessionView: View {
       drafts = nil
     }
     values = [:]
-    unsyncedOptions = []
     picks = [:]
     draftEffortId = nil
     draftProvider = nil
@@ -728,7 +726,6 @@ struct NewSessionView: View {
     selectAccount(id)
     agentId = id
     values = chosen
-    unsyncedOptions = []
     picks = chosen
     draftEffortId = nil
     draftProvider = nil
@@ -1231,7 +1228,6 @@ struct NewSessionView: View {
       if let modelOptId {
         values[modelOptId] = nil
         picks[modelOptId] = nil
-        unsyncedOptions.remove(modelOptId)
       }
       let agentCfg = host.agentProviderConfig(for: agent)
       if agentCfg.bindings.contains(where: { $0.providerId == provider.id }) {
@@ -1362,7 +1358,6 @@ struct NewSessionView: View {
     let key = startKey
     let project = project
     optionSyncTail = nil
-    unsyncedOptions = []
     settingIds = [:]
     host.claimPrepared(key)
     defer { host.releasePrepared(key) }
@@ -1389,11 +1384,6 @@ struct NewSessionView: View {
     }
     host.hold(prepared: summary, for: key)
     preparedFor = key
-    if starting {
-      // An implicit adoption applies the create request's choices. Avoid racing it with new writes.
-      unsyncedOptions.formUnion(values.keys)
-      return
-    }
     let currentProvider = effectiveProviderArg(for: agent, on: host)
     if currentProvider != providerArg {
       syncProvider(currentProvider, on: summary.id, host: host)
@@ -1431,7 +1421,6 @@ struct NewSessionView: View {
       }
       if found.id != agent {
         values = [:]
-        unsyncedOptions = []
         picks = [:]
         draftEffortId = nil
         draftProvider = nil
@@ -1459,7 +1448,6 @@ struct NewSessionView: View {
       draftEffortId = roleModel != nil && workflow == nil && provider == nil ? id : nil
     }
     values[id] = value
-    unsyncedOptions.remove(id)
     var carriedLevels: [(String, ConfigValue)] = []
     if isModel,
       case .string(let modelValue) = value,
@@ -1469,7 +1457,6 @@ struct NewSessionView: View {
         for levelId in known.thoughtLevelIds {
           values[levelId] = nil
           picks[levelId] = nil
-          unsyncedOptions.remove(levelId)
         }
       } else if let modelLevel = known.levels?[modelValue] {
         let levelChoices = modelLevel.choices?.map(\.value) ?? []
@@ -1481,12 +1468,10 @@ struct NewSessionView: View {
             let nextVal = ConfigValue.string(carried)
             values[levelId] = nextVal
             picks[levelId] = nextVal
-            unsyncedOptions.remove(levelId)
             carriedLevels.append((levelId, nextVal))
           } else {
             values[levelId] = nil
             picks[levelId] = nil
-            unsyncedOptions.remove(levelId)
           }
         }
       }
@@ -1514,7 +1499,6 @@ struct NewSessionView: View {
       guard isCurrent() else { return }
       do {
         try await host.client.setConfigOption(sessionId, optionId: id, value: value)
-        if isCurrent() { unsyncedOptions.remove(id) }
       } catch {
         guard isCurrent() else { return }
         if let hostError = error as? HostRequestError,
@@ -1525,9 +1509,6 @@ struct NewSessionView: View {
         {
           values[id] = nil
           picks[id] = nil
-          unsyncedOptions.remove(id)
-        } else {
-          unsyncedOptions.insert(id)
         }
       }
     }
@@ -1760,7 +1741,6 @@ struct NewSessionView: View {
     let selected = choice
     let submittedProvider = draftProvider
     let submitted = attachments?.saved
-    let preparedAtStart = preparedSession?.id
     let waiting = optionSyncTail
     let submittedPrompt = prompt
     let key = startKey
@@ -1791,10 +1771,9 @@ struct NewSessionView: View {
       let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
-        // Explicit adoption uses only the prepared session's options. Omit its id when
-        // preparation or a failed option sync would otherwise drop a manual choice.
-        let reuse = host.welcomeGeneration == connection && preparedSession?.id == preparedAtStart
-        let preparedId = reuse && unsyncedOptions.isEmpty ? preparedAtStart : nil
+        // SendOnce supplies a request id. The host can borrow defaults from a ready
+        // session on this connection while applying the explicit picks below.
+        let preparedId = host.welcomeGeneration == connection ? preparedSession?.id : nil
         let (config, effective, cachedEffort) = startOptions
         let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
         let picked = SessionStart.Picks(
@@ -1862,7 +1841,6 @@ struct NewSessionView: View {
     selectAccount(capable.id)
     agentId = capable.id
     values = [:]
-    unsyncedOptions = []
     picks = [:]
     draftEffortId = nil
     draftProvider = nil
@@ -1877,7 +1855,6 @@ struct NewSessionView: View {
         agentId = pick.agentId
         draftProvider = nil
         values = StepPicks.values(pick, on: host)
-        unsyncedOptions = []
         picks = values
         draftEffortId = nil
       } else {

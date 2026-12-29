@@ -99,8 +99,8 @@ struct AppActionBoundaryTests {
       "NewSession/NewSessionView", from: "private func start() {", to: "let summary = try await SendOnce.shared.startSession(")
     #expect(!start.contains("await preparation"))
     #expect(!start.contains("orderedOptionPicks("))
-    #expect(start.contains("unsyncedOptions.isEmpty"))
-    #expect(start.contains("preparedSession?.id == preparedAtStart"))
+    #expect(start.contains("host.welcomeGeneration == connection ? preparedSession?.id : nil"))
+    #expect(start.contains("await waiting?.value"))
     #expect(start.contains("startValues(picks: effective)"))
   }
 
