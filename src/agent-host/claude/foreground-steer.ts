@@ -123,12 +123,13 @@ export function moveForegroundCalls(
   if (state.disabled || typeof query?.backgroundTasks !== 'function' || !hasQueuedMove(state)) {
     return
   }
+  const background = query.backgroundTasks.bind(query)
   const move = async (toolUseId: string, task: { moving: boolean }): Promise<void> => {
     task.moving = true
     hooks?.traffic?.('out', { method: 'backgroundTasks', sessionId, toolUseId })
     let moved = false
     try {
-      moved = await query.backgroundTasks!(toolUseId)
+      moved = await background(toolUseId)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       hooks?.log?.(
@@ -207,7 +208,8 @@ export function followForegroundMessage(
   }
 
   if (message.type === 'result') {
-    resetForegroundSteer(state)
+    // yuyu: an earlier segment can finish while the SDK is taking back an unread message.
+    resetForegroundSteer(state, true)
     return
   }
 
@@ -258,9 +260,11 @@ export function withdrawMovingSteers(state: ForegroundSteerState, query: Query |
   }
 }
 
-export function resetForegroundSteer(state: ForegroundSteerState): void {
+export function resetForegroundSteer(state: ForegroundSteerState, keepWithdrawals = false): void {
   state.calls.clear()
   state.foreground.clear()
   state.awaitingPermission.clear()
-  state.moving.clear()
+  for (const [uuid, steer] of state.moving) {
+    if (!keepWithdrawals || !steer.withdrawing) state.moving.delete(uuid)
+  }
 }

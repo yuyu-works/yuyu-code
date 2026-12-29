@@ -3712,11 +3712,17 @@ describe('a turn', () => {
     'not withdrawn',
     'withdrawal failed',
     'read during withdrawal',
+    'pre-steer result',
+    'read by result',
+    'stopped during withdrawal',
+    'target replaced',
     'finished during withdrawal',
     'two queued',
   ])('[foreground retry] interrupts only after taking back an unread steer (%s)', async (state) => {
     const move = Promise.withResolvers<boolean>()
     const withdraw = Promise.withResolvers<boolean>()
+    const requeue = vi.fn()
+    Object.assign(target, { requeue })
     s.sdk.onBackgroundTasks = () => move.promise
     s.sdk.onCancelMessage = () => withdraw.promise
     s.sdk.script = (query) => {
@@ -3783,14 +3789,51 @@ describe('a turn', () => {
     expect(calls('cancelAsyncMessage').map((call) => call.args)).toEqual(
       shouldWithdraw ? [[uuid]] : [],
     )
+    if (state === 'pre-steer result') {
+      query.finish({
+        terminal_reason: 'aborted_tools',
+        user_message_uuids: query.inputs.slice(0, 1).map((input) => input.uuid),
+      })
+      await settle()
+      withdraw.resolve(true)
+      await settle()
+      expect(query.inputs.slice(1).map((input) => input.priority)).toEqual(['next', 'now'])
+      expect(query.inputs[2]?.message.content).toContainEqual({ type: 'text', text: 'Redirect' })
+      expect(requeue).not.toHaveBeenCalled()
+      query.finish()
+      await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      return
+    }
+    if (state === 'stopped during withdrawal') {
+      await s.connection.cancel(sessionId)
+      query.finish({ terminal_reason: 'aborted_tools' })
+      await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      withdraw.resolve(true)
+      await settle()
+      expect(query.inputs).toHaveLength(2)
+      expect(requeue).not.toHaveBeenCalled()
+      return
+    }
     const retry = state === 'rejected' || state === 'not moved'
     if (retry) lifecycle(uuid, 'cancelled')
     if (state === 'read during withdrawal') lifecycle(uuid, 'started')
-    if (state === 'finished during withdrawal') query.finish()
+    const finished = state === 'finished during withdrawal' || state === 'target replaced'
+    if (finished) query.finish()
+    if (state === 'read by result') query.finish({ user_message_uuids: [uuid] })
     await settle()
+    if (state === 'target replaced') {
+      s.connection.unregister(sessionId, target)
+      s.connection.register(sessionId, Object.assign(new Target(), { requeue }))
+    }
     if (state === 'withdrawal failed') withdraw.reject(new Error('Could not withdraw'))
     else withdraw.resolve(state !== 'not withdrawn')
     await settle()
+    // yuyu: a confirmed withdrawal after a normal finish returns the unread message once.
+    if (state === 'finished during withdrawal') {
+      expect(requeue).toHaveBeenCalledExactlyOnceWith(['Redirect'])
+    } else {
+      expect(requeue).not.toHaveBeenCalled()
+    }
     if (retry) {
       expect(query.inputs).toHaveLength(3)
       const resent = query.inputs[2]!
@@ -3804,7 +3847,7 @@ describe('a turn', () => {
     } else {
       expect(query.inputs).toHaveLength(2)
     }
-    if (state !== 'finished during withdrawal') {
+    if (!finished && state !== 'read by result') {
       const read = query.inputs.filter((input) => !retry || input.uuid !== uuid)
       query.finish({ user_message_uuids: read.map((input) => input.uuid) })
     }

@@ -4015,6 +4015,7 @@ export class AgentHost {
       providers: () => this.providerLibrary.list(),
       listComplete: () => this.providerLibrary.listComplete,
       trustList: () => this.providerLibrary.trustList(),
+      sessionRecords: () => (this.sessions.listIncomplete ? null : this.sessions.allRecords()),
       allBound: () =>
         Object.values(this.agentProvidersData.agents).flatMap((config) =>
           (config?.bindings ?? []).map((binding) => binding.providerId),
