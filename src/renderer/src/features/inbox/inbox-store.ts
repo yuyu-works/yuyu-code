@@ -567,7 +567,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 export function openInboxSender(senderKey: string, pendingMessage?: InboxMessageTarget): void {
   useOverviewUiStore.getState().setInboxProjectFilter(null)
   useOverviewUiStore.getState().setTab('inbox')
-  useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false, pendingMessage })
+  useInboxUiStore
+    .getState()
+    .selectSender(senderKey, { narrowOpen: true, showAllClear: false, pendingMessage })
   openOverview()
 }
 
@@ -593,15 +595,19 @@ export function openInboxItem(
     tasksById: useTasksStore.getState().summaries,
   })
   if (!visible.length) return false
-  const sender = item.sender ?? (item.botId
-    ? { kind: 'bot', id: rawBotId(item.botId) }
-    : item.routineId
-      ? { kind: 'routine', id: rawRoutineId(item.routineId) }
-      : item.taskId
-        ? { kind: 'task', id: item.taskId }
-        : { kind: 'session', id: rawSessionId(item.sessionId) })
+  const sender =
+    item.sender ??
+    (item.botId
+      ? { kind: 'bot', id: rawBotId(item.botId) }
+      : item.routineId
+        ? { kind: 'routine', id: rawRoutineId(item.routineId) }
+        : item.taskId
+          ? { kind: 'task', id: item.taskId }
+          : { kind: 'session', id: rawSessionId(item.sessionId) })
   openInboxSender(`${agentInboxHostKey(targetHost)}:${sender.kind}:${sender.id}`, {
-    itemId, hostId: targetHost, sessionId: item.sessionId,
+    itemId,
+    hostId: targetHost,
+    sessionId: item.sessionId,
   })
   return true
 }

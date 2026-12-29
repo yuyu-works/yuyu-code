@@ -48,7 +48,11 @@ import {
 } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { EntryRequestBody } from '@renderer/features/inbox/request-card'
-import { undoRequest, useRequestPause, type RequestUndoRecord } from '@renderer/features/inbox/request-actions'
+import {
+  undoRequest,
+  useRequestPause,
+  type RequestUndoRecord,
+} from '@renderer/features/inbox/request-actions'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
 import {
@@ -56,10 +60,7 @@ import {
   formatInboxTime,
   formatLaterTime,
 } from '@renderer/features/inbox/time-format'
-import {
-  openRequestSession,
-  refreshSessionRequests,
-} from '@renderer/features/inbox/use-requests'
+import { openRequestSession, refreshSessionRequests } from '@renderer/features/inbox/use-requests'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
@@ -230,9 +231,12 @@ export function OverviewInboxView({
     if (allClearShown && selectedInboxItemKey === null && selectedSenderKey === null) return null
     if (pendingMessage) {
       const target = selectedSenderKey && model.bySenderKey.get(selectedSenderKey)
-      return target && target.sender?.latest?.id === pendingMessage.itemId &&
+      return target &&
+        target.sender?.latest?.id === pendingMessage.itemId &&
         target.sender.hostId === pendingMessage.hostId &&
-        target.sender.latest.sessionId === pendingMessage.sessionId ? target : null
+        target.sender.latest.sessionId === pendingMessage.sessionId
+        ? target
+        : null
     }
     if (selectedInboxItemKey) {
       const byUnified = model.byKey.get(selectedInboxItemKey)
@@ -321,8 +325,15 @@ export function OverviewInboxView({
   // Report visible reading-pane sender key accurately so Back on narrow windows stops suppressing
   // toasts for that sender (#12868), and report visible Bot id to `view` store.
   const readingVisible = (!narrow || narrowOpened) && selectedItem !== null
-  const { ref: requestRef, pause, handlers } = useRequestPause(readingVisible ? selectedItem?.primaryRequest ?? null : null)
-  const visibleSenderKey = readingVisible && selectedItem?.readerKind === 'inbox' ? (selectedItem?.senderKey ?? null) : null
+  const {
+    ref: requestRef,
+    pause,
+    handlers,
+  } = useRequestPause(readingVisible ? (selectedItem?.primaryRequest ?? null) : null)
+  const visibleSenderKey =
+    readingVisible && selectedItem?.readerKind === 'inbox'
+      ? (selectedItem?.senderKey ?? null)
+      : null
   const visibleBotId =
     readingVisible &&
     selectedItem?.readerKind === 'inbox' &&
@@ -348,12 +359,19 @@ export function OverviewInboxView({
     if (autoReadTriedRef.current.selectionKey !== selectionKey) {
       autoReadTriedRef.current = { selectionKey, ids: new Set() }
     }
-    if (!inForeground || !readingVisible || selectedItem?.readerKind !== 'inbox' || !selectedItem.sender) return
+    if (
+      !inForeground ||
+      !readingVisible ||
+      selectedItem?.readerKind !== 'inbox' ||
+      !selectedItem.sender
+    )
+      return
     const sender = selectedItem.sender
     if (heldUnreadSenderKey === sender.key) return
 
     const tried = autoReadTriedRef.current.ids
-    const unreadIds = sender.latest?.unread && !tried.has(sender.latest.id) ? [sender.latest.id] : []
+    const unreadIds =
+      sender.latest?.unread && !tried.has(sender.latest.id) ? [sender.latest.id] : []
     const sessionReadKey = sender.sessionId ? `session:${sender.sessionId}` : null
     const sessionNeedsRead =
       Boolean(sender.sessionId) &&
@@ -445,8 +463,11 @@ export function OverviewInboxView({
   // An async action for the previous reader must not navigate away from a newer notification.
   const selectionChanged = useCallback(() => {
     const ui = useInboxUiStore.getState()
-    return ui.selectedInboxItemKey !== selectedInboxItemKey ||
-      ui.selectedSenderKey !== selectedSenderKey || ui.pendingMessage !== pendingMessage
+    return (
+      ui.selectedInboxItemKey !== selectedInboxItemKey ||
+      ui.selectedSenderKey !== selectedSenderKey ||
+      ui.pendingMessage !== pendingMessage
+    )
   }, [selectedInboxItemKey, selectedSenderKey, pendingMessage])
 
   const handleRequestAnswered = useCallback(
@@ -625,9 +646,7 @@ export function OverviewInboxView({
         </span>
         <span className="k-oi-row__m">
           <span className="k-oi-row__top">
-            {isUnreadNews && (
-              <i className="k-oi-dot" aria-label={t('inbox.status.unread')} />
-            )}
+            {isUnreadNews && <i className="k-oi-dot" aria-label={t('inbox.status.unread')} />}
             <b className="k-oi-row__title" dir="auto">
               {item.headline}
             </b>
@@ -1007,8 +1026,15 @@ function WaitingRequestReader({
   const otherHosts = useOtherHosts()
   const req = item.primaryRequest!
   const outputs = useOutputs(item.session)
-  const { draft, setDraft, sending: sendingNote, send: handleSendNote } =
-    useInboxNote(req.source === 'entry' ? req.summary : null, req.source === 'entry' ? req : undefined)
+  const {
+    draft,
+    setDraft,
+    sending: sendingNote,
+    send: handleSendNote,
+  } = useInboxNote(
+    req.source === 'entry' ? req.summary : null,
+    req.source === 'entry' ? req : undefined,
+  )
   const [ime] = useState(createImeCompositionGuard)
 
   const subtitle = useMemo(() => {
@@ -1509,7 +1535,11 @@ function WaitingSessionFallbackReader({
             {item.headline}
           </h1>
           {item.teamTask && (
-            <button type="button" className="k-ib-att" onClick={() => openWaitingTeamTask(item.teamTask!)}>
+            <button
+              type="button"
+              className="k-ib-att"
+              onClick={() => openWaitingTeamTask(item.teamTask!)}
+            >
               <span className="k-ib-att__name">{t('inbox.requests.openTeamTask')}</span>
               <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
             </button>
@@ -1640,7 +1670,9 @@ function FloatingUndoPill({
         onClick={isRequest ? onUndoRequest : onUndoInbox}
         title={requestUndo && !requestUndo.isDecision ? t('inbox.requests.pauseHint') : undefined}
       >
-        {requestUndo && !requestUndo.isDecision ? t('inbox.requests.pause') : t('inbox.actions.undo')}
+        {requestUndo && !requestUndo.isDecision
+          ? t('inbox.requests.pause')
+          : t('inbox.actions.undo')}
       </button>
     </div>
   )
