@@ -52,6 +52,7 @@ import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delive
 import { findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
+import { parallelTargets, retainedBranches } from './retained-branches'
 import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
@@ -2086,8 +2087,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     own: ListedWorktree,
     oid: string,
     known: readonly string[],
+    exact: boolean,
   ): Promise<WorktreeUnsavedCommits | null> {
-    const count = await git(repoPath, ['rev-list', '--count', oid, '--not', '--remotes', ...known])
+    const refs = exact ? known : ['--remotes', ...known]
+    const count = await git(repoPath, ['rev-list', '--count', oid, '--not', ...refs])
     if (!ok(count)) throw gitError('git rev-list', count)
     const commits = Number(count.stdout.trim())
     if (commits === 0) return null
@@ -2098,7 +2101,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ),
     )
     const targets = [...known, ...usual.filter((target): target is string => target !== null)]
-    if (await mergedInto(repoPath, oid, [...new Set(targets)])) return null
+    if (!exact && (await mergedInto(repoPath, oid, [...new Set(targets)]))) return null
     const loose = own.branch === null ? await savedCommits.loose(repoPath, oid, known) : null
     return (
       loose ?? {
@@ -2224,6 +2227,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     managedChildPaths?: ReadonlySet<string>,
     container?: string,
     purpose: 'display' | 'remove' = 'display',
+    into?: readonly string[],
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, container))
@@ -2264,9 +2268,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
-    // A split recorded by commit id names no surviving branch. Check the project checkout.
-    // The workflow also checks the current task and parent branches.
-    const targets = await mergeTargets(repoPath, baseRefName === baseOid ? 'HEAD' : baseRefName)
+    const retained =
+      into || head === baseOid
+        ? await retainedBranches((args) => git(repoPath, args), branch, into, fold)
+        : null
+    const targets = into && retained ? retained.task : await mergeTargets(repoPath, baseRefName)
     const delivered =
       deliveredInto === undefined
         ? null
@@ -2283,34 +2289,36 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
-    // The original fork point may be reachable only through this branch after a reset.
+    // Any other branch can keep an unchanged fork. New work must reach a task or remote branch.
     let unpushed = 0
     if (head !== null) {
-      const count = await git(repoPath, [
-        'rev-list',
-        '--count',
-        head,
-        '--not',
-        '--remotes',
-        ...targets,
-      ])
+      const refs = retained
+        ? head === baseOid
+          ? retained.all
+          : retained.task
+        : ['--remotes', ...targets]
+      const count = await git(repoPath, ['rev-list', '--count', head, '--not', ...refs])
       if (!ok(count)) throw gitError('git rev-list', count)
-      unpushed = Number(count.stdout.trim()) || 0
+      unpushed = Number(count.stdout.trim())
+      if (!/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
     }
     const checkout = own?.head ?? null
     // The branch's own commits are counted with the branch.
     const known = head === null ? targets : [...targets, head]
     const unsaved =
       own && checkout !== null && checkout !== head
-        ? await unsavedCommits(repoPath, own, checkout, known)
+        ? await unsavedCommits(repoPath, own, checkout, known, Boolean(into))
         : null
     const stopped =
       own !== undefined && own.detached && (await stoppedMidway(worktreePath, platform))
     const headUnmerged =
-      own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, targets))
+      !into && own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, targets))
     const unsavedHead = Boolean(unsaved || stopped || (there && checkout === null))
     const result =
-      head !== null && !unsavedHead && !headUnmerged && (await mergedInto(repoPath, head, targets))
+      head !== null &&
+      !unsavedHead &&
+      !headUnmerged &&
+      (retained ? unpushed === 0 : await mergedInto(repoPath, head, targets))
     const merged = result === true
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
@@ -2355,7 +2363,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function inspect(
     projectPath: string,
-    record: WorktreeRecord,
+    record: WorktreeRecord & { [parallelTargets]?: readonly string[] },
     deliveredInto?: string,
     purpose: 'display' | 'remove' = 'display',
   ): Promise<WorktreeInspection> {
@@ -2372,6 +2380,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         undefined,
         container,
         purpose,
+        record[parallelTargets],
       )
     }
     const containerThere = await isDirectory(record.path)
@@ -2391,6 +2400,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           managedChildren.size > 0 ? managedChildren : undefined,
           container,
           purpose,
+          record[parallelTargets],
         )
         return { repo: entry.repo, path: entry.path, ...state }
       },
