@@ -59,8 +59,8 @@ struct TeamVault: Sendable {
     }
   }
 
-  /// A request of this phone to be let into a team. It is kept before it is sent, since the keys are nowhere else, and
-  /// only for as long as somebody may still approve it.
+  /// A request of this phone to be let into a team. Its keys stay here from before it is sent until the phone
+  /// verifies the approval or learns that the request is over.
   struct Request: Codable, Equatable, Sendable {
     /// The one device that digits are compared with. The digits are only good if there never is a second.
     struct Check: Codable, Equatable, Sendable {
@@ -90,6 +90,9 @@ struct TeamVault: Sendable {
     var previousDecline: TeamJoining.End?
     /// A confirmed decline awaiting a successful write of the team's state.
     var pendingDecline: TeamJoining.End?
+    /// The server reported approval before the phone could verify it. Older requests have no such marker.
+    enum Approval: String, Codable, Sendable { case unsaved, saved }
+    var approval: Approval?
     var body: Data
     var signature: Data
     var model: String?

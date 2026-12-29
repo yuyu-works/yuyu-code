@@ -82,9 +82,10 @@ extension TeamSync {
         return
       }
       let look = Look(api: api, listed: nil, isRecheck: false, isLast: false)
-      if let record = held.record {
+      // Once approval is known it is the record that needs to catch up.
+      if let record = held.record, request.approval == nil {
         do throws(TeamServerError) {
-          let asked = try await api.request(request.id, in: team)
+          let asked = try await requestStatus(request, held, api)
           guard !isOver, held.request?.id == request.id else { return }
           if asked.status == "pending", !hasNews(asked, held, record) {
             await take(asked, held, record, look)
@@ -240,7 +241,7 @@ extension TeamSync {
     let team = held.saved.detail.id
     guard api.canAsk(team) else { throw .tooOften }
     do {
-      let expiry = try await send(request, to: team, api)
+      let expiry = try await send(request, held, api)
       do { try change(held, request.id) { $0.expiresAt = TeamWire.date(expiry) } } catch {
         // It is looked up again as long as it is not kept.
         Logger.teams.error("Could not keep when a request runs out: \(error.localizedDescription)")
@@ -269,9 +270,10 @@ extension TeamSync {
   private static let mostWaiting = 5
 
   /// - Returns: when the request runs out.
-  private func send(_ request: TeamVault.Request, to team: String, _ api: TeamServer)
+  private func send(_ request: TeamVault.Request, _ held: Held, _ api: TeamServer)
     async throws(TeamServerError) -> String
   {
+    let team = held.saved.detail.id
     let signed = TeamSigned(body: request.body, signature: request.signature)
     var model = request.model
     while true {
@@ -282,7 +284,7 @@ extension TeamSync {
           model = nil
         } else if refusal.code == "team_conflict" {
           // It came through, and only the answer got lost.
-          return try await api.request(request.id, in: team).request.expiresAt
+          return try await requestStatus(request, held, api).request.expiresAt
         } else {
           throw error
         }
@@ -307,14 +309,46 @@ extension TeamSync {
         let held = try open(team)
         return held.device == nil && held.request == nil
       }
-      // One that the server does not have is over as well.
       guard error.deniesAccess else { throw TeamObstacle(error) }
+      // A missing request cannot confirm withdrawal once the server has reported approval.
+      if request.approval != nil { throw .unreached }
     }
     if !isOver, held.request?.id == request.id { finish(held, nil) }
     return true
   }
 
   // MARK: - What became of it
+
+  /// Any read, including a poll, may be the last time the server shows the approval. Keep that fact with this
+  /// request before reading anything else. Admission still requires the signed record and the usual checks.
+  private func requestStatus(_ request: TeamVault.Request, _ held: Held, _ api: TeamServer)
+    async throws(TeamServerError) -> TeamWire.Asked
+  {
+    if request.approval == .unsaved { try keepApproval(request, held) }
+    let asked: TeamWire.Asked
+    do { asked = try await api.request(request.id, in: held.saved.detail.id) } catch {
+      if request.approval != nil, error.deniesAccess { throw .unreached }
+      throw error
+    }
+    guard !isOver, held.request?.id == request.id, asked.request.requestId == request.id else { throw .unreached }
+    switch asked.status {
+    case "approved": try keepApproval(request, held)
+    case "pending":
+      // A stale answer cannot reopen an approved request for another comparison.
+      guard request.approval == nil else { throw .unreached }
+    case "expired", "withdrawn", "declined": break
+    default: throw .unreached
+    }
+    return asked
+  }
+
+  private func keepApproval(_ request: TeamVault.Request, _ held: Held) throws(TeamServerError) {
+    do { try change(held, request.id) { $0.approval = .saved } } catch {
+      // Protect the keys in memory and retry the write before asking again.
+      held.request?.approval = .unsaved
+      throw .unreached
+    }
+  }
 
   /// Finds out what became of this phone's request. Only the record lets it in, so that comes first, and the server's
   /// word tells no more than how it goes on.
@@ -347,7 +381,7 @@ extension TeamSync {
     guard let request = held.request else { return }
     held.saved.end = nil
     let asked: TeamWire.Asked
-    do { asked = try await look.api.request(request.id, in: held.saved.detail.id) } catch {
+    do { asked = try await requestStatus(request, held, look.api) } catch {
       guard error.deniesAccess else { return look.missed(nil, error) }
       // The server keeps a request for a while only.
       if !isOver, held.request?.id == request.id { finish(held, .expired) }
@@ -367,7 +401,7 @@ extension TeamSync {
   private func readRequest(_ held: Held, _ record: TeamRecord, _ look: Look) async {
     guard let request = held.request else { return }
     do {
-      let asked = try await look.api.request(request.id, in: held.saved.detail.id)
+      let asked = try await requestStatus(request, held, look.api)
       guard !isOver, held.request?.id == request.id else { return }
       await take(asked, held, record, look)
     } catch {
@@ -402,8 +436,8 @@ extension TeamSync {
     switch asked.status {
     case "pending": break
     case "approved":
-      // That was after the record was read.
-      if look.isLast { finish(held, .expired) } else { look.isBehind = true }
+      // The record may lag for longer than one pass. Try again on the next refresh.
+      if look.isLast { look.missed(nil) } else { look.isBehind = true }
       return
     case "declined":
       if let account = asked.declinedBy, let name = Self.name(asked.declinedByDisplayName) {
@@ -413,7 +447,8 @@ extension TeamSync {
       held.saved.needsDigits = true
       return finish(held, .declined(by: asked.declinedBy))
     case "withdrawn": return finish(held, nil)
-    default: return finish(held, .expired)
+    case "expired": return finish(held, .expired)
+    default: return look.missed(nil)
     }
     if request.expiresAt == nil, let expiry = TeamWire.date(asked.request.expiresAt) {
       do { try change(held, request.id) { $0.expiresAt = expiry } } catch { look.missed(nil) }
