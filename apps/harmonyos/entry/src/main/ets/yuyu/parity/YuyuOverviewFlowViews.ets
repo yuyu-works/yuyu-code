@@ -70,15 +70,20 @@ function flowChart(task: TaskSummary, detail: TaskViewSummary | undefined, expan
     const step = task.steps.find(s => s.id === node.id);
     if (step) nodes.push({ id: node.id, step, x: node.x, y: node.y, width: node.width, height: node.height });
   }
+  const captions = new Set<string>();
   for (const edge of layout.edges) {
     const taken = detail?.arrows?.find(a => a.from === edge.from && a.taken > 0 &&
       (!edge.outcomes.length || edge.outcomes.includes(a.outcome)) && (a.to.includes(edge.to) || !a.to.length));
     const rect = taskFlowEdgeLabelRect(edge);
+    // A fork can share a label and its exact position across several outgoing arrows.
+    const caption = label(edge.from, edge.outcomes, edge.back);
+    const center: TaskFlowPoint = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const key = JSON.stringify([center.x, center.y, caption]);
     edges.push({
       id: edge.id, from: edge.from, to: edge.to, back: edge.back, went: !!taken, join: edge.join,
-      points: edge.points, label: label(edge.from, edge.outcomes, edge.back),
-      labelCenter: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 },
+      points: edge.points, label: captions.has(key) ? undefined : caption, labelCenter: center,
     });
+    captions.add(key);
   }
   for (const end of layout.ends) {
     ends.push({ title: end.end === 'done' ? words.finished : words.dropped, x: end.x, y: end.y });
@@ -138,7 +143,7 @@ export struct YuyuOverviewFlowViews {
     const points = edge.points;
     if (points.length < 2) return;
     const ctx = this.ctx;
-    ctx.strokeStyle = edge.went ? this.palette.ink2 : this.palette.lineStrong;
+    ctx.strokeStyle = edge.went ? this.palette.ink : this.palette.ink3;
     ctx.lineWidth = edge.went ? 1.8 : 1.2;
     ctx.setLineDash(edge.back ? [4, 3] : []);
     ctx.beginPath();

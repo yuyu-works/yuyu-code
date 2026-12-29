@@ -1666,6 +1666,22 @@ function waitingRoutine(width = 1366) {
   return { page, store, run, securityLock, accountSession, sent, card, type, cover, back, read, ready, sheet };
 }
 
+test('question actions keep the native disabled appearance without a second fade', () => {
+  const f = waitingRoutine();
+  f.ready();
+  const card = f.card();
+  card.currentIndex = 1;
+  const submit = () => all(card, 'Button').at(-1);
+  assert.equal(submit().enabled[0], false);
+  assert.equal(submit().opacity?.[0] ?? 1, 1);
+  f.type('example');
+  assert.equal(submit().enabled[0], true);
+  card.online = false;
+  const skip = all(card, 'Button')[0];
+  assert.equal(skip.enabled[0], false);
+  assert.equal(skip.opacity?.[0] ?? 1, 1);
+});
+
 test('a routine link belongs to the route after the waiting row goes away', () => {
   const f = waitingRoutine();
   const visible = f.sheet().linkPage();

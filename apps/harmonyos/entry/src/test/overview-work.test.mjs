@@ -301,6 +301,19 @@ test('an unread hand-off and the matching approval count once, separate from off
   assert.equal(project().awayKey, '');
 });
 
+test('a shared outcome labels the fork once while drawing both branches', () => {
+  const { scope } = fixture();
+  const steps = ['Plan', 'Build', 'Review'].map(id => ({ id, name: id, state: 'running', rounds: 1 }));
+  const edge = { from: 'Plan', outcome: 'Ready', to: ['Build', 'Review'] };
+  const task = { steps, edges: [edge] };
+  const detail = { fullWorkflow: { steps: steps.map(step => ({
+    ...step, outcomes: step.id === 'Plan' ? [{ name: edge.outcome, to: edge.to }] : [],
+  })) } };
+  const page = open(scope.YuyuOverviewFlowViews, { task, detail, palette: {}, expanded: true });
+  assert.deepEqual(page.chart.edges.map(e => e.to).sort(), ['Build', 'Review']);
+  assert.equal(textOn(page).match(/Ready/g)?.length, 1);
+});
+
 test('old computers show flat progress and selectable steps instead of an invented graph', () => {
   const { scope } = fixture();
   const task = { steps: [

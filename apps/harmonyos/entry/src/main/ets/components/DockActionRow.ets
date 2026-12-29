@@ -72,7 +72,7 @@ export struct DockActionRow {
 
   private inkOf(action: DockAction): string {
     if (isMain(action)) return this.palette.onFill;
-    return action.tone === 'danger' ? this.palette.dangerStrong : this.palette.ink;
+    return action.tone === 'danger' ? this.palette.danger : this.palette.ink;
   }
 
   @Builder
