@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { EditableKettuRole, SaveKettuRoleParams } from '@shared/agent-host'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
+import { newSession } from '@renderer/app/actions'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { NewSessionView } from '@renderer/features/session/new-session'
+import { useRoleChoice } from '@renderer/features/session/new-session/role-choice'
 import { RoleEditorPage } from '@renderer/features/settings/roles/role-editor'
+import { focusedPane } from '@renderer/features/split/layout'
+import { useYuyuRolesStore } from '@renderer/stores/yuyu-roles'
 import { useRolesSection } from '@renderer/features/settings/roles/roles-section'
 import type { HostRequest } from '@renderer/lib/host'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
@@ -15,7 +21,13 @@ import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
 import { hasDirtyUnsavedGuard, runWithoutUnsavedGuard } from '@renderer/stores/unsaved-guard'
-import { openSettings, openSettingsItem, useViewStore } from '@renderer/stores/view'
+import {
+  choosePaneAgent,
+  openSettings,
+  openSettingsItem,
+  resetLayout,
+  useViewStore,
+} from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
@@ -533,5 +545,104 @@ describe('The role editor', () => {
     expect(groupedItems.some((text) => text.includes('Managed Temp'))).toBe(false)
     expect(document.body.textContent).toContain('Acme Relay')
     guard.expectNoCrash('role editor')
+  })
+})
+
+describe('NewSessionView unmatched role model notices', () => {
+  it('formats kettu-provider model hints without leaking the internal prefix', async () => {
+    applyLanguage('en')
+    seedStores()
+    const knownChoice = encodeProviderModelChoice('prov-acme', 'opus-4-7')
+    const unknownChoice = encodeProviderModelChoice('deleted-prov', 'custom-v2')
+
+    useAgentOptionsStore.setState({
+      byId: {
+        'claude-code': {
+          agentId: 'claude-code',
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: 'claude-sonnet-4-6',
+              choices: [{ value: 'claude-sonnet-4-6', name: 'Sonnet 4.6' }],
+            },
+          ],
+          levels: {},
+          remembered: {},
+          observedAt: 1,
+        },
+      },
+      loaded: true,
+      error: null,
+    })
+    useAgentProvidersStore.setState({
+      byHost: {
+        __local__: {
+          providers: [
+            {
+              id: 'prov-acme',
+              name: 'Acme Relay',
+              models: [{ id: 'opus-4-7', name: 'Opus 4.7' }],
+            } as unknown as ModelProvider,
+          ],
+          configs: {},
+          loaded: true,
+          loading: false,
+          error: null,
+        },
+      },
+    })
+    useYuyuRolesStore.setState({
+      byHost: {
+        '': [
+          {
+            ref: 'role:acme-unmatched',
+            title: 'Acme Reviewer',
+            description: 'Reviews with Acme provider model.',
+            origin: { kind: 'user' },
+            suggests: { agent: 'claude-code', model: knownChoice },
+          },
+          {
+            ref: 'role:deleted-unmatched',
+            title: 'Deleted Provider Role',
+            description: 'Reviews with removed provider model.',
+            origin: { kind: 'user' },
+            suggests: { agent: 'claude-code', model: unknownChoice },
+          },
+        ],
+      },
+    })
+
+    act(() => {
+      resetLayout(null, null)
+      newSession(null, true, null)
+    })
+    const paneId = focusedPane(useViewStore.getState().layout).id
+    act(() => {
+      choosePaneAgent(paneId, 'claude-code')
+      useRoleChoice.setState({ ref: 'role:acme-unmatched', overrides: {} })
+    })
+    const view = render(
+      <TooltipProvider>
+        <NewSessionView paneId={paneId} project={null} noProject />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    expect(view.container.textContent).toContain('Acme Relay · Opus 4.7')
+    expect(view.container.textContent).not.toContain('kettu-provider:')
+
+    act(() => {
+      useRoleChoice.setState({ ref: 'role:deleted-unmatched', overrides: {} })
+    })
+    await settle()
+
+    expect(view.container.textContent).toContain('custom-v2')
+    expect(view.container.textContent).not.toContain('kettu-provider:')
+
+    act(() => useRoleChoice.setState({ ref: null, overrides: {} }))
+    view.unmount()
   })
 })
