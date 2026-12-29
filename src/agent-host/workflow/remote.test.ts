@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
+import type { HostBridgeTarget, RemoteAgentCatalog } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { parseWorkflow } from './format'
@@ -15,13 +15,17 @@ steps:
     next: done
 `).workflow!.steps[0]!
 
-  function create(agentId: AgentId, permission: TaskPermissionPolicy) {
+  function create(
+    agentId: AgentId,
+    permission: TaskPermissionPolicy,
+    catalog: RemoteAgentCatalog | null = null,
+  ) {
     return buildRemoteCreateParams({
       step,
       pick: { agentId, model: null, effort: null },
       projectPath: '/repo',
       permission,
-      catalog: null,
+      catalog,
       promptText: step.prompt,
       title: step.name,
       selfHostId: 'local',
@@ -40,6 +44,27 @@ steps:
     const params = create(agentId, { source: 'explicit', level: null, agentId, mode, ceiling })
     expect(params.permissionMode).toBe(permissionMode)
     expect(params.options).toEqual({ [agentId === 'codebuddy' ? 'mode' : '__mode']: value })
+  })
+
+  it.each(['auto', 'yolo'])('keeps Kimi %s when the remote menu offers it', (mode) => {
+    const policy = { source: 'explicit', agentId: 'kimi', level: null, mode } as const
+    const params = create('kimi', policy, {
+      agents: [
+        {
+          id: 'kimi',
+          name: 'Kimi',
+          harnessId: 'kimi',
+          harnessName: 'Kimi',
+          status: 'ready',
+          offersFullAccess: false,
+          modes: [{ id: mode, name: mode, description: '' }],
+          models: null,
+          efforts: null,
+        },
+      ],
+      roles: [],
+    })
+    expect(params).toMatchObject({ permissionMode: 'full-access', options: { mode } })
   })
 
   it('maps a saved native choice before sending a step to a different agent', () => {

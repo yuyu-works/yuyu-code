@@ -558,8 +558,9 @@ export function normalizeStepPermissionPolicy(
   ) as ModeRank
   const level = workflowPermissionForRank(rank)
   if (native !== null && native > rank) {
-    const { mode: _mode, ...limited } = policy
-    return { ...limited, level }
+    const limited = { ...policy, level }
+    delete limited.mode
+    return limited
   }
   return level === policy.level ? policy : { ...policy, level }
 }

@@ -80,7 +80,7 @@ describe('side chats', () => {
             end: (stopReason = 'end_turn') => resolve({ stopReason, tokens: null, models: [] }),
           })
         }),
-      cancel: async (_id: string) => {},
+      cancel: vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined),
       closeSession: async () => {},
     }
     const runtime = {
@@ -435,7 +435,7 @@ describe('side chats', () => {
       if (id === turn.acpSessionId) throw new Error('Mode change unavailable')
       return set(id, key, value)
     })
-    const stop = vi.spyOn(h.connection, 'cancel').mockImplementation(async () => {
+    const stop = h.connection.cancel.mockImplementation(async () => {
       turn.end('cancelled')
     })
     await h.sessions.setConfigOption(main.id, 'mode', 'default')

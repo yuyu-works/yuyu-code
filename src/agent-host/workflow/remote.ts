@@ -214,10 +214,13 @@ export function remoteSessionOptions(
     options[fallback.fast] = pick.fast
   }
 
+  // Kimi advertises its native choices separately from the ranked Full access flag.
+  const nativeKimi =
+    catalogEntry?.harnessId === 'kimi' && catalogEntry.modes?.some((m) => m.id === policy?.mode)
   const resolvedPermission = resolveWorkflowStepPermission({
     policy,
     targetAgentId: pick.agentId,
-    allowFullAccess: catalogEntry?.offersFullAccess ?? true,
+    allowFullAccess: nativeKimi || (catalogEntry?.offersFullAccess ?? true),
   })
   if (resolvedPermission.mode) {
     options[resolvedPermission.mode.optionId] = resolvedPermission.mode.value
