@@ -469,6 +469,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   private struct AllReadBatch: Equatable, Sendable {
     let token = UUID()
     let reads: Set<UUID>
+    var earlier: Set<UUID>
     var confirmed = false
   }
   private var allReadBatches: [String: AllReadBatch] = [:]
@@ -892,6 +893,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// A late batch failure only owns the unread bit of the version it changed.
   @discardableResult
   public mutating func restoreUnread(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    // The single read failed first. Keep the optimistic state until the covering batch settles.
+    if let token = pendingReadToken(for: snapshot), allReadBatches[snapshot.hostId]?.earlier.remove(token) != nil {
+      return false
+    }
     var expected = snapshot
     expected.item.unread = false
     guard finishRead(snapshot), items[snapshot.id] == expected else { return false }
@@ -915,12 +920,16 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   public func pendingMarkAllRead(hostId: String) -> UUID? { allReadBatches[hostId]?.token ?? allReadMarks[hostId] }
 
-  /// Reserve just the versions this tap changed. A later read of the same item has its own token.
+  private func readTokens(on hostId: String) -> Set<UUID> {
+    Set(localReads.values.compactMap { $0.original.hostId == hostId ? $0.token : nil })
+  }
+
+  /// A successful batch also confirms earlier reads. A later read of the same item has its own token.
   public mutating func beginMarkAllRead(hostId: String) -> UUID? {
     guard pendingMarkAllRead(hostId: hostId) == nil else { return nil }
-    let unread = unreadItems(hostId: hostId)
+    let earlier = readTokens(on: hostId)
     guard markAllRead(hostId: hostId).contains(hostId) else { return nil }
-    let batch = AllReadBatch(reads: Set(unread.compactMap { pendingReadToken(for: $0) }))
+    let batch = AllReadBatch(reads: readTokens(on: hostId), earlier: earlier)
     allReadBatches[hostId] = batch
     allReadMarks[hostId] = batch.token
     return batch.token
@@ -945,7 +954,11 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     let confirmed = batch.confirmed || count != nil
     if !marked || (count ?? 0) == 0 { allReadMarks[hostId] = nil }
     for read in localReads.values where batch.reads.contains(read.token) {
-      if confirmed { finishRead(read.original) } else { restoreUnread(read.original) }
+      if confirmed {
+        finishRead(read.original)
+      } else if !batch.earlier.contains(read.token) {
+        restoreUnread(read.original)
+      }
     }
     return confirmed
   }

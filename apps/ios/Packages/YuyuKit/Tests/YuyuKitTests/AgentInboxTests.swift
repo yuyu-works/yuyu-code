@@ -567,6 +567,33 @@ private func sampleInboxItemJSON(
     #expect(state.unreadItems(hostId: "b").isEmpty)
   }
 
+  @Test func anEarlierSingleReadCanOnlyRollBackIfTheWholeInboxReadAlsoFails() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let second = try sampleInboxItemJSON(id: "other").decode(as: AgentInboxItem.self)
+    let first = ScopedAgentInboxItem(hostId: "a", item: original)
+    for singleFirst in [true, false] {
+      for success in [true, false] {
+        var state = AgentInboxReducerState()
+        state.applyList(hostId: "a", items: [original, second])
+        state.markRead(first)
+        let started = state.beginMarkAllRead(hostId: "a")
+        let token = try #require(started)
+        if singleFirst {
+          state.restoreUnread(first)
+          #expect(state.items[first.id]?.item.unread == false)
+        }
+        state.finishMarkAllRead(hostId: "a", token: token, count: success ? 2 : nil)
+        if !singleFirst {
+          #expect(state.items[first.id]?.item.unread == false)
+          state.restoreUnread(first)
+        }
+        #expect(state.pendingReadToken(for: first) == nil)
+        #expect(state.items[first.id]?.item.unread == !success)
+        #expect(state.items["a/other"]?.item.unread == !success)
+      }
+    }
+  }
+
   @Test func reconnectOrRePairingInvalidatesAnOutstandingAllRead() throws {
     let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
     for removing in [true, false] {
