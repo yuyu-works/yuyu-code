@@ -126,8 +126,16 @@ class AgentInboxStore(
         val changed = mutableSetOf<String>()
         var allRead = false
         var mutedChanged = false
+
+        fun record(payload: AgentInboxChangedPayload) {
+            payload.removedId?.let(changed::add)
+            payload.item?.let { changed.add(it.id) }
+            if (payload.allRead == true) allRead = true
+            if (payload.muted != null) mutedChanged = true
+        }
     }
     private val reads = mutableMapOf<String, ListRead>()
+    private val senderReads = mutableMapOf<ListRead, String>()
     private class PendingWrite(val host: HostModel, val item: AgentInboxItem) {
         val epoch = host.state.value.onlineEpoch
     }
@@ -189,12 +197,8 @@ class AgentInboxStore(
     /** Applies one live `agentInbox.changed` event emitted by [hostId]. */
     @Synchronized
     fun receive(hostId: String, payload: AgentInboxChangedPayload) {
-        reads[hostId]?.let { read ->
-            payload.removedId?.let { read.changed.add(it) }
-            payload.item?.let { read.changed.add(it.id) }
-            if (payload.allRead == true) read.allRead = true
-            if (payload.muted != null) read.mutedChanged = true
-        }
+        reads[hostId]?.record(payload)
+        for ((changes, id) in senderReads) if (id == hostId) changes.record(payload)
         payload.removedId?.let { drafts.remove(DraftKey(hostId, it)) }
         _state.value = applyAgentInboxEvent(_state.value, hostId, payload)
     }
@@ -203,6 +207,7 @@ class AgentInboxStore(
     @Synchronized
     fun removeHost(hostId: String) {
         reads.remove(hostId)
+        senderReads.values.removeAll { it == hostId }
         pending.keys.removeAll { it.hostId == hostId }
         drafts.keys.filter { it.hostId == hostId }.forEach { drafts.remove(it) }
         replies.keys.filter { it.hostId == hostId }.forEach { replies.remove(it) }
@@ -352,22 +357,22 @@ class AgentInboxStore(
     }
 
     internal suspend fun setMuted(host: HostModel, thread: InboxSenderThread): Result<Unit> =
-        withSender(host, thread) {
+        withSender(host, thread) { changes ->
             val muted = host.client.agentInboxMute(thread.sender, !thread.isMuted)
-            if (!host.isDeviceForgotten) receive(host.id, AgentInboxChangedPayload(muted = muted))
+            changes.applyReceipt(host, AgentInboxChangedPayload(muted = muted))
         }
 
     internal suspend fun removeSender(
         host: HostModel,
         thread: InboxSenderThread,
-    ): Result<Map<String, InboxReplyDraft>> = withSender(host, thread) {
+    ): Result<Map<String, InboxReplyDraft>> = withSender(host, thread) { changes ->
         // A host removal event can arrive before the RPC returns. Keep the drafts only
         // in the undo callback, and only for messages the host actually removed.
         val saved = thread.allItems.mapNotNull { item ->
             drafts[DraftKey(host.id, item.id)]?.let { item.id to it }
         }.toMap()
         val receipt = host.client.agentInboxRemoveSender(thread.sender)
-        for (id in receipt.removedIds) receive(host.id, AgentInboxChangedPayload(removedId = id))
+        for (id in receipt.removedIds) changes.applyReceipt(host, AgentInboxChangedPayload(removedId = id))
         saved.filterKeys { it in receipt.removedIds }
     }
 
@@ -375,12 +380,11 @@ class AgentInboxStore(
         host: HostModel,
         thread: InboxSenderThread,
         saved: Map<String, InboxReplyDraft>,
-    ): Result<Unit> = withSender(host, thread) {
+    ): Result<Unit> = withSender(host, thread) { changes ->
         val restored = host.client.agentInboxRestoreSender(thread.sender)
         if (restored.isEmpty()) load(host)
-        else if (!host.isDeviceForgotten) {
-            for (item in restored) receive(host.id, AgentInboxChangedPayload(item = item))
-        }
+        else for (item in restored) changes.applyReceipt(host, AgentInboxChangedPayload(item = item))
+        if (host.isDeviceForgotten || synchronized(this) { changes !in senderReads }) return@withSender
         for ((id, draft) in saved) {
             val key = DraftKey(host.id, id)
             if (key !in drafts && _state.value.itemFor(host.id, id)?.effectiveSender == thread.sender) {
@@ -389,14 +393,29 @@ class AgentInboxStore(
         }
     }
 
-    private suspend fun <T> withSender(host: HostModel, thread: InboxSenderThread, action: suspend () -> T): Result<T> =
-        try {
+    // The host publishes sender changes before it replies. Only fill gaps left by the events.
+    private fun ListRead.applyReceipt(host: HostModel, payload: AgentInboxChangedPayload) {
+        synchronized(this@AgentInboxStore) {
+            if (host.isDeviceForgotten || senderReads[this] != host.id) return
+            if (payload.muted != null && mutedChanged) return
+            if ((payload.item?.id ?: payload.removedId) in changed) return
+            receive(host.id, payload)
+        }
+    }
+
+    private suspend fun <T> withSender(host: HostModel, thread: InboxSenderThread, action: suspend (ListRead) -> T): Result<T> {
+        val changes = ListRead()
+        return try {
             check(thread.supportsSenderActions && host.id == thread.hostId && !host.isDeviceForgotten)
-            Result.success(action())
+            synchronized(this) { senderReads[changes] = host.id }
+            Result.success(action(changes))
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             Result.failure(error)
+        } finally {
+            synchronized(this) { senderReads.remove(changes) }
         }
+    }
 
     /** Marks a single item read/unread with optimistic update and rollback on failure. */
     fun markRead(host: HostModel, itemId: String, unread: Boolean = false) {

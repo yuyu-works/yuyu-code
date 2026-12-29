@@ -89,6 +89,63 @@ class AgentInboxStoreListTest {
     }
 
     @Test
+    fun removalReceiptCannotDeleteAnItemAlreadyRestoredOnAnotherDevice() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val original = message("report")
+        val host = host(FixtureChannel().handle("agentInbox.removeSender") {
+            gate.await()
+            buildJsonObject {
+                put("removedIds", YuyuJson.encodeToJsonElement(listOf(original.id)))
+                put("undoUntil", 12_000L)
+            }
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = original, muted = emptyList()))
+            val thread = store.state.value.senderThreads().single()
+            val remove = async(start = CoroutineStart.UNDISPATCHED) { store.removeSender(host, thread) }
+            store.receive(host.id, AgentInboxChangedPayload(removedId = original.id))
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            store.editDraft(host.id, original.id) { it.copy(text = "New draft") }
+            gate.complete(Unit)
+            assertTrue(remove.await().isSuccess)
+            assertEquals(original, store.state.value.itemFor(host.id, original.id))
+            assertEquals("New draft", store.draft(host.id, original.id).text)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun restoreReceiptCannotReopenAQuestionAlreadyAnsweredAfterTheRestoreEvent() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val original = message("question")
+        val host = host(FixtureChannel().handle("agentInbox.restoreSender") {
+            gate.await()
+            response(original)
+        })
+        try {
+            val store = AgentInboxStore(this)
+            store.receive(host.id, AgentInboxChangedPayload(item = original, muted = emptyList()))
+            val thread = store.state.value.senderThreads().single()
+            store.receive(host.id, AgentInboxChangedPayload(removedId = original.id))
+            val restore = async(start = CoroutineStart.UNDISPATCHED) {
+                store.restoreSender(host, thread, emptyMap())
+            }
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            val done = original.copy(status = AgentInboxStatus.DONE, updatedAt = 42.0)
+            store.receive(host.id, AgentInboxChangedPayload(item = done))
+            gate.complete(Unit)
+            assertTrue(restore.await().isSuccess)
+            assertEquals(done, store.state.value.itemFor(host.id, original.id))
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
     fun lateListKeepsLiveChangesEvenWhenRemovedMessageWasNotLoadedYet() = runTest {
         val gate = CompletableDeferred<Unit>()
         val host = host(FixtureChannel().handle("agentInbox.list") {
