@@ -2,7 +2,7 @@
 // answered, withdrawn, cancelled, or reset requests never leave stale drafts behind.
 
 import { decisionCardDraftKey } from '@shared/card-drafts'
-import type { Patch, ThreadState } from '@shared/thread'
+import type { Patch, ThreadEntry, ThreadState } from '@shared/thread'
 import { clearCardDraft, clearCardDraftByRequest, pruneCardDrafts } from './drafts'
 
 /** Active permission request IDs and waiting decision keys in a live thread state. */
@@ -18,9 +18,27 @@ function activeCardDraftKeys(state: ThreadState): Set<string> {
   return active
 }
 
-/** Drops card drafts not matching any pending permission or decision in a live snapshot. */
-export function pruneThreadCardDrafts(sessionId: string, state: ThreadState): void {
-  pruneCardDrafts(sessionId, activeCardDraftKeys(state))
+/** Only a complete snapshot can vouch for missing requests or cached earlier pages. */
+export function pruneThreadCardDrafts(
+  sessionId: string,
+  state: ThreadState,
+  partialPage?: readonly ThreadEntry[],
+): void {
+  if (!partialPage) {
+    pruneCardDrafts(sessionId, activeCardDraftKeys(state))
+    return
+  }
+  for (const entry of partialPage) {
+    if (entry.kind !== 'decision') continue
+    const current = state.byId[entry.id]
+    if (
+      entry.status !== 'waiting' ||
+      (current?.kind === 'decision' &&
+        (current.status !== 'waiting' || current.version !== entry.version))
+    ) {
+      clearCardDraft(sessionId, decisionCardDraftKey(entry.id, entry.version))
+    }
+  }
 }
 
 /** Drops card drafts whose underlying permission or decision settled, withdrew, or was reset. */

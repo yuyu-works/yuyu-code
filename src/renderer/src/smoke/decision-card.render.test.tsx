@@ -149,6 +149,37 @@ it('keeps a note for an older page until a complete snapshot confirms settlement
   expect(readCardDraft(sessionId, key)).toBeNull()
 })
 
+it('clears a resolved decision on a partial page but keeps the off-page note', async () => {
+  const visible = decisionCardDraftKey(entryId, 1)
+  const older = decisionCardDraftKey('earlier', 1)
+  const draft = { kind: 'decision' as const, note: 'Still waiting' }
+  writeCardDraft(sessionId, visible, { kind: 'decision', note: 'Answered elsewhere' })
+  writeCardDraft(sessionId, older, draft)
+  const request = async (method: string) =>
+    method === 'sessions.open'
+      ? {
+          seq: 1,
+          session: { id: sessionId, status: 'ready', config: [], queue: [] },
+          entries: [decision(1, 1234)],
+          older: 4,
+          plan: null,
+        }
+      : undefined
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, prop) => (prop === 'agents' ? { request } : Reflect.get(target, prop)),
+    }),
+  })
+  try {
+    await reloadSession(sessionId)
+    expect(readCardDraft(sessionId, older)).toEqual(draft)
+    expect(readCardDraft(sessionId, visible)).toBeNull()
+  } finally {
+    clearCardDraft(sessionId, older)
+  }
+})
+
 it('does not prune against cached decisions still awaiting a reread', async () => {
   const key = decisionCardDraftKey(entryId, 2)
   const draft = { kind: 'decision' as const, note: 'Second version' }
