@@ -14123,8 +14123,8 @@ export class AgentHost {
         changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
-      'artifacts.saveToProject': async ({ path: file, ...params }) => ({
-        path: await this.artifactProjectFiles.save({ ...params, file }),
+      'artifacts.saveToProject': async ({ path: file, ...params }, { portId }) => ({
+        path: await this.artifactProjectFiles.save({ ...params, file, portId }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
