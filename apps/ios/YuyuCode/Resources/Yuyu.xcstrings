@@ -15409,6 +15409,40 @@
         }
       }
     },
+    "The key destination changed. Check it before saving again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The key destination changed. Check it before saving again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥去处已变，请核对后再保存。"
+          }
+        }
+      }
+    },
+    "Check the destination on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the destination on your computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上核对去处。"
+          }
+        }
+      }
+    },
     "This request changed. Review it and confirm again.": {
       "extractionState": "manual",
       "localizations": {

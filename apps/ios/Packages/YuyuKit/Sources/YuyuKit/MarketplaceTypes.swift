@@ -729,6 +729,53 @@ public struct McpStatus: Hashable, Sendable, Codable {
   public var places: [Place]
 }
 
+/// A sheet keeps its typed values in memory and only advances the version the user reviewed.
+public struct MarketKeyDraft: Sendable, CustomStringConvertible {
+  public enum Review: Equatable, Sendable {
+    case ready
+    case changed(version: String, origin: String?)
+    case unavailable
+  }
+
+  private let hostId: String
+  public let serverId: String
+  private let inputs: [McpInput]
+  public private(set) var targetVersion: String?
+  public var values: [String: String] = [:]
+  public var description: String { "MarketKeyDraft" }
+
+  public init(hostId: String, server: MarketServer, targetVersion: String?) {
+    self.hostId = hostId
+    serverId = server.id
+    inputs = server.spec.inputs
+    self.targetVersion = targetVersion
+  }
+
+  public func review(hostId: String, settings: MarketSettings?) -> Review {
+    guard self.hostId == hostId, let settings,
+      let server = settings.mcp.first(where: { $0.id == serverId }), server.spec.inputs == inputs
+    else { return .unavailable }
+    let version = settings.mcpKeyTargetVersions[serverId]
+    if version == targetVersion { return .ready }
+    guard let version, !version.isEmpty else { return .unavailable }
+    return .changed(version: version, origin: Self.origin(server.spec))
+  }
+
+  public mutating func confirm(_ shown: Review, hostId: String, settings: MarketSettings?) {
+    guard case .changed(let version, _) = shown, shown == review(hostId: hostId, settings: settings) else { return }
+    targetVersion = version
+  }
+
+  // Paths, queries, credentials and command arguments can contain secrets.
+  private static func origin(_ spec: McpSpec) -> String? {
+    guard let raw = spec.url, let url = URL(string: raw, encodingInvalidCharacters: false),
+      let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+      let host = url.host(), !host.isEmpty
+    else { return nil }
+    return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
+  }
+}
+
 /// 宿主机设置中保存的 `marketplace` 配置段。
 public struct MarketSettings: Hashable, Sendable, Codable {
   /// Read-only metadata from the same host reply as the servers, never part of a settings edit.

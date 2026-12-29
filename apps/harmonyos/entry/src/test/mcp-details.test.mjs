@@ -680,6 +680,7 @@ test('MCP stop rechecks the connection and permission after reading the process'
 test('MCP key edits keep the target shown when the sheet opened and refresh after refusal', async () => {
   const { McpKeysSheet } = load('components/McpImportSheet.ets', {
     ...kit, ...protocol, ...market, friendlyErrorWords, HostCallError,
+    ...load('theme/McpStrings.ets'), scaledFont: n => n, yuyuUiCopy,
   });
   const from = (url, version) => protocol.mcpInstallServers({
     marketplace: { mcp: [{ id: 'test', name: 'Example', spec: { type: 'http', url,
@@ -687,9 +688,9 @@ test('MCP key edits keep the target shown when the sheet opened and refresh afte
     ...(version ? { mcpKeyTargetVersions: { test: version } } : {}),
   })[0];
   const before = from('https://first.example/mcp', 'a'.repeat(64));
-  const after = from('https://second.example/mcp', 'b'.repeat(64));
+  const after = from('https://second.example/mcp?hidden=1', 'b'.repeat(64));
   const sent = [];
-  let saved = 0, refreshed = 0;
+  let saved = 0, refreshed = 0, closed = 0;
   const requestHost = async (host, method, params) => {
     sent.push([host, method, params.patch.serverId, params.expectedTargetVersion]);
     if (params.expectedTargetVersion === 'a'.repeat(64)) {
@@ -703,24 +704,47 @@ test('MCP key edits keep the target shown when the sheet opened and refresh afte
   };
   const openKeys = server => {
     const sheet = Object.assign(new McpKeysSheet.struct(), {
-      store, hostId: 'A', server, lang: 'en', onSaved: () => saved++, onRefresh: () => refreshed++,
+      store, hostId: 'A', server, lang: 'en', palette: {}, onSaved: () => saved++, onClose: () => closed++,
+      onRefresh: () => { refreshed++; sheet.server = after; },
     });
     sheet.aboutToAppear();
     sheet.fields[0].value = 'fixture';
     return sheet;
   };
   const sheet = openKeys(before);
-  sheet.server = after;
   await sheet.saveKeys();
-  await sheet.clearKey('Authorization');
+  const clear = openKeys(before);
+  clear.server = after;
+  await clear.clearKey('Authorization');
   assert.deepEqual(sent, Array(2).fill(['A', 'marketplace.setKeys', 'test', 'a'.repeat(64)]));
   assert.equal(saved, 0);
-  assert.match(sheet.errorText, /Check it again/);
+  assert.equal(closed, 0);
+  assert.equal(sheet.fields[0].value === 'fixture', true);
+  assert.match(textOn(sheet), /https:\/\/second\.example/);
+  assert.doesNotMatch(textOn(sheet), /hidden/);
+  assert.equal(controls(sheet).some(c => c.label === 'Save'), false);
   assert.equal(refreshed, 2);
   assert.equal('keyTargetVersion' in protocol.encodeMcpLibraryServerForPut(before), false);
   assert.equal('keyTargetVersion' in before.raw, false);
 
-  await openKeys(after).saveKeys();
+  const review = controls(sheet).find(c => c.label === "I've checked");
+  assert.ok(review);
+  sheet.server = from('https://third.example', 'c'.repeat(64));
+  review.press();
+  assert.equal(controls(sheet).some(c => c.label === 'Save'), false);
+  sheet.server.spec.headers[0].name = 'Another';
+  assert.equal(controls(sheet).some(c => c.label === "I've checked"), false);
+  sheet.server = from('https://private@example.org', 'd'.repeat(64));
+  assert.equal(controls(sheet).some(c => c.label === "I've checked"), false);
+  assert.doesNotMatch(textOn(sheet), /private/);
+  sheet.server = after;
+  controls(sheet).find(c => c.label === "I've checked").press();
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.equal(sheet.fields[0].value === 'fixture', true);
+  controls(sheet).find(c => c.label === 'Save').press();
+  await settle();
+  assert.equal(closed, 1);
   await openKeys(from('https://legacy.example/mcp')).saveKeys();
   assert.deepEqual(sent.slice(2).map(x => x[3]), ['b'.repeat(64), undefined]);
   assert.equal(saved, 2);

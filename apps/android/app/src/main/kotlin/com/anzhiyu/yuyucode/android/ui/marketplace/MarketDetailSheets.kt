@@ -95,7 +95,6 @@ import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
-import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -1182,14 +1181,12 @@ internal fun ServerKeysSheet(
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
-    onTargetChanged: (MarketSettings, String) -> Unit,
+    onTargetChanged: (MarketSettings) -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val drafts = remember(server.id) { mutableStateMapOf<String, String>() }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1200,6 +1197,7 @@ internal fun ServerKeysSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1216,34 +1214,38 @@ internal fun ServerKeysSheet(
                     color = colors.ink,
                 )
                 MarketTextField(
-                    value = drafts[inp.name].orEmpty(),
-                    onValueChange = { drafts[inp.name] = it },
+                    value = form.drafts[inp.name].orEmpty(),
+                    onValueChange = { form.drafts[inp.name] = it },
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
                 )
             }
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
+            form.error?.let { MarketBanner(text = it, tone = "danger") }
+            form.review?.let { review ->
+                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
+                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
+                    YuyuStrings.t("Check the destination on your computer.")
+                } else null
+                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                if (review.nextVersion != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("I've checked"),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = form::confirm,
+                    )
+                }
+            }
             YuyuButton(
-                text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
-                enabled = !busy && drafts.isNotEmpty(),
+                text = if (form.busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
+                enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    busy = true
                     scope.launch {
-                        runCatching {
-                            val values = drafts.mapValues { it.value.trim().ifBlank { null } }
-                            onSaved(host.client.setMarketKeys(server.id, values, expectedTargetVersion))
-                        }.onFailure { failure ->
-                            error = failure.message
-                            if (expectedTargetVersion != null && failure is HostRpcException && failure.code == "invalid_params") {
-                                val latest = runCatching { host.client.marketplace() }.getOrNull()
-                                if (latest != null && latest.mcpKeyTargetVersions[server.id] != expectedTargetVersion) {
-                                    onTargetChanged(latest, failure.message)
-                                }
-                            }
-                        }
-                        busy = false
+                        form.save(
+                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
+                            refresh = { host.client.marketplace().also(onTargetChanged) },
+                        )?.let(onSaved)
                     }
                 },
             )

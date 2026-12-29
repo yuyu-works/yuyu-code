@@ -1385,11 +1385,9 @@ fun McpServerDetailScreen(
             setKeys = keyNames[serverId].orEmpty().toSet(),
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
             onDismiss = { keyForm = null },
-            onTargetChanged = { latest, message ->
-                keyForm = null
+            onTargetChanged = { latest ->
                 settings = latest
                 host.marketplaceState.markInstalledDirty()
-                app.showToast(message)
                 scope.launch { reloadKeys() }
             },
             onSaved = { updatedKeys ->

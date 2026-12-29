@@ -832,6 +832,12 @@ function brandTable(source) {
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Keys not confirmed', '密钥待确认'],
+    [
+      'The key destination changed. Check it before saving again.',
+      '密钥去处已变，请核对后再保存。',
+    ],
+    ["I've checked", '已核对'],
+    ['Check the destination on your computer.', '请在电脑上核对去处。'],
     ['not confirmed', '待确认'],
     ['Confirm them on %@', '请在 %@ 上确认'],
     [
