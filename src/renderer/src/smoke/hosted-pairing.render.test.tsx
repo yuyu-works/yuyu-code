@@ -49,6 +49,15 @@ it('shows early pairing results and ignores late updates from a replaced list', 
   expect(view.container.textContent).not.toContain('Stale')
   await act(async () => next.finish({ state: 'ok', hosts: [host('Laptop'), host('Desktop')] }))
   expect(view.container.textContent).toContain('Desktop')
+  act(() => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  const refresh = runs.at(-1)!
+  act(() => refresh.show?.([host('Laptop'), host('New')]))
+  expect(view.container.textContent).toContain('New')
+  expect(view.container.textContent).toContain('Desktop')
+  await act(async () => refresh.finish({ state: 'ok', hosts: [host('Laptop'), host('New')] }))
+  expect(view.container.textContent).not.toContain('Desktop')
 })
 
 it('retries over late routes only for the selected relay id and host key', () => {
