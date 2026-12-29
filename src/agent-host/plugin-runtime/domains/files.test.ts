@@ -622,7 +622,11 @@ describe('what stays closed', () => {
     expect(await readFile(path.join(project, 'copy', 'notes', 'SKILL.md'), 'utf8')).toBe('Notes')
     expect(await readFile(sample, 'utf8')).toBe('{}')
     expect(logs).toHaveLength(1)
-    expect(logs[0]).toMatch(/skipped.*storage\.json/i)
+    expect(logs[0]).toMatch(/skipped.*pdf\/storage\.json/i)
+    expect(logs[0]).not.toContain(home)
+    const pdf = { path: path.join(from.path, 'pdf') }
+    await anywhere('files.copy', { from: pdf, to: app('pdf') })
+    expect(await readdir(path.join(project, 'pdf'))).toEqual(['config.json'])
 
     const to = { path: path.join(home, 'moved-codex', 'skills') }
     await anywhere('files.copy', { from, to })
@@ -632,12 +636,22 @@ describe('what stays closed', () => {
     await writeFile(login, '{}')
     await expect(anywhere('files.read', { path: login })).rejects.toThrow(/not open/)
     for (const name of ['auth.json', 'storage.json.bak']) {
-      const other = path.join(from.path, 'notes', name)
+      const other = path.join(pdf.path, name)
       await writeFile(other, '{}')
       await expect(anywhere('files.copy', { from, to: app('bad') })).rejects.toThrow(/not open/)
       expect(await exists(path.join(project, 'bad'))).toBe(false)
       await rm(other)
     }
+  })
+
+  it('refuses storage.json in a different skill even alongside the PDF sample', async () => {
+    const { anywhere, home, project } = await withKeys()
+    const from = { path: path.join(home, '.claude', 'skills') }
+    await writeFile(path.join(from.path, 'pdf', 'storage.json'), '{}')
+    await mkdir(path.join(from.path, 'notes'))
+    await writeFile(path.join(from.path, 'notes', 'storage.json'), '{}')
+    await expect(anywhere('files.copy', { from, to: app('copy') })).rejects.toThrow(/not open/)
+    expect(await exists(path.join(project, 'copy'))).toBe(false)
   })
 
   it.skipIf(windows)('keeps linked storage.json files closed in a skill tree copy', async () => {

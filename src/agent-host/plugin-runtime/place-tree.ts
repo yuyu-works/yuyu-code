@@ -77,8 +77,8 @@ type Lists = Pick<FilesService, 'exclusive' | 'list' | 'search'>
 interface Source {
   real: string
   info: BigIntStats
-  /** Only a directory copy may omit protected skill samples. */
-  skipped?: Set<string>
+  /** Only a directory copy may omit the protected PDF skill sample. */
+  skipped?: string
 }
 
 const STAT_BATCH = 64
@@ -350,19 +350,16 @@ export class PlaceTree {
   }
 
   /** Copies the entry at `from` to `to`; the repositories' own folders in it stay behind. */
-  async copy(from: Spot, to: Spot, replace: boolean): Promise<number> {
+  async copy(from: Spot, to: Spot, replace: boolean): Promise<boolean> {
     const source: Source = await this.paths.entry(from)
     if (source.info.isDirectory() && (await isGitFolder(source.real))) {
       throw new FileError(`${shownPath(from.shown)} is a repository's own folder, not one to copy`)
-    }
-    if (source.info.isDirectory() && source.real === this.paths.p.join(from.root, from.path)) {
-      source.skipped = new Set()
     }
     await this.whole(from, source, { change: false })
     await this.arrive(from, to, source, replace, (target) =>
       this.copyWhole(from, to, source, target, { replace, all: false }),
     )
-    return source.skipped?.size ?? 0
+    return source.skipped !== undefined
   }
 
   /** Copies an entry, and takes back what it made of a folder it could not copy in full. */
@@ -423,7 +420,12 @@ export class PlaceTree {
     }
     let held: Held | null
     try {
-      held = await look.holds(source.real, change ? reachOf(spot) : undefined, source.skipped)
+      const directCopy = !change && source.real === this.paths.p.join(spot.root, spot.path)
+      held = await look.holds(
+        source.real,
+        change ? reachOf(spot) : undefined,
+        directCopy ? source : undefined,
+      )
     } catch (error) {
       throw fileError(error, spot.shown)
     }
@@ -502,7 +504,7 @@ export class PlaceTree {
     real: string,
     info: BigIntStats,
     target: string,
-    options: { replace: boolean; all: boolean; look: Look; skipped?: ReadonlySet<string> },
+    options: { replace: boolean; all: boolean; look: Look; skipped?: string },
   ): Promise<void> {
     const { replace, all, look } = options
     if (!(await this.paths.steady(target))) throw this.paths.changed(to)
@@ -526,7 +528,7 @@ export class PlaceTree {
       if (isGitName(name)) continue
       const at = this.paths.p.join(real, name)
       const child = await lstat(at, { bigint: true })
-      if (!all && options.skipped?.has(at)) {
+      if (!all && options.skipped === at) {
         if (!child.isFile() || child.nlink !== 1n || !(await this.paths.steady(at))) {
           throw notWhole(from, 'closed')
         }

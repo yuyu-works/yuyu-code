@@ -167,7 +167,7 @@ export function filesDomain(
         const { from, to, replace } = await pair(context, args[0])
         const skipped = await engine().tree.copy(from, to, replace)
         if (skipped) {
-          parts().log('warn', `files.copy skipped protected storage.json in ${skipped} skill(s)`)
+          parts().log('warn', 'files.copy skipped protected ~/.claude/skills/pdf/storage.json')
         }
         context.record?.({ kind: 'file-write', target: `${targetOf(from)} → ${targetOf(to)}` })
         return { path: to.shown }
