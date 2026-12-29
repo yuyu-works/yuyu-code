@@ -1562,8 +1562,7 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
         ).syntheticToolEntry
         let body = LiveActivityShown.localRequestBody(for: tool, folder: nil)
         let shown = try waiting(actionKind: "review", ask: AskedSubject(tool).shownAgentTitle, body: body)
-        if title == "kettu: list_sessions" { #expect(body == nil) }
-        #expect(shown.requestHeading() == title)
+        #expect(body == nil && shown.requestHeading() == title)
         #expect(shown.requestCommand(heading: shown.requestHeading()) == nil)
         #expect(shown.answer?.requestId == "req-1" && shown.answer?.sessionId == "s-1")
         #expect(shown.answer?.deny == "deny" && shown.answer?.allow == nil)
