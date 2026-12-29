@@ -602,6 +602,8 @@ export interface TaskSessionHooks {
    * Kettu or a card answer.
    */
   turnStarted(sessionId: string, turn: { byUser: boolean }): void
+  /** An interactive step can ask for input before it needs the reporting tool. */
+  discussing?(sessionId: string, output?: string | null): boolean
   /**
    * A turn of the session ended; `byUser` when the user's own message started it, `cancelled` when
    * the turn was explicitly stopped rather than interrupted for a queued send-now message, `limit`
@@ -4196,18 +4198,20 @@ export class TaskEngine implements TaskSessionHooks {
     return true
   }
 
-  turnEnded(
-    sessionId: string,
-    turn: {
-      byUser: boolean
-      cancelled?: boolean
-      error?: string | null
-      mcpDisconnected?: boolean
-      limit?: StepLimit | null
-      output?: string | null
-      structuredReport?: boolean
-    },
-  ): void {
+  discussing(sessionId: string, output?: string | null): boolean {
+    const found = this.roundOfSession(sessionId)
+    if (!found || found.round.state !== 'working') return false
+    return (
+      isInteractiveStep(found.task, found.round.stepId) &&
+      Boolean(output?.trim() || found.round.asking || found.round.question)
+    )
+  }
+
+  turnEnded(sessionId: string, turn: Parameters<TaskSessionHooks['turnEnded']>[1]): void {
+    // Only successful turns carry mcpDisconnected. Its error is the bridge notice.
+    if (turn.mcpDisconnected && this.discussing(sessionId, turn.output)) {
+      turn = { ...turn, mcpDisconnected: false, error: null }
+    }
     const limit = turn.limit
     if (limit) {
       // The step did not stop by itself: it waits for the limit, as a step that cannot start does.

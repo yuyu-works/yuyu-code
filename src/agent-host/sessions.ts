@@ -35396,17 +35396,21 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
-    this.noticeMcp(live, stopReason)
+    this.noticeMcp(live, stopReason, turn)
     void this.worktrees.tellLinkedAgents(live.record)
     return id
   }
 
-  private noticeMcp(live: Live, stopReason: StopReason | null): void {
+  private noticeMcp(live: Live, stopReason: StopReason | null, turn?: Turn): void {
     if (live.closing || this.stopped || live.record.origin === 'subagent') return
-    if (this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
+    const discussing =
+      turn &&
+      live.record.origin === 'task' &&
+      this.deps.task?.current?.discussing?.(live.id, this.turnAnswer(live, turn))
+    if (!discussing && this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
       void this.dropPreparedFor(live.record.agentId)
     }
-    const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
+    const fellBackToStdio = !discussing && this.mcpBridgeFallback.didSessionFallBack(live.id)
     for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
@@ -36395,7 +36399,7 @@ export class SessionManager {
       !cancelled &&
       !error &&
       !live.stepStructuredReport &&
-      this.mcpBridgeFallback.didSessionFallBack(live.id)
+      this.mcpBridgeFallback.didSessionFallBack(live.id, this.deps.mcp?.hasConnected?.(live.id))
     const effectiveError =
       error ||
       (mcpDisconnected

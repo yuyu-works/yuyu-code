@@ -322,6 +322,59 @@ describe('workflow step MCP connection failure and fresh-session stdio retry (#1
     expect(h.engine.get(task.id).status).toBe('done')
   })
 
+  it.each([false, true])('keeps an interactive question open (byUser %s)', async (byUser) => {
+    const h = await createUnitEngine(INTERACTIVE_STEP)
+    const task = await h.engine.start({
+      projectPath: h.dir,
+      workflowId: h.workflowId,
+      text: 'Design architecture',
+      agentId: 'qwen',
+      options: { model: 'qwen3-coder' },
+    })
+    await settle()
+    h.engine.turnEnded('step-s1', {
+      byUser,
+      mcpDisconnected: true,
+      error: 'HTTP MCP did not connect',
+      output: 'Which database should we use?',
+    })
+    await settle()
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({
+      state: 'working',
+      awaitingUser: true,
+      sessionId: 'step-s1',
+    })
+    const report = await h.engine.report('step-s1', {
+      outcome: 'Done',
+      note: 'Design ready',
+      artifactId: null,
+    })
+    expect(report.accepted).toBe(true)
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(h.created).toHaveLength(1)
+    expect(h.sent).toHaveLength(0)
+  })
+
+  it('accepts a structured step report without an HTTP MCP connection', async () => {
+    const h = await createUnitEngine(SINGLE_STEP)
+    const task = await h.engine.start({
+      projectPath: h.dir,
+      workflowId: h.workflowId,
+      text: 'Draft the spec',
+      agentId: 'qwen',
+      options: { model: 'qwen3-coder' },
+    })
+    await settle()
+    h.engine.turnEnded('step-s1', {
+      byUser: false,
+      structuredReport: true,
+      mcpDisconnected: true,
+      output: '```kettu-step-report\n{"outcome":"Done","note":"Spec ready"}\n```',
+    })
+    await settle()
+    expect(h.engine.get(task.id).status).toBe('done')
+  })
+
   it('sticks interactive and user-turn steps immediately on mcpDisconnected rather than lingering in awaitingUser without report_step', async () => {
     const h = await createUnitEngine(INTERACTIVE_STEP)
     const task = await h.engine.start({
@@ -749,6 +802,20 @@ describe('workflow step MCP connection failure and fresh-session stdio retry (#1
     ).toBe(false)
 
     expect(fallback.didSessionFallBack('step-a')).toBe(true)
+    expect(fallback.didSessionFallBack('step-b')).toBe(true)
+    expect(fallback.shouldUseBridge('linux', 'qwen', runtime, true)).toBe(true)
+
+    // A later connection clears only this session's failure. Future opens still use the bridge.
+    fallback.noteTurnEnded({
+      sessionId: 'step-a',
+      agentId: 'qwen',
+      runtime,
+      stopReason: 'end_turn',
+      hasConnected: true,
+      hasBridge: true,
+      log: () => {},
+    })
+    expect(fallback.didSessionFallBack('step-a')).toBe(false)
     expect(fallback.didSessionFallBack('step-b')).toBe(true)
     expect(fallback.shouldUseBridge('linux', 'qwen', runtime, true)).toBe(true)
 
