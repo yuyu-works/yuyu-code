@@ -609,7 +609,14 @@ final class UsagePageModel {
     let access = owner.flatMap { host.deviceCache?.usage(on: host.id, owner: $0) }
     let ask = ask
     do {
-      let reading = try await Self.read(host.client, ask, first: earliest)
+      let reading = try await Self.read(host.client, ask, first: earliest) { daily in
+        guard !Task.isCancelled, shows(host), access?.isCurrent != false, ask == self.ask else { return }
+        readings[host.id] = UsageReading(ask: ask, page: daily, base: daily)
+        savedDates[host.id] = nil
+        latest = host.id
+        readAt = .now
+        show()
+      }
       guard !Task.isCancelled, shows(host), access?.isCurrent != false else { return }
       guard ask == self.ask else { return }
       guard reading.page.summary.keeps(model: ask.model, project: ask.project) else {
@@ -651,7 +658,9 @@ final class UsagePageModel {
     }
   }
 
-  private static func read(_ client: HostClient, _ ask: UsageAsk, first known: Double?) async throws -> UsageReading {
+  private static func read(
+    _ client: HostClient, _ ask: UsageAsk, first known: Double?, onDaily: (UsagePage) -> Void
+  ) async throws -> UsageReading {
     let calendar = UsageCalendar()
     let now = Self.now
     let today = calendar.day(of: now)
@@ -689,6 +698,8 @@ final class UsagePageModel {
           dayStarts: starts, from: range.from, to: range.to, scope: scope, model: model, project: project)
       }
       let fine = UsageBoard.fineStarts(ask, range, today: today, calendar)
+      let dailyFirst = fine != nil && ask.plain && ask.span == nil && !summary.days.isEmpty
+      if dailyFirst { onDaily(page(summary)) }
       let modelBase = ask.model != nil && ask.project == nil && ask.scope == .computer
       let projectBase = ask.project != nil && ask.model == nil && ask.scope == .computer
       async let hours = more(fine, ask.model, ask.project, ask.scope)
@@ -696,7 +707,14 @@ final class UsagePageModel {
       async let models = more(ask.model == nil || modelBase ? nil : starts, nil, ask.project, ask.scope)
       async let projects = more(ask.project == nil || projectBase ? nil : starts, ask.model, nil, ask.scope)
       async let earlier = Self.yesterday(client, ask, today: today, now: now, calendar)
-      let fineSummary = try await hours
+      let fineSummary: UsageSummary?
+      do {
+        fineSummary = try await hours
+      } catch {
+        guard dailyFirst else { throw error }
+        try Task.checkCancellation()
+        fineSummary = nil
+      }
       let main = page(
         summary, hours: fine.flatMap { starts in fineSummary.map { .init(starts: starts, summary: $0) } })
       let wide = try await base.map { page($0) } ?? main

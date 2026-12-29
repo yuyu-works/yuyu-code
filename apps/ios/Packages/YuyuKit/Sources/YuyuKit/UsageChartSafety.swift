@@ -95,7 +95,7 @@ public enum UsagePageMerge {
     hosts.map(\.stateKey)
   }
 
-  /// Merges per-host pages covering the same day/hour boundaries, prioritizing online hosts and
+  /// Merges per-host pages covering the same day boundaries, prioritizing online hosts and
   /// falling back to cached offline pages without leaking data from hosts outside `hosts`.
   public static func merge(
     hosts: [UsageHostSlot],
@@ -112,15 +112,16 @@ public enum UsagePageMerge {
 
     let mergedPage: UsagePage?
     if var merged = fresh ?? found.first {
-      let same = found.filter {
-        $0.starts == merged.starts && $0.range == merged.range && $0.hours?.starts == merged.hours?.starts
-      }
+      let same = found.filter { $0.starts == merged.starts && $0.range == merged.range }
       merged.summary = sum(same.map(\.summary))
-      if let hours = merged.hours {
+      // A slower hourly request must neither hide a daily total nor show an incomplete hourly sum.
+      if let hours = merged.hours, same.allSatisfy({ $0.hours?.starts == hours.starts }) {
         merged.hours = UsagePage.HourlySummary(
           starts: hours.starts,
           summary: sum(same.compactMap { $0.hours?.summary })
         )
+      } else {
+        merged.hours = nil
       }
       mergedPage = merged
     } else {

@@ -53,6 +53,22 @@ struct UsageCacheTests {
     #expect(partial.page?.days(agent: nil).last?.total == 34)
   }
 
+  @Test func dailyTotalsDoNotWaitForTheOtherHourlyChart() {
+    let daily = page()
+    var complete = daily
+    complete.hours = .init(starts: daily.starts, summary: daily.summary)
+    let hosts = ["a", "b"].map { UsageHostSlot(id: $0, isConnected: true) }
+    for latest in ["a", "b"] {
+      let partial = UsagePageMerge.merge(
+        hosts: hosts, pages: ["a": complete, "b": daily], statuses: [:], latest: latest)
+      #expect(partial.page?.days(agent: nil).last?.total == 68)
+      #expect(partial.page?.hours == nil)
+    }
+    let both = UsagePageMerge.merge(
+      hosts: hosts, pages: ["a": complete, "b": complete], statuses: [:], latest: "b")
+    #expect(both.page?.hourTotals(agent: nil)?.last?.total == 68)
+  }
+
   @Test func anUnknownOrBrokenUsageFileIsAMiss() async throws {
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
